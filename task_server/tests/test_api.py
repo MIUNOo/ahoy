@@ -154,6 +154,42 @@ class TestActiveProject:
         spoken = client.post("/project", json={"path": str(other)}).json()["spoken"]
         assert "myapp" in spoken
 
+    def test_choice_survives_a_restart(self, workspace, tmp_path, monkeypatch):
+        """不持久化的话，重启就回落到 ALLOWED_DIRS 第一个 —— 通常是所有项目的
+        父目录，任务会静悄悄落错地方。"""
+        monkeypatch.setattr(
+            "task_server.api.settings.allowed_dirs", str(workspace), raising=False
+        )
+        state = tmp_path / "active_project.txt"
+        sub = workspace / "myapp"
+        sub.mkdir()
+
+        first = ActiveProject(state)
+        first.set(str(sub))
+
+        restarted = ActiveProject(state)
+        assert restarted.path == sub.resolve()
+
+    def test_remembered_project_is_revalidated_on_load(
+        self, workspace, tmp_path, monkeypatch
+    ):
+        """.env 的白名单可能已经改了，上次记的目录未必还在边界内。"""
+        state = tmp_path / "active_project.txt"
+        outside = tmp_path / "elsewhere"
+        outside.mkdir()
+        state.write_text(str(outside), encoding="utf-8")
+
+        monkeypatch.setattr(
+            "task_server.api.settings.allowed_dirs", str(workspace), raising=False
+        )
+        assert ActiveProject(state).path is None
+
+    def test_missing_state_file_is_fine(self, tmp_path):
+        assert ActiveProject(tmp_path / "nope.txt").path is None
+
+    def test_no_state_file_configured_is_fine(self):
+        assert ActiveProject().path is None
+
     def test_explicit_workdir_still_overrides_the_active_project(
         self, client, store, workspace
     ):

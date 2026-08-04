@@ -38,8 +38,10 @@ class ActiveProject:
     换项目不等于放宽边界。
     """
 
-    def __init__(self) -> None:
+    def __init__(self, state_file: Path | None = None) -> None:
+        self._state_file = state_file
         self._path: Path | None = None
+        self._load()
 
     @property
     def path(self) -> Path | None:
@@ -48,8 +50,42 @@ class ActiveProject:
     def set(self, requested: str) -> Path:
         resolved = resolve_workdir(requested, settings.allowed_dir_list)
         self._path = resolved
+        self._save(resolved)
         log.info("切换工作项目", path=str(resolved))
         return resolved
+
+    def _load(self) -> None:
+        """从上次的选择恢复。
+
+        不持久化的话，服务一重启就回落到 ALLOWED_DIRS 的第一个目录 ——
+        而那通常是所有项目的**父目录**。重启后忘了跑 phone.ps1 on 就派活，
+        任务会落在父目录里，是个很隐蔽的坑。
+
+        恢复时重新走一遍目录校验：.env 的白名单可能已经改了，上次记下的
+        目录未必还在边界内。
+        """
+        if self._state_file is None or not self._state_file.exists():
+            return
+        try:
+            remembered = self._state_file.read_text(encoding="utf-8").strip()
+        except OSError:
+            return
+        if not remembered:
+            return
+        try:
+            self._path = resolve_workdir(remembered, settings.allowed_dir_list)
+            log.info("恢复上次的工作项目", path=str(self._path))
+        except PolicyViolation as exc:
+            log.warning("上次的工作项目已不在白名单内，忽略", path=remembered, reason=str(exc))
+
+    def _save(self, path: Path) -> None:
+        if self._state_file is None:
+            return
+        try:
+            self._state_file.parent.mkdir(parents=True, exist_ok=True)
+            self._state_file.write_text(str(path), encoding="utf-8")
+        except OSError as exc:
+            log.warning("保存工作项目失败，重启后会丢", error=str(exc))
 
 
 class CreateTask(BaseModel):

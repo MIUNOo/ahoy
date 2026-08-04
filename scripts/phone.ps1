@@ -35,7 +35,10 @@ function To-WslPath([string]$WindowsPath) {
 }
 
 function Wsl([string[]]$Arguments) {
-    & wsl.exe -d $Distro -u root -- @Arguments 2>&1
+    # No 2>&1: PowerShell 5.1 wraps a native exe's stderr lines in ErrorRecords
+    # (NativeCommandError), which aborts the script under 'Stop' even on exit 0.
+    # systemctl and friends write normal notices to stderr.
+    & wsl.exe -d $Distro -u root -- @Arguments
 }
 
 function Get-Health {

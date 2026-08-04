@@ -216,16 +216,55 @@ wsl -d Ubuntu-24.04 -- bash /mnt/f/git_project/Speech2agent/scripts/smoke.sh
 「好的」就可能误触发某个危险操作。否决的判定还排在确认前面——「不用了」里含「用」、
 「不行」里含「行」，先判否决才不会把拒绝读成同意。
 
+### 8. 开机自启（可选，但建议）
+
+```powershell
+powershell -ExecutionPolicy Bypass -File F:\git_project\Speech2agent\scripts\install-autostart.ps1
+```
+
+两个服务分居两侧，所以自启方式也不同：voice-gateway 装成 WSL 里的 systemd
+服务（和 Asterisk 一样，崩了会自动重来），task-server 装成 Windows 的登录时
+计划任务（它需要 `claude` CLI，只能在 Windows 侧）。都不需要管理员权限。
+
+装完之后 `phone.ps1` 会自动改用 systemctl 管理网关——两套机制不能并存，
+手工 kill 掉进程 systemd 会立刻拉起来，表现为「关不掉」。
+
+前提是 WSL 本身在跑，也就是第 5 步的 keepalive。
+
+## 开关：把电话接到当前项目
+
+```powershell
+# 在你要干活的项目目录下执行
+powershell -ExecutionPolicy Bypass -File F:\git_project\Speech2agent\scripts\phone.ps1 on
+```
+
+```
+Speech2agent: bringing the phone online
+  asterisk: active
+  task-server: started
+  gateway: 网关已启动（systemd）
+  project: F:\git_project\PortfolioBlog
+  phone: registered
+
+Ready. Dial 1001 and say what you want done.
+```
+
+之后拨 1001 说的话，就落在那个目录里执行。`off` 断开，`status` 看状态。
+
+**「当前项目」是必需的概念**：电话那头说「补一下 README」不会说是哪个仓库的，
+那由你 `cd` 到哪里决定。切项目直接再跑一次 `on` —— 脚本幂等，已在跑的服务不会
+被重启，只改指向。选择会持久化，服务重启后自动恢复（否则会静悄悄回落到
+`ALLOWED_DIRS` 的第一个目录，而那通常是所有项目的**父目录**）。
+
+**换项目不等于放宽边界**：切换走的是和执行时同一套目录校验，白名单外的目录
+会被 403 拒绝，且不会污染已有的指向。要让 agent 去别处干活，得自己改
+`.env` 的 `ALLOWED_DIRS`。
+
 ## 在 Claude Code 里用
 
-不必先打电话进来，也可以让它打给你。仓库里带了一个 skill：
-
-```
-skill/speech2agent/SKILL.md
-```
-
-把 `skill/` 挂到 Claude Code 的 skill 目录下（或直接复制过去），之后说
-「干完打电话告诉我」「念给我听」就会触发。
+把 `skill/` 挂到 Claude Code 的 skill 目录下（或直接复制过去），之后在任意
+项目里说「接上电话」就会执行上面的开关并指向当前目录；说「干完打电话告诉我」
+则直接派个活，跑完主动回拨。
 
 命令行也可以直接用：
 

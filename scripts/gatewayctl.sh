@@ -11,6 +11,15 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 VENV="${GATEWAY_VENV:-/opt/speech2agent/venv}"
 PIDFILE=/run/speech2agent-gateway.pid
 LOGFILE=/var/log/speech2agent-gateway.log
+UNIT=speech2agent-gateway.service
+
+# 装了 systemd 服务就一切交给它。
+#
+# 两套机制不能并存：手工 kill 掉进程后 systemd 会立刻把它拉起来，表现为
+# "关不掉"；而手工 start 又会和服务抢 8090 端口。
+managed_by_systemd() {
+    [[ -f "/etc/systemd/system/$UNIT" ]]
+}
 
 running_pid() {
     [[ -f "$PIDFILE" ]] || return 1
@@ -23,6 +32,19 @@ running_pid() {
 }
 
 start() {
+    if managed_by_systemd; then
+        systemctl start "$UNIT"
+        sleep 2
+        if systemctl is-active --quiet "$UNIT"; then
+            echo "网关已启动（systemd）"
+        else
+            echo "systemd 启动网关失败：" >&2
+            journalctl -u "$UNIT" -n 15 --no-pager >&2
+            return 1
+        fi
+        return 0
+    fi
+
     if pid="$(running_pid)"; then
         echo "网关已在运行（pid $pid）"
         return 0
@@ -52,6 +74,12 @@ start() {
 }
 
 stop() {
+    if managed_by_systemd; then
+        systemctl stop "$UNIT"
+        echo "网关已停止（systemd）"
+        return 0
+    fi
+
     if pid="$(running_pid)"; then
         kill "$pid" 2>/dev/null
         sleep 1
@@ -70,6 +98,18 @@ stop() {
 }
 
 status() {
+    if managed_by_systemd; then
+        if systemctl is-active --quiet "$UNIT"; then
+            echo "运行中（systemd，开机自启）"
+            ss -ltnp 2>/dev/null | grep -q ':8090' \
+                && echo "AudioSocket 监听正常" \
+                || echo "警告：服务在但 8090 没监听"
+            return 0
+        fi
+        echo "未运行（systemd 服务已装但没起来）"
+        return 1
+    fi
+
     if pid="$(running_pid)"; then
         echo "运行中（pid $pid）"
         ss -ltnp 2>/dev/null | grep -q ':8090' \

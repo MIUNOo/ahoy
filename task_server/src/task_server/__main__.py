@@ -12,7 +12,7 @@ import sys
 import structlog
 import uvicorn
 
-from .api import create_app
+from .api import ActiveProject, create_app
 from .config import settings
 from .executor import TaskExecutor
 from .store import TaskStore
@@ -53,7 +53,8 @@ def main() -> None:
         claude_bin=settings.claude_bin,
         timeout_seconds=settings.task_timeout_seconds,
     )
-    app = create_app(store, executor)
+    active = ActiveProject(settings.db_path.parent / "active_project.txt")
+    app = create_app(store, executor, active)
 
     log.info(
         "启动 task-server",

@@ -1,0 +1,46 @@
+; Speech2agent —— PJSIP 配置模板
+; 由 scripts/deploy-asterisk-config.sh 用 envsubst 渲染后写入 /etc/asterisk/pjsip.conf
+; 不要直接编辑 /etc/asterisk 下的成品，改这里再重新部署。
+
+[transport-udp]
+type = transport
+protocol = udp
+bind = 0.0.0.0:5060
+; WSL 处于 mirrored 网络模式，与 Windows 共享网卡，无需 external_media_address。
+; 若改回 NAT 模式，需在此补 external_media_address / external_signaling_address。
+local_net = 192.168.0.0/16
+local_net = 10.0.0.0/8
+local_net = 172.16.0.0/12
+
+; ─────────────────────────────────────────────
+; 分机 ${SIP_USER_EXT} —— 你的手机（Zoiper / Linphone）
+; ─────────────────────────────────────────────
+[${SIP_USER_EXT}]
+type = endpoint
+context = from-internal
+disallow = all
+; 优先 alaw/ulaw：AudioSocket 只吃 8kHz 线性 PCM，用窄带编码可省一次转码。
+allow = alaw
+allow = ulaw
+auth = ${SIP_USER_EXT}-auth
+aors = ${SIP_USER_EXT}
+; 软电话在手机上，几乎必然在 NAT 后
+direct_media = no
+force_rport = yes
+rewrite_contact = yes
+rtp_symmetric = yes
+; 把主叫号码透传给 dialplan，voice-gateway 靠它做白名单鉴权
+callerid = ${SIP_USER_EXT} <${SIP_USER_EXT}>
+
+[${SIP_USER_EXT}-auth]
+type = auth
+auth_type = userpass
+username = ${SIP_USER_EXT}
+password = ${SIP_USER_PASSWORD}
+
+[${SIP_USER_EXT}]
+type = aor
+; 允许手机和平板同时注册
+max_contacts = 3
+remove_existing = yes
+qualify_frequency = 30

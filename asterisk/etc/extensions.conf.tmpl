@@ -1,0 +1,47 @@
+; Speech2agent —— 拨号计划模板
+; 由 scripts/deploy-asterisk-config.sh 渲染后写入 /etc/asterisk/extensions.conf
+
+[globals]
+; voice-gateway 的 AudioSocket 监听地址。mirrored 网络下 Asterisk 与网关同机。
+AUDIOSOCKET_ADDR = 127.0.0.1:${AUDIOSOCKET_PORT}
+
+[general]
+static = yes
+writeprotect = no
+
+; ─────────────────────────────────────────────
+; 内部分机上下文
+; ─────────────────────────────────────────────
+[from-internal]
+
+; 600 —— 回声测试。M1 用它验证 SIP 注册与 RTP 双向通路，不涉及任何 AI。
+exten => 600,1,NoOp(echo test from ${CALLERID(num)})
+ same => n,Answer()
+ same => n,Wait(1)
+ same => n,Playback(demo-echotest)
+ same => n,Echo()
+ same => n,Playback(demo-echodone)
+ same => n,Hangup()
+
+; 601 —— 放音测试，确认 Asterisk 能正常向手机推流。
+exten => 601,1,NoOp(playback test)
+ same => n,Answer()
+ same => n,Wait(1)
+ same => n,Playback(hello-world)
+ same => n,Hangup()
+
+; ${SIP_AGENT_EXT} —— AI 分机。交给 Stasis，由 voice-gateway 通过 ARI 接管：
+; 它会读取主叫号码做鉴权、分配 AudioSocket UUID，再把通道放回 dialplan 走媒体。
+exten => ${SIP_AGENT_EXT},1,NoOp(speech2agent inbound from ${CALLERID(num)})
+ same => n,Stasis(speech2agent)
+ same => n,Hangup()
+
+; ─────────────────────────────────────────────
+; 媒体上下文：voice-gateway 设好 AS_UUID 后把通道 continue 到这里。
+; 呼入与呼出（回电播报）共用这一段。
+; ─────────────────────────────────────────────
+[speech2agent-media]
+exten => s,1,NoOp(AudioSocket uuid=${AS_UUID} -> ${AUDIOSOCKET_ADDR})
+ same => n,Answer()
+ same => n,AudioSocket(${AS_UUID},${AUDIOSOCKET_ADDR})
+ same => n,Hangup()

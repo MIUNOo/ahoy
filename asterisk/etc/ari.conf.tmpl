@@ -1,0 +1,14 @@
+; Speech2agent —— ARI（Asterisk REST Interface）
+; voice-gateway 通过 ARI 订阅通道事件、读主叫号码、设置变量、发起回电外呼。
+
+[general]
+enabled = yes
+pretty = yes
+; 未被任何 Stasis 应用接管的事件不必推送
+allowed_origins = *
+
+[${ARI_USER}]
+type = user
+read_only = no
+password = ${ARI_PASSWORD}
+password_format = plain

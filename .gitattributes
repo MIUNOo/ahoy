@@ -1,0 +1,20 @@
+# 这个仓库跨 Windows 和 WSL 两边跑，行尾必须钉死。
+#
+# 尤其是 shell 脚本：带 CRLF 的话 `#!/usr/bin/env bash\r` 会让 WSL 找不到
+# 解释器，报一个和行尾毫无关系的错。Asterisk 的配置模板同理。
+
+* text=auto eol=lf
+
+*.sh            text eol=lf
+*.py            text eol=lf
+*.conf          text eol=lf
+*.tmpl          text eol=lf
+*.md            text eol=lf
+*.toml          text eol=lf
+*.ini           text eol=lf
+.env.example    text eol=lf
+
+# PowerShell 只在 Windows 侧执行，保持 CRLF
+*.ps1           text eol=crlf
+
+*.wav           binary

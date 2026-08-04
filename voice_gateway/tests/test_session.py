@@ -1,0 +1,367 @@
+"""会话编排测试：听到什么、回什么、什么时候闭嘴。
+
+用假的 ASR / TTS / VAD 驱动，不碰网络也不碰 Asterisk。重点是三件事的时序：
+问候语、定稿文本触发回复、以及用户插话时立刻停止播放。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import wave
+
+import pytest
+
+from voice_gateway.asr import Transcript
+from voice_gateway.audiosocket import Frame, FrameType
+from voice_gateway.constants import BYTES_PER_FRAME
+from voice_gateway.registry import CallContext
+from voice_gateway.session import CallSession, echo_responder
+from voice_gateway.vad import VadEvent, VadResult
+
+
+class FakeConnection:
+    def __init__(self, incoming: list[Frame] | None = None) -> None:
+        self._incoming = incoming or []
+        self.sent: list[bytes] = []
+        self.hung_up = False
+
+    async def frames(self):
+        for frame in self._incoming:
+            yield frame
+            await asyncio.sleep(0)
+
+    async def send_frame(self, pcm_frame: bytes) -> None:
+        self.sent.append(pcm_frame)
+
+    async def hangup(self) -> None:
+        self.hung_up = True
+
+    @property
+    def sent_pcm(self) -> bytes:
+        return b"".join(self.sent)
+
+
+class FakeAsr:
+    def __init__(self, transcripts: list[Transcript] | None = None) -> None:
+        self._transcripts = transcripts or []
+        self.fed: list[bytes] = []
+        self.finished = False
+
+    async def feed(self, pcm: bytes) -> None:
+        self.fed.append(pcm)
+
+    async def finish(self) -> None:
+        self.finished = True
+
+    async def results(self):
+        for transcript in self._transcripts:
+            yield transcript
+            await asyncio.sleep(0)
+
+
+class FakeTts:
+    """把每次合成的文字记下来，并按字数产出对应长度的假音频。"""
+
+    def __init__(self, frames_per_call: int = 2) -> None:
+        self.spoken: list[str] = []
+        self._frames = frames_per_call
+
+    async def synthesize(self, text: str):
+        self.spoken.append(text)
+        for _ in range(self._frames):
+            yield b"\x33" * BYTES_PER_FRAME
+            await asyncio.sleep(0)
+
+
+class FakeVad:
+    """按调用次数吐出预设事件。"""
+
+    def __init__(self, events_by_call: dict[int, VadResult] | None = None) -> None:
+        self._events = events_by_call or {}
+        self.calls = 0
+
+    def feed(self, pcm: bytes):
+        self.calls += 1
+        if event := self._events.get(self.calls):
+            yield event
+
+
+def _ctx(**kw):
+    defaults = dict(
+        call_uuid="u-1", channel_id="c-1", caller_number="1000", direction="inbound"
+    )
+    defaults.update(kw)
+    return CallContext(**defaults)
+
+
+def _session(conn, *, asr=None, tts=None, vad=None, **kw):
+    session = CallSession(
+        conn,
+        _ctx(),
+        asr=asr or FakeAsr(),
+        tts=tts or FakeTts(),
+        vad=vad or FakeVad(),
+        **kw,
+    )
+    session.player._frame_ms = 1  # 别让测试真的按 20ms 走
+    return session
+
+
+def _audio_frames(n: int) -> list[Frame]:
+    return [Frame(FrameType.AUDIO, b"\x07" * BYTES_PER_FRAME) for _ in range(n)]
+
+
+class TestGreeting:
+    async def test_greeting_is_spoken_first(self):
+        tts = FakeTts()
+        session = _session(FakeConnection(), tts=tts, greeting="你好，我在。")
+        await session.run()
+        assert tts.spoken[0] == "你好，我在。"
+
+    async def test_empty_greeting_is_skipped(self):
+        tts = FakeTts()
+        session = _session(FakeConnection(), tts=tts, greeting="")
+        await session.run()
+        assert tts.spoken == []
+
+    async def test_warm_up_silence_precedes_greeting(self):
+        conn = FakeConnection()
+        session = _session(conn, greeting="喂", answer_delay_seconds=0.1)
+        await session.run()
+        # 前 5 帧（100ms）应为静音
+        assert conn.sent[:5] == [b"\x00" * BYTES_PER_FRAME] * 5
+
+    async def test_audio_reaches_asr_before_the_greeting_finishes(self):
+        """读音频必须在预热和问候语之前就开始。
+
+        否则 ASR 连接建立后长时间收不到包，服务端会判超时断开（45000081），
+        用户后面说什么都没人听。预热 5 秒 + 问候语 3 秒足以触发。
+        """
+        asr = FakeAsr()
+        fed_when_greeting_started: list[int] = []
+
+        class WatchingTts(FakeTts):
+            async def synthesize(self, text):
+                fed_when_greeting_started.append(len(asr.fed))
+                async for chunk in super().synthesize(text):
+                    yield chunk
+
+        conn = FakeConnection(_audio_frames(6))
+        session = _session(
+            conn, asr=asr, tts=WatchingTts(), greeting="喂", answer_delay_seconds=0.05
+        )
+        await session.run()
+
+        assert fed_when_greeting_started, "问候语没有被合成"
+        assert fed_when_greeting_started[0] > 0, "问候语开始时 ASR 还没收到任何音频"
+
+
+class TestResponding:
+    async def test_definite_transcript_triggers_a_reply(self):
+        tts = FakeTts()
+        asr = FakeAsr([Transcript(text="帮我看看日志", definite=True)])
+        session = _session(FakeConnection(), asr=asr, tts=tts, greeting="")
+        await session.run()
+        assert tts.spoken == ["我听到你说：帮我看看日志"]
+
+    async def test_partial_transcripts_are_ignored(self):
+        tts = FakeTts()
+        asr = FakeAsr(
+            [
+                Transcript(text="帮我", definite=False),
+                Transcript(text="帮我看看", definite=False),
+            ]
+        )
+        session = _session(FakeConnection(), asr=asr, tts=tts, greeting="")
+        await session.run()
+        assert tts.spoken == []
+
+    async def test_blank_transcripts_are_ignored(self):
+        tts = FakeTts()
+        asr = FakeAsr([Transcript(text="   ", definite=True)])
+        session = _session(FakeConnection(), asr=asr, tts=tts, greeting="")
+        await session.run()
+        assert tts.spoken == []
+
+    async def test_multiple_utterances_each_get_a_reply(self):
+        tts = FakeTts()
+        asr = FakeAsr(
+            [
+                Transcript(text="第一句", definite=True),
+                Transcript(text="第二句", definite=True),
+            ]
+        )
+        session = _session(FakeConnection(), asr=asr, tts=tts, greeting="")
+        await session.run()
+        assert len(tts.spoken) == 2
+
+    async def test_responder_returning_none_stays_silent(self):
+        async def silent(_text):
+            return None
+
+        tts = FakeTts()
+        asr = FakeAsr([Transcript(text="随便说说", definite=True)])
+        session = _session(
+            FakeConnection(), asr=asr, tts=tts, greeting="", responder=silent
+        )
+        await session.run()
+        assert tts.spoken == []
+
+    async def test_responder_failure_is_reported_to_the_caller(self):
+        """responder 炸了不能让电话变成哑巴，要说句人话。"""
+
+        async def broken(_text):
+            raise RuntimeError("boom")
+
+        tts = FakeTts()
+        asr = FakeAsr([Transcript(text="干活", definite=True)])
+        session = _session(
+            FakeConnection(), asr=asr, tts=tts, greeting="", responder=broken
+        )
+        await session.run()
+        assert len(tts.spoken) == 1
+        assert "问题" in tts.spoken[0]
+
+    async def test_echo_responder_quotes_the_input(self):
+        assert "你好" in await echo_responder("你好")
+
+
+class TestBargeIn:
+    async def test_disabled_by_default_because_of_echo(self):
+        """默认不打断。
+
+        手机听筒的声音会被自己的麦克风拾回来，VAD 分不清那是回声还是用户插话。
+        实测通话里所有「播放中检测到说话」全是回声，每次都把 AI 的回复掐断，
+        表现为"回复被截断"。
+        """
+        conn = FakeConnection()
+        vad = FakeVad({1: VadResult(VadEvent.SPEECH_START, 100, 0.9)})
+        session = _session(conn, vad=vad, greeting="")
+        session.player._frame_ms = 2
+
+        play_task = asyncio.create_task(
+            session.player.play(b"\x44" * (BYTES_PER_FRAME * 30))
+        )
+        await asyncio.sleep(0.01)
+        session._handle_vad(b"\x07" * BYTES_PER_FRAME)
+        result = await play_task
+
+        assert result.name == "COMPLETED", "默认不该被回声打断"
+
+    async def test_speech_start_interrupts_playback_when_enabled(self):
+        """显式开启后，用户一开口正在播的语音必须立刻停。"""
+        conn = FakeConnection(_audio_frames(3))
+        vad = FakeVad({1: VadResult(VadEvent.SPEECH_START, 100, 0.8)})
+        session = _session(conn, vad=vad, greeting="", barge_in_enabled=True)
+
+        # 手动摆出"正在播放一段很长的语音"的状态
+        long_audio = b"\x44" * (BYTES_PER_FRAME * 500)
+        session.player._frame_ms = 2
+        play_task = asyncio.create_task(session.player.play(long_audio))
+        await asyncio.sleep(0.01)
+        assert session.player.is_playing
+
+        session._handle_vad(b"\x07" * BYTES_PER_FRAME)
+        result = await play_task
+
+        assert result.name == "INTERRUPTED"
+        assert len(conn.sent) < 500
+
+    async def test_no_interrupt_when_not_playing(self):
+        session = _session(
+            FakeConnection(),
+            vad=FakeVad({1: VadResult(VadEvent.SPEECH_START, 10, 0.9)}),
+            barge_in_enabled=True,
+        )
+        session._handle_vad(b"\x01" * BYTES_PER_FRAME)  # 不该抛异常
+        assert not session.player.is_playing
+
+    async def test_speech_end_does_not_interrupt(self):
+        """断句交给 ASR 的 definite，VAD 的结束事件不该影响播放。"""
+        conn = FakeConnection()
+        vad = FakeVad({1: VadResult(VadEvent.SPEECH_END, 100, 0.05)})
+        session = _session(conn, vad=vad, greeting="", barge_in_enabled=True)
+        session.player._frame_ms = 2
+
+        play_task = asyncio.create_task(session.player.play(b"\x44" * (BYTES_PER_FRAME * 20)))
+        await asyncio.sleep(0.005)
+        session._handle_vad(b"\x07" * BYTES_PER_FRAME)
+        result = await play_task
+        assert result.name == "COMPLETED"
+
+
+class TestInboundHandling:
+    async def test_audio_is_fed_to_asr(self):
+        asr = FakeAsr()
+        conn = FakeConnection(_audio_frames(4))
+        session = _session(conn, asr=asr, greeting="")
+        await session.run()
+        assert len(asr.fed) == 4
+
+    async def test_asr_is_finished_when_the_caller_hangs_up(self):
+        """挂断后必须收尾，否则最后一句话的定稿结果永远拿不到。"""
+        asr = FakeAsr()
+        session = _session(FakeConnection(_audio_frames(2)), asr=asr, greeting="")
+        await session.run()
+        assert asr.finished
+
+    async def test_dtmf_and_error_frames_do_not_crash(self):
+        conn = FakeConnection(
+            [
+                Frame(FrameType.DTMF, b"5"),
+                Frame(FrameType.ERROR, b"\x02"),
+                Frame(FrameType.AUDIO, b"\x09" * BYTES_PER_FRAME),
+            ]
+        )
+        asr = FakeAsr()
+        session = _session(conn, asr=asr, greeting="")
+        await session.run()
+        assert len(asr.fed) == 1  # 只有音频帧被喂给 ASR
+
+
+class TestRecording:
+    async def test_inbound_audio_is_saved(self, tmp_path):
+        conn = FakeConnection(_audio_frames(4))
+        session = _session(conn, greeting="", recordings_dir=tmp_path)
+        await session.run()
+
+        files = list(tmp_path.glob("*.wav"))
+        assert len(files) == 1
+        with wave.open(str(files[0]), "rb") as wav:
+            assert wav.getframerate() == 8000
+            assert wav.readframes(wav.getnframes()) == b"\x07" * (BYTES_PER_FRAME * 4)
+
+    async def test_filename_carries_the_call_uuid(self, tmp_path):
+        session = _session(
+            FakeConnection(_audio_frames(1)), greeting="", recordings_dir=tmp_path
+        )
+        await session.run()
+        assert list(tmp_path.glob("*u-1*.wav"))
+
+    async def test_nothing_written_without_a_directory(self, tmp_path):
+        session = _session(FakeConnection(_audio_frames(2)), greeting="")
+        await session.run()
+        assert list(tmp_path.glob("*.wav")) == []
+
+    async def test_silent_call_writes_no_file(self, tmp_path):
+        session = _session(FakeConnection([]), greeting="", recordings_dir=tmp_path)
+        await session.run()
+        assert list(tmp_path.glob("*.wav")) == []
+
+
+class TestResilience:
+    async def test_tts_failure_does_not_kill_the_call(self):
+        class BrokenTts:
+            async def synthesize(self, text):
+                raise RuntimeError("合成挂了")
+                yield b""  # pragma: no cover
+
+        asr = FakeAsr([Transcript(text="干活", definite=True)])
+        session = _session(FakeConnection(), asr=asr, tts=BrokenTts(), greeting="")
+        await session.run()  # 不该抛出
+        assert asr.finished
+
+    @pytest.mark.parametrize("frame_count", [0, 1, 50])
+    async def test_handles_any_amount_of_inbound_audio(self, frame_count):
+        session = _session(FakeConnection(_audio_frames(frame_count)), greeting="")
+        await session.run()

@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 from collections.abc import AsyncIterator
+from pathlib import Path
 from typing import Any
 
 import structlog
@@ -20,9 +21,35 @@ from pydantic import BaseModel, Field
 
 from .config import settings
 from .executor import TaskExecutor
+from .policy import PolicyViolation, resolve_workdir
 from .store import Task, TaskNotFound, TaskStatus, TaskStore
 
 log = structlog.get_logger(__name__)
+
+
+class ActiveProject:
+    """当前在哪个项目上干活。
+
+    电话那头说「补一下 README」时并不会说是哪个仓库的 README —— 这个由
+    你在电脑上 ``cd`` 到哪里决定。开关脚本在启动时把当前目录设进来，
+    之后派的活默认就落在那个项目里。
+
+    **仍然受 ALLOWED_DIRS 约束**：设置时走和执行时同一套目录校验，
+    换项目不等于放宽边界。
+    """
+
+    def __init__(self) -> None:
+        self._path: Path | None = None
+
+    @property
+    def path(self) -> Path | None:
+        return self._path
+
+    def set(self, requested: str) -> Path:
+        resolved = resolve_workdir(requested, settings.allowed_dir_list)
+        self._path = resolved
+        log.info("切换工作项目", path=str(resolved))
+        return resolved
 
 
 class CreateTask(BaseModel):
@@ -64,7 +91,10 @@ class SpokenReply(BaseModel):
     status: str | None = None
 
 
-def default_workdir() -> str:
+def default_workdir(active: ActiveProject | None = None) -> str:
+    """派活时不指定目录就用这个：优先当前项目，否则白名单第一个。"""
+    if active is not None and active.path is not None:
+        return str(active.path)
     dirs = settings.allowed_dir_list
     if not dirs:
         raise HTTPException(
@@ -92,7 +122,14 @@ def describe_active(tasks: list[Task]) -> str:
     return "。".join(parts) + "。"
 
 
-def create_app(store: TaskStore, executor: TaskExecutor) -> FastAPI:
+class SetProject(BaseModel):
+    path: str = Field(min_length=1)
+
+
+def create_app(
+    store: TaskStore, executor: TaskExecutor, active: ActiveProject | None = None
+) -> FastAPI:
+    active = active or ActiveProject()
     @contextlib.asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         # 上次退出时卡在 running 的任务先收尾，否则它们会永远悬着
@@ -122,13 +159,34 @@ def create_app(store: TaskStore, executor: TaskExecutor) -> FastAPI:
             "ok": True,
             "active": len(store.list_active()),
             "current": current.id if current else None,
+            "project": str(active.path) if active.path else None,
         }
+
+    @app.get("/project")
+    async def get_project() -> dict[str, Any]:
+        return {
+            "path": str(active.path) if active.path else None,
+            "fallback": default_workdir(active),
+            "allowed": [str(p) for p in settings.allowed_dir_list],
+        }
+
+    @app.post("/project", response_model=SpokenReply)
+    async def set_project(payload: SetProject) -> SpokenReply:
+        """把后续派活的默认目录切到指定项目。
+
+        走的是和执行时同一套目录校验 —— 换项目不等于放宽安全边界。
+        """
+        try:
+            path = active.set(payload.path)
+        except PolicyViolation as exc:
+            raise HTTPException(status_code=403, detail=str(exc))
+        return SpokenReply(spoken=f"好的，现在在 {path.name} 上工作。")
 
     @app.post("/tasks", response_model=SpokenReply)
     async def create_task(payload: CreateTask) -> SpokenReply:
         task = store.create(
             instruction=payload.instruction,
-            workdir=payload.workdir or default_workdir(),
+            workdir=payload.workdir or default_workdir(active),
             caller_id=payload.caller_id,
         )
         log.info("收到派活", task=task.id, caller=payload.caller_id)

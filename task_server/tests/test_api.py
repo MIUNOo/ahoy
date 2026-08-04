@@ -9,7 +9,7 @@ from __future__ import annotations
 import pytest
 from fastapi.testclient import TestClient
 
-from task_server.api import create_app, describe_active
+from task_server.api import ActiveProject, create_app, describe_active
 from task_server.executor import TaskExecutor
 from task_server.store import Task, TaskStatus, TaskStore
 
@@ -33,7 +33,18 @@ def executor(store, workspace):
 
 
 @pytest.fixture
-def client(store, executor, workspace, monkeypatch):
+def active(workspace, monkeypatch):
+    """把当前项目设成测试用的工作区，走真实的校验路径。"""
+    monkeypatch.setattr(
+        "task_server.api.settings.allowed_dirs", str(workspace), raising=False
+    )
+    project = ActiveProject()
+    project.set(str(workspace))
+    return project
+
+
+@pytest.fixture
+def client(store, executor, active, monkeypatch):
     # 别让后台执行器在测试里真的去跑 claude
     async def idle():
         import asyncio
@@ -41,10 +52,7 @@ def client(store, executor, workspace, monkeypatch):
         await asyncio.Event().wait()
 
     monkeypatch.setattr(executor, "run_forever", idle)
-    monkeypatch.setattr(
-        "task_server.api.default_workdir", lambda: str(workspace)
-    )
-    with TestClient(create_app(store, executor)) as c:
+    with TestClient(create_app(store, executor, active)) as c:
         yield c
 
 
@@ -96,6 +104,60 @@ class TestCreate:
 
     def test_explicit_workdir_is_honoured(self, client, store, tmp_path):
         other = tmp_path / "other"
+        other.mkdir()
+        task_id = client.post(
+            "/tasks", json={"instruction": "干活", "workdir": str(other)}
+        ).json()["task_id"]
+        assert store.get(task_id).workdir == str(other)
+
+
+class TestActiveProject:
+    """电话那头说「补一下 README」不会说是哪个仓库的 —— 由你 cd 到哪里决定。"""
+
+    def test_dispatch_lands_in_the_active_project(self, client, store, workspace):
+        task_id = client.post("/tasks", json={"instruction": "干活"}).json()["task_id"]
+        assert store.get(task_id).workdir == str(workspace.resolve())
+
+    def test_switching_project_changes_where_new_tasks_land(
+        self, client, store, workspace
+    ):
+        other = workspace / "sub"
+        other.mkdir()
+
+        assert client.post("/project", json={"path": str(other)}).status_code == 200
+        task_id = client.post("/tasks", json={"instruction": "干活"}).json()["task_id"]
+        assert store.get(task_id).workdir == str(other.resolve())
+
+    def test_switching_does_not_widen_the_security_boundary(self, client, tmp_path):
+        """换项目不等于放宽边界 —— 白名单外的目录必须被拒。"""
+        outside = tmp_path / "elsewhere"
+        outside.mkdir()
+
+        response = client.post("/project", json={"path": str(outside)})
+        assert response.status_code == 403
+
+    def test_nonexistent_project_is_refused(self, client, workspace):
+        assert client.post(
+            "/project", json={"path": str(workspace / "nope")}
+        ).status_code == 403
+
+    def test_project_is_reported(self, client, workspace):
+        body = client.get("/project").json()
+        assert body["path"] == str(workspace.resolve())
+
+    def test_health_reports_the_project(self, client, workspace):
+        assert client.get("/health").json()["project"] == str(workspace.resolve())
+
+    def test_switch_reply_is_speakable(self, client, workspace):
+        other = workspace / "myapp"
+        other.mkdir()
+        spoken = client.post("/project", json={"path": str(other)}).json()["spoken"]
+        assert "myapp" in spoken
+
+    def test_explicit_workdir_still_overrides_the_active_project(
+        self, client, store, workspace
+    ):
+        other = workspace / "sub2"
         other.mkdir()
         task_id = client.post(
             "/tasks", json={"instruction": "干活", "workdir": str(other)}

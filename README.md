@@ -1,0 +1,374 @@
+# Speech2agent
+
+用打电话的方式调度 AI agent 干活，干完之后它主动回拨给你语音播报成果。
+
+拿起手机拨个内部分机 → 一句话把活派出去 → 挂断 → agent 在后台跑 Claude Code →
+干完之后手机响铃，接起来听到成果汇报。
+
+> 当前状态：整条链路已实拨跑通并反复验证——拨号派活、语音识别、Claude Code
+> 执行、主动回拨、语音播报、口头放行危险操作。已知的取舍与限制见
+> [已知问题](#已知问题)。
+
+## 它是怎么搭起来的
+
+```
+        手机 (Zoiper / Linphone, 分机 1000)
+              │  SIP + RTP
+              ▼
+   ┌─────────────────────────────────────────┐
+   │ Asterisk 20  (WSL Ubuntu-24.04)         │
+   │  · 分机 1000 = 你                        │
+   │  · 拨 1001 → Stasis → AudioSocket        │
+   │  · ARI :8088（控制面，仅回环监听）        │
+   └─────────────────────────────────────────┘
+      │ AudioSocket TCP :8090          ▲ ARI
+      │ 8kHz/16bit/mono, 320B per 20ms │
+      ▼                                │
+   ┌─────────────────────────────────────────┐
+   │ voice-gateway   (Python, WSL)           │
+   │  · AudioSocket 服务端 + 会话编排          │
+   │  · Silero VAD → barge-in 打断            │
+   │  · 火山引擎流式 ASR / TTS                 │
+   │  · ARI 客户端：接管来话、发起回电          │
+   └─────────────────────────────────────────┘
+      │ HTTP :8091
+      ▼
+   ┌─────────────────────────────────────────┐
+   │ task-server  (Python, Windows 宿主机)    │
+   │  · SQLite 任务队列 + 状态机               │
+   │  · claude -p 子进程执行任务               │
+   │  · 完成 → 生成播报稿 → 请网关回拨          │
+   └─────────────────────────────────────────┘
+```
+
+**为什么不走真实手机号**：国内 PSTN 外呼需要企业资质和号码报备，个人拿不到。
+走 SIP 软电话则零资质、零话费、双向可拨，手机上装个 Zoiper 就行。
+
+**为什么用 AudioSocket**：Asterisk 16.6+ 内置的 `AudioSocket()` 把通话音频以极简
+TCP 协议双向流给外部程序，SIP 信令、RTP、NAT、编解码全由 Asterisk 承担，
+Python 侧只面对裸 PCM。省掉了自己写 SIP 客户端和处理 RTP 的全部复杂度。
+
+**为什么 task-server 在 Windows**：它要 spawn `claude` CLI，跑在 Claude Code
+所在的宿主机上，直接操作 `F:\` 下的项目，避免跨 `/mnt/f` 的文件 IO 开销。
+
+### iOS 的限制，以及回电为什么走 SIP 而不是推送
+
+iOS 自 iOS 10 起废除了后台 VoIP socket，**自建的 Asterisk 无法唤醒一个已退到后台
+的 iOS SIP 应用**。也就是说「呼入」（你打给 agent）完全正常，但「agent 主动回拨」
+只有在 SIP 软电话处于前台时才能接到。查下来可选路径只有三条：
+
+| 路径 | 结论 |
+|---|---|
+| 阿里云 / 腾讯云语音通知 | **排除**。语音服务需企业实名 + 企业资质 + 运营商话术报备，个人开发者走不通 |
+| Zoiper Premium 推送代理 | 可行，$9.99/年，但 SIP 注册需经第三方中转 |
+| Linphone 免费账号中转 | 免费且是真回电，但能否用 Asterisk 当 trunk、外部呼入能否触发 push **均未验证** |
+
+**最终选的是 ARI 直接回拨**，不引入第三方：任务完成后由网关 originate 一路打到分机
+1000，Stasis 参数带 `announce` 和任务号，接起来就是播报，听完还能接着追问。代价就是
+上面那条 iOS 限制——软电话退到后台时这一路打不进去。
+
+一度设计过拿 [Bark](https://github.com/Finb/Bark)（开源 iOS 推送，可穿透静音与勿扰）
+做兜底的通知信道，**最后没有实现**，代码里目前没有任何推送相关的东西。真要解决后台
+唤醒，Bark 和 Linphone 中转仍是待验证的两条路。
+
+## 环境要求
+
+| 组件 | 位置 | 说明 |
+|---|---|---|
+| Windows 11 + WSL 2.0+ | 宿主机 | 需支持 mirrored 网络模式 |
+| Ubuntu-24.04 (WSL) | `wsl -d Ubuntu-24.04` | Asterisk 20 + voice-gateway |
+| Python 3.11+ | 两侧 | |
+| Claude Code CLI | Windows | task-server 调用它执行任务 |
+| 火山引擎豆包语音 | 云端 | 流式 ASR + TTS，按量付费 |
+| Zoiper / Linphone | 手机 | 免费 SIP 软电话 |
+
+## 部署
+
+### 1. WSL 网络改为 mirrored 模式
+
+`%USERPROFILE%\.wslconfig` 里需要有：
+
+```ini
+[wsl2]
+networkingMode=mirrored
+dnsTunneling=true
+firewall=true
+autoProxy=true
+
+[experimental]
+hostAddressLoopback=true
+```
+
+改完执行 `wsl --shutdown` 生效。这一步是为了让手机能直接用电脑的局域网 IP
+注册 SIP，同时避开 NAT 模式下 RTP 单向音频的经典问题。
+
+### 2. 生成配置
+
+```bash
+wsl -d Ubuntu-24.04 -- bash /mnt/f/git_project/Speech2agent/scripts/bootstrap-env.sh
+```
+
+它会从 `.env.example` 生成 `.env` 并随机化 SIP 与 ARI 密码。
+火山引擎的 `VOLC_APP_ID` / `VOLC_ACCESS_TOKEN` 需要自己去
+[控制台](https://console.volcengine.com/speech/app)申请后填进去（M3 才用得上）。
+
+### 3. 装 Asterisk 并部署配置
+
+```bash
+wsl -d Ubuntu-24.04 -u root
+cd /mnt/f/git_project/Speech2agent
+./scripts/install-asterisk.sh
+./scripts/deploy-asterisk-config.sh
+systemctl restart asterisk
+./scripts/verify-asterisk.sh     # 自检
+```
+
+### 4. 开放防火墙（只对 Tailscale 接口）
+
+以**管理员身份**打开 PowerShell：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File F:\git_project\Speech2agent\scripts\setup-firewall.ps1
+```
+
+只给 Tailscale 虚拟网卡放行 UDP 5060 与 10000-10100。局域网和公网探测不到这些端口，
+手机在外面用蜂窝网络也能拨进来。
+
+### 5. 让 WSL 常驻（必做，否则服务会自己停）
+
+```powershell
+powershell -ExecutionPolicy Bypass -File F:\git_project\Speech2agent\scripts\install-wsl-keepalive.ps1
+```
+
+**这一步不能跳过。** WSL2 在没有任何客户端进程挂着时会关掉整个虚拟机，
+systemd 和 Asterisk 跟着一起死。典型症状是：你刚在电脑上敲过任意 `wsl` 命令，
+手机就能注册成功；过一分钟再试就变成 **SIP 408**。日志里会看到反复的
+`Asterisk Ready` / `Executing last minute cleanups` 循环。
+
+脚本用一个 `sleep infinity` 的常驻 WSL 会话把虚拟机钉住，并注册一个登录时触发的
+计划任务，让它在重启后自动恢复。不需要管理员权限。
+
+### 6. 手机注册 SIP 分机
+
+先装 [Tailscale](https://tailscale.com/download) 并登录同一账号，再装
+[Zoiper](https://www.zoiper.com/) 或 [Linphone](https://www.linphone.org/)，新建 SIP 账号：
+
+| 字段 | 值 |
+|---|---|
+| 用户名 | `.env` 里的 `SIP_USER_EXT`（默认 `1000`） |
+| 密码 | `.env` 里的 `SIP_USER_PASSWORD` |
+| 域名 / 服务器 | 这台电脑的 **Tailscale IP**（`tailscale ip -4` 查看） |
+| 传输 | UDP，端口 5060 |
+
+注册成功后：
+
+- 拨 **600** —— 回声测试，能听到自己的声音说明 SIP 信令与 RTP 媒体都通了
+- 拨 **601** —— 放音测试，确认 Asterisk 能正常向手机推流
+- 拨 **1001** —— AI 分机，接通后就能说话派活（需要两个服务都起着，见下一节）
+
+### 7. 起两个服务
+
+先在 WSL 里建网关的运行环境（venv 放 WSL 自己的文件系统，跨 9p 挂载点跑 Python 慢很多）：
+
+```bash
+wsl -d Ubuntu-24.04 -u root -- bash /mnt/f/git_project/Speech2agent/scripts/setup-gateway-venv.sh
+```
+
+**voice-gateway**（WSL，要 root 才能收 AudioSocket 连接）：
+
+```bash
+wsl -d Ubuntu-24.04 -u root
+PYTHONPATH=/mnt/f/git_project/Speech2agent/voice_gateway/src \
+  /opt/speech2agent/venv/bin/python -m voice_gateway
+```
+
+**task-server**（Windows，必须在装了 `claude` CLI 的那一侧）：
+
+```powershell
+cd F:\git_project\Speech2agent
+python -m task_server
+```
+
+两个进程都会在启动时自检并拒绝带病运行：网关没有火山凭据直接退出，task-server
+没配 `ALLOWED_DIRS` 也直接退出——不设边界等于把 shell 挂在电话线上。
+
+打通之前可以先单验语音链路，它用正式的 `asr.py` / `tts.py` 打真实服务：
+
+```bash
+wsl -d Ubuntu-24.04 -- bash /mnt/f/git_project/Speech2agent/scripts/smoke.sh
+```
+
+## 电话里能说什么
+
+意图识别**刻意没有用 LLM**。要认的特殊意图只有四个，其余一律当作派活——派活的内容
+就是你说的原话，不需要理解，原样转交给 Claude Code 就行。规则匹配零延迟、可测试，
+多一次 LLM 调用只会在本就偏慢的链路上再加一秒。
+
+| 你说 | 结果 |
+|---|---|
+| 「把 README 的部署那节补一下」等任意一句话 | 派活，回「收到，我这就去办」 |
+| 「进度怎么样」「好了没」「在忙什么」 | 念出当前在跑 / 排队 / 待确认的任务 |
+| 「可以」「继续」「行」 | 放行一个待确认的危险操作 |
+| 「不行」「算了」「取消」 | 否决 |
+| 「就这样」「挂了」「再见」 | 结束通话 |
+
+一个刻意的约束：**「好的」「行」只在确实有待确认任务时才算放行**，否则你随口一句
+「好的」就可能误触发某个危险操作。否决的判定还排在确认前面——「不用了」里含「用」、
+「不行」里含「行」，先判否决才不会把拒绝读成同意。
+
+## 在 Claude Code 里用
+
+不必先打电话进来，也可以让它打给你。仓库里带了一个 skill：
+
+```
+skill/speech2agent/SKILL.md
+```
+
+把 `skill/` 挂到 Claude Code 的 skill 目录下（或直接复制过去），之后说
+「干完打电话告诉我」「念给我听」就会触发。
+
+命令行也可以直接用：
+
+```bash
+python scripts/call-me.py "总结当前分支的改动"        # 只播报，不动文件
+python scripts/call-me.py "跑一下测试并报告" --do     # 允许改动
+python scripts/call-me.py "补全 README" --wait       # 等到有结果再退出
+python scripts/call-me.py --status                   # 只看当前任务状况
+```
+
+默认是**只读**的——脚本会给指令追加「只需回答，不要修改任何文件」，
+要动手得显式加 `--do`。
+
+两点要知道：
+
+- **任务由另一个 Claude Code 进程执行**，不是当前会话。它看不到当前对话的
+  上下文，指令得能独立成立。
+- **回拨不是立刻发生的**：网关每 3 秒轮询一次，且线路上有通话时不拨。
+
+## 安全边界
+
+一个能被电话唤起的 agent 等于把 shell 暴露在电话线上，所以这几道约束是硬性的，
+不做成可选项：
+
+| 边界 | 做法 |
+|---|---|
+| 谁能派活 | `ALLOWED_CALLER_IDS` 主叫白名单，名单外的来电直接挂掉；可另配 `VOICE_PIN` |
+| 能在哪干活 | `ALLOWED_DIRS` 目录白名单，路径先 `resolve()` 再比对，`..` 和符号链接都跑不出去 |
+| 能用什么工具 | `claude -p` 只拿到读写 + 一批只读 shell 命令的白名单，配 `--permission-mode dontAsk`，未授权操作被直接拒绝而不是挂起等人 |
+| 危险操作 | 追加的系统提示要求 Claude 停下来输出 `NEEDS_CONFIRMATION:` 而不是硬闯；执行器另外用正则独立复核一遍，不完全依赖模型自觉 |
+
+被认定为危险的包括：递归删除、`git push`、`git reset --hard`、`git clean -fd`、
+对外发网络请求、改权限、磁盘级操作、关机重启、发布软件包。命中后任务转入
+`needs_confirm` 等你口头放行，得到许可才用 `--resume` 带着放宽的权限续跑。
+
+## 已知问题
+
+**ASR 定稿延迟波动 5-14 秒。** 主因已修：火山流式 ASR 的 `force_to_speech_time`
+服务端默认 **10000ms**，不显式覆盖的话音频前 10 秒根本不判停，第一句回复必然等
+十秒以上（见 `.env` 里的 `VOLC_ASR_FORCE_TO_SPEECH_MS`）。修复后离线实测第一句
+从 17.4s 降到 2.1s。
+
+**已定位并修复。** 排查过程记在这里，因为结论有点反直觉。
+
+先加了 `ASR 进度` 日志对比「服务端已消化的音频时长」与墙钟，发现落后量单调增长——
+每 5 秒墙钟落后增加 0.4-0.5 秒，持续以 8-10% 掉队，通话越长积压越多。
+
+再对比「实际收到的音频时长」和「通话时长」，找到了音频的去向：
+
+| 通话 | 收到音频 | 通话时长 | 缺失 |
+|---|---|---|---|
+| 1 | 49.6s | 53.5s | 3.9s |
+| 2 | 39.4s | 42.3s | 2.9s |
+| 3 | 29.6s | 34.1s | 4.5s |
+
+**缺失量与服务端落后量几乎完全吻合**。最可能是手机侧的静音抑制：不说话时干脆不发
+RTP，Asterisk 也就没有帧给我们。反直觉的地方在第二层后果——**被省掉的恰恰是端点
+检测赖以判停的那段静音**，服务端要连续 800ms 静音才认为一句话说完，而静音被上游
+优化掉了，它就一直等不到。
+
+两处修复：上行从逐 20ms 帧转发改为攒到 100ms 再发（发送次数降到 1/5）；
+按真实时钟核对已送音频量，发现落后就补齐等量静音。修复后 `落后秒` 在 101 秒的
+通话里稳定在 0.3-0.7 不再增长，`说完后等待` 降到 0.2-1.6 秒。
+
+**打断（barge-in）默认关闭。** 手机听筒的声音会被自己的麦克风拾回来，VAD 分不清
+那是回声还是用户插话。实测所有「播放中检测到说话」全是回声，每次都把 AI 自己的回复
+掐断，表现为「回复被截断」。要真正开启需要回声消除（AEC）或拿出向信号做相关性判别，
+那是另一个量级的工程。在那之前宁可不能打断，也不要每句话都被自己掐掉
+（`.env` 里的 `BARGE_IN_ENABLED`）。
+
+**iOS 后台收不到回拨。** 软电话退到后台时呼入打不进去，见上面 iOS 那一节。
+因此回拨最多试 3 次（次数持久化在数据库里，网关重启也不会重新开始），
+试满就放弃，改在你主动打进来时补报：开场白变成「有 N 条结果之前没打通，现在告诉你」。
+
+## 故障排查
+
+### SIP 注册返回 408
+
+408 表示软电话发出了 REGISTER 但没收到任何回应。按这个顺序查：
+
+1. **WSL 是不是自己关掉了**（最常见）
+   ```powershell
+   wsl --list --verbose      # Ubuntu-24.04 应为 Running，显示 Stopped 就是这个问题
+   ```
+   见上面第 5 步的 keepalive 脚本。判别特征：刚敲过 `wsl` 命令就能注册，过一会儿就 408。
+
+2. **手机在不在 tailnet 里**
+   ```powershell
+   & "C:\Program Files\Tailscale\tailscale.exe" status
+   ```
+   手机那一行必须是 `active`，且服务器地址要填电脑的 Tailscale IP（不是局域网 IP）。
+
+3. **防火墙规则还在不在**
+   ```powershell
+   Get-NetFirewallRule -DisplayName "Speech2agent*"
+   ```
+
+4. **看包到底有没有到**
+   ```bash
+   wsl -d Ubuntu-24.04 -u root -- timeout 60 tcpdump -i any -n 'udp port 5060'
+   ```
+   有 REGISTER 进来但回 401 之后没下文 = 密码错；完全没有包 = 前三步的问题。
+
+### 能接通但听不到声音
+
+信令通了、RTP 没通。先确认软电话里 **STUN 已关闭**——Tailscale 是点对点专线，
+STUN 会让软电话上报公网 IP，SDP 里的媒体地址就是错的。再看 RTP：
+
+```bash
+wsl -d Ubuntu-24.04 -u root -- asterisk -rx "rtp set debug on"
+wsl -d Ubuntu-24.04 -u root -- tail -f /var/log/asterisk/messages.log
+```
+
+只看到一个方向的 RTP 就是单向音频，检查 10000-10100 的防火墙规则。
+
+### 服务端自检
+
+```bash
+wsl -d Ubuntu-24.04 -u root -- bash /mnt/f/git_project/Speech2agent/scripts/verify-asterisk.sh
+```
+
+## 进度
+
+- [x] **M0** 项目骨架与运行底座
+- [x] **M1** Asterisk 通话跑通 —— SIP 注册、信令、RTP 双向媒体均已实测通过
+- [x] **M2** AudioSocket 打通 —— ARI 交接、UUID 握手、提示音播放、录音落盘全链路实测通过
+- [x] **M3** 语音闭环 —— 火山流式 ASR / TTS、Silero VAD 均已实拨验证；
+      barge-in 因回声问题默认关闭，见「已知问题」
+- [x] **M4** 派活链路 —— 语音派活 → `claude -p` 执行 → 落终态并生成播报稿，已实拨验证
+- [x] **M5** 回电播报 —— 完整闭环已实拨跑通：电话派活 → 挂断 → 后台执行 →
+      主动回拨 → 语音播报 → 念完销账
+- [x] **M6** 安全边界 —— 主叫白名单、目录白名单、工具白名单、危险操作拦截与
+      `NEEDS_CONFIRMATION` 协议均已生效，且在真实通话中被触发验证过
+      （模型要求重命名文件时主动停下请求授权）
+- [x] **M7** Claude Code skill 与完整文档 —— `skill/speech2agent/SKILL.md`
+      与 `scripts/call-me.py`，可在 Claude Code 里或命令行直接触发回拨
+
+## 致谢
+
+设计过程中参考了这些项目：
+
+- [theNetworkChuck/claude-phone](https://github.com/theNetworkChuck/claude-phone) —— 媒体层与 Agent 层分离的双组件切分
+- [hkjarral/AVA-AI-Voice-Agent-for-Asterisk](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk) —— Asterisk AudioSocket 接 AI 的实践
+- [huggingface/speech-to-speech](https://github.com/huggingface/speech-to-speech) —— 语音流水线的队列/线程模型
+- [livekit-examples/outbound-caller-python](https://github.com/livekit-examples/outbound-caller-python) —— 外呼会话编排
+- [pipecat-ai/pipecat](https://github.com/pipecat-ai/pipecat) —— barge-in 的优先级帧设计思路

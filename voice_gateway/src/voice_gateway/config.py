@@ -1,0 +1,98 @@
+"""voice-gateway 配置。所有值来自进程环境变量或仓库根目录的 .env。"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+def _repo_root() -> Path:
+    """从本文件向上找到仓库根（含 .env.example 的目录）。"""
+    override = os.environ.get("SPEECH2AGENT_ROOT")
+    if override:
+        return Path(override)
+    for parent in Path(__file__).resolve().parents:
+        if (parent / ".env.example").exists():
+            return parent
+    return Path.cwd()
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=_repo_root() / ".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    # AudioSocket 服务端
+    audiosocket_host: str = "0.0.0.0"
+    audiosocket_port: int = 8090
+
+    # Asterisk ARI —— 网关独占话务控制面：呼入接管、鉴权、呼出回拨都走这里
+    ari_url: str = "http://127.0.0.1:8088/ari"
+    ari_user: str = "speech2agent"
+    ari_password: str = ""
+    # 回拨播报时要拨的分机
+    sip_user_ext: str = "1000"
+
+    # 火山引擎 豆包语音
+    volc_app_id: str = ""
+    volc_access_token: str = ""
+    volc_asr_cluster: str = "volcengine_streaming_common"
+    volc_asr_ws_url: str = "wss://openspeech.bytedance.com/api/v2/asr"
+    volc_tts_ws_url: str = "wss://openspeech.bytedance.com/api/v1/tts/ws_binary"
+    volc_tts_cluster: str = "volcano_tts"
+    volc_tts_voice_type: str = "zh_female_wanwanxiaohe_moon_bigtts"
+    volc_tts_speed_ratio: float = 1.0
+
+    # 决定「一句话说完了」多久被判定，也就直接决定了回复延迟。
+    # force_to_speech_time 服务端默认 10000ms，不显式配置的话前 10 秒不判停，
+    # 第一句回复必然等十秒以上 —— 必须覆盖掉。
+    volc_asr_end_window_ms: int = 800
+    volc_asr_force_to_speech_ms: int = 1000
+
+    # 下游 task-server
+    task_server_url: str = "http://127.0.0.1:8091"
+
+    # 通话录音（留空表示不录）
+    recordings_dir: str = ""
+
+    # 接通后先推多久静音再开口。用于预热 RTP 通路，避免开头被吃掉。
+    answer_delay_seconds: float = 5.0
+
+    # VAD 参数。默认值来自对真实电话录音的实测（scripts/check_vad.py）：
+    # Silero 在 8kHz 窄带上概率整体偏低，底噪约 0.28，语音峰值 0.5-0.8，
+    # 所以阈值定在 0.3 而不是通行的 0.5。真机调打断时可在这里微调。
+    # 打断（barge-in）默认关闭。
+    #
+    # 手机听筒的声音会被自己的麦克风拾回来，VAD 分不清那是回声还是用户在说话。
+    # 实测两通电话里所有「播放中检测到说话」全部是回声，无一真阳性 —— 每次都把
+    # AI 自己的回复掐断，表现为"回复被截断"。
+    #
+    # 要真正开启它需要回声消除（AEC）或者拿出向信号做相关性判别，那是另一个
+    # 量级的工程。在此之前，宁可不能打断，也不要每句话都被自己掐掉。
+    barge_in_enabled: bool = False
+
+    vad_start_threshold: float = 0.3
+    vad_end_threshold: float = 0.2
+    vad_start_windows: int = 2
+    vad_min_silence_ms: int = 600
+
+    # 安全边界
+    allowed_caller_ids: str = ""
+    voice_pin: str = ""
+
+    log_level: str = "INFO"
+
+    @property
+    def allowed_callers(self) -> set[str]:
+        return {c.strip() for c in self.allowed_caller_ids.split(",") if c.strip()}
+
+    @property
+    def recordings_path(self) -> Path | None:
+        return Path(self.recordings_dir) if self.recordings_dir else None
+
+
+settings = Settings()

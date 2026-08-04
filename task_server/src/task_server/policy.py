@@ -1,0 +1,196 @@
+"""安全边界：目录白名单、工具白名单、危险操作口头确认。
+
+一个能被电话唤起的 agent 等于把 shell 暴露在电话线上，所以这里的约束是硬性的，
+不做成可选项。三道防线：
+
+1. **目录白名单** —— agent 只能在 ``ALLOWED_DIRS`` 之下工作，路径解析后再校验，
+   ``..`` 和符号链接都跑不出去。
+2. **工具白名单** —— ``claude -p`` 只拿到安全工具集，配合 ``--permission-mode dontAsk``，
+   不在白名单里的操作会被直接拒绝而不是挂起等人（headless 下没人能应答）。
+3. **口头确认** —— 需要危险操作时，让 Claude 停下来输出一个约定标记而不是硬闯。
+   执行器据此把任务转入 ``needs_confirm`` 并回拨请求放行，得到许可后再用
+   ``--resume`` 带着放宽的权限续跑。
+"""
+
+from __future__ import annotations
+
+import os
+import re
+from dataclasses import dataclass
+from pathlib import Path
+
+# Claude 需要危险操作时，约定输出这一行而不是直接执行。
+# 执行器扫描 stdout 找它，取出后面的描述作为 pending_action。
+CONFIRM_MARKER = "NEEDS_CONFIRMATION:"
+
+# 追加到系统提示，把「停下来请求确认」的协议讲清楚。
+CONFIRM_PROTOCOL_PROMPT = f"""\
+你正在被一个电话语音系统调度执行任务，用户不在电脑前，无法回答任何交互式提问。
+
+规则：
+- 只在授权目录内工作，不要访问目录之外的任何路径。
+- 如果任务需要执行破坏性或不可逆的操作（删除文件、git push、git reset --hard、
+  修改权限、对外发起网络请求、安装或发布软件包等），不要执行，也不要寻找绕过办法。
+  改为立刻停止，并在回复的最后单独一行输出：
+  {CONFIRM_MARKER} <用一句中文说明你需要执行什么以及为什么>
+- 任务完成后，用两三句中文总结你做了什么。这段话会被念给用户听，
+  所以不要念代码、完整路径或长列表，说人话。
+"""
+
+# 默认工具集：读写授权目录内的文件，以及一批只读的 shell 命令。
+# 注意 Bash 规则里 ` *` 前的空格不能省 —— 没有它 `Bash(git diff*)` 会连
+# `git diff-index` 一起放行。
+SAFE_TOOLS: tuple[str, ...] = (
+    "Read",
+    "Glob",
+    "Grep",
+    "Edit",
+    "Write",
+    "NotebookEdit",
+    "TodoWrite",
+    "Bash(git status *)",
+    "Bash(git status)",
+    "Bash(git diff *)",
+    "Bash(git diff)",
+    "Bash(git log *)",
+    "Bash(git show *)",
+    "Bash(git branch *)",
+    "Bash(git branch)",
+    "Bash(ls *)",
+    "Bash(cat *)",
+    "Bash(pytest *)",
+    "Bash(pytest)",
+    "Bash(npm test *)",
+    "Bash(npm run test *)",
+    "Bash(ruff *)",
+)
+
+# 被识别为危险的命令。用于两处：校验放行请求的合理性，以及在执行器里
+# 对 Claude 声称要做的事做一次独立复核，不完全依赖模型自觉。
+DANGEROUS_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"\brm\s+(-\w*[rf]\w*\s+)+", re.I), "递归或强制删除文件"),
+    (re.compile(r"\bgit\s+push\b", re.I), "推送到远端仓库"),
+    (re.compile(r"\bgit\s+reset\s+--hard\b", re.I), "丢弃本地改动"),
+    (re.compile(r"\bgit\s+clean\s+-\w*[fd]", re.I), "清除未跟踪文件"),
+    (re.compile(r"\b(curl|wget|Invoke-WebRequest)\b", re.I), "对外发起网络请求"),
+    (re.compile(r"\b(chmod|chown|icacls)\b", re.I), "修改文件权限"),
+    (re.compile(r"\b(dd|mkfs|diskpart|format)\b", re.I), "磁盘级操作"),
+    (re.compile(r"\b(shutdown|reboot|Stop-Computer)\b", re.I), "关机或重启"),
+    (re.compile(r"\b(npm|pip|poetry|cargo)\s+publish\b", re.I), "发布软件包"),
+    (re.compile(r"\bRemove-Item\b.*-Recurse", re.I), "递归删除"),
+    (re.compile(r">\s*/dev/(sd|nvme)", re.I), "直接写块设备"),
+)
+
+
+class PolicyViolation(Exception):
+    """请求越过了安全边界。"""
+
+
+def _normalized(path: Path) -> str:
+    """归一化到可比较的形式。Windows 路径大小写不敏感，必须 normcase。"""
+    return os.path.normcase(str(path))
+
+
+def contains(parent: Path, child: Path) -> bool:
+    """child 是否位于 parent 之内（含 parent 自身）。"""
+    p = _normalized(parent)
+    c = _normalized(child)
+    return c == p or c.startswith(p + os.sep)
+
+
+def resolve_workdir(requested: str | Path, allowed_dirs: list[Path]) -> Path:
+    """把请求的工作目录解析为真实路径，并确认它在白名单之内。
+
+    先 ``resolve()`` 再比较，所以 ``..``、符号链接、相对路径都无法逃逸。
+    """
+    if not allowed_dirs:
+        raise PolicyViolation("未配置 ALLOWED_DIRS，出于安全考虑拒绝执行任何任务")
+
+    candidate = Path(requested).expanduser()
+    try:
+        resolved = candidate.resolve(strict=True)
+    except (OSError, RuntimeError) as exc:
+        raise PolicyViolation(f"工作目录不存在或无法解析：{requested}") from exc
+
+    if not resolved.is_dir():
+        raise PolicyViolation(f"工作目录不是一个目录：{resolved}")
+
+    for allowed in allowed_dirs:
+        try:
+            allowed_resolved = allowed.expanduser().resolve(strict=True)
+        except (OSError, RuntimeError):
+            continue
+        if contains(allowed_resolved, resolved):
+            return resolved
+
+    raise PolicyViolation(f"{resolved} 不在允许的工作目录白名单内")
+
+
+def find_dangerous(text: str) -> list[str]:
+    """在一段文本里找出所有危险操作特征，返回人话描述。"""
+    hits: list[str] = []
+    for pattern, description in DANGEROUS_PATTERNS:
+        if pattern.search(text) and description not in hits:
+            hits.append(description)
+    return hits
+
+
+@dataclass(frozen=True, slots=True)
+class ExecutionPolicy:
+    """一次 claude -p 调用的权限配置。"""
+
+    workdir: Path
+    allowed_tools: tuple[str, ...] = SAFE_TOOLS
+    # 放行某个危险操作时临时追加的规则，例如 ("Bash(git push *)",)
+    escalations: tuple[str, ...] = ()
+
+    @property
+    def tool_argument(self) -> str:
+        return ",".join((*self.allowed_tools, *self.escalations))
+
+    def escalated_with(self, extra_tools: tuple[str, ...]) -> ExecutionPolicy:
+        return ExecutionPolicy(
+            workdir=self.workdir,
+            allowed_tools=self.allowed_tools,
+            escalations=(*self.escalations, *extra_tools),
+        )
+
+
+def build_claude_command(
+    instruction: str,
+    policy: ExecutionPolicy,
+    *,
+    claude_bin: str = "claude",
+    resume_session: str | None = None,
+    extra_system_prompt: str = "",
+) -> list[str]:
+    """拼出 headless 调用的完整 argv。
+
+    - ``--output-format stream-json --verbose`` 让我们能边跑边看事件流，
+      从中提取 session_id、改动的文件和最终结果。
+    - ``--permission-mode dontAsk`` 关键：headless 下没人能应答权限提问，
+      未授权的操作必须被直接拒绝而不是把进程挂在那里。
+    """
+    system_prompt = CONFIRM_PROTOCOL_PROMPT
+    if extra_system_prompt:
+        system_prompt = f"{system_prompt}\n{extra_system_prompt}"
+
+    argv = [
+        claude_bin,
+        "-p",
+        instruction,
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--permission-mode",
+        "dontAsk",
+        "--allowedTools",
+        policy.tool_argument,
+        "--add-dir",
+        str(policy.workdir),
+        "--append-system-prompt",
+        system_prompt,
+    ]
+    if resume_session:
+        argv += ["--resume", resume_session]
+    return argv

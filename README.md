@@ -262,9 +262,24 @@ Ready. Dial 1001 and say what you want done.
 
 ## 在 Claude Code 里用
 
-把 `skill/` 挂到 Claude Code 的 skill 目录下（或直接复制过去），之后在任意
-项目里说「接上电话」就会执行上面的开关并指向当前目录；说「干完打电话告诉我」
-则直接派个活，跑完主动回拨。
+```powershell
+powershell -ExecutionPolicy Bypass -File F:\git_project\Speech2agent\scripts\install-skill.ps1
+```
+
+装到**用户级** skill 目录（`~/.claude/skills/`），这样在任何项目里都能用——
+毕竟整件事的用法就是 `cd` 到某个仓库、起 Claude Code、说「接上电话」。
+
+用的是**目录联接**而不是复制，仓库仍是唯一的源，改了 `SKILL.md` 立刻生效。
+联接在 Windows 上不需要管理员权限（符号链接才需要，除非开了开发者模式）。
+加 `-Copy` 可以强制复制，加 `-ProjectOnly` 只装到本仓库。
+
+装完之后：
+
+| 你说 | 发生什么 |
+|---|---|
+| 「接上电话」 | 在当前目录执行 `phone.ps1 on`，手机接到这个项目上 |
+| 「干完打电话告诉我」 | 派个活，跑完主动回拨播报 |
+| 「电话那边什么情况」 | 念出当前在跑 / 排队 / 待确认的任务 |
 
 命令行也可以直接用：
 

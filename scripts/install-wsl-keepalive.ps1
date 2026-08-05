@@ -1,75 +1,90 @@
-# Speech2agent - keep the WSL VM alive so Asterisk keeps running.
+# Speech2agent - keep the WSL VM alive so Asterisk and the gateway keep running.
 #
 # WSL2 shuts the whole VM down once no client process is attached, which takes
-# systemd and Asterisk with it. Symptom: the SIP phone registers fine right
-# after you run any wsl.exe command, then starts returning 408 a minute later.
+# systemd, Asterisk and the voice gateway with it. Symptoms, in the order you
+# will meet them:
+#   - the softphone registers fine right after you run any wsl.exe command,
+#     then starts returning SIP 408 a minute later
+#   - the gateway log shows it "cleanly exiting" every ~20 seconds - it did not
+#     crash, the VM under it vanished
 #
-# Fix: hold one long-lived WSL session open (the "anchor"), and register a
-# logon-triggered scheduled task so it comes back after a reboot.
+# Fix: hold one long-lived WSL session open (the anchor), and have a scheduled
+# task re-create it whenever it goes missing.
 #
-# Run WITHOUT admin - a per-user logon task does not need elevation.
+# The task repeats rather than only firing at logon. A logon-only trigger looked
+# fine until the anchor died mid-session - nothing brought it back, and the
+# phone silently stopped working until the next reboot.
+#
+# Run WITHOUT admin - a per-user task needs no elevation.
 #   powershell -ExecutionPolicy Bypass -File scripts\install-wsl-keepalive.ps1
 #
-# NOTE: ASCII-only on purpose. Windows PowerShell 5.1 decodes .ps1 with the
+# NOTE: ASCII-only on purpose. Windows PowerShell 5.1 decodes .ps1 using the
 # system ANSI code page unless the file carries a UTF-8 BOM.
 
 $ErrorActionPreference = 'Stop'
 
-$Distro   = 'Ubuntu-24.04'
+$Distro = 'Ubuntu-24.04'
 $TaskName = 'Speech2agent WSL Keepalive'
-# 'sleep infinity' costs nothing and never exits, so the VM never goes idle.
-$Anchor   = "-d $Distro -u root --exec /bin/sleep infinity"
+$Anchor = Join-Path $PSScriptRoot 'wsl-anchor.ps1'
+$CheckEvery = New-TimeSpan -Minutes 5
 
-function Start-Anchor {
-    $running = Get-CimInstance Win32_Process -Filter "Name = 'wsl.exe'" -ErrorAction SilentlyContinue |
-               Where-Object { $_.CommandLine -like '*sleep infinity*' }
-    if ($running) {
-        Write-Host "Anchor already running (PID $($running.ProcessId -join ', '))."
-        return
-    }
-    Start-Process -FilePath 'wsl.exe' -ArgumentList $Anchor -WindowStyle Hidden
-    Start-Sleep -Seconds 3
-    Write-Host 'Anchor started.'
-}
+if (-not (Test-Path $Anchor)) { throw "Missing $Anchor" }
 
-Write-Host "== Speech2agent WSL keepalive =="
+Write-Host '== Speech2agent WSL keepalive =='
 
 # 1. Start it right now.
-Start-Anchor
+& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $Anchor -Distro $Distro
+if ($LASTEXITCODE -eq 0) {
+    Write-Host '  anchor: running'
+} else {
+    Write-Host '  anchor: FAILED to start' -ForegroundColor Red
+}
 
-# 2. Make it survive a reboot.
-$action  = New-ScheduledTaskAction -Execute 'wsl.exe' -Argument $Anchor
-$trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
+# 2. Re-create it at logon and every few minutes thereafter.
+$action = New-ScheduledTaskAction -Execute 'powershell.exe' `
+    -Argument "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$Anchor`" -Distro $Distro"
+
+$atLogon = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
+
+# A repeating trigger needs a start time; "one minute from now" just means the
+# repetition begins promptly after install.
+$repeating = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) `
+    -RepetitionInterval $CheckEvery
+
 $settings = New-ScheduledTaskSettingsSet `
     -AllowStartIfOnBatteries `
     -DontStopIfGoingOnBatteries `
-    -ExecutionTimeLimit ([TimeSpan]::Zero) `
-    -RestartCount 3 `
-    -RestartInterval (New-TimeSpan -Minutes 1)
+    -StartWhenAvailable `
+    -MultipleInstances IgnoreNew `
+    -ExecutionTimeLimit (New-TimeSpan -Minutes 5)
 
 if (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue) {
     Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false
-    Write-Host 'Removed previous scheduled task.'
+    Write-Host '  removed previous task'
 }
 
-Register-ScheduledTask `
-    -TaskName $TaskName `
-    -Action $action `
-    -Trigger $trigger `
-    -Settings $settings `
-    -Description 'Holds a WSL session open so Asterisk stays up for Speech2agent.' | Out-Null
+Register-ScheduledTask -TaskName $TaskName `
+    -Action $action -Trigger @($atLogon, $repeating) -Settings $settings `
+    -Description 'Keeps a WSL session open so Asterisk and the Speech2agent gateway stay up.' | Out-Null
 
-Write-Host "Scheduled task registered: $TaskName (runs at logon)"
+Write-Host "  task: registered (at logon, then every $($CheckEvery.TotalMinutes) min)"
 
 # 3. Verify.
-Start-Sleep -Seconds 2
 Write-Host ''
 Write-Host 'Verification:'
-wsl.exe --list --verbose
+# wsl.exe emits UTF-16, which arrives here with NUL bytes between characters -
+# a naive -match 'Running' never fires. Strip them before looking.
+$state = ((& wsl.exe --list --verbose | Out-String) -replace "`0", '')
+if ($state -match "$Distro\s+Running") {
+    Write-Host "  WSL: $Distro running"
+} else {
+    Write-Host "  WSL: $Distro not running" -ForegroundColor Red
+}
+# Count the sleep processes inside WSL, not wsl.exe on the Windows side -
+# one logical anchor is two wsl.exe processes (a launcher and its child).
+$sleepers = ((& wsl.exe -d $Distro -u root -- pgrep -c -f 'sleep infinity') | Out-String).Trim()
+Write-Host "  anchors inside WSL: $sleepers"
 Write-Host ''
-Write-Host 'Asterisk status:'
-wsl.exe -d $Distro -u root -- systemctl is-active asterisk
-Write-Host ''
-Write-Host 'Leave this alone. To stop it later:'
+Write-Host 'To stop it later:'
 Write-Host "  Unregister-ScheduledTask -TaskName '$TaskName' -Confirm:`$false"
-Write-Host '  Get-Process wsl | Where-Object { $_.Id } | Stop-Process   # or just: wsl --shutdown'
+Write-Host '  wsl --shutdown'

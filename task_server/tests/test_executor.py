@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from task_server import executor as executor_module
-from task_server.executor import TaskExecutor, escalation_for
+from task_server.executor import MAX_APPROVAL_ROUNDS, TaskExecutor, escalation_for
 from task_server.runner import RunResult
 from task_server.store import TaskStatus, TaskStore
 
@@ -72,21 +72,28 @@ def _task(store, workspace, instruction="补全 README"):
 
 
 class TestEscalationMapping:
+    def test_approval_always_grants_a_shell(self):
+        """卡住 Claude 的往往不是危险操作，而是普通命令不在白名单里。
+
+        实测：一个任务反复要求运行 python build_resume.py —— 既不是删除也不是
+        推送，匹配不到任何危险模式。原来的实现因此什么都不授予，续跑照样被拒，
+        转回来再问，无限循环。
+        """
+        assert "Bash" in escalation_for("需要运行 python build_resume.py 生成简历")
+
+    def test_ordinary_command_no_longer_grants_nothing(self):
+        assert escalation_for("需要做一件说不清的事") != ()
+
     def test_delete_maps_to_rm(self):
         assert "Bash(rm *)" in escalation_for("需要执行 rm -rf dist 清理构建产物")
 
     def test_push_maps_to_git_push(self):
         assert "Bash(git push *)" in escalation_for("需要 git push 到远端")
 
-    def test_unrecognized_action_grants_nothing(self):
-        """认不出来就不放权 —— 宁可再卡一次，也不要凭猜测开口子。"""
-        assert escalation_for("需要做一件说不清的事") == ()
-
-    def test_only_the_named_hazard_is_granted(self):
-        """用户放行的是删文件，不该顺带把 git push 也放开。"""
-        tools = escalation_for("需要 rm -rf build")
-        assert "Bash(rm *)" in tools
-        assert "Bash(git push *)" not in tools
+    def test_non_shell_tools_are_still_category_specific(self):
+        """WebFetch 这类非 shell 工具仍按描述里识别到的类别授予。"""
+        assert "WebFetch" in escalation_for("需要用 curl 拉取远端数据")
+        assert "WebFetch" not in escalation_for("需要运行 pytest")
 
     def test_multiple_hazards_grant_all_named(self):
         tools = escalation_for("需要 rm -rf dist 然后 git push")
@@ -230,6 +237,46 @@ class TestConfirmationFlow:
         returned = await ex.approve(task.id)
         assert returned.status is TaskStatus.RUNNING
         await ex.wait_idle()
+
+    async def test_repeated_requests_after_approval_give_up(
+        self, store, workspace, make_executor, stub_run, announced
+    ):
+        """批准了还是要权限，说明它自己解决不了 —— 别没完没了地回拨。
+
+        实测踩过：用户批准后任务转回 needs_confirm 再要一次，描述里写着
+        「命令行权限已连续三次被拒绝」。
+        """
+        blocked = RunResult(ok=False, needs_confirmation="需要运行 python build.py")
+        stub_run(blocked)
+        task = _task(store, workspace)
+        ex = make_executor()
+        await ex.run_once()
+
+        # 反复批准，每次都还是要权限
+        for _ in range(MAX_APPROVAL_ROUNDS + 1):
+            current = store.get(task.id)
+            if current.status is not TaskStatus.NEEDS_CONFIRM:
+                break
+            await ex.approve(task.id)
+            await ex.wait_idle()
+
+        final = store.get(task.id)
+        assert final.status is TaskStatus.FAILED
+        assert "批准之后仍然执行不了" in (final.error or "")
+        assert announced, "放弃时也要告诉用户，不能默默失败"
+
+    async def test_approval_rounds_are_counted(
+        self, store, workspace, make_executor, stub_run
+    ):
+        stub_run(RunResult(ok=False, needs_confirmation="需要运行 python build.py"))
+        task = _task(store, workspace)
+        ex = make_executor()
+        await ex.run_once()
+
+        assert store.get(task.id).approval_rounds == 0
+        await ex.approve(task.id)
+        await ex.wait_idle()
+        assert store.get(task.id).approval_rounds == 1
 
     async def test_denial_cancels_the_task(
         self, store, workspace, make_executor, stub_run

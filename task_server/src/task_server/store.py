@@ -91,6 +91,8 @@ class Task:
     # 回拨尝试次数。持久化而不是留在网关内存里 —— 否则网关一重启就
     # 重新开始拨号，"放弃"就形同虚设。
     announce_attempts: int = 0
+    # 被口头放行过几轮。用来识别"批准了还是执行不了"的死循环。
+    approval_rounds: int = 0
     changed_files: list[str] = field(default_factory=list)
 
     @property
@@ -124,6 +126,7 @@ CREATE INDEX IF NOT EXISTS idx_tasks_created ON tasks(created_at);
 # 建表之后陆续新增的列。老库靠 _migrate() 补上。
 _ADDED_COLUMNS = {
     "announce_attempts": "announce_attempts INTEGER NOT NULL DEFAULT 0",
+    "approval_rounds": "approval_rounds INTEGER NOT NULL DEFAULT 0",
 }
 
 
@@ -144,6 +147,7 @@ def _row_to_task(row: sqlite3.Row) -> Task:
         pending_action=row["pending_action"],
         announced=bool(row["announced"]),
         announce_attempts=row["announce_attempts"],
+        approval_rounds=row["approval_rounds"],
         changed_files=json.loads(row["changed_files"] or "[]"),
     )
 
@@ -277,6 +281,18 @@ class TaskStore:
     def mark_announced(self, task_id: str) -> Task:
         return self.update_fields(task_id, announced=True)
 
+    def record_approval(self, task_id: str) -> Task:
+        """记一次口头放行。用来识别"批准了还是执行不了"的死循环。"""
+        with self._write() as conn:
+            cur = conn.execute(
+                "UPDATE tasks SET approval_rounds = approval_rounds + 1 WHERE id = ?",
+                (task_id,),
+            )
+            if cur.rowcount == 0:
+                raise TaskNotFound(task_id)
+            row = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
+        return _row_to_task(row)
+
     def record_announce_attempt(self, task_id: str) -> Task:
         """记一次回拨尝试。达到上限后调度器就不再拨了。"""
         with self._write() as conn:
@@ -381,6 +397,7 @@ _MUTABLE_FIELDS = frozenset(
         "pending_action",
         "announced",
         "announce_attempts",
+        "approval_rounds",
         "changed_files",
     }
 )

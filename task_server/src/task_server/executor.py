@@ -30,6 +30,10 @@ log = structlog.get_logger(__name__)
 # 队列空时的轮询间隔。任务由电话触发，频率很低，不值得为它引入消息队列。
 POLL_INTERVAL_SECONDS = 1.0
 
+# 同一个任务最多被批准几轮。超过就判定它自己解决不了，如实告诉用户，
+# 而不是无休止地回拨请求授权。
+MAX_APPROVAL_ROUNDS = 2
+
 # 放行危险操作时临时追加的工具权限。按类别授予而不是全开，
 # 用户放行的是"删文件"，不该顺带把 git push 也放开。
 ESCALATION_TOOLS: dict[str, tuple[str, ...]] = {
@@ -45,12 +49,26 @@ ESCALATION_TOOLS: dict[str, tuple[str, ...]] = {
 Announcer = Callable[[Task], Awaitable[None]]
 
 
+# 放行时一律授予的 shell 权限。
+#
+# 卡住 Claude 的往往**不是**危险操作，而是一条普通命令不在白名单里 ——
+# 实测有个任务反复要求运行 python build_resume.py，那既不是删除也不是推送，
+# 匹配不到任何危险模式，于是放行后什么权限都没多给，续跑照样被拒，
+# 转回来再问一次，无限循环（描述里写着"命令行权限已连续三次被拒绝"）。
+#
+# 用户听完描述说了"批准"，意思就是"去执行你说的那件事"。逐条解析自然语言
+# 里的命令太脆弱，所以这一轮续跑直接放开 shell。目录白名单依然生效，
+# 放开的也只是这一次续跑。
+APPROVAL_SHELL = ("Bash",)
+
+
 def escalation_for(pending_action: str) -> tuple[str, ...]:
     """根据待确认动作的描述，推出该放开哪些工具。
 
-    识别不出来时返回空 —— 宁可让 Claude 再次卡住，也不要凭猜测放开权限。
+    在通用 shell 之外，再按描述里识别出的危险类别补上对应工具 —— 这样
+    ``Bash`` 之外的东西（比如 WebFetch）也能被正确授予。
     """
-    tools: list[str] = []
+    tools: list[str] = list(APPROVAL_SHELL)
     for description in find_dangerous(pending_action):
         tools.extend(ESCALATION_TOOLS.get(description, ()))
     return tuple(dict.fromkeys(tools))
@@ -153,6 +171,29 @@ class TaskExecutor:
             self._store.update_fields(task.id, session_id=result.session_id)
 
         if result.is_blocked:
+            # 反复索要授权是死循环的征兆：用户已经批准、权限也放开了，Claude
+            # 却还在要。再问下去只是一遍遍打扰，不如如实告诉用户做不到。
+            # 实测碰到过连问三次的（描述里写着"命令行权限已连续三次被拒绝"）。
+            current = self._store.get(task.id)
+            if current.approval_rounds >= MAX_APPROVAL_ROUNDS:
+                log.warning(
+                    "批准后仍反复索要授权，判定为无法完成",
+                    task=task.id,
+                    rounds=current.approval_rounds,
+                    action=result.needs_confirmation,
+                )
+                updated = self._finish_failed(
+                    task,
+                    f"批准之后仍然执行不了：{result.needs_confirmation}",
+                    result,
+                )
+                if self._announce:
+                    try:
+                        await self._announce(updated)
+                    except Exception:
+                        log.exception("回拨播报失败", task=task.id)
+                return
+
             announcement = build_announcement(
                 instruction=task.instruction,
                 ok=False,
@@ -224,6 +265,7 @@ class TaskExecutor:
             raise ValueError(f"任务 {task_id} 当前不在等待确认（{task.status}）")
 
         escalations = escalation_for(task.pending_action or "")
+        self._store.record_approval(task_id)
         log.info("用户放行", task=task_id, tools=escalations)
         running = self._store.transition(task_id, TaskStatus.RUNNING)
 

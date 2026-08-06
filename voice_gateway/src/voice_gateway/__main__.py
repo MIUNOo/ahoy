@@ -15,16 +15,17 @@ import contextlib
 import logging
 import signal
 import sys
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 import structlog
 
 from .announcer import AnnouncementDispatcher
-from .ari import AriClient, AriError, parse_stasis_start
+from .ari import AriClient, AriError, parse_dtmf, parse_stasis_start
 from .asr import AsrSession, credentials_from_settings as asr_credentials
 from .audiosocket import AudioSocketConnection, ProtocolError, start_server
 from .config import settings
-from .dialog import DialogRouter
+from .dialog import HOTKEY_HELP, DialogRouter
 from .registry import CallContext, CallRegistry
 from .session import CallSession
 from .taskclient import TaskClient, TaskServerError
@@ -72,6 +73,9 @@ class Gateway:
         self.announcer = AnnouncementDispatcher(
             self.tasks, self.ari, extension=settings.sip_user_ext
         )
+        # 按键从 ARI 事件流来（AudioSocket 不传 DTMF），需要按通道找到对应会话
+        self._dtmf_handlers: dict[str, Callable[[str], Awaitable[str | None]]] = {}
+        self._dtmf_tasks: list[asyncio.Task] = []
 
     # ── AudioSocket 侧 ──────────────────────────────────
 
@@ -117,25 +121,38 @@ class Gateway:
                     tts=tts,
                     vad=vad,
                     responder=router,
+                    dtmf_handler=router.handle_dtmf,
                     greeting=greeting,
                     after_greeting=after_greeting,
                     answer_delay_seconds=settings.answer_delay_seconds,
                     recordings_dir=settings.recordings_path,
                     barge_in_enabled=settings.barge_in_enabled,
                 )
-                await session.run()
+                # 按键从 ARI 事件流来，需要按通道号找回这一路会话
+                self._dtmf_handlers[context.channel_id] = session.on_dtmf
+                try:
+                    await session.run()
+                finally:
+                    self._dtmf_handlers.pop(context.channel_id, None)
         except Exception:
             log.exception("会话异常终止", uuid=call_uuid)
             with contextlib.suppress(Exception):
                 await conn.hangup()
 
-    async def _inbound_opening(self):
+    async def _inbound_opening(self, router: DialogRouter, waiting: int):
         """呼入的开场白。
 
-        有回拨没打通的结果就在这里补上 —— 软电话退到后台时打不进去，
-        试满次数后就不再骚扰，改成等用户主动打来时告诉他。
+        两件事要在这里补上：等你确认的任务，以及回拨没打通的结果。软电话退到
+        后台时打不进去，试满次数后就不再骚扰，改成等用户主动打来时说。
         """
         undelivered = await self.announcer.undelivered()
+
+        if waiting and not undelivered:
+            return (
+                f"有 {waiting} 个任务在等你确认。{HOTKEY_HELP}",
+                None,
+            )
+
         if not undelivered:
             return DEFAULT_GREETING, None
 
@@ -143,6 +160,8 @@ class Gateway:
         parts = [f"有 {len(undelivered)} 条结果之前没打通，现在告诉你。", *spoken]
         if len(undelivered) > MAX_SPOKEN_BACKLOG:
             parts.append(f"还有 {len(undelivered) - MAX_SPOKEN_BACKLOG} 条，问我进度就行。")
+        if waiting:
+            parts.append(f"另外有 {waiting} 个任务在等你确认。{HOTKEY_HELP}")
 
         told = [item.task_id for item in undelivered[:MAX_SPOKEN_BACKLOG]]
 
@@ -159,8 +178,12 @@ class Gateway:
         呼入是问候语；回电播报则把播报稿当开场白 —— 走同一条路径，所以用户
         听完可以直接追问，而不是被单向通知完就挂掉。
         """
+        # 每通电话都先问服务端有没有在等确认的。这一步是必须的：待确认状态
+        # 一度只活在发起回拨的那次通话里，用户挂断重拨就再也批准不了。
+        waiting = await router.arm()
+
         if not context.is_announcement or context.task_id is None:
-            return await self._inbound_opening()
+            return await self._inbound_opening(router, waiting)
 
         try:
             task = await self.tasks.get_task(context.task_id)
@@ -168,9 +191,11 @@ class Gateway:
             log.warning("取播报稿失败", task=context.task_id, error=str(exc))
             return "我这边有个任务有结果了，但详情没取到。", None
 
-        # 待确认的任务：播报完就等用户口头放行，这样接下来的「可以」才算数
+        announcement = task.announcement
         if task.status == "needs_confirm":
+            # 回拨播报的就是这个待确认任务，把 router 直接对准它
             router.expect_confirmation(task.task_id)
+            announcement = f"{announcement} {HOTKEY_HELP}"
 
         task_id = task.task_id
 
@@ -179,12 +204,16 @@ class Gateway:
             await self.tasks.mark_announced(task_id)
             log.info("播报已销账", task=task_id)
 
-        return task.announcement, mark_done
+        return announcement, mark_done
 
     # ── ARI 侧 ──────────────────────────────────────────
 
     async def run_ari_loop(self) -> None:
         async for event in self.ari.events():
+            if pressed := parse_dtmf(event):
+                self._on_dtmf(*pressed)
+                continue
+
             call = parse_stasis_start(event)
             if call is None:
                 continue
@@ -192,6 +221,15 @@ class Gateway:
                 await self._admit(call)
             except AriError:
                 log.exception("接管通道失败", channel=call.channel_id)
+
+    def _on_dtmf(self, channel_id: str, digit: str) -> None:
+        handler = self._dtmf_handlers.get(channel_id)
+        if handler is None:
+            log.debug("按键来自未知通道", channel=channel_id, digit=digit)
+            return
+        log.info("收到按键", channel=channel_id, digit=digit)
+        # 交给会话侧异步处理：回复要合成语音，卡在事件循环里会拖住其它事件
+        self._dtmf_tasks.append(asyncio.create_task(handler(digit)))
 
     async def _admit(self, call) -> None:
         """鉴权并把通道交给 AudioSocket。"""

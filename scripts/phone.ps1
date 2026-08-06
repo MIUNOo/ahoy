@@ -56,11 +56,13 @@ function Start-TaskServer {
         Write-Host '  task-server: already running'
         return
     }
-    $python = Join-Path $RepoRoot '.venv\Scripts\python.exe'
+    # pythonw, not python: a console process dies with 0xC000013A when the
+    # logon session goes away, which is how the task-server kept vanishing.
+    # It finds its packages through the .pth file link-packages.ps1 installs.
+    $python = Join-Path $RepoRoot '.venv\Scripts\pythonw.exe'
     if (-not (Test-Path $python)) {
         throw "Missing $python - create the venv first (see README)."
     }
-    $env:PYTHONPATH = Join-Path $RepoRoot 'task_server\src'
     Start-Process -FilePath $python -ArgumentList '-m', 'task_server' `
         -WorkingDirectory $RepoRoot -WindowStyle Hidden `
         -RedirectStandardOutput $TaskLog -RedirectStandardError "$TaskLog.err"

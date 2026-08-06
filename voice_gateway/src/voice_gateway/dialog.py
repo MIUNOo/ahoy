@@ -28,6 +28,7 @@ class Intent(Enum):
     APPROVE = auto()    # 放行待确认的危险操作
     DENY = auto()       # 否决
     HANGUP = auto()     # 结束通话
+    REPEAT = auto()     # 重听刚才那句
 
 
 # 挂断意图。放在最前面判断 —— 用户想结束时不该再被派活逻辑截住。
@@ -61,6 +62,22 @@ class Decision:
     intent: Intent
     # 派活时是原话，其余为空
     instruction: str = ""
+
+
+# 按键快捷指令。
+#
+# 加它的直接原因：语音确认在电话里太不可靠 —— 8kHz 窄带 + 回声 + 端点检测，
+# 「可以」这两个字有太多种听错的方式，而放行危险操作恰恰是最不能听错的一步。
+# 按键走的是 DTMF 信令，不经过 ASR，要么收到要么没收到，没有中间地带。
+HOTKEYS: dict[str, Intent] = {
+    "1": Intent.APPROVE,
+    "2": Intent.DENY,
+    "3": Intent.STATUS,
+    "0": Intent.REPEAT,
+    "*": Intent.HANGUP,
+}
+
+HOTKEY_HELP = "按 1 批准，2 否决，3 听进度，0 重听，星号挂断。"
 
 
 def classify(text: str, *, awaiting_confirmation: bool = False) -> Decision:
@@ -98,15 +115,65 @@ class DialogRouter:
         # 当前正在等用户口头确认的任务
         self.pending_task_id: str | None = None
         self.should_hang_up = False
+        self._last_spoken: str | None = None
+        # 放行/否决处理期间再按键的挡板。电话上听不到反馈就会重复按，
+        # 而重复的那几下曾经答"没有需要确认的任务"—— 明明刚批准成功。
+        self._deciding = False
+
+    async def arm(self) -> int:
+        """从服务端拉取待确认状态，返回还有几个在等。
+
+        每通电话开始都要做。待确认状态一度只存在于发起回拨的那次通话里，
+        用户挂断后重新打进来就是新的 router，「可以」永远匹配不到放行分支 ——
+        实测四个任务因此卡死，用户说了确认也没人接。
+        """
+        try:
+            pending = await self._client.pending_confirmation()
+        except TaskServerError as exc:
+            log.warning("拉取待确认状态失败", error=str(exc))
+            return 0
+        self.pending_task_id = pending.task_id if pending else None
+        return pending.count if pending else 0
+
+    async def handle_dtmf(self, digit: str) -> str | None:
+        """处理按键。
+
+        按键不经过 ASR，收到就是收到 —— 这正是它比语音确认可靠的地方。
+        """
+        intent = HOTKEYS.get(digit)
+        if intent is None:
+            log.info("未绑定的按键", digit=digit)
+            return f"这个键还没绑定。{HOTKEY_HELP}"
+
+        if intent in (Intent.APPROVE, Intent.DENY):
+            if self._deciding:
+                # 上一次按键还在处理。这里必须明确说"正在处理"，
+                # 而不是让它走下去答"没有需要确认的任务"——那会让用户
+                # 以为刚才那下没按上，其实已经批准了。
+                return "正在处理，稍等一下。"
+            if self.pending_task_id is None:
+                # 按键之前先问一次服务端：任务可能是刚刚才进入待确认的
+                await self.arm()
+                if self.pending_task_id is None:
+                    return "现在没有需要确认的任务。"
+
+        log.info("按键指令", digit=digit, intent=intent.name)
+        return await self._dispatch(Decision(intent))
 
     async def __call__(self, text: str) -> str | None:
         decision = classify(text, awaiting_confirmation=self.pending_task_id is not None)
         log.info("意图", intent=decision.intent.name, text=text[:60])
+        return await self._dispatch(decision)
+
+    async def _dispatch(self, decision: Decision) -> str | None:
         try:
-            return await self._act(decision)
+            reply = await self._act(decision)
         except TaskServerError as exc:
             log.warning("task-server 调用失败", error=str(exc))
             return "抱歉，后台服务连不上，稍后再试。"
+        if reply:
+            self._last_spoken = reply
+        return reply
 
     async def _act(self, decision: Decision) -> str | None:
         if decision.intent is Intent.HANGUP:
@@ -116,15 +183,36 @@ class DialogRouter:
         if decision.intent is Intent.STATUS:
             return (await self._client.status()).spoken
 
-        if decision.intent is Intent.APPROVE:
-            task_id, self.pending_task_id = self.pending_task_id, None
-            assert task_id is not None
-            return (await self._client.approve(task_id)).spoken
+        if decision.intent is Intent.REPEAT:
+            # 优先重念"待批准的是什么"。用户按 0 通常是没听清要批准的内容，
+            # 而不是想再听一遍系统刚说的那句客套话。
+            pending = await self._client.pending_confirmation()
+            if pending:
+                detail = pending.pending_action or pending.spoken
+                return f"等你确认的是：{detail} {HOTKEY_HELP}"
+            return self._last_spoken or "刚才没说什么。"
 
-        if decision.intent is Intent.DENY:
+        if decision.intent in (Intent.APPROVE, Intent.DENY):
             task_id, self.pending_task_id = self.pending_task_id, None
-            assert task_id is not None
-            return (await self._client.deny(task_id)).spoken
+            if task_id is None:
+                return "现在没有需要确认的任务。"
+
+            self._deciding = True
+            try:
+                reply = (
+                    await self._client.approve(task_id)
+                    if decision.intent is Intent.APPROVE
+                    else await self._client.deny(task_id)
+                )
+                # 可能不止一个在排队 —— 处理完立刻问下一个，
+                # 否则用户得挂断重拨才能批准第二个。
+                remaining = await self.arm()
+            finally:
+                self._deciding = False
+
+            if remaining:
+                return f"{reply.spoken} 还有 {remaining} 个等你确认。{HOTKEY_HELP}"
+            return reply.spoken
 
         if not decision.instruction:
             return None

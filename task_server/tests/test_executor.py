@@ -203,15 +203,33 @@ class TestConfirmationFlow:
         await ex.run_once()
 
         calls = stub_run(RunResult(ok=True, result_text="清理完成。"))
-        resumed = await ex.approve(task.id)
+        started = await ex.approve(task.id)
 
-        assert resumed.status is TaskStatus.DONE
+        # 放行立刻返回，续跑在后台 —— 同步等的话电话那头按了 1 要干等
+        # 一整次 claude 调用，客户端 30 秒就超时了。
+        assert started.status is TaskStatus.RUNNING
+        await ex.wait_idle()
+        assert store.get(task.id).status is TaskStatus.DONE
         # calls 跨两次 stub_run 共享，续跑那次是最后一条
         first_run, resume_run = calls[0], calls[-1]
         assert first_run["policy"].escalations == (), "首次执行不该带任何放权"
         assert "Bash(rm *)" in resume_run["policy"].escalations
         # 续跑必须带上 session_id，否则 Claude 丢失上下文
         assert resume_run["resume_session"] == "s-9"
+
+    async def test_approve_returns_before_the_work_finishes(
+        self, store, workspace, make_executor, stub_run
+    ):
+        """电话那头按下 1 之后必须立刻有回应，不能等 claude 跑完。"""
+        stub_run(RunResult(ok=False, needs_confirmation="需要执行 rm -rf dist"))
+        task = _task(store, workspace)
+        ex = make_executor()
+        await ex.run_once()
+
+        stub_run(RunResult(ok=True, result_text="好了"))
+        returned = await ex.approve(task.id)
+        assert returned.status is TaskStatus.RUNNING
+        await ex.wait_idle()
 
     async def test_denial_cancels_the_task(
         self, store, workspace, make_executor, stub_run

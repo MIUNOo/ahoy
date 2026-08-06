@@ -245,6 +245,26 @@ def create_app(
         """电话里问「现在在忙什么」时用。"""
         return SpokenReply(spoken=describe_active(store.list_active()))
 
+    @app.get("/pending-confirmation")
+    async def pending_confirmation() -> dict[str, Any]:
+        """最早那个在等口头放行的任务。
+
+        待确认状态必须放在服务端。放在通话里的话，用户挂断后重新打进来就是
+        一通新通话、一个新 router，「可以」永远匹配不到放行分支 —— 实测有四个
+        任务因此卡死，用户说了确认也没人接。
+        """
+        waiting = store.list_by_status(TaskStatus.NEEDS_CONFIRM)
+        if not waiting:
+            return {"task_id": None, "count": 0}
+        first = waiting[0]
+        return {
+            "task_id": first.id,
+            "count": len(waiting),
+            "instruction": first.instruction,
+            "pending_action": first.pending_action,
+            "spoken": first.announcement or "有个任务在等你确认。",
+        }
+
     @app.post("/tasks/{task_id}/approve", response_model=SpokenReply)
     async def approve(task_id: str) -> SpokenReply:
         _get(task_id)
@@ -252,8 +272,9 @@ def create_app(
             task = await executor.approve(task_id)
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=str(exc))
+        # 续跑是后台进行的，这里不能报"完成"，只能报"已经开始"
         return SpokenReply(
-            spoken=task.announcement or "好的，我继续。",
+            spoken="好的，我继续做，完成之后回拨给你。",
             task_id=task.id,
             status=str(task.status),
         )

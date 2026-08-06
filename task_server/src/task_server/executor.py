@@ -78,10 +78,19 @@ class TaskExecutor:
         self._timeout = timeout_seconds
         self._announce = announcer
         self._current: Task | None = None
+        # 保证同一时刻只跑一个任务。轮询循环和口头放行是两条独立的入口，
+        # 没有这把锁它们会并发跑 claude，回拨播报也会互相抢线。
+        self._lock = asyncio.Lock()
+        self._background: set[asyncio.Task] = set()
 
     @property
     def current_task(self) -> Task | None:
         return self._current
+
+    async def wait_idle(self) -> None:
+        """等所有后台续跑结束。给测试和优雅退出用。"""
+        while self._background:
+            await asyncio.gather(*tuple(self._background), return_exceptions=True)
 
     async def run_forever(self) -> None:
         log.info("任务执行器已启动", claude=self._claude_bin)
@@ -100,12 +109,16 @@ class TaskExecutor:
         task = self._store.claim_next_queued()
         if task is None:
             return False
-        self._current = task
-        try:
-            await self._execute(task)
-        finally:
-            self._current = None
+        await self._run_guarded(task)
         return True
+
+    async def _run_guarded(self, task: Task, *, escalations: tuple[str, ...] = ()) -> None:
+        async with self._lock:
+            self._current = task
+            try:
+                await self._execute(task, escalations=escalations)
+            finally:
+                self._current = None
 
     async def _execute(self, task: Task, *, escalations: tuple[str, ...] = ()) -> None:
         bound = log.bind(task=task.id, instruction=task.instruction[:80])
@@ -199,7 +212,13 @@ class TaskExecutor:
     # ── 口头确认 ────────────────────────────────────────
 
     async def approve(self, task_id: str) -> Task:
-        """用户在电话里放行了危险操作，带着放宽的权限续跑。"""
+        """用户在电话里放行了危险操作，带着放宽的权限续跑。
+
+        **立刻返回，续跑放到后台。** 之前是同步等 ``_execute`` 跑完 —— 而那是
+        一次完整的 claude 调用，可能好几分钟。结果电话那头按了 1 之后什么都
+        听不到，客户端 30 秒超时报错，用户以为没按上又按了几次。
+        跑完的结果会照常走回拨播报。
+        """
         task = self._store.get(task_id)
         if task.status is not TaskStatus.NEEDS_CONFIRM:
             raise ValueError(f"任务 {task_id} 当前不在等待确认（{task.status}）")
@@ -207,8 +226,15 @@ class TaskExecutor:
         escalations = escalation_for(task.pending_action or "")
         log.info("用户放行", task=task_id, tools=escalations)
         running = self._store.transition(task_id, TaskStatus.RUNNING)
-        await self._execute(running, escalations=escalations)
-        return self._store.get(task_id)
+
+        job = asyncio.create_task(
+            self._run_guarded(running, escalations=escalations),
+            name=f"approve-{task_id}",
+        )
+        # 留一个强引用，否则任务可能被垃圾回收掉
+        self._background.add(job)
+        job.add_done_callback(self._background.discard)
+        return running
 
     async def deny(self, task_id: str) -> Task:
         """用户否决了，任务就此中止。"""

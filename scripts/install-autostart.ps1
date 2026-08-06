@@ -18,7 +18,12 @@ $ErrorActionPreference = 'Stop'
 $RepoRoot = Split-Path -Parent $PSScriptRoot
 $Distro = 'Ubuntu-24.04'
 $TaskName = 'Speech2agent task-server'
-$Launcher = Join-Path $RepoRoot 'scripts\run-task-server.cmd'
+# pythonw.exe, not python.exe or a .cmd wrapper: a console process dies with
+# 0xC000013A (STATUS_CONTROL_C_EXIT) when the logon session goes away, which is
+# exactly how the task-server kept vanishing. pythonw has no console to be
+# killed through. It needs no PYTHONPATH thanks to the .pth file that
+# link-packages.ps1 drops into the venv.
+$Pythonw = Join-Path $RepoRoot '.venv\Scripts\pythonw.exe'
 
 function To-WslPath([string]$WindowsPath) {
     $full = (Resolve-Path $WindowsPath).Path
@@ -43,7 +48,13 @@ if ($LASTEXITCODE -ne 0) { throw 'Failed to install the gateway service.' }
 Write-Host ''
 Write-Host '[2/3] task-server -> scheduled task (Windows)'
 
-if (-not (Test-Path $Launcher)) { throw "Missing $Launcher" }
+if (-not (Test-Path $Pythonw)) { throw "Missing $Pythonw" }
+
+# Make sure the packages are importable without PYTHONPATH, otherwise pythonw
+# has no way to find them.
+& powershell.exe -NoProfile -ExecutionPolicy Bypass `
+    -File (Join-Path $PSScriptRoot 'link-packages.ps1') | Out-Null
+if ($LASTEXITCODE -ne 0) { throw 'Failed to link the packages into the venv.' }
 
 # Kill any hand-started instance first, otherwise the port is taken and the
 # task will start into an immediate failure.
@@ -55,7 +66,8 @@ if ($existing) {
     Start-Sleep -Seconds 2
 }
 
-$action = New-ScheduledTaskAction -Execute $Launcher -WorkingDirectory $RepoRoot
+$action = New-ScheduledTaskAction -Execute $Pythonw -Argument '-m task_server' `
+    -WorkingDirectory $RepoRoot
 $trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
 $settings = New-ScheduledTaskSettingsSet `
     -AllowStartIfOnBatteries `

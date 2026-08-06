@@ -37,6 +37,7 @@ log = structlog.get_logger(__name__)
 MAX_CALL_SECONDS = 600.0
 
 Responder = Callable[[str], Awaitable[str | None]]
+DtmfHandler = Callable[[str], Awaitable[str | None]]
 
 
 async def echo_responder(text: str) -> str:
@@ -59,7 +60,12 @@ class CallSession:
         recordings_dir: Path | None = None,
         barge_in_enabled: bool = False,
         after_greeting: Callable[[], Awaitable[None]] | None = None,
+        dtmf_handler: DtmfHandler | None = None,
     ) -> None:
+        self._dtmf_handler = dtmf_handler
+        # 按键在读音频的任务里到达，语音回复在另一个任务里产生。没有锁的话
+        # 两边会同时往同一路通话里推音频，听起来就是两个声音叠在一起。
+        self._speaking = asyncio.Lock()
         self._barge_in_enabled = barge_in_enabled
         # 回电播报用：开场白（即播报稿）念完之后才算真正播报过，
         # 在这里回调去销账。呼叫没接通或播放失败时不会触发，任务留在队列里重试。
@@ -85,6 +91,7 @@ class CallSession:
         self._first_partial_at: float | None = None
         self._definite_count = 0
         self._partial_count = 0
+        self._dtmf_tasks: list[asyncio.Task] = []
         self._log = log.bind(
             uuid=context.call_uuid,
             caller=context.caller_number,
@@ -127,7 +134,7 @@ class CallSession:
         except Exception:
             self._log.exception("会话异常")
         finally:
-            for task in (consumer, reader):
+            for task in (*self._dtmf_tasks, consumer, reader):
                 if task and not task.done():
                     task.cancel()
                     with contextlib.suppress(asyncio.CancelledError):
@@ -152,10 +159,11 @@ class CallSession:
                     self._log.info("TTS 首包", t=self._t, 用时=round(first_byte, 2))
                 yield chunk
 
-        try:
-            await self.player.play_stream(timed())
-        except Exception:
-            self._log.exception("合成或播放失败")
+        async with self._speaking:
+            try:
+                await self.player.play_stream(timed())
+            except Exception:
+                self._log.exception("合成或播放失败")
 
     async def _warm_up(self) -> None:
         """开口前先推一段静音预热 RTP 通路，避免开头的字被吃掉。"""
@@ -174,7 +182,16 @@ class CallSession:
                     self._handle_vad(frame.payload)
                     await self._asr.feed(frame.payload)
                 elif frame.type == FrameType.DTMF:
-                    self._log.info("收到按键", digit=frame.payload.decode("ascii", "replace"))
+                    # 实测走不到这里：app_audiosocket 只转发音频帧。保留是因为
+                    # 协议本身定义了这个帧类型，将来若换成 ARI 外部媒体就会生效。
+                    # 真正的按键入口是网关侧的 ARI 事件，见 on_dtmf()。
+                    digit = frame.payload.decode("ascii", "replace").strip()
+                    self._log.info("AudioSocket 送来按键", t=self._t, digit=digit)
+                    self._last_activity = time.monotonic()
+                    if digit:
+                        self._dtmf_tasks.append(
+                            asyncio.create_task(self.on_dtmf(digit))
+                        )
                 elif frame.type == FrameType.ERROR:
                     self._log.warning("AudioSocket 报错", code=frame.payload.hex())
 
@@ -189,6 +206,22 @@ class CallSession:
     def _t(self) -> float:
         """相对通话开始的秒数，日志里用它对齐各个事件。"""
         return round(time.monotonic() - self._call_started, 2)
+
+    async def on_dtmf(self, digit: str) -> None:
+        """处理一个按键并把回复念出来。
+
+        公开方法，因为按键实际是从 ARI 事件流进来的 —— Asterisk 的
+        ``AudioSocket()`` 只传音频，不传 DTMF。网关侧收到事件后调这里。
+        """
+        if self._dtmf_handler is None:
+            return
+        try:
+            reply = await self._dtmf_handler(digit)
+        except Exception:
+            self._log.exception("按键处理失败", digit=digit)
+            reply = "抱歉，这个按键没处理成功。"
+        if reply:
+            await self.say(reply)
 
     def _handle_vad(self, pcm: bytes) -> None:
         for result in self._vad.feed(pcm):

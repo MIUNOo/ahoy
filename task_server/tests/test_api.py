@@ -236,18 +236,20 @@ class TestConfirmation:
             task.id, TaskStatus.NEEDS_CONFIRM, pending_action="需要 rm -rf dist"
         )
 
-    def test_approve_runs_the_task(self, client, store, workspace, executor, monkeypatch):
+    def test_approve_starts_the_work_and_returns_immediately(
+        self, client, store, workspace, executor, monkeypatch
+    ):
+        """接口不能等 claude 跑完 —— 电话那头按了 1 会干等到超时。"""
         task = self._park(store, workspace)
 
         async def fake_approve(task_id):
-            return store.transition(
-                task_id, TaskStatus.RUNNING
-            ) and store.transition(task_id, TaskStatus.DONE, announcement="清理完成。")
+            return store.transition(task_id, TaskStatus.RUNNING)
 
         monkeypatch.setattr(executor, "approve", fake_approve)
         body = client.post(f"/tasks/{task.id}/approve").json()
-        assert body["spoken"] == "清理完成。"
-        assert body["status"] == "done"
+
+        assert body["status"] == "running"
+        assert "回拨" in body["spoken"], "要告诉用户结果稍后回拨，而不是谎称已完成"
 
     def test_deny_cancels(self, client, store, workspace):
         task = self._park(store, workspace)

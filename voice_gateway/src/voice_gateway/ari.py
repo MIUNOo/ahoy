@@ -231,6 +231,24 @@ class AriClient:
                 backoff = min(backoff * 2, 30.0)
 
 
+def parse_dtmf(event: dict) -> tuple[str, str] | None:
+    """从 ChannelDtmfReceived 事件里取出 (通道 id, 按键)。
+
+    按键只能走 ARI：Asterisk 的 ``AudioSocket()`` 只转发音频（文档原文
+    "Only audio frames will be transmitted"，模块里也确实没有 DTMF 符号）。
+    而通道 ``continue`` 回拨号计划后就离开了 Stasis —— 之所以仍然收得到它的
+    事件，是因为事件流是带 ``subscribeAll=true`` 连的，应用订阅的是
+    ``__AST_CHANNEL_ALL_TOPIC``，覆盖所有通道而不只是 Stasis 里的那些。
+    """
+    if event.get("type") != "ChannelDtmfReceived":
+        return None
+    digit = event.get("digit")
+    channel_id = (event.get("channel") or {}).get("id")
+    if not digit or not channel_id:
+        return None
+    return channel_id, str(digit)
+
+
 def parse_stasis_start(event: dict) -> IncomingCall | None:
     """把 StasisStart 事件解析成 IncomingCall，不是该事件则返回 None。"""
     if event.get("type") != "StasisStart":

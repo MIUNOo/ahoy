@@ -50,6 +50,40 @@ def client_factory():
     yield _make
 
 
+class TestParseDtmf:
+    """按键只能走 ARI —— AudioSocket 只转发音频帧。"""
+
+    def test_extracts_channel_and_digit(self):
+        from voice_gateway.ari import parse_dtmf
+
+        assert parse_dtmf(
+            {"type": "ChannelDtmfReceived", "digit": "1", "channel": {"id": "chan-7"}}
+        ) == ("chan-7", "1")
+
+    def test_ignores_other_events(self):
+        from voice_gateway.ari import parse_dtmf
+
+        assert parse_dtmf({"type": "StasisStart", "channel": {"id": "c"}}) is None
+
+    def test_missing_digit_is_ignored(self):
+        from voice_gateway.ari import parse_dtmf
+
+        assert parse_dtmf({"type": "ChannelDtmfReceived", "channel": {"id": "c"}}) is None
+
+    def test_missing_channel_is_ignored(self):
+        from voice_gateway.ari import parse_dtmf
+
+        assert parse_dtmf({"type": "ChannelDtmfReceived", "digit": "1"}) is None
+
+    def test_star_and_hash_survive(self):
+        from voice_gateway.ari import parse_dtmf
+
+        for key in ("*", "#"):
+            assert parse_dtmf(
+                {"type": "ChannelDtmfReceived", "digit": key, "channel": {"id": "c"}}
+            ) == ("c", key)
+
+
 class TestParseStasisStart:
     def test_extracts_caller_and_args(self):
         call = parse_stasis_start(

@@ -9,16 +9,45 @@ from __future__ import annotations
 import pytest
 
 from voice_gateway.dialog import DialogRouter, Intent, classify
-from voice_gateway.taskclient import SpokenReply, TaskServerError
+from voice_gateway.taskclient import (
+    PendingConfirmation,
+    SpokenReply,
+    TaskServerError,
+)
 
 
 class FakeClient:
-    def __init__(self, *, fail: bool = False) -> None:
+    def __init__(
+        self,
+        *,
+        fail: bool = False,
+        waiting: list[str] | None = None,
+        fail_on_approve: bool = False,
+    ) -> None:
+        self._fail_on_approve = fail_on_approve
         self.dispatched: list[tuple[str, str]] = []
         self.approved: list[str] = []
         self.denied: list[str] = []
         self.status_calls = 0
         self._fail = fail
+        # 服务端还在等确认的任务，按顺序发放
+        self._waiting = list(waiting or [])
+
+    async def pending_confirmation(self):
+        self._maybe_fail()
+        if not self._waiting:
+            return None
+        return PendingConfirmation(
+            task_id=self._waiting[0],
+            count=len(self._waiting),
+            instruction="干活",
+            pending_action="要执行 rm",
+            spoken="要我继续吗？",
+        )
+
+    def _consume(self, task_id):
+        if task_id in self._waiting:
+            self._waiting.remove(task_id)
 
     def _maybe_fail(self):
         if self._fail:
@@ -36,12 +65,16 @@ class FakeClient:
 
     async def approve(self, task_id):
         self._maybe_fail()
+        if self._fail_on_approve:
+            raise TaskServerError("放行失败")
         self.approved.append(task_id)
+        self._consume(task_id)
         return SpokenReply(spoken="好的，我继续。", task_id=task_id, status="running")
 
     async def deny(self, task_id):
         self._maybe_fail()
         self.denied.append(task_id)
+        self._consume(task_id)
         return SpokenReply(spoken="好的，已经取消了。", task_id=task_id, status="cancelled")
 
 
@@ -170,7 +203,7 @@ class TestRouter:
         assert client.dispatched
 
     async def test_confirmation_is_consumed_once(self):
-        client = FakeClient()
+        client = FakeClient(waiting=["t-1"])
         router = DialogRouter(client, "1000")
         router.expect_confirmation("t-1")
 
@@ -178,6 +211,153 @@ class TestRouter:
         await router("可以")
         assert client.approved == ["t-1"]
         assert len(client.dispatched) == 1  # 第二句变成了派活
+
+
+class TestServerSideConfirmation:
+    """待确认状态必须来自服务端，不能只活在一次通话里。
+
+    实测教训：用户挂断后重新打进来是一通新通话、一个新 router，
+    「可以」永远匹配不到放行分支 —— 四个任务因此卡死，用户说了确认也没人接。
+    """
+
+    async def test_arm_picks_up_a_task_waiting_on_the_server(self):
+        client = FakeClient(waiting=["t-9"])
+        router = DialogRouter(client, "1000")
+
+        assert await router.arm() == 1
+        assert router.pending_task_id == "t-9"
+
+    async def test_a_fresh_call_can_approve_what_an_earlier_call_left(self):
+        """这正是之前失败的场景：回拨里没批准，重新打进来批准。"""
+        client = FakeClient(waiting=["t-9"])
+        router = DialogRouter(client, "1000")   # 全新的 router，模拟新通话
+
+        await router.arm()
+        await router("可以")
+        assert client.approved == ["t-9"]
+
+    async def test_arm_reports_zero_when_nothing_waits(self):
+        router = DialogRouter(FakeClient(), "1000")
+        assert await router.arm() == 0
+        assert router.pending_task_id is None
+
+    async def test_backend_failure_during_arm_is_survived(self):
+        router = DialogRouter(FakeClient(fail=True), "1000")
+        assert await router.arm() == 0
+
+    async def test_next_waiting_task_is_armed_after_approving(self):
+        """一次通话里要能连续批准多个，不必挂断重拨。"""
+        client = FakeClient(waiting=["t-1", "t-2"])
+        router = DialogRouter(client, "1000")
+        await router.arm()
+
+        reply = await router("可以")
+        assert client.approved == ["t-1"]
+        assert "还有 1 个" in reply
+        assert router.pending_task_id == "t-2"
+
+        await router("可以")
+        assert client.approved == ["t-1", "t-2"]
+
+    async def test_approving_with_nothing_pending_says_so(self):
+        router = DialogRouter(FakeClient(), "1000")
+        router.pending_task_id = None
+        # 直接构造 APPROVE 意图（正常情况下 classify 不会给出）
+        from voice_gateway.dialog import Decision, Intent
+
+        assert "没有需要确认" in await router._dispatch(Decision(Intent.APPROVE))
+
+
+class TestHotkeys:
+    """按键不经过 ASR，收到就是收到 —— 这正是它比语音确认可靠的地方。"""
+
+    async def test_one_approves(self):
+        client = FakeClient(waiting=["t-1"])
+        router = DialogRouter(client, "1000")
+        await router.arm()
+
+        await router.handle_dtmf("1")
+        assert client.approved == ["t-1"]
+
+    async def test_two_denies(self):
+        client = FakeClient(waiting=["t-1"])
+        router = DialogRouter(client, "1000")
+        await router.arm()
+
+        await router.handle_dtmf("2")
+        assert client.denied == ["t-1"]
+
+    async def test_three_reads_status(self):
+        client = FakeClient()
+        await DialogRouter(client, "1000").handle_dtmf("3")
+        assert client.status_calls == 1
+
+    async def test_star_hangs_up(self):
+        router = DialogRouter(FakeClient(), "1000")
+        await router.handle_dtmf("*")
+        assert router.should_hang_up is True
+
+    async def test_zero_repeats_what_is_awaiting_approval(self):
+        """按 0 通常是没听清要批准什么，不是想再听一遍客套话。"""
+        client = FakeClient(waiting=["t-1"])
+        reply = await DialogRouter(client, "1000").handle_dtmf("0")
+        assert "要执行 rm" in reply
+        assert "按 1" in reply
+
+    async def test_zero_falls_back_to_the_last_reply(self):
+        client = FakeClient()
+        router = DialogRouter(client, "1000")
+        first = await router("帮我干活")
+        assert await router.handle_dtmf("0") == first
+
+    async def test_repeat_with_nothing_said_yet(self):
+        assert await DialogRouter(FakeClient(), "1000").handle_dtmf("0")
+
+    async def test_repeated_presses_while_deciding_say_so(self):
+        """电话上听不到反馈就会重复按。那几下曾经答"没有需要确认的任务"——
+        明明刚批准成功，用户以为没按上。"""
+        client = FakeClient(waiting=["t-1"])
+        router = DialogRouter(client, "1000")
+        await router.arm()
+        router._deciding = True
+
+        reply = await router.handle_dtmf("1")
+        assert "稍等" in reply
+        assert client.approved == [], "处理中不该重复提交"
+
+    async def test_deciding_flag_is_cleared_after_a_failure(self):
+        """后台调用失败也要放开挡板，否则整通电话再也批准不了。"""
+        client = FakeClient(waiting=["t-1"], fail_on_approve=True)
+        router = DialogRouter(client, "1000")
+        await router.arm()
+
+        await router.handle_dtmf("1")
+        assert router._deciding is False
+
+    async def test_unbound_key_explains_the_hotkeys(self):
+        reply = await DialogRouter(FakeClient(), "1000").handle_dtmf("7")
+        assert "1" in reply and "批准" in reply
+
+    async def test_pressing_one_arms_from_the_server_if_needed(self):
+        """没先 arm 也能用：按下去时再问一次服务端。"""
+        client = FakeClient(waiting=["t-5"])
+        router = DialogRouter(client, "1000")   # 没有 arm
+
+        await router.handle_dtmf("1")
+        assert client.approved == ["t-5"]
+
+    async def test_pressing_one_with_nothing_pending_says_so(self):
+        client = FakeClient()
+        reply = await DialogRouter(client, "1000").handle_dtmf("1")
+        assert "没有需要确认" in reply
+        assert client.approved == []
+
+    async def test_a_key_never_becomes_a_task(self):
+        """按键绝不能被当成派活 —— 那会凭空造出一个任务。"""
+        client = FakeClient()
+        for digit in ("1", "2", "3", "0", "*", "7"):
+            await DialogRouter(client, "1000").handle_dtmf(digit)
+        assert client.dispatched == []
 
     async def test_backend_failure_is_spoken_not_raised(self):
         """后台连不上时电话不能变哑巴。"""

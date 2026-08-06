@@ -20,16 +20,33 @@ from .store import TaskStore
 log = structlog.get_logger(__name__)
 
 
+def _log_stream():
+    """日志往哪写。
+
+    作为计划任务跑时用的是 pythonw.exe（没有控制台，所以不会被 logoff 的
+    控制台关闭事件杀掉），而 pythonw 下 ``sys.stdout`` 是 None ——
+    直接把它交给 basicConfig 会在启动瞬间抛异常，且因为没有控制台，
+    这个异常谁也看不见，表现为"服务起不来但没有任何线索"。
+    """
+    if sys.stdout is not None:
+        return sys.stdout
+    path = settings.db_path.parent / "task-server.log"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    return open(path, "a", encoding="utf-8", buffering=1)
+
+
 def configure_logging(level: str) -> None:
-    logging.basicConfig(format="%(message)s", stream=sys.stdout, level=level.upper())
+    logging.basicConfig(format="%(message)s", stream=_log_stream(), level=level.upper())
     for noisy in ("uvicorn.access", "httpx", "httpcore"):
         logging.getLogger(noisy).setLevel(logging.WARNING)
     structlog.configure(
+        logger_factory=structlog.stdlib.LoggerFactory(),
         processors=[
             structlog.contextvars.merge_contextvars,
             structlog.processors.add_log_level,
             structlog.processors.TimeStamper(fmt="%H:%M:%S"),
-            structlog.dev.ConsoleRenderer(),
+            # colors=False：日志进的是文件，ANSI 转义码只会碍眼
+            structlog.dev.ConsoleRenderer(colors=sys.stdout is not None),
         ],
         wrapper_class=structlog.make_filtering_bound_logger(
             logging.getLevelName(level.upper())

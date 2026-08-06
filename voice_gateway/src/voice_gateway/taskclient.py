@@ -26,6 +26,17 @@ class SpokenReply:
 
 
 @dataclass(frozen=True, slots=True)
+class PendingConfirmation:
+    """一个在等口头放行的任务。"""
+
+    task_id: str
+    count: int
+    instruction: str
+    pending_action: str
+    spoken: str
+
+
+@dataclass(frozen=True, slots=True)
 class PendingAnnouncement:
     task_id: str
     status: str
@@ -98,6 +109,23 @@ class TaskClient:
     async def pending_announcements(self) -> list[PendingAnnouncement]:
         rows = await self._get("/announcements")
         return [self._to_announcement(row) for row in rows]  # type: ignore[union-attr]
+
+    async def pending_confirmation(self) -> PendingConfirmation | None:
+        """服务端当前是否有任务在等口头放行。
+
+        每通电话开始时都要问一次 —— 待确认状态不能只存在于某一次通话里，
+        用户完全可能挂断之后重新打进来说「可以」。
+        """
+        data = await self._get("/pending-confirmation")
+        if not isinstance(data, dict) or not data.get("task_id"):
+            return None
+        return PendingConfirmation(
+            task_id=data["task_id"],
+            count=data.get("count", 1),
+            instruction=data.get("instruction") or "",
+            pending_action=data.get("pending_action") or "",
+            spoken=data.get("spoken") or "",
+        )
 
     async def mark_announced(self, task_id: str) -> None:
         await self._post(f"/tasks/{task_id}/announced")

@@ -15,6 +15,7 @@ import uvicorn
 from .api import ActiveProject, create_app
 from .config import settings
 from .executor import TaskExecutor
+from .runtime_state import AutoMode
 from .store import TaskStore
 
 log = structlog.get_logger(__name__)
@@ -64,11 +65,13 @@ def main() -> None:
         raise SystemExit(1)
 
     store = TaskStore(settings.db_path)
+    auto = AutoMode(settings.db_path.parent / "auto_mode.txt")
     executor = TaskExecutor(
         store,
         allowed_dirs=allowed,
         claude_bin=settings.claude_bin,
         timeout_seconds=settings.task_timeout_seconds,
+        auto_mode=auto,
     )
     active = ActiveProject(settings.db_path.parent / "active_project.txt")
     app = create_app(store, executor, active)

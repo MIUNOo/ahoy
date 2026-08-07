@@ -110,6 +110,14 @@ class TaskClient:
         rows = await self._get("/announcements")
         return [self._to_announcement(row) for row in rows]  # type: ignore[union-attr]
 
+    async def auto_enabled(self) -> bool:
+        data = await self._get("/auto")
+        return bool(isinstance(data, dict) and data.get("enabled"))
+
+    async def toggle_auto(self) -> SpokenReply:
+        """切换自动批准。打开时服务端会把已堆积的待确认一并放行。"""
+        return SpokenReply(**await self._post("/auto", json={}))
+
     async def pending_confirmation(self) -> PendingConfirmation | None:
         """服务端当前是否有任务在等口头放行。
 

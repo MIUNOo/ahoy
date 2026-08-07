@@ -29,6 +29,7 @@ class Intent(Enum):
     DENY = auto()       # 否决
     HANGUP = auto()     # 结束通话
     REPEAT = auto()     # 重听刚才那句
+    AUTO = auto()       # 开关自动批准
 
 
 # 挂断意图。放在最前面判断 —— 用户想结束时不该再被派活逻辑截住。
@@ -73,11 +74,12 @@ HOTKEYS: dict[str, Intent] = {
     "1": Intent.APPROVE,
     "2": Intent.DENY,
     "3": Intent.STATUS,
+    "5": Intent.AUTO,
     "0": Intent.REPEAT,
     "*": Intent.HANGUP,
 }
 
-HOTKEY_HELP = "按 1 批准，2 否决，3 听进度，0 重听，星号挂断。"
+HOTKEY_HELP = "按 1 批准，2 否决，3 听进度，5 开关自动批准，0 重听，星号挂断。"
 
 
 def classify(text: str, *, awaiting_confirmation: bool = False) -> Decision:
@@ -182,6 +184,12 @@ class DialogRouter:
 
         if decision.intent is Intent.STATUS:
             return (await self._client.status()).spoken
+
+        if decision.intent is Intent.AUTO:
+            reply = await self._client.toggle_auto()
+            # 打开时可能顺带批准了一批，重新对准剩下的（正常应该是 0 个）
+            await self.arm()
+            return reply.spoken
 
         if decision.intent is Intent.REPEAT:
             # 优先重念"待批准的是什么"。用户按 0 通常是没听清要批准的内容，

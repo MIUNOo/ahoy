@@ -162,6 +162,11 @@ class SetProject(BaseModel):
     path: str = Field(min_length=1)
 
 
+class SetAuto(BaseModel):
+    # 不传就是切换（电话按 5 是切换语义）
+    enabled: bool | None = None
+
+
 def create_app(
     store: TaskStore, executor: TaskExecutor, active: ActiveProject | None = None
 ) -> FastAPI:
@@ -244,6 +249,33 @@ def create_app(
     async def spoken_status() -> SpokenReply:
         """电话里问「现在在忙什么」时用。"""
         return SpokenReply(spoken=describe_active(store.list_active()))
+
+    @app.get("/auto")
+    async def get_auto() -> dict[str, Any]:
+        return {"enabled": executor.auto_mode.enabled}
+
+    @app.post("/auto", response_model=SpokenReply)
+    async def set_auto(payload: SetAuto) -> SpokenReply:
+        """开关自动批准。
+
+        打开时把已经堆在队列里的待确认一并放行 —— 用户正是被堆积卡住的，
+        逐个按 1 批准四五次不现实。
+        """
+        enabled = (
+            executor.auto_mode.toggle()
+            if payload.enabled is None
+            else executor.auto_mode.set(payload.enabled)
+        )
+        if not enabled:
+            return SpokenReply(spoken="自动批准已关闭，之后需要授权时我会先问你。")
+
+        started = await executor.approve_all()
+        if started:
+            return SpokenReply(
+                spoken=f"自动批准已打开，顺便把等着的 {len(started)} 个任务都放行了，"
+                "完成之后回拨给你。"
+            )
+        return SpokenReply(spoken="自动批准已打开，之后需要授权我就直接执行，不再问你。")
 
     @app.get("/pending-confirmation")
     async def pending_confirmation() -> dict[str, Any]:

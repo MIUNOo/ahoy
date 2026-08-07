@@ -22,6 +22,7 @@ import structlog
 
 from .policy import ExecutionPolicy, PolicyViolation, find_dangerous, resolve_workdir
 from .runner import ClaudeNotFound, RunResult, run_task
+from .runtime_state import AutoMode
 from .store import Task, TaskStatus, TaskStore
 from .summarize import build_announcement
 
@@ -89,7 +90,9 @@ class TaskExecutor:
         claude_bin: str = "claude",
         timeout_seconds: float = 900,
         announcer: Announcer | None = None,
+        auto_mode: AutoMode | None = None,
     ) -> None:
+        self._auto = auto_mode or AutoMode()
         self._store = store
         self._allowed_dirs = allowed_dirs
         self._claude_bin = claude_bin
@@ -104,6 +107,10 @@ class TaskExecutor:
     @property
     def current_task(self) -> Task | None:
         return self._current
+
+    @property
+    def auto_mode(self) -> AutoMode:
+        return self._auto
 
     async def wait_idle(self) -> None:
         """等所有后台续跑结束。给测试和优雅退出用。"""
@@ -149,19 +156,44 @@ class TaskExecutor:
             self._finish_failed(task, f"工作目录不被允许：{exc}")
             return
 
-        policy = ExecutionPolicy(workdir=workdir, escalations=escalations)
-        try:
-            result = await run_task(
-                task.instruction,
-                policy,
-                claude_bin=self._claude_bin,
-                timeout=self._timeout,
-                resume_session=task.session_id,
+        session_id = task.session_id
+        while True:
+            policy = ExecutionPolicy(workdir=workdir, escalations=escalations)
+            try:
+                result = await run_task(
+                    task.instruction,
+                    policy,
+                    claude_bin=self._claude_bin,
+                    timeout=self._timeout,
+                    resume_session=session_id,
+                )
+            except ClaudeNotFound as exc:
+                bound.error("找不到 claude 可执行文件", error=str(exc))
+                self._finish_failed(task, str(exc))
+                return
+
+            if not (result.is_blocked and self._auto.enabled):
+                break
+
+            # 自动批准：不回拨询问，直接放宽权限就地续跑。
+            # 死循环保护照样生效 —— 否则 auto 模式下一个解决不了的任务会
+            # 无限重跑，而每一轮都是一次完整的 claude 调用。
+            current = self._store.record_approval(task.id)
+            if current.approval_rounds > MAX_APPROVAL_ROUNDS:
+                bound.warning("自动批准已达上限，停止重试", rounds=current.approval_rounds)
+                break
+
+            bound.info(
+                "自动批准并续跑",
+                round=current.approval_rounds,
+                action=(result.needs_confirmation or "")[:80],
             )
-        except ClaudeNotFound as exc:
-            bound.error("找不到 claude 可执行文件", error=str(exc))
-            self._finish_failed(task, str(exc))
-            return
+            escalations = tuple(
+                dict.fromkeys(
+                    escalations + escalation_for(result.needs_confirmation or "")
+                )
+            )
+            session_id = result.session_id or session_id
 
         await self._settle(task, result)
 
@@ -277,6 +309,24 @@ class TaskExecutor:
         self._background.add(job)
         job.add_done_callback(self._background.discard)
         return running
+
+    async def approve_all(self) -> list[Task]:
+        """把当前所有等确认的任务一并放行。
+
+        打开 auto 模式时调用 —— 用户之前正是被堆积的待确认卡住的，
+        逐个按 1 批准四五次不现实。
+        """
+        waiting = self._store.list_by_status(TaskStatus.NEEDS_CONFIRM)
+        started: list[Task] = []
+        for task in waiting:
+            try:
+                started.append(await self.approve(task.id))
+            except ValueError:
+                # 状态在这中间变了（比如刚被否决），跳过就好
+                continue
+        if started:
+            log.info("批量放行", count=len(started))
+        return started
 
     async def deny(self, task_id: str) -> Task:
         """用户否决了，任务就此中止。"""

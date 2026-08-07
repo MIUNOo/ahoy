@@ -25,6 +25,8 @@ class FakeClient:
         fail_on_approve: bool = False,
     ) -> None:
         self._fail_on_approve = fail_on_approve
+        self.auto_toggles = 0
+        self.auto_enabled_flag = False
         self.dispatched: list[tuple[str, str]] = []
         self.approved: list[str] = []
         self.denied: list[str] = []
@@ -32,6 +34,21 @@ class FakeClient:
         self._fail = fail
         # 服务端还在等确认的任务，按顺序发放
         self._waiting = list(waiting or [])
+
+    async def auto_enabled(self):
+        self._maybe_fail()
+        return self.auto_enabled_flag
+
+    async def toggle_auto(self):
+        self._maybe_fail()
+        self.auto_toggles += 1
+        self.auto_enabled_flag = not self.auto_enabled_flag
+        if self.auto_enabled_flag:
+            # 打开时服务端会把堆积的待确认一并放行
+            self.approved.extend(self._waiting)
+            self._waiting.clear()
+            return SpokenReply(spoken="自动批准已打开。")
+        return SpokenReply(spoken="自动批准已关闭。")
 
     async def pending_confirmation(self):
         self._maybe_fail()
@@ -351,6 +368,20 @@ class TestHotkeys:
         reply = await DialogRouter(client, "1000").handle_dtmf("1")
         assert "没有需要确认" in reply
         assert client.approved == []
+
+    async def test_five_toggles_auto(self):
+        client = FakeClient()
+        reply = await DialogRouter(client, "1000").handle_dtmf("5")
+        assert client.auto_toggles == 1
+        assert reply
+
+    async def test_five_toggles_back(self):
+        client = FakeClient()
+        router = DialogRouter(client, "1000")
+        await router.handle_dtmf("5")
+        await router.handle_dtmf("5")
+        assert client.auto_toggles == 2
+        assert client.auto_enabled_flag is False
 
     async def test_a_key_never_becomes_a_task(self):
         """按键绝不能被当成派活 —— 那会凭空造出一个任务。"""

@@ -139,6 +139,12 @@ class Gateway:
             with contextlib.suppress(Exception):
                 await conn.hangup()
 
+    async def _auto_on(self) -> bool:
+        try:
+            return await self.tasks.auto_enabled()
+        except TaskServerError:
+            return False
+
     async def _inbound_opening(self, router: DialogRouter, waiting: int):
         """呼入的开场白。
 
@@ -146,15 +152,17 @@ class Gateway:
         后台时打不进去，试满次数后就不再骚扰，改成等用户主动打来时说。
         """
         undelivered = await self.announcer.undelivered()
+        # 自动批准没有到期时间，很容易忘了它开着 —— 每通电话都提醒一次
+        auto_note = " 提醒一下，自动批准还开着。" if await self._auto_on() else ""
 
         if waiting and not undelivered:
             return (
-                f"有 {waiting} 个任务在等你确认。{HOTKEY_HELP}",
+                f"有 {waiting} 个任务在等你确认。{HOTKEY_HELP}{auto_note}",
                 None,
             )
 
         if not undelivered:
-            return DEFAULT_GREETING, None
+            return DEFAULT_GREETING + auto_note, None
 
         spoken = [item.announcement for item in undelivered[:MAX_SPOKEN_BACKLOG]]
         parts = [f"有 {len(undelivered)} 条结果之前没打通，现在告诉你。", *spoken]
@@ -162,6 +170,8 @@ class Gateway:
             parts.append(f"还有 {len(undelivered) - MAX_SPOKEN_BACKLOG} 条，问我进度就行。")
         if waiting:
             parts.append(f"另外有 {waiting} 个任务在等你确认。{HOTKEY_HELP}")
+        if auto_note:
+            parts.append(auto_note.strip())
 
         told = [item.task_id for item in undelivered[:MAX_SPOKEN_BACKLOG]]
 

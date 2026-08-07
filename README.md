@@ -136,17 +136,41 @@ powershell -ExecutionPolicy Bypass -File F:\git_project\Speech2agent\scripts\set
 
 ### 5. 让 WSL 常驻（必做，否则服务会自己停）
 
-```powershell
-powershell -ExecutionPolicy Bypass -File F:\git_project\Speech2agent\scripts\install-wsl-keepalive.ps1
-```
-
 **这一步不能跳过。** WSL2 在没有任何客户端进程挂着时会关掉整个虚拟机，
 systemd 和 Asterisk 跟着一起死。典型症状是：你刚在电脑上敲过任意 `wsl` 命令，
 手机就能注册成功；过一分钟再试就变成 **SIP 408**。日志里会看到反复的
 `Asterisk Ready` / `Executing last minute cleanups` 循环。
 
-脚本用一个 `sleep infinity` 的常驻 WSL 会话把虚拟机钉住，并注册一个登录时触发的
-计划任务，让它在重启后自动恢复。不需要管理员权限。
+第 1 步的 `.wslconfig` 里已经写了：
+
+```ini
+[wsl2]
+vmIdleTimeout=-1
+
+[general]
+instanceIdleTimeout=-1
+```
+
+绝大多数情况下这就够了，**不需要任何后台进程或计划任务**。但这两个设置在部分
+Windows 版本上被报告不生效，所以实测一下：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File F:\git_project\Speech2agent\scripts\check-wsl-idle.ps1
+```
+
+它会启动 WSL 然后**故意什么都不做**地等 6 分钟——碰它就等于重置空闲计时器，
+边等边轮询的"检查"什么也测不出来。结束时告诉你虚拟机还在不在。
+
+只有当它报告 WSL 自己关掉了，才需要装兜底：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File F:\git_project\Speech2agent\scripts\install-wsl-keepalive.ps1
+```
+
+兜底是一个用 `pythonw.exe` 跑的常驻进程，挂着一个 `sleep infinity` 的 WSL 会话
+把虚拟机钉住，会话一死立刻重来。它**只在登录时启动一次、不做轮询**——早先的版本
+是每 5 分钟唤醒一次 PowerShell 去检查，代价是每 5 分钟闪一个黑色控制台窗口。
+卸载用 `install-wsl-keepalive.ps1 -Uninstall`。
 
 ### 6. 手机注册 SIP 分机
 

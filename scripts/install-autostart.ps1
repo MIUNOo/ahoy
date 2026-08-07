@@ -122,8 +122,8 @@ if ($ok) {
     Write-Host 'Both services now start automatically.' -ForegroundColor Green
     Write-Host ''
     Write-Host 'One caveat: WSL itself must be running for the gateway to come up.'
-    Write-Host 'The keepalive task handles that - run install-wsl-keepalive.ps1 if'
-    Write-Host 'you have not already.'
+    Write-Host 'vmIdleTimeout=-1 in .wslconfig normally covers that - confirm with'
+    Write-Host 'check-wsl-idle.ps1, and only if it fails install-wsl-keepalive.ps1.'
     Write-Host ''
     Write-Host 'You still need phone.ps1 on to point the agent at a project.'
 } else {

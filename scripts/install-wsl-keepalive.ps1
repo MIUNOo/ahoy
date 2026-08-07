@@ -8,55 +8,80 @@
 #   - the gateway log shows it "cleanly exiting" every ~20 seconds - it did not
 #     crash, the VM under it vanished
 #
-# Fix: hold one long-lived WSL session open (the anchor), and have a scheduled
-# task re-create it whenever it goes missing.
+# FIRST try .wslconfig: vmIdleTimeout=-1 plus instanceIdleTimeout=-1 tell WSL
+# never to reap an idle VM, and then none of this is needed. Run
+# scripts\check-wsl-idle.ps1 to find out whether it works on your build - it
+# is documented but reported not to take effect on some versions.
 #
-# The task repeats rather than only firing at logon. A logon-only trigger looked
-# fine until the anchor died mid-session - nothing brought it back, and the
-# phone silently stopped working until the next reboot.
+# If it does not hold, install this. It parks ONE hidden pythonw process that
+# holds a WSL session open and restarts it if it ever dies. It does NOT poll:
+# the earlier version woke powershell.exe every 5 minutes and flashed a console
+# window each time, which is exactly the annoyance this replaces.
 #
 # Run WITHOUT admin - a per-user task needs no elevation.
 #   powershell -ExecutionPolicy Bypass -File scripts\install-wsl-keepalive.ps1
 #
-# NOTE: ASCII-only on purpose. Windows PowerShell 5.1 decodes .ps1 using the
-# system ANSI code page unless the file carries a UTF-8 BOM.
+# NOTE: ASCII-only on purpose (Windows PowerShell 5.1 / ANSI code page).
+
+param([switch]$Uninstall)
 
 $ErrorActionPreference = 'Stop'
 
+$RepoRoot = Split-Path -Parent $PSScriptRoot
 $Distro = 'Ubuntu-24.04'
 $TaskName = 'Speech2agent WSL Keepalive'
-$Anchor = Join-Path $PSScriptRoot 'wsl-anchor.ps1'
-$CheckEvery = New-TimeSpan -Minutes 5
+$Pythonw = Join-Path $RepoRoot '.venv\Scripts\pythonw.exe'
+$Anchor = Join-Path $PSScriptRoot 'wsl_anchor.py'
 
-if (-not (Test-Path $Anchor)) { throw "Missing $Anchor" }
+function Get-AnchorProcesses {
+    @(Get-CimInstance Win32_Process -Filter "Name = 'pythonw.exe'" -ErrorAction SilentlyContinue |
+      Where-Object { $_.CommandLine -like '*wsl_anchor.py*' })
+}
+
+function Stop-Anchors {
+    Get-AnchorProcesses | ForEach-Object {
+        Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue
+    }
+    # the sleep it was holding open goes away with it
+    Get-CimInstance Win32_Process -Filter "Name = 'wsl.exe'" -ErrorAction SilentlyContinue |
+        Where-Object { $_.CommandLine -like '*sleep infinity*' } |
+        ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+}
+
+if ($Uninstall) {
+    Write-Host '== Removing the WSL keepalive =='
+    if (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue) {
+        Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false
+        Write-Host '  task: removed'
+    } else {
+        Write-Host '  task: was not installed'
+    }
+    Stop-Anchors
+    Write-Host '  anchor: stopped'
+    Write-Host ''
+    Write-Host 'WSL will now shut itself down when idle unless .wslconfig says otherwise.'
+    return
+}
 
 Write-Host '== Speech2agent WSL keepalive =='
 
-# 1. Start it right now.
-& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $Anchor -Distro $Distro
-if ($LASTEXITCODE -eq 0) {
-    Write-Host '  anchor: running'
-} else {
-    Write-Host '  anchor: FAILED to start' -ForegroundColor Red
-}
+if (-not (Test-Path $Pythonw)) { throw "Missing $Pythonw - create the venv first." }
+if (-not (Test-Path $Anchor)) { throw "Missing $Anchor" }
 
-# 2. Re-create it at logon and every few minutes thereafter.
-$action = New-ScheduledTaskAction -Execute 'powershell.exe' `
-    -Argument "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$Anchor`" -Distro $Distro"
+# One anchor is enough; clear any leftovers before starting a fresh one.
+Stop-Anchors
 
-$atLogon = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
-
-# A repeating trigger needs a start time; "one minute from now" just means the
-# repetition begins promptly after install.
-$repeating = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) `
-    -RepetitionInterval $CheckEvery
-
+$action = New-ScheduledTaskAction -Execute $Pythonw `
+    -Argument "`"$Anchor`" --distro $Distro" -WorkingDirectory $RepoRoot
+$trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
 $settings = New-ScheduledTaskSettingsSet `
     -AllowStartIfOnBatteries `
     -DontStopIfGoingOnBatteries `
     -StartWhenAvailable `
     -MultipleInstances IgnoreNew `
-    -ExecutionTimeLimit (New-TimeSpan -Minutes 5)
+    -ExecutionTimeLimit ([TimeSpan]::Zero) `
+    -RestartCount 3 `
+    -RestartInterval (New-TimeSpan -Minutes 1)
 
 if (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue) {
     Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false
@@ -64,27 +89,27 @@ if (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue) {
 }
 
 Register-ScheduledTask -TaskName $TaskName `
-    -Action $action -Trigger @($atLogon, $repeating) -Settings $settings `
-    -Description 'Keeps a WSL session open so Asterisk and the Speech2agent gateway stay up.' | Out-Null
+    -Action $action -Trigger $trigger -Settings $settings `
+    -Description 'Holds one WSL session open so Asterisk and the gateway stay up. No polling, no console window.' | Out-Null
+Write-Host '  task: registered (at logon only - it stays resident, no polling)'
 
-Write-Host "  task: registered (at logon, then every $($CheckEvery.TotalMinutes) min)"
+Start-ScheduledTask -TaskName $TaskName
+Start-Sleep -Seconds 6
 
-# 3. Verify.
 Write-Host ''
 Write-Host 'Verification:'
-# wsl.exe emits UTF-16, which arrives here with NUL bytes between characters -
-# a naive -match 'Running' never fires. Strip them before looking.
+$anchors = Get-AnchorProcesses
+if ($anchors.Count -ge 1) {
+    Write-Host "  anchor: running (pid $($anchors[0].ProcessId), no console window)"
+} else {
+    Write-Host '  anchor: NOT running' -ForegroundColor Red
+}
+# wsl.exe emits UTF-16; the NUL bytes between characters defeat a naive -match
 $state = ((& wsl.exe --list --verbose | Out-String) -replace "`0", '')
 if ($state -match "$Distro\s+Running") {
     Write-Host "  WSL: $Distro running"
 } else {
     Write-Host "  WSL: $Distro not running" -ForegroundColor Red
 }
-# Count the sleep processes inside WSL, not wsl.exe on the Windows side -
-# one logical anchor is two wsl.exe processes (a launcher and its child).
-$sleepers = ((& wsl.exe -d $Distro -u root -- pgrep -c -f 'sleep infinity') | Out-String).Trim()
-Write-Host "  anchors inside WSL: $sleepers"
 Write-Host ''
-Write-Host 'To stop it later:'
-Write-Host "  Unregister-ScheduledTask -TaskName '$TaskName' -Confirm:`$false"
-Write-Host '  wsl --shutdown'
+Write-Host "To remove it later:  install-wsl-keepalive.ps1 -Uninstall"

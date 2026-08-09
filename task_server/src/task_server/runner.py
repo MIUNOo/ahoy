@@ -25,7 +25,14 @@ from pathlib import Path
 
 import structlog
 
-from .policy import CONFIRM_MARKER, ExecutionPolicy, build_claude_command
+from .policy import (
+    CHOICE_OPTION_MARKER,
+    CHOICE_QUESTION_MARKER,
+    CONFIRM_MARKER,
+    PLAN_SUMMARY_MARKER,
+    ExecutionPolicy,
+    build_claude_command,
+)
 
 log = structlog.get_logger(__name__)
 
@@ -34,6 +41,25 @@ STREAM_LINE_LIMIT = 16 * 1024 * 1024
 
 # 会往文件里写东西的工具，用来收集改动清单。
 _WRITING_TOOLS = frozenset({"Edit", "Write", "NotebookEdit", "MultiEdit"})
+
+# 电话上按键选择的上限。再多用户也记不住，而且 1234 只有四个。
+MAX_CHOICE_OPTIONS = 4
+
+_ALL_MARKERS = (
+    CONFIRM_MARKER,
+    PLAN_SUMMARY_MARKER,
+    CHOICE_QUESTION_MARKER,
+    CHOICE_OPTION_MARKER,
+)
+
+
+@dataclass(frozen=True, slots=True)
+class Choice:
+    question: str
+    options: tuple[str, ...]
+    # 因为超过上限而没能给用户的选项数。必须能上报 —— 静默丢弃会让用户
+    # 以为它没听懂自己的问题。
+    dropped: int = 0
 
 
 class ClaudeNotFound(Exception):
@@ -141,6 +167,52 @@ def extract_confirmation(text: str) -> str | None:
 def strip_confirmation(text: str) -> str:
     """去掉授权请求那一行，剩下的才适合念给用户听。"""
     kept = [ln for ln in text.splitlines() if not ln.strip().startswith(CONFIRM_MARKER)]
+    return "\n".join(kept).strip()
+
+
+def _marker_value(line: str, marker: str) -> str | None:
+    stripped = line.strip()
+    if not stripped.startswith(marker):
+        return None
+    return stripped[len(marker) :].strip()
+
+
+def extract_plan_summary(text: str) -> str | None:
+    """取出计划摘要。没有则返回 None，调用方回退到 summarize。"""
+    for line in text.splitlines():
+        value = _marker_value(line, PLAN_SUMMARY_MARKER)
+        if value:
+            return value
+    return None
+
+
+def extract_choice(text: str) -> Choice | None:
+    """取出多选问题。选项不足两个视为格式错误，返回 None。"""
+    question: str | None = None
+    options: list[str] = []
+    for line in text.splitlines():
+        if question is None:
+            value = _marker_value(line, CHOICE_QUESTION_MARKER)
+            if value:
+                question = value
+                continue
+        value = _marker_value(line, CHOICE_OPTION_MARKER)
+        if value:
+            options.append(value)
+
+    if question is None or len(options) < 2:
+        return None
+    dropped = max(0, len(options) - MAX_CHOICE_OPTIONS)
+    return Choice(question, tuple(options[:MAX_CHOICE_OPTIONS]), dropped)
+
+
+def strip_markers(text: str) -> str:
+    """去掉所有协议行，剩下的才适合念给用户听。"""
+    kept = [
+        ln
+        for ln in text.splitlines()
+        if not any(ln.strip().startswith(m) for m in _ALL_MARKERS)
+    ]
     return "\n".join(kept).strip()
 
 

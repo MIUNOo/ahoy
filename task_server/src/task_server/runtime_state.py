@@ -17,6 +17,10 @@ class _Switch:
     """
 
     _log_label = "开关"
+    # 还原责任交给子类：拼标签会把 AutoMode 原有的告警文案带偏
+    # （"自动批准仍处于..." 被拼成 "自动批准开关仍处于..."），线上日志字符串
+    # 变了，运维按老文案 grep 会突然搜不到。子类各自声明自己的原文。
+    _restore_warning = "开关仍处于打开状态（上次没关）"
 
     def __init__(self, state_file: Path | None = None) -> None:
         self._state_file = state_file
@@ -53,7 +57,7 @@ class _Switch:
         except OSError:
             return
         if self._enabled:
-            log.warning(f"{self._log_label}仍处于打开状态（上次没关）")
+            log.warning(self._restore_warning)
 
     def _save(self) -> None:
         if self._state_file is None:
@@ -84,6 +88,7 @@ class AutoMode(_Switch):
     """
 
     _log_label = "自动批准开关"
+    _restore_warning = "自动批准仍处于打开状态（上次没关）"
 
 
 class PlanMode(_Switch):
@@ -96,3 +101,4 @@ class PlanMode(_Switch):
     """
 
     _log_label = "plan 模式开关"
+    _restore_warning = "plan 模式仍处于打开状态（上次没关）"

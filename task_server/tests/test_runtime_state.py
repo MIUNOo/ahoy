@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from structlog.testing import capture_logs
+
 from task_server.runtime_state import AutoMode, PlanMode
 
 
@@ -48,3 +50,22 @@ class TestMutualExclusion:
         auto.set(True)
         plan.set(True)
         assert not AutoMode(tmp_path / "auto.txt").enabled
+
+
+class TestRestoreWarningWording:
+    """AutoMode 的告警文案是线上已经在用的字符串，抽基类时绝不能被
+    f-string 拼标签悄悄带偏 —— 那样运维按老文案 grep 日志会突然搜不到。
+    这条约束之前只活在人的记忆里，这里补一条测试守着。
+    """
+
+    def test_auto_mode_restore_warning_has_no_switch_word(self, tmp_path):
+        state_file = tmp_path / "auto.txt"
+        state_file.write_text("on", encoding="utf-8")
+
+        with capture_logs() as logs:
+            AutoMode(state_file)
+
+        warnings = [e for e in logs if e["log_level"] == "warning"]
+        assert warnings, "从「上次开着」的状态文件加载应该记一条告警"
+        assert "开关" not in warnings[0]["event"], "文案被基类拼接带偏了"
+        assert warnings[0]["event"] == "自动批准仍处于打开状态（上次没关）"

@@ -293,6 +293,16 @@ class TestDecisionStates:
         assert store.get(task.id).choice_options == ["甲", "乙"]
         store.transition(task.id, TaskStatus.RUNNING)
 
+    def test_choice_options_survive_update_fields(self, store):
+        """两条写入路径都要序列化，漏一条就是写进去读不出来。
+
+        transition() 那条已有覆盖，这条补上 —— _JSON_FIELDS 分支在
+        update_fields() 里此前零覆盖。
+        """
+        task = store.create("干活", "C:/x", "1000")
+        store.update_fields(task.id, choice_options=["甲", "乙", "丙"])
+        assert store.get(task.id).choice_options == ["甲", "乙", "丙"]
+
     def test_both_states_are_announceable(self):
         """不回拨的话用户根本不知道有东西在等他。"""
         assert TaskStatus.NEEDS_PLAN in ANNOUNCEABLE_STATUSES

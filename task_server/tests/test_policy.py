@@ -229,3 +229,46 @@ class TestBuildClaudeCommand:
         policy = ExecutionPolicy(workdir=tmp_path).escalated_with(("Bash(git push *)",))
         argv = build_claude_command("推一下", policy)
         assert "Bash(git push *)" in argv[argv.index("--allowedTools") + 1]
+
+
+_WRITING_TOOLS = {"Edit", "Write", "NotebookEdit"}
+
+
+class TestPlanTools:
+    def test_plan_mode_has_no_writing_tools(self):
+        """只读靠工具集强制，不靠提示词求它。
+
+        CLI 自带的 plan 模式实测会 Write 文件到白名单目录之外，所以这里
+        不用它，改成把写工具整个拿掉。
+        """
+        from task_server.policy import PLAN_TOOLS
+
+        assert not (_WRITING_TOOLS & set(PLAN_TOOLS))
+
+    def test_plan_mode_keeps_the_reading_tools(self):
+        """看不到代码就没法出计划。"""
+        from task_server.policy import PLAN_TOOLS
+
+        assert {"Read", "Glob", "Grep"} <= set(PLAN_TOOLS)
+
+    def test_plan_tools_are_a_subset_of_safe_tools(self):
+        """plan 模式只能更严，不能借机放宽。"""
+        from task_server.policy import PLAN_TOOLS
+
+        assert set(PLAN_TOOLS) <= set(SAFE_TOOLS)
+
+    def test_planning_policy_uses_plan_tools(self, tmp_path):
+        from task_server.policy import PLAN_TOOLS
+
+        policy = ExecutionPolicy.for_planning(tmp_path)
+        assert policy.allowed_tools == PLAN_TOOLS
+
+    def test_planning_still_uses_dont_ask(self, tmp_path):
+        """headless 下没人能应答权限提问，permission-mode 不许改。"""
+        argv = build_claude_command("干活", ExecutionPolicy.for_planning(tmp_path))
+        assert "dontAsk" in argv
+        assert "plan" not in argv
+
+    def test_planning_does_not_widen_the_directory(self, tmp_path):
+        argv = build_claude_command("干活", ExecutionPolicy.for_planning(tmp_path))
+        assert argv[argv.index("--add-dir") + 1] == str(tmp_path)

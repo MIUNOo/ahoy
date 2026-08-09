@@ -23,6 +23,11 @@ from pathlib import Path
 # 执行器扫描 stdout 找它，取出后面的描述作为 pending_action。
 CONFIRM_MARKER = "NEEDS_CONFIRMATION:"
 
+# 计划模式的文本标记，与 CONFIRM_MARKER 并列
+PLAN_SUMMARY_MARKER = "PLAN_SUMMARY:"
+CHOICE_QUESTION_MARKER = "NEEDS_CHOICE:"
+CHOICE_OPTION_MARKER = "CHOICE:"
+
 # 追加到系统提示，把「停下来请求确认」的协议讲清楚。
 CONFIRM_PROTOCOL_PROMPT = f"""\
 你正在被一个电话语音系统调度执行任务，用户不在电脑前，无法回答任何交互式提问。
@@ -64,6 +69,37 @@ SAFE_TOOLS: tuple[str, ...] = (
     "Bash(npm run test *)",
     "Bash(ruff *)",
 )
+
+# plan 模式的工具集：能看不能改。
+#
+# 为什么不用 CLI 的 --permission-mode plan：实测它无视 --allowedTools ——
+# 只放行 Read 时它仍然用了 Glob、PowerShell，并 Write 到 ~/.claude/plans/，
+# 那在白名单目录之外。工具白名单是这套系统的第二道防线，不能为了省事绕掉。
+PLAN_TOOLS: tuple[str, ...] = tuple(
+    t for t in SAFE_TOOLS if t not in ("Edit", "Write", "NotebookEdit")
+)
+
+PLAN_PROTOCOL_PROMPT = f"""\
+现在是计划模式。不要修改任何文件，只输出计划 —— 你也确实没有写文件的工具。
+
+回复的最后单独一行输出：
+{PLAN_SUMMARY_MARKER} <三到四句口语摘要：要改哪几个文件、干什么、风险在哪>
+
+这一行会被念给用户听，所以说人话，不要念路径、代码或长列表。
+摘要之外的正文写详细计划，用户可以按键要求听全文。
+"""
+
+CHOICE_PROTOCOL_PROMPT = f"""\
+如果你遇到必须由用户拍板才能继续的岔路（而不是你自己能判断的细节），
+停下来，在回复最后按这个格式输出，然后结束本轮：
+
+{CHOICE_QUESTION_MARKER} <一句话问题>
+{CHOICE_OPTION_MARKER} <选项一>
+{CHOICE_OPTION_MARKER} <选项二>
+
+最多四个选项，用户会在电话上按数字键选。选项要短，一句话能念完。
+不确定的细节自己决定就好，不要为小事打断用户。
+"""
 
 # 被识别为危险的命令。用于两处：校验放行请求的合理性，以及在执行器里
 # 对 Claude 声称要做的事做一次独立复核，不完全依赖模型自觉。
@@ -154,6 +190,11 @@ class ExecutionPolicy:
             allowed_tools=self.allowed_tools,
             escalations=(*self.escalations, *extra_tools),
         )
+
+    @classmethod
+    def for_planning(cls, workdir: Path) -> ExecutionPolicy:
+        """只读的计划用配置。escalations 恒为空 —— 计划阶段没有任何理由提权。"""
+        return cls(workdir=workdir, allowed_tools=PLAN_TOOLS)
 
 
 def build_claude_command(

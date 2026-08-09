@@ -15,7 +15,7 @@ import uvicorn
 from .api import ActiveProject, create_app
 from .config import settings
 from .executor import TaskExecutor
-from .runtime_state import AutoMode
+from .runtime_state import build_switches
 from .store import TaskStore
 
 log = structlog.get_logger(__name__)
@@ -65,13 +65,16 @@ def main() -> None:
         raise SystemExit(1)
 
     store = TaskStore(settings.db_path)
-    auto = AutoMode(settings.db_path.parent / "auto_mode.txt")
+    # 用工厂而不是各自 new 一个：裸接线没法测，互斥就只在单测里成立，
+    # 电话上完全不生效——这条坑 Task 1 就留下了，这里补上。
+    auto, plan = build_switches(settings.db_path.parent)
     executor = TaskExecutor(
         store,
         allowed_dirs=allowed,
         claude_bin=settings.claude_bin,
         timeout_seconds=settings.task_timeout_seconds,
         auto_mode=auto,
+        plan_mode=plan,
     )
     active = ActiveProject(settings.db_path.parent / "active_project.txt")
     app = create_app(store, executor, active)

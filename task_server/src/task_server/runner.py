@@ -247,12 +247,23 @@ async def run_task(
     claude_bin: str = "claude",
     timeout: float = 900,
     resume_session: str | None = None,
+    extra_system_prompt: str = "",
     on_event: Callable[[dict], None] | None = None,
 ) -> RunResult:
-    """跑一条任务，直到 claude 结束、超时或被要求授权。"""
+    """跑一条任务，直到 claude 结束、超时或被要求授权。
+
+    ``extra_system_prompt`` 透传给 :func:`build_claude_command`——它是
+    plan / choice 协议提示词进入系统提示的唯一路径。调用方（executor）算出
+    了提示词却不往这里传，模型就永远不知道要输出 ``PLAN_SUMMARY:`` 之类的
+    标记，而这条断链在只 mock 掉更上层的单测里完全看不出来。
+    """
     binary = resolve_claude_binary(claude_bin)
     argv = build_claude_command(
-        instruction, policy, claude_bin=binary, resume_session=resume_session
+        instruction,
+        policy,
+        claude_bin=binary,
+        resume_session=resume_session,
+        extra_system_prompt=extra_system_prompt,
     )
     log.info(
         "启动 claude",

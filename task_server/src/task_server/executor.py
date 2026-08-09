@@ -20,11 +20,25 @@ from pathlib import Path
 
 import structlog
 
-from .policy import ExecutionPolicy, PolicyViolation, find_dangerous, resolve_workdir
-from .runner import ClaudeNotFound, RunResult, run_task
-from .runtime_state import AutoMode
+from .policy import (
+    CHOICE_PROTOCOL_PROMPT,
+    PLAN_PROTOCOL_PROMPT,
+    ExecutionPolicy,
+    PolicyViolation,
+    find_dangerous,
+    resolve_workdir,
+)
+from .runner import (
+    ClaudeNotFound,
+    RunResult,
+    extract_choice,
+    extract_plan_summary,
+    run_task,
+    strip_markers,
+)
+from .runtime_state import AutoMode, PlanMode
 from .store import Task, TaskStatus, TaskStore
-from .summarize import build_announcement
+from .summarize import build_announcement, to_speech
 
 log = structlog.get_logger(__name__)
 
@@ -34,6 +48,12 @@ POLL_INTERVAL_SECONDS = 1.0
 # 同一个任务最多被批准几轮。超过就判定它自己解决不了，如实告诉用户，
 # 而不是无休止地回拨请求授权。
 MAX_APPROVAL_ROUNDS = 2
+
+# 一个任务全生命周期内 plan + choice 决策最多问几轮。confirm 走自己的
+# approval_rounds/MAX_APPROVAL_ROUNDS 计数，逻辑不变、不共用这个上限。
+# 上限不是为了省钱，是因为每一轮都要打一通电话给用户——对应实测踩过的
+# "一个想不明白的任务打了 15 通电话"那类 bug。
+MAX_DECISION_ROUNDS = 3
 
 # 放行危险操作时临时追加的工具权限。按类别授予而不是全开，
 # 用户放行的是"删文件"，不该顺带把 git push 也放开。
@@ -75,6 +95,14 @@ def escalation_for(pending_action: str) -> tuple[str, ...]:
     return tuple(dict.fromkeys(tools))
 
 
+# 能经 approve()/deny() 处理的等待态：confirm 是口头放行一个危险操作，
+# plan 是批准执行已经出好的计划——两者都是"批/否一整个决定"。
+# 不包含 NEEDS_CHOICE：选项要靠 choose(index) 指明选的是哪一个，
+# 空泛的"批准"或"否决"在 choice 场景里没有对应的意义（设计规格里 choice
+# 挂起时 1234 本身就临时变成选项，没有独立的否决键）。
+_APPROVABLE_STATUSES = frozenset({TaskStatus.NEEDS_CONFIRM, TaskStatus.NEEDS_PLAN})
+
+
 class TaskExecutor:
     """串行执行任务队列。
 
@@ -91,8 +119,10 @@ class TaskExecutor:
         timeout_seconds: float = 900,
         announcer: Announcer | None = None,
         auto_mode: AutoMode | None = None,
+        plan_mode: PlanMode | None = None,
     ) -> None:
         self._auto = auto_mode or AutoMode()
+        self._plan = plan_mode or PlanMode()
         self._store = store
         self._allowed_dirs = allowed_dirs
         self._claude_bin = claude_bin
@@ -111,6 +141,10 @@ class TaskExecutor:
     @property
     def auto_mode(self) -> AutoMode:
         return self._auto
+
+    @property
+    def plan_mode(self) -> PlanMode:
+        return self._plan
 
     async def wait_idle(self) -> None:
         """等所有后台续跑结束。给测试和优雅退出用。"""
@@ -137,15 +171,29 @@ class TaskExecutor:
         await self._run_guarded(task)
         return True
 
-    async def _run_guarded(self, task: Task, *, escalations: tuple[str, ...] = ()) -> None:
+    async def _run_guarded(
+        self,
+        task: Task,
+        *,
+        escalations: tuple[str, ...] = (),
+        instruction_suffix: str = "",
+    ) -> None:
         async with self._lock:
             self._current = task
             try:
-                await self._execute(task, escalations=escalations)
+                await self._execute(
+                    task, escalations=escalations, instruction_suffix=instruction_suffix
+                )
             finally:
                 self._current = None
 
-    async def _execute(self, task: Task, *, escalations: tuple[str, ...] = ()) -> None:
+    async def _execute(
+        self,
+        task: Task,
+        *,
+        escalations: tuple[str, ...] = (),
+        instruction_suffix: str = "",
+    ) -> None:
         bound = log.bind(task=task.id, instruction=task.instruction[:80])
         bound.info("开始执行")
 
@@ -156,16 +204,35 @@ class TaskExecutor:
             self._finish_failed(task, f"工作目录不被允许：{exc}")
             return
 
+        instruction = task.instruction
+        if instruction_suffix:
+            # choose() 续跑时带的是用户选的选项原文，原样拼给 Claude——
+            # 不做任何转写，避免我们的转述引入歧义。
+            instruction = f"{instruction}\n\n用户选择了：{instruction_suffix}"
+
+        # 只有首轮（这个任务还没问过任何决策）才出计划。批准之后的续跑
+        # decision_rounds 已经不是 0，那时候要真干活，再用只读工具集就
+        # 永远干不完。
+        planning = self._plan.enabled and task.decision_rounds == 0
+        # 不 planning 的每一轮都带 choice 协议——choice 不靠开关，任何一次
+        # 正常执行都可能在岔路口停下来问，这是"统一的待决策"设计的一部分。
+        extra_prompt = PLAN_PROTOCOL_PROMPT if planning else CHOICE_PROTOCOL_PROMPT
+
         session_id = task.session_id
         while True:
-            policy = ExecutionPolicy(workdir=workdir, escalations=escalations)
+            if planning:
+                # escalations 恒为空——计划阶段没有任何理由提权。
+                policy = ExecutionPolicy.for_planning(workdir)
+            else:
+                policy = ExecutionPolicy(workdir=workdir, escalations=escalations)
             try:
                 result = await run_task(
-                    task.instruction,
+                    instruction,
                     policy,
                     claude_bin=self._claude_bin,
                     timeout=self._timeout,
                     resume_session=session_id,
+                    extra_system_prompt=extra_prompt,
                 )
             except ClaudeNotFound as exc:
                 bound.error("找不到 claude 可执行文件", error=str(exc))
@@ -195,14 +262,69 @@ class TaskExecutor:
             )
             session_id = result.session_id or session_id
 
-        await self._settle(task, result)
+        await self._settle(task, result, planning=planning)
 
-    async def _settle(self, task: Task, result: RunResult) -> None:
-        """把执行结果落成状态，并生成播报稿。"""
+    async def _settle(
+        self, task: Task, result: RunResult, *, planning: bool = False
+    ) -> None:
+        """把执行结果落成状态，并生成播报稿。
+
+        判定停顿类型的优先级（**一个任务同时只挂一个决策**，先到先得）：
+
+        1. ``extract_choice`` 命中 → ``needs_choice``。choice 协议在每一轮
+           非计划执行里都生效（见 ``_execute``），排最前是因为哪怕这一轮
+           其实是在出计划，模型也可能自己选择用这个格式提问。
+        2. 本轮是 planning → ``needs_plan``。
+        3. 其余走原有 confirm / 终态逻辑，不变。
+
+        plan 与 choice 共用 ``decision_rounds``/``MAX_DECISION_ROUNDS`` 这一个
+        上限；confirm 沿用它自己原有的 ``approval_rounds``/``MAX_APPROVAL_ROUNDS``
+        —— 两套机制职责不同，不合并。
+        """
         if result.session_id:
             self._store.update_fields(task.id, session_id=result.session_id)
 
-        if result.is_blocked:
+        choice = extract_choice(result.result_text)
+        if choice is not None:
+            current = self._store.record_decision(task.id)
+            if current.decision_rounds > MAX_DECISION_ROUNDS:
+                updated = self._finish_failed(
+                    task, f"问了 {current.decision_rounds} 轮还定不下来，先停了。"
+                )
+            else:
+                updated = self._store.transition(
+                    task.id,
+                    TaskStatus.NEEDS_CHOICE,
+                    choice_options=list(choice.options),
+                    announcement=choice.question,
+                    result_text=result.result_text,
+                )
+                log.info(
+                    "任务待选择",
+                    task=task.id,
+                    question=choice.question,
+                    options=choice.options,
+                    dropped=choice.dropped,
+                )
+        elif planning:
+            current = self._store.record_decision(task.id)
+            if current.decision_rounds > MAX_DECISION_ROUNDS:
+                updated = self._finish_failed(
+                    task, f"问了 {current.decision_rounds} 轮还定不下来，先停了。"
+                )
+            else:
+                plan_text = strip_markers(result.result_text)
+                # 模型不总是守协议，摘要缺席时回退到自动压缩，不能让任务失败。
+                summary = extract_plan_summary(result.result_text) or to_speech(plan_text)
+                updated = self._store.transition(
+                    task.id,
+                    TaskStatus.NEEDS_PLAN,
+                    plan_text=plan_text,
+                    announcement=summary,
+                    result_text=result.result_text,
+                )
+                log.info("计划已出，等待批准", task=task.id)
+        elif result.is_blocked:
             # 反复索要授权是死循环的征兆：用户已经批准、权限也放开了，Claude
             # 却还在要。再问下去只是一遍遍打扰，不如如实告诉用户做不到。
             # 实测碰到过连问三次的（描述里写着"命令行权限已连续三次被拒绝"）。
@@ -293,9 +415,12 @@ class TaskExecutor:
         跑完的结果会照常走回拨播报。
         """
         task = self._store.get(task_id)
-        if task.status is not TaskStatus.NEEDS_CONFIRM:
+        if task.status not in _APPROVABLE_STATUSES:
             raise ValueError(f"任务 {task_id} 当前不在等待确认（{task.status}）")
 
+        # pending_action 对 plan 任务恒为 None——escalation_for("") 返回只含
+        # Bash 的元组，这正是"批准计划就等于批准执行它描述的动作"要的效果，
+        # 不需要另写一套授权逻辑。
         escalations = escalation_for(task.pending_action or "")
         self._store.record_approval(task_id)
         log.info("用户放行", task=task_id, tools=escalations)
@@ -311,12 +436,13 @@ class TaskExecutor:
         return running
 
     async def approve_all(self) -> list[Task]:
-        """把当前所有等确认的任务一并放行。
+        """把当前所有等确认/等批计划的任务一并放行。
 
-        打开 auto 模式时调用 —— 用户之前正是被堆积的待确认卡住的，
-        逐个按 1 批准四五次不现实。
+        打开 auto 模式时调用 —— 用户之前正是被堆积的待决策卡住的，
+        逐个按 1 批准四五次不现实。不含 needs_choice：批量放行没有"选哪个
+        选项"的信息，approve() 对它本来就会拒绝，这里跳过更直接。
         """
-        waiting = self._store.list_by_status(TaskStatus.NEEDS_CONFIRM)
+        waiting = self._store.list_by_status(*_APPROVABLE_STATUSES)
         started: list[Task] = []
         for task in waiting:
             try:
@@ -329,9 +455,9 @@ class TaskExecutor:
         return started
 
     async def deny(self, task_id: str) -> Task:
-        """用户否决了，任务就此中止。"""
+        """用户否决了（放行请求或整份计划），任务就此中止。"""
         task = self._store.get(task_id)
-        if task.status is not TaskStatus.NEEDS_CONFIRM:
+        if task.status not in _APPROVABLE_STATUSES:
             raise ValueError(f"任务 {task_id} 当前不在等待确认（{task.status}）")
         log.info("用户否决", task=task_id, action=task.pending_action)
         return self._store.transition(
@@ -339,3 +465,27 @@ class TaskExecutor:
             TaskStatus.CANCELLED,
             announcement="好的，已经取消了。",
         )
+
+    async def choose(self, task_id: str, index: int) -> Task:
+        """按用户选的选项续跑。``index`` 从 1 起，和电话上按的数字一致。"""
+        task = self._store.get(task_id)
+        if task.status is not TaskStatus.NEEDS_CHOICE:
+            raise ValueError(f"{task_id} 不在等选择")
+        if not 1 <= index <= len(task.choice_options):
+            raise ValueError(f"只有 {len(task.choice_options)} 个选项")
+
+        picked = task.choice_options[index - 1]
+        running = self._store.transition(task_id, TaskStatus.RUNNING)
+        log.info("用户选择", task=task_id, 选了=picked)
+
+        # 立刻返回，真正的活在后台跑——客户端只有 30 秒超时，而一次 claude
+        # 调用远不止。这个坑踩过：approve 早先是同步等的，用户按 1 之后
+        # 听到的是"没有要批准的任务"，其实已经批准成功了。
+        # 照抄 approve() 的后台派发写法，不另起一种。
+        job = asyncio.create_task(
+            self._run_guarded(running, instruction_suffix=picked),
+            name=f"choose-{task_id}",
+        )
+        self._background.add(job)
+        job.add_done_callback(self._background.discard)
+        return running

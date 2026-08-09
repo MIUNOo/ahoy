@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from structlog.testing import capture_logs
 
-from task_server.runtime_state import AutoMode, PlanMode
+from task_server.runtime_state import AutoMode, PlanMode, build_switches
 
 
 class TestMutualExclusion:
@@ -69,3 +69,24 @@ class TestRestoreWarningWording:
         assert warnings, "从「上次开着」的状态文件加载应该记一条告警"
         assert "开关" not in warnings[0]["event"], "文案被基类拼接带偏了"
         assert warnings[0]["event"] == "自动批准仍处于打开状态（上次没关）"
+
+
+class TestSwitchFactory:
+    """Task 1 只造了开关和 excludes()，没有任何生产代码调用它——互斥只在
+    单测里成立，电话上完全不生效。这里守住生产接线入口本身。
+    """
+
+    def test_the_factory_wires_exclusion_both_ways(self, tmp_path):
+        """漏了接线的话互斥只在单测里成立，电话上完全不生效。"""
+        auto, plan = build_switches(tmp_path)
+        plan.set(True)
+        assert not auto.enabled
+        auto.set(True)
+        assert not plan.enabled
+
+    def test_the_factory_uses_the_expected_file_names(self, tmp_path):
+        auto, plan = build_switches(tmp_path)
+        auto.set(True)
+        plan.set(True)
+        assert (tmp_path / "auto_mode.txt").exists()
+        assert (tmp_path / "plan_mode.txt").exists()

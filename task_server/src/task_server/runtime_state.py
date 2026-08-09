@@ -102,3 +102,18 @@ class PlanMode(_Switch):
 
     _log_label = "plan 模式开关"
     _restore_warning = "plan 模式仍处于打开状态（上次没关）"
+
+
+def build_switches(data_dir: Path) -> tuple[AutoMode, PlanMode]:
+    """造出两个开关并接成互斥。
+
+    单独提出来是为了能测：接线漏掉的话，互斥只在单测里成立，电话上
+    完全不生效——而这种缺陷从任何单个开关的测试里都看不出来（两个开关各自
+    的 ``excludes()`` 单测都会照样通过）。生产入口（``__main__.py``）必须
+    调用这个工厂，不能自己裸接线。
+    """
+    auto = AutoMode(data_dir / "auto_mode.txt")
+    plan = PlanMode(data_dir / "plan_mode.txt")
+    auto.excludes(plan)
+    plan.excludes(auto)
+    return auto, plan

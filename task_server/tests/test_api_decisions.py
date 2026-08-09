@@ -1,0 +1,220 @@
+"""plan 开关、待决策查询、按键选择这三个新接口的测试。
+
+延用 test_api.py 的 fixture 写法（client 自建 store/executor/active）——
+两个测试文件的同名 fixture 只在各自文件内生效，互不干扰。
+"""
+
+from __future__ import annotations
+
+import pytest
+from fastapi.testclient import TestClient
+
+from task_server.api import ActiveProject, create_app
+from task_server.executor import TaskExecutor
+from task_server.policy import CHOICE_OPTION_MARKER, CHOICE_QUESTION_MARKER
+from task_server.runtime_state import build_switches
+from task_server.store import TaskStatus, TaskStore
+
+
+@pytest.fixture
+def workspace(tmp_path):
+    root = tmp_path / "projects"
+    root.mkdir()
+    return root
+
+
+@pytest.fixture
+def store(tmp_path):
+    s = TaskStore(tmp_path / "tasks.db")
+    yield s
+
+
+@pytest.fixture
+def executor(store, workspace, tmp_path):
+    # 用工厂接线，不能自己裸接两个开关——auto/plan 的互斥是靠 excludes()
+    # 双向声明的，裸建两个 AutoMode()/PlanMode() 不会自动互斥，
+    # 这个测试文件恰恰要验证互斥在 HTTP 层面真的生效。
+    auto, plan = build_switches(tmp_path / "switches")
+    return TaskExecutor(
+        store,
+        allowed_dirs=[workspace],
+        timeout_seconds=5,
+        auto_mode=auto,
+        plan_mode=plan,
+    )
+
+
+@pytest.fixture
+def active(workspace, monkeypatch):
+    monkeypatch.setattr(
+        "task_server.api.settings.allowed_dirs", str(workspace), raising=False
+    )
+    project = ActiveProject()
+    project.set(str(workspace))
+    return project
+
+
+@pytest.fixture
+def client(store, executor, active, monkeypatch):
+    # 别让后台执行器在测试里真的去跑 claude
+    async def idle():
+        import asyncio
+
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(executor, "run_forever", idle)
+    with TestClient(create_app(store, executor, active)) as c:
+        yield c
+
+
+def _waiting_task(store, status, **fields):
+    """造一个停在某个待决策状态上的任务。
+
+    workdir 故意写死成不在白名单内的 "C:/work"：choose() 会把后台续跑派
+    到 asyncio 任务里，真跑起来会在 resolve_workdir 那一步就被拒绝并安全
+    落成 failed，不会意外起一个真的 claude 子进程。
+    """
+    task = store.create("干活", "C:/work", "1000")
+    store.transition(task.id, TaskStatus.RUNNING)
+    store.transition(task.id, status, **fields)
+    return task.id
+
+
+class TestPlanSwitch:
+    def test_toggle_reports_spoken_state(self, client):
+        body = client.post("/plan", json={"enabled": True}).json()
+        assert "plan" in body["spoken"].lower() or "计划" in body["spoken"]
+        assert client.get("/plan").json()["enabled"] is True
+
+    def test_turning_on_plan_reports_auto_was_turned_off(self, client):
+        """互斥必须说出来，否则用户不知道自动批准被关了。"""
+        client.post("/auto", json={"enabled": True})
+        spoken = client.post("/plan", json={"enabled": True}).json()["spoken"]
+        assert "自动批准" in spoken
+        assert client.get("/auto").json()["enabled"] is False
+
+    def test_turning_off_plan_does_not_mention_auto(self, client):
+        """关闭时不该联动，也就不该在播报里提起 auto。"""
+        client.post("/plan", json={"enabled": True})
+        spoken = client.post("/plan", json={"enabled": False}).json()["spoken"]
+        assert "自动批准" not in spoken
+
+    def test_turning_on_auto_reports_plan_was_turned_off(self, client):
+        """反过来也要说：按 5 开自动批准时如果 plan 正开着，也要念出来。"""
+        client.post("/plan", json={"enabled": True})
+        spoken = client.post("/auto", json={"enabled": True}).json()["spoken"]
+        assert "plan" in spoken.lower() or "计划" in spoken
+        assert client.get("/plan").json()["enabled"] is False
+
+    def test_toggle_with_null_body_flips_current_state(self, client):
+        assert client.get("/plan").json()["enabled"] is False
+        client.post("/plan", json={"enabled": None})
+        assert client.get("/plan").json()["enabled"] is True
+
+
+class TestPendingDecision:
+    def test_nothing_pending_is_empty(self, client):
+        assert client.get("/pending-decision").json() == {}
+
+    def test_choice_is_reported_with_options(self, client, store):
+        task_id = _waiting_task(
+            store,
+            TaskStatus.NEEDS_CHOICE,
+            choice_options=["甲", "乙"],
+            announcement="用哪种？",
+        )
+        body = client.get("/pending-decision").json()
+        assert body["kind"] == "choice"
+        assert body["task_id"] == task_id
+        assert body["options"] == ["甲", "乙"]
+
+    def test_plan_is_reported_without_options(self, client, store):
+        _waiting_task(store, TaskStatus.NEEDS_PLAN, announcement="要改三个文件。")
+        body = client.get("/pending-decision").json()
+        assert body["kind"] == "plan"
+        assert body["options"] == []
+
+    def test_confirm_still_works(self, client, store):
+        """老状态不能因为新增两个兄弟就坏掉。"""
+        _waiting_task(store, TaskStatus.NEEDS_CONFIRM, pending_action="要删文件")
+        assert client.get("/pending-decision").json()["kind"] == "confirm"
+
+    def test_earliest_waiting_task_wins(self, client, store):
+        """多个都在等时报最早那个，count 是等待总数——和 /pending-confirmation 语义一致。"""
+        first = _waiting_task(store, TaskStatus.NEEDS_CONFIRM, pending_action="先来的")
+        _waiting_task(store, TaskStatus.NEEDS_PLAN, announcement="后来的")
+        body = client.get("/pending-decision").json()
+        assert body["task_id"] == first
+        assert body["count"] == 2
+
+    def test_dropped_choice_options_are_recomputed_and_spoken(self, client, store):
+        """dropped 没有单独的数据库列（Task 4 裁定不补列）：靠对 result_text
+        重新跑一遍 extract_choice 拿到。这里造一个超过按键上限（4 个）的选择
+        题，验证重算链路真的接上了，而不是静默丢掉那几个选项。
+        """
+        result_text = (
+            f"{CHOICE_QUESTION_MARKER} 用哪个？\n"
+            f"{CHOICE_OPTION_MARKER} 甲\n"
+            f"{CHOICE_OPTION_MARKER} 乙\n"
+            f"{CHOICE_OPTION_MARKER} 丙\n"
+            f"{CHOICE_OPTION_MARKER} 丁\n"
+            f"{CHOICE_OPTION_MARKER} 戊\n"
+            f"{CHOICE_OPTION_MARKER} 己\n"
+        )
+        _waiting_task(
+            store,
+            TaskStatus.NEEDS_CHOICE,
+            choice_options=["甲", "乙", "丙", "丁"],
+            announcement="用哪个？",
+            result_text=result_text,
+        )
+        body = client.get("/pending-decision").json()
+        assert "2" in body["prompt"]
+
+    def test_missing_result_text_defaults_dropped_to_zero(self, client, store):
+        """老数据没有 result_text 时不能因为算 dropped 而报错，退化成 0。"""
+        _waiting_task(
+            store,
+            TaskStatus.NEEDS_CHOICE,
+            choice_options=["甲", "乙"],
+            announcement="用哪个？",
+        )
+        resp = client.get("/pending-decision")
+        assert resp.status_code == 200
+        assert "另外" not in resp.json()["prompt"]
+
+
+class TestChoose:
+    def test_a_valid_choice_is_accepted(self, client, store):
+        task_id = _waiting_task(
+            store, TaskStatus.NEEDS_CHOICE, choice_options=["甲", "乙"]
+        )
+        assert (
+            client.post(f"/tasks/{task_id}/choose", json={"index": 2}).status_code
+            == 200
+        )
+
+    def test_out_of_range_is_a_400(self, client, store):
+        task_id = _waiting_task(
+            store, TaskStatus.NEEDS_CHOICE, choice_options=["甲", "乙"]
+        )
+        resp = client.post(f"/tasks/{task_id}/choose", json={"index": 9})
+        assert resp.status_code == 400
+
+    def test_choosing_a_task_that_is_not_waiting_is_a_400(self, client, store):
+        task = store.create("干活", "C:/work", "1000")
+        resp = client.post(f"/tasks/{task.id}/choose", json={"index": 1})
+        assert resp.status_code == 400
+
+    def test_valid_choice_returns_a_speakable_reply(self, client, store):
+        task_id = _waiting_task(
+            store, TaskStatus.NEEDS_CHOICE, choice_options=["甲", "乙"]
+        )
+        body = client.post(f"/tasks/{task_id}/choose", json={"index": 1}).json()
+        assert body["spoken"]
+        assert body["task_id"] == task_id
+
+    def test_choosing_an_unknown_task_is_404(self, client):
+        assert (
+            client.post("/tasks/nope/choose", json={"index": 1}).status_code == 404
+        )

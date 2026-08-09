@@ -22,7 +22,8 @@ from pydantic import BaseModel, Field
 from .config import settings
 from .executor import TaskExecutor
 from .policy import PolicyViolation, resolve_workdir
-from .store import Task, TaskNotFound, TaskStatus, TaskStore
+from .runner import extract_choice
+from .store import Task, TaskNotFound, TaskStatus, TaskStore, WAITING_STATUSES
 
 log = structlog.get_logger(__name__)
 
@@ -167,6 +168,26 @@ class SetAuto(BaseModel):
     enabled: bool | None = None
 
 
+class SetPlan(BaseModel):
+    # 不传就是切换（电话按 4 是切换语义）
+    enabled: bool | None = None
+
+
+class ChooseOption(BaseModel):
+    # 从 1 起，和电话上按的数字一致
+    index: int
+
+
+# 三种等待类状态到 /pending-decision 的 kind 字段的映射。
+# 用字典而不是 if/elif 链是为了让"漏映射一种状态"在这里就是个 KeyError，
+# 而不是悄悄退化成某个默认值把新状态的停顿吞掉。
+_DECISION_KIND: dict[TaskStatus, str] = {
+    TaskStatus.NEEDS_CONFIRM: "confirm",
+    TaskStatus.NEEDS_PLAN: "plan",
+    TaskStatus.NEEDS_CHOICE: "choice",
+}
+
+
 def create_app(
     store: TaskStore, executor: TaskExecutor, active: ActiveProject | None = None
 ) -> FastAPI:
@@ -260,7 +281,13 @@ def create_app(
 
         打开时把已经堆在队列里的待确认一并放行 —— 用户正是被堆积卡住的，
         逐个按 1 批准四五次不现实。
+
+        auto 和 plan 互斥（AutoMode/PlanMode 已经用 excludes() 接好了联动
+        本身），但联动只会悄悄把 plan 关掉——用户在电话里看不见屏幕，状态
+        变化不说出来就等于没发生，所以这里要检查联动有没有真的触发，
+        触发了就在播报里提一句。
         """
+        plan_was_on = executor.plan_mode.enabled
         enabled = (
             executor.auto_mode.toggle()
             if payload.enabled is None
@@ -269,13 +296,48 @@ def create_app(
         if not enabled:
             return SpokenReply(spoken="自动批准已关闭，之后需要授权时我会先问你。")
 
+        mutex_note = (
+            "plan 模式已关。" if plan_was_on and not executor.plan_mode.enabled else ""
+        )
+
         started = await executor.approve_all()
         if started:
             return SpokenReply(
-                spoken=f"自动批准已打开，顺便把等着的 {len(started)} 个任务都放行了，"
+                spoken=f"自动批准已打开，{mutex_note}顺便把等着的 {len(started)} 个任务都放行了，"
                 "完成之后回拨给你。"
             )
-        return SpokenReply(spoken="自动批准已打开，之后需要授权我就直接执行，不再问你。")
+        return SpokenReply(
+            spoken=f"自动批准已打开，{mutex_note}之后需要授权我就直接执行，不再问你。"
+        )
+
+    @app.get("/plan")
+    async def get_plan() -> dict[str, Any]:
+        return {"enabled": executor.plan_mode.enabled}
+
+    @app.post("/plan", response_model=SpokenReply)
+    async def set_plan(payload: SetPlan) -> SpokenReply:
+        """开关 plan 模式：打开后派活先出一份计划回拨念给你听，按 1 批准了
+        才真正执行；关闭后派活直接动手。
+
+        和 /auto 对称：互斥联动本身由 _Switch.excludes() 保证，这里只负责
+        在触发联动时把它说出来。
+        """
+        auto_was_on = executor.auto_mode.enabled
+        enabled = (
+            executor.plan_mode.toggle()
+            if payload.enabled is None
+            else executor.plan_mode.set(payload.enabled)
+        )
+        if not enabled:
+            return SpokenReply(spoken="plan 模式已关闭，之后派活会直接动手。")
+
+        mutex_note = (
+            "自动批准已关。" if auto_was_on and not executor.auto_mode.enabled else ""
+        )
+        return SpokenReply(
+            spoken=f"plan 模式已开，{mutex_note}之后派活会先出计划念给你听，"
+            "按 1 批准才会执行。"
+        )
 
     @app.get("/pending-confirmation")
     async def pending_confirmation() -> dict[str, Any]:
@@ -295,6 +357,46 @@ def create_app(
             "instruction": first.instruction,
             "pending_action": first.pending_action,
             "spoken": first.announcement or "有个任务在等你确认。",
+        }
+
+    @app.get("/pending-decision")
+    async def pending_decision() -> dict[str, Any]:
+        """最早那个在等任何一种决定的任务：口头放行、批计划、还是选一个选项。
+
+        统一入口是刻意的——网关不用先猜是哪种停顿，问一次就够，接口内部
+        按状态分派成 kind。这里横跨三种等待态，所以用 ``WAITING_STATUSES``
+        查而不是自己逐个列状态名：漏列一个就是一种停顿永远播报不出来，而
+        ``WAITING_STATUSES`` 将来再加新状态时这里不用跟着改。
+        """
+        waiting = store.list_by_status(*WAITING_STATUSES)
+        if not waiting:
+            return {}
+        first = waiting[0]
+        kind = _DECISION_KIND[first.status]
+
+        prompt = first.announcement or "有个任务在等你决定。"
+        if kind == "choice":
+            # dropped（因超过按键上限而没能给用户的选项数）没有单独的数据库
+            # 列——这是 Task 4 的裁定：extract_choice 是纯函数，result_text
+            # 里存着 claude 的原始输出，在这里对它重新解析一次就能拿到
+            # dropped，和专门存一列等价，却省掉一次迁移。静默丢弃选项会让
+            # 用户以为系统没听懂他的问题，所以必须念出来，不能只是接口内部
+            # 知道。解析不出来（老数据没有 result_text，或者格式对不上）
+            # 就当没有丢弃，不能因为算不出这个数就让整个接口报错。
+            dropped = 0
+            if first.result_text:
+                choice = extract_choice(first.result_text)
+                if choice is not None:
+                    dropped = choice.dropped
+            if dropped:
+                prompt = f"{prompt}另外还有 {dropped} 个选项超过了按键上限，没能报出来。"
+
+        return {
+            "kind": kind,
+            "task_id": first.id,
+            "prompt": prompt,
+            "options": list(first.choice_options) if kind == "choice" else [],
+            "count": len(waiting),
         }
 
     @app.post("/tasks/{task_id}/approve", response_model=SpokenReply)
@@ -320,6 +422,26 @@ def create_app(
             raise HTTPException(status_code=409, detail=str(exc))
         return SpokenReply(
             spoken=task.announcement or "好的，已经取消了。",
+            task_id=task.id,
+            status=str(task.status),
+        )
+
+    @app.post("/tasks/{task_id}/choose", response_model=SpokenReply)
+    async def choose(task_id: str, payload: ChooseOption) -> SpokenReply:
+        """用户在电话上按数字键选了一个选项。
+
+        ``executor.choose`` 对越界或状态不对抛 ``ValueError``——这里转成
+        400 而不是走 approve/deny 那套 409：越界是用户按错了键，是客户端
+        输入的问题，不是"服务器当下状态不允许这个操作"那种冲突。
+        """
+        _get(task_id)
+        try:
+            task = await executor.choose(task_id, payload.index)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        # 和 approve 一样，续跑是后台进行的，这里只能报"已经开始"
+        return SpokenReply(
+            spoken="好的，我继续做，完成之后回拨给你。",
             task_id=task.id,
             status=str(task.status),
         )

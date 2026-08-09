@@ -4,12 +4,12 @@
 
     queued ──► running ──┬──► done
                  ▲       ├──► failed
-                 │       └──► needs_confirm ──┬──► running   (口头放行)
-                 └────────────────────────────┘
-                                              └──► cancelled (口头否决)
+                 │       └──► needs_confirm / needs_plan / needs_choice ──┬──► running   (口头放行/按键选择)
+                 └──────────────────────────────────────────────────────┘
+                                                                          └──► cancelled (口头否决)
 
-``done`` / ``failed`` / ``cancelled`` 是终态。终态与 ``needs_confirm`` 都会触发回拨：
-前者播报成果或失败原因，后者请求口头确认。
+``done`` / ``failed`` / ``cancelled`` 是终态。终态与三种 ``WAITING_STATUSES`` 都会触发回拨：
+前者播报成果或失败原因，后者请求用户做一个决定（口头放行 / 批准计划 / 选一个岔路）。
 """
 
 from __future__ import annotations
@@ -34,22 +34,37 @@ class TaskStatus(StrEnum):
     QUEUED = "queued"
     RUNNING = "running"
     NEEDS_CONFIRM = "needs_confirm"
+    # 计划已出，等用户按 1 批准执行
+    NEEDS_PLAN = "needs_plan"
+    # 岔路口，等用户按数字键选一个
+    NEEDS_CHOICE = "needs_choice"
     DONE = "done"
     FAILED = "failed"
     CANCELLED = "cancelled"
 
 
+# 三种"停下来等用户一个决定"的状态。它们的共性比差异多，凡是
+# 按"在等人"来判断的地方都该用这个集合，别再逐个列举。
+WAITING_STATUSES = frozenset(
+    {TaskStatus.NEEDS_CONFIRM, TaskStatus.NEEDS_PLAN, TaskStatus.NEEDS_CHOICE}
+)
+
 TERMINAL_STATUSES = frozenset({TaskStatus.DONE, TaskStatus.FAILED, TaskStatus.CANCELLED})
 
-# 需要回拨给用户的状态：终态播报结果，needs_confirm 请求口头放行。
-ANNOUNCEABLE_STATUSES = TERMINAL_STATUSES | {TaskStatus.NEEDS_CONFIRM}
+# 需要回拨给用户的状态：终态播报结果，等待类状态请求一个口头/按键决定。
+ANNOUNCEABLE_STATUSES = TERMINAL_STATUSES | WAITING_STATUSES
+
+# 还没走完的任务：排队、执行中、以及各种在等用户决定的状态。
+_ACTIVE_STATUSES = frozenset({TaskStatus.QUEUED, TaskStatus.RUNNING}) | WAITING_STATUSES
 
 _ALLOWED_TRANSITIONS: dict[TaskStatus, frozenset[TaskStatus]] = {
     TaskStatus.QUEUED: frozenset({TaskStatus.RUNNING, TaskStatus.CANCELLED}),
     TaskStatus.RUNNING: frozenset(
-        {TaskStatus.DONE, TaskStatus.FAILED, TaskStatus.NEEDS_CONFIRM, TaskStatus.CANCELLED}
+        {TaskStatus.DONE, TaskStatus.FAILED, TaskStatus.CANCELLED} | WAITING_STATUSES
     ),
     TaskStatus.NEEDS_CONFIRM: frozenset({TaskStatus.RUNNING, TaskStatus.CANCELLED}),
+    TaskStatus.NEEDS_PLAN: frozenset({TaskStatus.RUNNING, TaskStatus.CANCELLED}),
+    TaskStatus.NEEDS_CHOICE: frozenset({TaskStatus.RUNNING, TaskStatus.CANCELLED}),
     TaskStatus.DONE: frozenset(),
     TaskStatus.FAILED: frozenset(),
     TaskStatus.CANCELLED: frozenset(),
@@ -94,6 +109,13 @@ class Task:
     # 被口头放行过几轮。用来识别"批准了还是执行不了"的死循环。
     approval_rounds: int = 0
     changed_files: list[str] = field(default_factory=list)
+    # plan 模式下的完整计划正文。存库而不是存 ~/.claude/plans/ ——
+    # 那个目录在白名单之外写不进去，而且我们本来就要在电话里念它。
+    plan_text: str | None = None
+    choice_options: list[str] = field(default_factory=list)
+    # confirm + plan + choice 的总轮次。防的是"一个想不明白的任务
+    # 无限问下去"，而每一轮都是一次完整 claude 调用加一通电话。
+    decision_rounds: int = 0
 
     @property
     def is_terminal(self) -> bool:
@@ -127,6 +149,9 @@ CREATE INDEX IF NOT EXISTS idx_tasks_created ON tasks(created_at);
 _ADDED_COLUMNS = {
     "announce_attempts": "announce_attempts INTEGER NOT NULL DEFAULT 0",
     "approval_rounds": "approval_rounds INTEGER NOT NULL DEFAULT 0",
+    "plan_text": "plan_text TEXT",
+    "choice_options": "choice_options TEXT NOT NULL DEFAULT '[]'",
+    "decision_rounds": "decision_rounds INTEGER NOT NULL DEFAULT 0",
 }
 
 
@@ -149,6 +174,9 @@ def _row_to_task(row: sqlite3.Row) -> Task:
         announce_attempts=row["announce_attempts"],
         approval_rounds=row["approval_rounds"],
         changed_files=json.loads(row["changed_files"] or "[]"),
+        plan_text=row["plan_text"],
+        choice_options=json.loads(row["choice_options"] or "[]"),
+        decision_rounds=row["decision_rounds"],
     )
 
 
@@ -247,7 +275,7 @@ class TaskStore:
             for key, value in fields.items():
                 if key not in _MUTABLE_FIELDS:
                     raise ValueError(f"不可更新的字段：{key}")
-                updates[key] = json.dumps(value) if key == "changed_files" else value
+                updates[key] = json.dumps(value) if key in _JSON_FIELDS else value
 
             assignments = ", ".join(f"{k} = ?" for k in updates)
             conn.execute(
@@ -265,7 +293,7 @@ class TaskStore:
             if key not in _MUTABLE_FIELDS:
                 raise ValueError(f"不可更新的字段：{key}")
         payload = {
-            k: (json.dumps(v) if k == "changed_files" else v) for k, v in fields.items()
+            k: (json.dumps(v) if k in _JSON_FIELDS else v) for k, v in fields.items()
         }
         with self._write() as conn:
             assignments = ", ".join(f"{k} = ?" for k in payload)
@@ -292,6 +320,15 @@ class TaskStore:
                 raise TaskNotFound(task_id)
             row = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
         return _row_to_task(row)
+
+    def record_decision(self, task_id: str) -> Task:
+        """记一次决策轮次（confirm/plan/choice 共用）。防的是想不明白的任务无限问下去。"""
+        with self._write() as conn:
+            conn.execute(
+                "UPDATE tasks SET decision_rounds = decision_rounds + 1 WHERE id = ?",
+                (task_id,),
+            )
+        return self.get(task_id)
 
     def record_announce_attempt(self, task_id: str) -> Task:
         """记一次回拨尝试。达到上限后调度器就不再拨了。"""
@@ -326,8 +363,12 @@ class TaskStore:
         return [_row_to_task(r) for r in rows]
 
     def list_active(self) -> list[Task]:
-        """还没走完的任务，电话里问「现在几个活在跑」时用。"""
-        return self.list_by_status(TaskStatus.QUEUED, TaskStatus.RUNNING, TaskStatus.NEEDS_CONFIRM)
+        """还没走完的任务，电话里问「现在几个活在跑」时用。
+
+        必须覆盖所有等待类状态：回拨调度器靠这个判断"线路是不是空闲"，
+        漏掉一种就会在用户还在等决策时又拨一通电话过去。
+        """
+        return self.list_by_status(*_ACTIVE_STATUSES)
 
     def list_recent(self, limit: int = 20) -> list[Task]:
         with self._lock:
@@ -399,5 +440,11 @@ _MUTABLE_FIELDS = frozenset(
         "announce_attempts",
         "approval_rounds",
         "changed_files",
+        "plan_text",
+        "choice_options",
+        "decision_rounds",
     }
 )
+
+# 存成 JSON 文本的字段：SQLite 没有原生的列表类型。
+_JSON_FIELDS = frozenset({"changed_files", "choice_options"})

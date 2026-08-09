@@ -5,10 +5,12 @@ from __future__ import annotations
 import pytest
 
 from task_server.store import (
+    ANNOUNCEABLE_STATUSES,
     InvalidTransition,
     TaskNotFound,
     TaskStatus,
     TaskStore,
+    _ACTIVE_STATUSES,
 )
 
 
@@ -270,3 +272,44 @@ class TestPersistence:
         store = TaskStore(tmp_path / "nested" / "deeper" / "tasks.db")
         assert store.create("x", "y", "1000").id
         store.close()
+
+
+class TestDecisionStates:
+    def test_running_can_go_to_needs_plan(self, store):
+        task = store.create("干活", "C:/x", "1000")
+        store.transition(task.id, TaskStatus.RUNNING)
+        assert store.transition(task.id, TaskStatus.NEEDS_PLAN).status is TaskStatus.NEEDS_PLAN
+
+    def test_needs_plan_can_resume(self, store):
+        task = store.create("干活", "C:/x", "1000")
+        store.transition(task.id, TaskStatus.RUNNING)
+        store.transition(task.id, TaskStatus.NEEDS_PLAN)
+        assert store.transition(task.id, TaskStatus.RUNNING).status is TaskStatus.RUNNING
+
+    def test_needs_choice_round_trip(self, store):
+        task = store.create("干活", "C:/x", "1000")
+        store.transition(task.id, TaskStatus.RUNNING)
+        store.transition(task.id, TaskStatus.NEEDS_CHOICE, choice_options=["甲", "乙"])
+        assert store.get(task.id).choice_options == ["甲", "乙"]
+        store.transition(task.id, TaskStatus.RUNNING)
+
+    def test_both_states_are_announceable(self):
+        """不回拨的话用户根本不知道有东西在等他。"""
+        assert TaskStatus.NEEDS_PLAN in ANNOUNCEABLE_STATUSES
+        assert TaskStatus.NEEDS_CHOICE in ANNOUNCEABLE_STATUSES
+
+    def test_both_states_count_as_active(self):
+        """在等决策的任务占着线路，announcer 判空闲时要看得见它们。"""
+        assert TaskStatus.NEEDS_PLAN in _ACTIVE_STATUSES
+        assert TaskStatus.NEEDS_CHOICE in _ACTIVE_STATUSES
+
+    def test_plan_text_survives(self, store):
+        task = store.create("干活", "C:/x", "1000")
+        store.update_fields(task.id, plan_text="第一步……")
+        assert store.get(task.id).plan_text == "第一步……"
+
+    def test_decision_rounds_increment(self, store):
+        task = store.create("干活", "C:/x", "1000")
+        store.record_decision(task.id)
+        store.record_decision(task.id)
+        assert store.get(task.id).decision_rounds == 2

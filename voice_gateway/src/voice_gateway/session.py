@@ -61,8 +61,16 @@ class CallSession:
         barge_in_enabled: bool = False,
         after_greeting: Callable[[], Awaitable[None]] | None = None,
         dtmf_handler: DtmfHandler | None = None,
+        greeting_is_report: bool = False,
     ) -> None:
         self._dtmf_handler = dtmf_handler
+        # 汇报期间不接受指令：音频通道不能被抢走，否则用户听到的就是
+        # "汇报中途结束"。从构造时就置位而不是等播放开始，免得读音频的任务
+        # 抢先跑起来时窗口还没打开。
+        self._report_in_progress = greeting_is_report
+        # 但按键**不能丢**。丢了就回到"按 1 批准了，他却说没有要批准的任务"
+        # 那个坑里，用户会认为热键又坏了。押后到念完再处理。
+        self._deferred_digit: str | None = None
         # 按键在读音频的任务里到达，语音回复在另一个任务里产生。没有锁的话
         # 两边会同时往同一路通话里推音频，听起来就是两个声音叠在一起。
         self._speaking = asyncio.Lock()
@@ -114,12 +122,18 @@ class CallSession:
 
             await self._warm_up()
             if self._greeting:
-                await self.say(self._greeting)
+                try:
+                    await self.say(self._greeting)
+                finally:
+                    self._report_in_progress = False
                 if self._after_greeting:
                     try:
                         await self._after_greeting()
                     except Exception:
                         self._log.exception("开场白回调失败")
+                await self._flush_deferred_digit()
+            else:
+                self._report_in_progress = False
 
             # 通话的生命周期由**对端挂断**决定，而不是 ASR 结果流的结束。
             # 反过来等 consumer 会有个隐蔽后果：ASR 连接一旦早断，结果流随之
@@ -215,6 +229,12 @@ class CallSession:
         """
         if self._dtmf_handler is None:
             return
+        if self._report_in_progress:
+            # 只留最后一次按键：连按多下通常是没听见回应又按了一遍，
+            # 排队逐个执行会把同一个决定重复做几次。
+            self._deferred_digit = digit
+            self._log.info("汇报中，按键押后到念完再处理", t=self._t, digit=digit)
+            return
         try:
             reply = await self._dtmf_handler(digit)
         except Exception:
@@ -222,6 +242,12 @@ class CallSession:
             reply = "抱歉，这个按键没处理成功。"
         if reply:
             await self.say(reply)
+
+    async def _flush_deferred_digit(self) -> None:
+        digit, self._deferred_digit = self._deferred_digit, None
+        if digit is not None:
+            self._log.info("汇报念完，处理押后的按键", t=self._t, digit=digit)
+            await self.on_dtmf(digit)
 
     def _handle_vad(self, pcm: bytes) -> None:
         for result in self._vad.feed(pcm):
@@ -290,6 +316,13 @@ class CallSession:
                 continue
 
             self._definite_count += 1
+            if self._report_in_progress:
+                # 汇报期间说的话不当指令。实测这时候 ASR 收到的基本都是听筒里
+                # 漏回来的回声 —— 把自己念的内容当成新指令派出去过。
+                self._log.info(
+                    "汇报中，这句话不当指令", t=self._t, text=transcript.text[:40]
+                )
+                continue
             waited = (
                 round(time.monotonic() - self._speech_ended_at, 2)
                 if self._speech_ended_at

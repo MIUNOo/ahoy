@@ -52,9 +52,21 @@ NAMESPACE = "BidirectionalTTS"
 # "一句念完了" 和 "这一片没有音频" 能区分开。
 SENTENCE_BOUNDARY = b"\x00__sentence__\x00"
 
+# 一句话最多重连几次。连接偶尔会被服务端掐掉，重来一次基本就好；
+# 无限重试则会把整通电话吊在一句话上，还不如让上层知道念不出来。
+MAX_RECONNECTS = 2
+
 
 class TtsError(Exception):
     pass
+
+
+class TtsUnavailable(TtsError):
+    """连接层面的故障：连不上、断了、等超时。
+
+    和它对立的是服务端明确拒绝（音色没开通、参数不对）。这两类必须分开：
+    重连只能治前者，对后者重试纯属浪费时间 —— 同样的请求重来一遍还是会被拒。
+    """
 
 
 class TtsClient:
@@ -92,6 +104,19 @@ class TtsClient:
     def is_connected(self) -> bool:
         return self._ws is not None
 
+    async def _discard_connection(self) -> None:
+        """扔掉废掉的连接。
+
+        出错后把它留着是之前那个 bug 的关键一环：一次断线之后，这通电话
+        剩下的每一次开口都会继续失败，用户听到的是"汇报中途结束、之后
+        再没声音"。置空之后下一次合成会自己重连。
+        """
+        ws, self._ws = self._ws, None
+        if ws is None:
+            return
+        with contextlib.suppress(Exception):
+            await ws.close()
+
     async def connect(self) -> None:
         request_id = str(uuid.uuid4())
         headers = self._creds.headers(request_id, connect_id=str(uuid.uuid4()))
@@ -103,7 +128,7 @@ class TtsClient:
                 self._connect_timeout,
             )
         except (OSError, asyncio.TimeoutError, websockets.WebSocketException) as exc:
-            raise TtsError(f"连接 TTS 失败：{exc}") from exc
+            raise TtsUnavailable(f"连接 TTS 失败：{exc}") from exc
 
         await self._send_event(TtsEvent.START_CONNECTION, {})
         message = await self._expect_event({TtsEvent.CONNECTION_STARTED})
@@ -111,16 +136,40 @@ class TtsClient:
             raise TtsError(f"TTS 建立连接被拒：{message.payload[:200]!r}")
 
     async def synthesize(self, text: str) -> AsyncIterator[bytes]:
-        """合成一句话，流式产出 8kHz PCM。
+        """合成一句话，流式产出 8kHz PCM，断线自动重连重试。
 
         流式产出而不是攒齐再返回，是为了让播放能尽早开始 —— 电话里几百毫秒的
         静默都很明显。
+
+        **为什么要在这一层重试**：上层 :meth:`CallSession.say` 会把异常吞掉只
+        记一行日志，所以任何失败在用户耳朵里都是"话说到一半没了"。播报稿是
+        一次性拿到的，重念一遍不会丢内容 —— 宁可让接缝处重复几个字，也不能
+        让用户听不到后半段。
         """
         if not text.strip():
             return
-        if self._ws is None:
-            raise TtsError("尚未连接")
 
+        attempt = 0
+        while True:
+            try:
+                if self._ws is None:
+                    await self.connect()
+                async for chunk in self._synthesize_once(text):
+                    yield chunk
+                return
+            except TtsUnavailable as exc:
+                await self._discard_connection()
+                attempt += 1
+                if attempt > MAX_RECONNECTS:
+                    raise
+                log.warning(
+                    "合成失败，重连后重念这一段",
+                    第几次=attempt,
+                    chars=len(text),
+                    error=str(exc),
+                )
+
+    async def _synthesize_once(self, text: str) -> AsyncIterator[bytes]:
         session_id = str(uuid.uuid4())
         params = {
             "speaker": self._voice,
@@ -189,9 +238,9 @@ class TtsClient:
             try:
                 raw = await asyncio.wait_for(self._ws.recv(), self._response_timeout)
             except asyncio.TimeoutError as exc:
-                raise TtsError("等待合成音频超时") from exc
+                raise TtsUnavailable("等待合成音频超时") from exc
             except websockets.ConnectionClosed as exc:
-                raise TtsError(f"合成过程中连接关闭：{exc}") from exc
+                raise TtsUnavailable(f"合成过程中连接关闭：{exc}") from exc
 
             try:
                 message = parse(raw)
@@ -221,25 +270,29 @@ class TtsClient:
         self, event: TtsEvent, payload: dict, *, session_id: str | None = None
     ) -> None:
         assert self._ws is not None
-        await self._ws.send(
-            build(
-                MessageType.FULL_CLIENT_REQUEST,
-                json_payload(payload),
-                flags=Flags.WITH_EVENT,
-                event=int(event),
-                session_id=session_id,
-                compression=Compression.GZIP,
-            )
+        frame = build(
+            MessageType.FULL_CLIENT_REQUEST,
+            json_payload(payload),
+            flags=Flags.WITH_EVENT,
+            event=int(event),
+            session_id=session_id,
+            compression=Compression.GZIP,
         )
+        try:
+            await self._ws.send(frame)
+        except (websockets.ConnectionClosed, OSError) as exc:
+            # 不裹一层的话这里抛的是原始 websockets 异常，synthesize 的重试
+            # 只认 TtsUnavailable，会直接漏过去变成一次静默截断。
+            raise TtsUnavailable(f"发送 {event.name} 时连接已断：{exc}") from exc
 
     async def _expect_event(self, expected: set[TtsEvent]):
         assert self._ws is not None
         try:
             raw = await asyncio.wait_for(self._ws.recv(), self._response_timeout)
         except asyncio.TimeoutError as exc:
-            raise TtsError(f"等待事件 {expected} 超时") from exc
+            raise TtsUnavailable(f"等待事件 {expected} 超时") from exc
         except websockets.ConnectionClosed as exc:
-            raise TtsError(f"等待事件时连接关闭：{exc}") from exc
+            raise TtsUnavailable(f"等待事件时连接关闭：{exc}") from exc
 
         message = parse(raw)
         if message.is_error:

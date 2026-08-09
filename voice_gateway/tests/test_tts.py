@@ -175,7 +175,48 @@ class TestFailures:
         with pytest.raises(TtsError, match="会话失败"):
             await _collect(client)
 
-    async def test_synthesize_without_connecting_raises(self):
+    async def test_a_rejected_request_is_not_retried(self):
+        """服务端明确拒绝时不该重连重试 —— 同样的请求重来还是会被拒。
+
+        只有连接层面的故障才值得重试，见 test_tts_reconnect.py。
+        """
         client = TtsClient(Credentials("a", "b", "c"))
-        with pytest.raises(TtsError, match="尚未连接"):
+        client._ws = ScriptedSocket(
+            [
+                _event_frame(TtsEvent.SESSION_STARTED),
+                _event_frame(TtsEvent.SESSION_FAILED, {"error": "voice not allowed"}),
+            ]
+        )
+        connects = 0
+
+        async def counting_connect() -> None:
+            nonlocal connects
+            connects += 1
+
+        client.connect = counting_connect  # type: ignore[method-assign]
+
+        with pytest.raises(TtsError):
             await _collect(client)
+        assert connects == 0, "被拒绝的请求不该触发重连"
+
+    async def test_no_connection_is_established_on_demand(self):
+        """没有连接时自己连回来，而不是抛"尚未连接"。
+
+        旧行为会让回电播报一个字都出不来 —— `say()` 把异常吞掉只记一行日志，
+        用户那头就是"汇报中途结束"。
+        """
+        client = TtsClient(Credentials("a", "b", "c"))
+
+        async def fake_connect() -> None:
+            client._ws = ScriptedSocket(
+                [
+                    _event_frame(TtsEvent.SESSION_STARTED),
+                    _audio_frame(b"\x09" * 40),
+                    _event_frame(TtsEvent.TTS_SENTENCE_END),
+                    _event_frame(TtsEvent.SESSION_FINISHED),
+                ]
+            )
+
+        client.connect = fake_connect  # type: ignore[method-assign]
+
+        assert b"".join(await _collect(client)) == b"\x09" * 40

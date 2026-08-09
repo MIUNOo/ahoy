@@ -34,6 +34,20 @@ DEFAULT_GREETING = "你好，我在。有什么要我做的？"
 
 # 补报积压时最多一口气念几条。念太多用户根本记不住，剩下的让他问进度。
 MAX_SPOKEN_BACKLOG = 2
+
+# 汇报的结束语。电话里没有进度条，用户分不清"念完了"和"线路断了" ——
+# 这次反馈的"有的时候在汇报中途就结束"里，有一部分其实是正常念完的短汇报。
+REPORT_DONE = "汇报完毕。"
+
+
+def finish_report(text: str) -> str:
+    """给汇报稿加上结束语。已经有了就不再叠加。"""
+    text = text.strip()
+    if not text:
+        return REPORT_DONE
+    if text.endswith(REPORT_DONE):
+        return text
+    return f"{text} {REPORT_DONE}"
 from .tts import TtsClient, credentials_from_settings as tts_credentials
 from .vad import VoiceActivityDetector
 
@@ -113,7 +127,9 @@ class Gateway:
                 ) as tts,
             ):
                 router = DialogRouter(self.tasks, context.caller_number)
-                greeting, after_greeting = await self._opening(context, router)
+                greeting, after_greeting, is_report = await self._opening(
+                    context, router
+                )
                 session = CallSession(
                     conn,
                     context,
@@ -124,6 +140,7 @@ class Gateway:
                     dtmf_handler=router.handle_dtmf,
                     greeting=greeting,
                     after_greeting=after_greeting,
+                    greeting_is_report=is_report,
                     answer_delay_seconds=settings.answer_delay_seconds,
                     recordings_dir=settings.recordings_path,
                     barge_in_enabled=settings.barge_in_enabled,
@@ -159,10 +176,11 @@ class Gateway:
             return (
                 f"有 {waiting} 个任务在等你确认。{HOTKEY_HELP}{auto_note}",
                 None,
+                False,
             )
 
         if not undelivered:
-            return DEFAULT_GREETING + auto_note, None
+            return DEFAULT_GREETING + auto_note, None, False
 
         spoken = [item.announcement for item in undelivered[:MAX_SPOKEN_BACKLOG]]
         parts = [f"有 {len(undelivered)} 条结果之前没打通，现在告诉你。", *spoken]
@@ -180,13 +198,17 @@ class Gateway:
                 await self.tasks.mark_announced(task_id)
             log.info("补报未送达结果已销账", count=len(told))
 
-        return " ".join(parts), mark_told
+        # 补报也是汇报：同样不许被打断，同样要有结束语
+        return finish_report(" ".join(parts)), mark_told, True
 
     async def _opening(self, context: CallContext, router: DialogRouter):
-        """决定这通电话的开场白，以及念完之后要做什么。
+        """决定这通电话的开场白、念完之后要做什么、以及它算不算一段汇报。
 
         呼入是问候语；回电播报则把播报稿当开场白 —— 走同一条路径，所以用户
         听完可以直接追问，而不是被单向通知完就挂掉。
+
+        第三个返回值决定播放期间是否封锁指令。只有汇报封锁：普通问候语也封的话，
+        会把用户抢答的指令吞掉。
         """
         # 每通电话都先问服务端有没有在等确认的。这一步是必须的：待确认状态
         # 一度只活在发起回拨的那次通话里，用户挂断重拨就再也批准不了。
@@ -199,7 +221,7 @@ class Gateway:
             task = await self.tasks.get_task(context.task_id)
         except TaskServerError as exc:
             log.warning("取播报稿失败", task=context.task_id, error=str(exc))
-            return "我这边有个任务有结果了，但详情没取到。", None
+            return finish_report("我这边有个任务有结果了，但详情没取到。"), None, True
 
         announcement = task.announcement
         if task.status == "needs_confirm":
@@ -214,7 +236,7 @@ class Gateway:
             await self.tasks.mark_announced(task_id)
             log.info("播报已销账", task=task_id)
 
-        return announcement, mark_done
+        return finish_report(announcement), mark_done, True
 
     # ── ARI 侧 ──────────────────────────────────────────
 

@@ -9,7 +9,65 @@ import structlog
 log = structlog.get_logger(__name__)
 
 
-class AutoMode:
+class _Switch:
+    """可落盘、可互斥的开关。
+
+    落盘是因为用户选的是开关式而非限时：「手动关闭前一直生效」就意味着重启
+    也得记着，否则服务一重启它悄悄变回默认，用户还以为开着。
+    """
+
+    _log_label = "开关"
+
+    def __init__(self, state_file: Path | None = None) -> None:
+        self._state_file = state_file
+        self._enabled = False
+        self._peer: _Switch | None = None
+        self._load()
+
+    @property
+    def enabled(self) -> bool:
+        return self._enabled
+
+    def excludes(self, other: _Switch) -> None:
+        """声明与另一个开关互斥。两边都要调，才是双向互斥。"""
+        self._peer = other
+
+    def set(self, enabled: bool) -> bool:
+        self._enabled = enabled
+        self._save()
+        # 只在「打开」时去关对方。关闭时不动对方，否则关掉一个会莫名
+        # 打开另一个。
+        if enabled and self._peer is not None and self._peer.enabled:
+            self._peer.set(False)
+        log.info(self._log_label, enabled=enabled)
+        return self._enabled
+
+    def toggle(self) -> bool:
+        return self.set(not self._enabled)
+
+    def _load(self) -> None:
+        if self._state_file is None or not self._state_file.exists():
+            return
+        try:
+            self._enabled = self._state_file.read_text(encoding="utf-8").strip() == "on"
+        except OSError:
+            return
+        if self._enabled:
+            log.warning(f"{self._log_label}仍处于打开状态（上次没关）")
+
+    def _save(self) -> None:
+        if self._state_file is None:
+            return
+        try:
+            self._state_file.parent.mkdir(parents=True, exist_ok=True)
+            self._state_file.write_text(
+                "on" if self._enabled else "off", encoding="utf-8"
+            )
+        except OSError as exc:
+            log.warning(f"保存{self._log_label}失败，重启后会丢", error=str(exc))
+
+
+class AutoMode(_Switch):
     """自动批准开关。
 
     打开之后，任务再要求授权时不再回拨询问，直接放行续跑。适合「我现在就要
@@ -25,41 +83,16 @@ class AutoMode:
     - 每通电话的开场白都会提醒它开着，因为没有到期时间，很容易忘。
     """
 
-    def __init__(self, state_file: Path | None = None) -> None:
-        self._state_file = state_file
-        self._enabled = False
-        self._load()
+    _log_label = "自动批准开关"
 
-    @property
-    def enabled(self) -> bool:
-        return self._enabled
 
-    def set(self, enabled: bool) -> bool:
-        self._enabled = enabled
-        self._save()
-        log.info("自动批准开关", enabled=enabled)
-        return self._enabled
+class PlanMode(_Switch):
+    """plan 模式开关。
 
-    def toggle(self) -> bool:
-        return self.set(not self._enabled)
+    打开之后，派活不再直接动手，而是先出一份计划回拨念给用户听，按 1 批准了
+    才真正执行。和 auto 互斥 —— 一个是「先给我看清楚」，另一个是「别问我」。
 
-    def _load(self) -> None:
-        if self._state_file is None or not self._state_file.exists():
-            return
-        try:
-            self._enabled = self._state_file.read_text(encoding="utf-8").strip() == "on"
-        except OSError:
-            return
-        if self._enabled:
-            log.warning("自动批准仍处于打开状态（上次没关）")
+    只读性不靠这个开关保证，靠 PLAN_TOOLS 里没有写工具，见 policy.py。
+    """
 
-    def _save(self) -> None:
-        if self._state_file is None:
-            return
-        try:
-            self._state_file.parent.mkdir(parents=True, exist_ok=True)
-            self._state_file.write_text(
-                "on" if self._enabled else "off", encoding="utf-8"
-            )
-        except OSError as exc:
-            log.warning("保存自动批准开关失败，重启后会丢", error=str(exc))
+    _log_label = "plan 模式开关"

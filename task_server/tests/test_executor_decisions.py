@@ -8,8 +8,8 @@ from __future__ import annotations
 
 import pytest
 
-from task_server.executor import MAX_DECISION_ROUNDS
-from task_server.policy import PLAN_SUMMARY_MARKER
+from task_server.executor import MAX_APPROVAL_ROUNDS, MAX_DECISION_ROUNDS
+from task_server.policy import CONFIRM_MARKER, PLAN_SUMMARY_MARKER
 from task_server.store import TaskStatus
 
 
@@ -119,6 +119,41 @@ class TestPlanDispatch:
         assert done.status is TaskStatus.DONE
         # 续跑不再是计划阶段，写工具必须回来，否则永远干不完
         assert "Write" in fake_claude.last_allowed_tools
+
+    async def test_approving_a_plan_does_not_spend_approval_rounds(
+        self, executor, store, fake_claude, workdir
+    ):
+        """approval_rounds 专门识别"批准了还是执行不了"的确认死循环，
+        批一次计划和这个语义无关，不该跟着占用这个预算。
+
+        复现过的 bug：批一次计划（approval_rounds 被错误地累加到 1），
+        紧接着只经历**一次**真实的重复索权就被误判成"批准了还是执行不了"，
+        提前失败——而那其实只是第一次真实重复。
+        """
+        executor.plan_mode.set(True)
+        fake_claude.result = "计划\nPLAN_SUMMARY: 摘要"
+        task = store.create("干活", workdir, "1000")
+        await executor.run_once()
+        await executor.wait_idle()
+        assert store.get(task.id).status is TaskStatus.NEEDS_PLAN
+
+        # 批准计划——不该动 approval_rounds
+        fake_claude.result = f"{CONFIRM_MARKER} 需要清理构建产物"
+        await executor.approve(task.id)
+        await executor.wait_idle()
+        after_plan_approval = store.get(task.id)
+        assert after_plan_approval.status is TaskStatus.NEEDS_CONFIRM
+        assert after_plan_approval.approval_rounds == 0
+
+        # 第一次真实的重复索权：批准之后应该还在等，不该被提前判失败
+        await executor.approve(task.id)
+        await executor.wait_idle()
+        current = store.get(task.id)
+        assert current.status is TaskStatus.NEEDS_CONFIRM, (
+            "只批准过一次真实确认，approval_rounds 应该是 1，"
+            f"不到 MAX_APPROVAL_ROUNDS={MAX_APPROVAL_ROUNDS}，不该被判失败"
+        )
+        assert current.approval_rounds == 1
 
     async def test_denying_a_plan_cancels_the_task(
         self, executor, store, fake_claude, workdir
@@ -261,3 +296,66 @@ class TestDecisionRounds:
             await executor.wait_idle()
 
         assert store.get(task.id).status is TaskStatus.FAILED
+
+    async def test_confirm_rounds_count_toward_the_same_limit(
+        self, executor, store, fake_claude, workdir
+    ):
+        """confirm 的每一轮也要计入 decision_rounds，不能独立于总预算之外
+        （即便这个纯 confirm 场景里，更具体的 approval_rounds 先一步判定
+        失败——两套机制并存不冲突，混合场景见下一条测试）。
+        """
+        fake_claude.result = f"{CONFIRM_MARKER} 需要清理"
+        task = store.create("干活", workdir, "1000")
+        await executor.run_once()
+        await executor.wait_idle()
+        assert store.get(task.id).decision_rounds == 1
+
+        for _ in range(MAX_DECISION_ROUNDS + 2):
+            current = store.get(task.id)
+            if current.status is not TaskStatus.NEEDS_CONFIRM:
+                break
+            await executor.approve(task.id)
+            await executor.wait_idle()
+
+        final = store.get(task.id)
+        assert final.status is TaskStatus.FAILED
+        # 纯 confirm 场景下 approval_rounds（上限 2）比 decision_rounds
+        # （上限 3）更早触发——这本身没问题，两套机制都在正常工作，只是
+        # 这条路径恰好是更具体的 approval_rounds 先判的。decision_rounds
+        # 仍然被如实记到了 3（没有超过 3，但也没有被绕过或漏记）。
+        assert final.decision_rounds == 3
+
+    async def test_mixed_confirm_plan_choice_fail_at_the_fourth_decision(
+        self, executor, store, fake_claude, workdir
+    ):
+        """三种停顿混合累计到第 4 次决策就该失败，不管类型怎么换着来。
+
+        用户拍板的语义：一个任务全生命周期最多停下来问 3 次，不管什么类型；
+        再想问就直接失败并回拨告知。
+        """
+        executor.plan_mode.set(True)
+        fake_claude.result = "计划\nPLAN_SUMMARY: 摘要"
+        task = store.create("干活", workdir, "1000")
+        await executor.run_once()
+        await executor.wait_idle()
+        assert store.get(task.id).status is TaskStatus.NEEDS_PLAN
+        assert store.get(task.id).decision_rounds == 1
+
+        fake_claude.result = "NEEDS_CHOICE: 换个方式？\nCHOICE: 甲\nCHOICE: 乙"
+        await executor.approve(task.id)  # 批准计划
+        await executor.wait_idle()
+        assert store.get(task.id).status is TaskStatus.NEEDS_CHOICE
+        assert store.get(task.id).decision_rounds == 2
+
+        fake_claude.result = f"{CONFIRM_MARKER} 需要清理构建产物"
+        await executor.choose(task.id, 1)
+        await executor.wait_idle()
+        assert store.get(task.id).status is TaskStatus.NEEDS_CONFIRM
+        assert store.get(task.id).decision_rounds == 3
+
+        # 第 4 次停顿——不管类型是什么，累计到第 4 次就该失败
+        await executor.approve(task.id)
+        await executor.wait_idle()
+        final = store.get(task.id)
+        assert final.status is TaskStatus.FAILED
+        assert final.decision_rounds == 4

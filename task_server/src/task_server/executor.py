@@ -49,10 +49,14 @@ POLL_INTERVAL_SECONDS = 1.0
 # 而不是无休止地回拨请求授权。
 MAX_APPROVAL_ROUNDS = 2
 
-# 一个任务全生命周期内 plan + choice 决策最多问几轮。confirm 走自己的
-# approval_rounds/MAX_APPROVAL_ROUNDS 计数，逻辑不变、不共用这个上限。
+# 一个任务全生命周期内 confirm + plan + choice 三种停顿合计最多问几轮。
 # 上限不是为了省钱，是因为每一轮都要打一通电话给用户——对应实测踩过的
 # "一个想不明白的任务打了 15 通电话"那类 bug。
+#
+# 和 approval_rounds/MAX_APPROVAL_ROUNDS 是两套互不合并的机制，各管各的：
+# approval_rounds 只在 confirm 被真正批准时累加，专门识别"批准了还是执行
+# 不了"这一种死循环；decision_rounds 在三种停顿各自发生时都累加，管的是
+# "总共打扰用户几次"这个更宽的预算，与是否被批准过无关。
 MAX_DECISION_ROUNDS = 3
 
 # 放行危险操作时临时追加的工具权限。按类别授予而不是全开，
@@ -275,11 +279,14 @@ class TaskExecutor:
            非计划执行里都生效（见 ``_execute``），排最前是因为哪怕这一轮
            其实是在出计划，模型也可能自己选择用这个格式提问。
         2. 本轮是 planning → ``needs_plan``。
-        3. 其余走原有 confirm / 终态逻辑，不变。
+        3. 其余是原有 confirm / 终态逻辑。
 
-        plan 与 choice 共用 ``decision_rounds``/``MAX_DECISION_ROUNDS`` 这一个
-        上限；confirm 沿用它自己原有的 ``approval_rounds``/``MAX_APPROVAL_ROUNDS``
-        —— 两套机制职责不同，不合并。
+        三种停顿（confirm/plan/choice）都会 ``record_decision`` 并检查
+        ``MAX_DECISION_ROUNDS``——这是全局预算，管的是"总共打扰用户几次"，
+        与是否被批准过无关。confirm 分支另外还保留它自己原有的
+        ``approval_rounds``/``MAX_APPROVAL_ROUNDS`` 检查，专门识别"批准了
+        还是执行不了"这一种更具体的死循环；两套机制并存、各查各的，谁先
+        触发谁说了算。
         """
         if result.session_id:
             self._store.update_fields(task.id, session_id=result.session_id)
@@ -325,10 +332,23 @@ class TaskExecutor:
                 )
                 log.info("计划已出，等待批准", task=task.id)
         elif result.is_blocked:
+            # 全局决策预算：先查这个任务总共已经停下来问过用户几次
+            # （confirm + plan + choice 合计），不管这一轮具体是哪种类型。
+            current = self._store.record_decision(task.id)
+            if current.decision_rounds > MAX_DECISION_ROUNDS:
+                updated = self._finish_failed(
+                    task, f"问了 {current.decision_rounds} 轮还定不下来，先停了。"
+                )
+                if self._announce:
+                    try:
+                        await self._announce(updated)
+                    except Exception:
+                        log.exception("回拨播报失败", task=task.id)
+                return
+
             # 反复索要授权是死循环的征兆：用户已经批准、权限也放开了，Claude
             # 却还在要。再问下去只是一遍遍打扰，不如如实告诉用户做不到。
             # 实测碰到过连问三次的（描述里写着"命令行权限已连续三次被拒绝"）。
-            current = self._store.get(task.id)
             if current.approval_rounds >= MAX_APPROVAL_ROUNDS:
                 log.warning(
                     "批准后仍反复索要授权，判定为无法完成",
@@ -422,7 +442,13 @@ class TaskExecutor:
         # Bash 的元组，这正是"批准计划就等于批准执行它描述的动作"要的效果，
         # 不需要另写一套授权逻辑。
         escalations = escalation_for(task.pending_action or "")
-        self._store.record_approval(task_id)
+        if task.status is TaskStatus.NEEDS_CONFIRM:
+            # approval_rounds 专门用来识别"批准了还是执行不了"这一种确认
+            # 死循环，只该在真正批准一次危险操作时累加。批一次计划和这个
+            # 语义无关，不该跟着占用这个预算——否则批完计划后只需一次真实
+            # 的重复索权就会被误判成"批准了还是执行不了"而提前失败
+            # （审查用独立脚本实测复现过这个问题）。
+            self._store.record_approval(task_id)
         log.info("用户放行", task=task_id, tools=escalations)
         running = self._store.transition(task_id, TaskStatus.RUNNING)
 

@@ -105,6 +105,10 @@ class TaskView(BaseModel):
     error: str | None = None
     announce_attempts: int = 0
     changed_files: list[str] = []
+    # plan 模式下的完整计划正文。Task 6 的 /pending-decision 只给摘要
+    # （念给用户的那句话），按 7 听全文要的是这个——没有为它专门开一条
+    # 路由，/tasks/{id} 本来就是完整视图，缺的只是这一个字段。
+    plan_text: str | None = None
 
     @classmethod
     def of(cls, task: Task) -> TaskView:
@@ -117,6 +121,7 @@ class TaskView(BaseModel):
             error=task.error,
             announce_attempts=task.announce_attempts,
             changed_files=task.changed_files,
+            plan_text=task.plan_text,
         )
 
 

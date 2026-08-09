@@ -219,6 +219,13 @@ class TestQueries:
         assert body["id"] == task.id
         assert body["status"] == "queued"
 
+    def test_get_task_includes_the_full_plan_text(self, client, store, workspace):
+        """按 7 听完整计划靠这个字段——/pending-decision 给的只是摘要。"""
+        task = _make_task(store, workspace)
+        store.update_fields(task.id, plan_text="第一步做这个，第二步做那个。")
+        body = client.get(f"/tasks/{task.id}").json()
+        assert body["plan_text"] == "第一步做这个，第二步做那个。"
+
     def test_unknown_task_is_404(self, client):
         assert client.get("/tasks/nope").status_code == 404
 

@@ -17,19 +17,22 @@ from enum import Enum, auto
 
 import structlog
 
-from .taskclient import TaskClient, TaskServerError
+from .taskclient import PendingDecision, TaskClient, TaskServerError
 
 log = structlog.get_logger(__name__)
 
 
 class Intent(Enum):
-    DISPATCH = auto()   # 派活：默认归宿
-    STATUS = auto()     # 问进度
-    APPROVE = auto()    # 放行待确认的危险操作
-    DENY = auto()       # 否决
-    HANGUP = auto()     # 结束通话
-    REPEAT = auto()     # 重听刚才那句
-    AUTO = auto()       # 开关自动批准
+    DISPATCH = auto()    # 派活：默认归宿
+    STATUS = auto()      # 问进度
+    APPROVE = auto()     # 放行待确认的危险操作 / 批准计划
+    DENY = auto()        # 否决
+    HANGUP = auto()      # 结束通话
+    REPEAT = auto()      # 重听刚才那句
+    AUTO = auto()        # 开关自动批准
+    PLAN = auto()        # 开关 plan 模式
+    CHOOSE = auto()      # 选中多选问题的一个选项
+    READ_PLAN = auto()   # 念完整计划正文（读，不是决策）
 
 
 # 挂断意图。放在最前面判断 —— 用户想结束时不该再被派活逻辑截住。
@@ -63,6 +66,8 @@ class Decision:
     intent: Intent
     # 派活时是原话，其余为空
     instruction: str = ""
+    # 只有 CHOOSE 用：按的哪个数字，从 1 起，和电话上按的键一致
+    choice_index: int | None = None
 
 
 # 按键快捷指令。
@@ -70,16 +75,53 @@ class Decision:
 # 加它的直接原因：语音确认在电话里太不可靠 —— 8kHz 窄带 + 回声 + 端点检测，
 # 「可以」这两个字有太多种听错的方式，而放行危险操作恰恰是最不能听错的一步。
 # 按键走的是 DTMF 信令，不经过 ASR，要么收到要么没收到，没有中间地带。
-HOTKEYS: dict[str, Intent] = {
+_BASE_HOTKEYS: dict[str, Intent] = {
     "1": Intent.APPROVE,
     "2": Intent.DENY,
     "3": Intent.STATUS,
+    "4": Intent.PLAN,
     "5": Intent.AUTO,
     "0": Intent.REPEAT,
     "*": Intent.HANGUP,
 }
 
-HOTKEY_HELP = "按 1 批准，2 否决，3 听进度，5 开关自动批准，0 重听，星号挂断。"
+HOTKEY_HELP = (
+    "按 1 批准，2 否决，3 听进度，4 切换 plan 模式，5 开关自动批准，0 重听，星号挂断。"
+)
+
+
+def hotkeys_for(kind: str | None) -> dict[str, Intent]:
+    """按当前挂着的决策类型给出按键表。
+
+    电话上只有 12 个键，1/2/3/5/0/* 早占满了常用意图，装不下"选选项"。
+    用户选的方案是临时占用 1234：choice 挂着时那个窗口里"批准/否决"本来
+    就无事可批，1 的原义是空的，用来选选项不算真的抢了什么。0 和 * 任何
+    时候都保留 —— 电话上听不懂时得有条退路，不能连挂断都要看状态。
+    """
+    keys = dict(_BASE_HOTKEYS)
+    if kind == "choice":
+        for digit in "1234":
+            keys[digit] = Intent.CHOOSE
+    elif kind == "plan":
+        keys["7"] = Intent.READ_PLAN
+    return keys
+
+
+def hotkey_help_for(decision: PendingDecision | None) -> str:
+    """把当前按键表念成一句能听懂的话。
+
+    按键含义随挂着的决策类型变 —— 用户记不住这张动态表，也不该去记，
+    所以每次播报都要把当下 1234（以及 7）具体是什么意思念一遍，不能用
+    一句放之四海而皆准的固定文案糊弄过去。
+    """
+    if decision is not None and decision.kind == "choice":
+        picks = "，".join(
+            f"按 {i} 选{option}" for i, option in enumerate(decision.options, 1)
+        )
+        return f"{picks}，0 重听，星号挂断。"
+    if decision is not None and decision.kind == "plan":
+        return "按 1 批准执行，2 否决，7 听完整计划，0 重听，星号挂断。"
+    return HOTKEY_HELP
 
 
 def classify(text: str, *, awaiting_confirmation: bool = False) -> Decision:
@@ -114,53 +156,86 @@ class DialogRouter:
     def __init__(self, client: TaskClient, caller_id: str) -> None:
         self._client = client
         self._caller_id = caller_id
-        # 当前正在等用户口头确认的任务
-        self.pending_task_id: str | None = None
+        # 当前挂着的决策：口头确认 / 计划待批 / 多选问题，三选一，同时只挂一个
+        # （执行器那边也是"一个任务同时只挂一个决策"）。按键表就是照这个
+        # 派生的，见 hotkeys_for。
+        self.pending: PendingDecision | None = None
         self.should_hang_up = False
         self._last_spoken: str | None = None
-        # 放行/否决处理期间再按键的挡板。电话上听不到反馈就会重复按，
+        # 决策处理期间再按键的挡板。电话上听不到反馈就会重复按，
         # 而重复的那几下曾经答"没有需要确认的任务"—— 明明刚批准成功。
         self._deciding = False
 
-    async def arm(self) -> int:
-        """从服务端拉取待确认状态，返回还有几个在等。
+    @property
+    def pending_task_id(self) -> str | None:
+        """向后兼容：`session.py`、`__main__.py` 和一部分老测试还在读它。
 
-        每通电话开始都要做。待确认状态一度只存在于发起回拨的那次通话里，
+        单纯从 `self.pending` 派生，不是独立状态——两个字段各说各的会有
+        一个是假的那一刻。
+        """
+        return self.pending.task_id if self.pending else None
+
+    @pending_task_id.setter
+    def pending_task_id(self, task_id: str | None) -> None:
+        """向后兼容旧的直接赋值写法（测试里还有 `router.pending_task_id = ...`）。
+
+        只用来表达"挂着一个口头确认"——真正的按键路径（plan/choice）
+        靠 `arm()` 从服务端整体取回 `PendingDecision`，带着 prompt/options，
+        不是这里能凭空拼出来的。
+        """
+        self.pending = (
+            None
+            if task_id is None
+            else PendingDecision(kind="confirm", task_id=task_id, prompt="", options=(), count=1)
+        )
+
+    async def arm(self) -> int:
+        """从服务端拉取待决策状态，返回还有几个在等。
+
+        每通电话开始都要做。待决策状态一度只存在于发起回拨的那次通话里，
         用户挂断后重新打进来就是新的 router，「可以」永远匹配不到放行分支 ——
-        实测四个任务因此卡死，用户说了确认也没人接。
+        实测四个任务因此卡死，用户说了确认也没人接。三种决策（confirm /
+        plan / choice）统一走这一个查询，不必先猜是哪种再分别去问。
         """
         try:
-            pending = await self._client.pending_confirmation()
+            pending = await self._client.pending_decision()
         except TaskServerError as exc:
-            log.warning("拉取待确认状态失败", error=str(exc))
+            log.warning("拉取待决策状态失败", error=str(exc))
             return 0
-        self.pending_task_id = pending.task_id if pending else None
+        self.pending = pending
         return pending.count if pending else 0
 
     async def handle_dtmf(self, digit: str) -> str | None:
         """处理按键。
 
         按键不经过 ASR，收到就是收到 —— 这正是它比语音确认可靠的地方。
+        按键表随当前挂着的决策改写：没有多选问题时 1 是批准，choice 挂着
+        时 1234 临时变成选项。
         """
-        intent = HOTKEYS.get(digit)
+        kind = self.pending.kind if self.pending else None
+        intent = hotkeys_for(kind).get(digit)
         if intent is None:
-            log.info("未绑定的按键", digit=digit)
-            return f"这个键还没绑定。{HOTKEY_HELP}"
+            log.info("未绑定的按键", digit=digit, kind=kind)
+            return f"这个键还没绑定。{hotkey_help_for(self.pending)}"
 
-        if intent in (Intent.APPROVE, Intent.DENY):
+        if intent in (Intent.APPROVE, Intent.DENY, Intent.CHOOSE):
             if self._deciding:
                 # 上一次按键还在处理。这里必须明确说"正在处理"，
                 # 而不是让它走下去答"没有需要确认的任务"——那会让用户
                 # 以为刚才那下没按上，其实已经批准了。
                 return "正在处理，稍等一下。"
-            if self.pending_task_id is None:
-                # 按键之前先问一次服务端：任务可能是刚刚才进入待确认的
-                await self.arm()
-                if self.pending_task_id is None:
-                    return "现在没有需要确认的任务。"
+        if intent in (Intent.APPROVE, Intent.DENY) and self.pending is None:
+            # 按键之前先问一次服务端：任务可能是刚刚才进入待确认的。
+            # CHOOSE 不需要这一步——能拿到 CHOOSE 这个 intent 本身就
+            # 意味着上面 hotkeys_for(kind) 用的是非 None 的 "choice" kind，
+            # 也就是 self.pending 当时已经不是 None 了。
+            await self.arm()
+            if self.pending is None:
+                return "现在没有需要确认的任务。"
 
         log.info("按键指令", digit=digit, intent=intent.name)
-        return await self._dispatch(Decision(intent))
+        choice_index = int(digit) if intent is Intent.CHOOSE else None
+        return await self._dispatch(Decision(intent, choice_index=choice_index))
 
     async def __call__(self, text: str) -> str | None:
         decision = classify(text, awaiting_confirmation=self.pending_task_id is not None)
@@ -191,6 +266,21 @@ class DialogRouter:
             await self.arm()
             return reply.spoken
 
+        if decision.intent is Intent.PLAN:
+            reply = await self._client.toggle_plan()
+            # 和 auto 互斥，开关动作可能连带改变了当前挂着的是什么
+            # （比如联动关掉 auto 后攒着的批量被放行了），重新对齐一次。
+            await self.arm()
+            return reply.spoken
+
+        if decision.intent is Intent.READ_PLAN:
+            # 读不是决策：念完之后 pending 原样留着，用户还要按 1 批准或
+            # 2 否决——这正是它和 APPROVE/DENY/CHOOSE 的区别，不能清空。
+            if self.pending is None or self.pending.kind != "plan":
+                return "现在没有计划要听。"
+            text = await self._client.plan_text(self.pending.task_id)
+            return text or "计划内容是空的。"
+
         if decision.intent is Intent.REPEAT:
             # 优先重念"待批准的是什么"。用户按 0 通常是没听清要批准的内容，
             # 而不是想再听一遍系统刚说的那句客套话。
@@ -201,7 +291,8 @@ class DialogRouter:
             return self._last_spoken or "刚才没说什么。"
 
         if decision.intent in (Intent.APPROVE, Intent.DENY):
-            task_id, self.pending_task_id = self.pending_task_id, None
+            task_id = self.pending.task_id if self.pending else None
+            self.pending = None
             if task_id is None:
                 return "现在没有需要确认的任务。"
 
@@ -219,7 +310,35 @@ class DialogRouter:
                 self._deciding = False
 
             if remaining:
-                return f"{reply.spoken} 还有 {remaining} 个等你确认。{HOTKEY_HELP}"
+                return f"{reply.spoken} 还有 {remaining} 个等你处理。{hotkey_help_for(self.pending)}"
+            return reply.spoken
+
+        if decision.intent is Intent.CHOOSE:
+            # 正常走到这里，self.pending 应该是 kind == "choice"（见
+            # handle_dtmf：CHOOSE 这个 intent 只有 hotkeys_for("choice")
+            # 才会给出）；这里再判一次纯粹是防御性兜底，不当真实业务分支。
+            #
+            # 按错键完全可能选到一个不存在的选项——比如只有两个选项却
+            # 按了 4——这时绝不能把 pending 清空，否则这个任务就永远
+            # 卡住了，只能提示范围让用户重按。
+            pending = self.pending
+            if pending is None or pending.kind != "choice":
+                return "现在没有可选的问题。"
+            options = pending.options
+            index = decision.choice_index
+            if index is None or not (1 <= index <= len(options)):
+                return f"只有 {len(options)} 个选项，按 1 到 {len(options)}。"
+
+            task_id = pending.task_id
+            self._deciding = True
+            try:
+                reply = await self._client.choose(task_id, index)
+                remaining = await self.arm()
+            finally:
+                self._deciding = False
+
+            if remaining:
+                return f"{reply.spoken} 还有 {remaining} 个等你处理。{hotkey_help_for(self.pending)}"
             return reply.spoken
 
         if not decision.instruction:

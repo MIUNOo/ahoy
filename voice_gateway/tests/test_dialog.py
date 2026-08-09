@@ -11,6 +11,7 @@ import pytest
 from voice_gateway.dialog import DialogRouter, Intent, classify
 from voice_gateway.taskclient import (
     PendingConfirmation,
+    PendingDecision,
     SpokenReply,
     TaskServerError,
 )
@@ -60,6 +61,20 @@ class FakeClient:
             instruction="干活",
             pending_action="要执行 rm",
             spoken="要我继续吗？",
+        )
+
+    async def pending_decision(self):
+        # DialogRouter.arm() 现在统一走这个查询（confirm/plan/choice 三选一），
+        # 这个假客户端只模拟 confirm 场景，直接照抄 pending_confirmation 的数据。
+        self._maybe_fail()
+        if not self._waiting:
+            return None
+        return PendingDecision(
+            kind="confirm",
+            task_id=self._waiting[0],
+            prompt="要执行 rm",
+            options=(),
+            count=len(self._waiting),
         )
 
     def _consume(self, task_id):

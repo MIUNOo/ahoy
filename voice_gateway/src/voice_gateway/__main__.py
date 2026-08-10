@@ -29,6 +29,8 @@ from .dialog import HOTKEY_HELP, DialogRouter
 from .registry import CallContext, CallRegistry
 from .session import CallSession
 from .taskclient import PendingDecision, TaskClient, TaskServerError
+from .tts import TtsClient, credentials_from_settings as tts_credentials
+from .vad import VoiceActivityDetector
 
 DEFAULT_GREETING = "你好，我在。有什么要我做的？"
 
@@ -50,10 +52,12 @@ def finish_report(text: str) -> str:
     return f"{text} {REPORT_DONE}"
 
 
+log = structlog.get_logger(__name__)
+
 # task-server 里三种"等用户拍板"的状态到 decision_announcement 用的 kind
 # 的映射，和 task_server/api.py 的 _DECISION_KIND 是同一套值。用字典而不是
-# if/elif 链，理由也一样：漏映射一种新状态在这里就是 KeyError（经
-# ``.get()`` 体现为播报走兜底分支），不会悄悄把新的停顿类型糊弄成老文案。
+# if/elif 链，理由也一样：漏映射一种新状态时 ``.get()`` 返回 ``None``，
+# 播报就会落到终态兜底分支，不会悄悄把新的停顿类型糊弄成老文案。
 _WAITING_KIND = {
     "needs_confirm": "confirm",
     "needs_plan": "plan",
@@ -70,6 +74,15 @@ def decision_announcement(decision: PendingDecision) -> str:
     电话里没有进度条，用户分不清"念完了"和"线路断了"。
     """
     if decision.kind == "choice":
+        if not decision.options:
+            # 正常的 choice 决策服务端至少会给一个选项——options 为空说明
+            # 调用方（_opening()）没能拿到这次播报对应任务的完整决策（比如
+            # 队首另有别的任务在冷却重试），只好用摘要拼了个空壳。这时绝不能
+            # 摆出"选一个"的架势却一个选项都报不出来，也不能引导按 0 重听——
+            # 重听只会听到同样残缺的这句，是死胡同。明说发生了什么、该怎么办。
+            return finish_report(
+                f"{decision.prompt} 有其他任务排在前面，这个选项暂时报不全，稍后再打给我。"
+            )
         keys = "，".join(
             f"按 {i} 选{option}" for i, option in enumerate(decision.options, 1)
         )
@@ -80,12 +93,6 @@ def decision_announcement(decision: PendingDecision) -> str:
         )
     # confirm：1/2 就是通用意义上的批准/否决，没有专属措辞，念通用按键表即可。
     return finish_report(f"{decision.prompt} {HOTKEY_HELP}")
-
-
-from .tts import TtsClient, credentials_from_settings as tts_credentials
-from .vad import VoiceActivityDetector
-
-log = structlog.get_logger(__name__)
 
 
 def configure_logging(level: str) -> None:
@@ -274,17 +281,17 @@ class Gateway:
             # 那个接口只报"最早的那一个"，如果这次播报的不是队首（比如队首
             # 那个正在冷却重试），这里退化成只用 task.announcement 当 prompt，
             # 选项念不全也好过完全不提示。
-            decision = (
-                router.pending
-                if router.pending is not None and router.pending.task_id == task_id
-                else PendingDecision(
+            if router.pending is not None and router.pending.task_id == task_id:
+                decision = router.pending
+            else:
+                decision = PendingDecision(
                     kind=kind, task_id=task_id, prompt=task.announcement,
                     options=(), count=1,
                 )
-            )
-            # 把 router 对准这条正在播报的决策：回拨接通后用户按键，
-            # 按键表（hotkeys_for）要看的就是 router.pending.kind。
-            router.pending = decision
+                # 把 router 对准这条正在播报的决策：回拨接通后用户按键，
+                # 按键表（hotkeys_for）要看的就是 router.pending.kind。arm()
+                # 拉到的那份（上面 if 分支）已经是同一个对象，不用重新赋值。
+                router.pending = decision
             return decision_announcement(decision), mark_done, True
 
         return finish_report(task.announcement), mark_done, True

@@ -261,6 +261,25 @@ class TestDecisionAnnouncement:
         assert "否决" in text
         assert text.endswith("汇报完毕。")
 
+    def test_a_choice_without_options_gets_an_explicit_fallback_not_a_dead_end(self):
+        """options 拿不到时不能摆出"选一个"的架势却一个选项都报不出来。
+
+        这不是假设性的场景——`_opening()` 在这次播报不是服务端 `/pending-decision`
+        报的"队首"任务时，就会拿着一个 `options=()` 的 PendingDecision 调用
+        这里。原来的实现会拼出"{prompt}  ，按 0 重听。"：没有选项、引导按 0
+        重听，而重听只会听到同一句残缺的话，用户在这一步彻底卡住。
+        """
+        from voice_gateway.__main__ import decision_announcement
+        from voice_gateway.taskclient import PendingDecision
+
+        text = decision_announcement(PendingDecision("choice", "t1", "用哪种？", (), 1))
+
+        assert "用哪种？" in text
+        # 明确说清楚发生了什么，而不是留一句空壳的"按 0 重听"
+        assert "按 0 重听" not in text
+        assert "稍后再打给我" in text
+        assert text.endswith("汇报完毕。")
+
 
 class TestOpeningAnnouncesPendingDecisions:
     """回拨接通后，`_opening()` 要把待决策念成能听懂的播报稿，而不是干巴巴的摘要。
@@ -352,6 +371,42 @@ class TestOpeningAnnouncesPendingDecisions:
         assert greeting.endswith("汇报完毕。")
         assert is_report is True
         assert router.pending_task_id == "t-confirm"
+
+    async def test_choice_falls_back_when_this_task_is_not_the_one_arm_reported(self):
+        """这次播报的任务和 arm() 拉到的"队首"决策不是同一个任务时的退化路径。
+
+        task-server 的执行器串行跑任务、遇到停顿就转去跑下一个排队任务，
+        所以可能同时有不止一个任务处在等待态；而 `/pending-decision`
+        只报最早的那个。这里让 `decision.task_id` 和 `task.task_id` 不同，
+        模拟"正在播报的不是队首"——不需要真的构造并发或时序。
+        """
+        from voice_gateway.dialog import DialogRouter
+        from voice_gateway.registry import CallContext
+        from voice_gateway.taskclient import PendingAnnouncement, PendingDecision
+
+        task = PendingAnnouncement(
+            task_id="t-choice-2", status="needs_choice", announcement="用哪种？", instruction="改一下"
+        )
+        # 队首挂着的是另一个任务（t-choice-1），跟这次播报的 t-choice-2 对不上。
+        decision = PendingDecision(
+            "choice", "t-choice-1", "别的问题", ("A", "B"), 2
+        )
+        gateway = self._gateway(task=task, decision=decision)
+        router = DialogRouter(gateway.tasks, "1000")
+        context = CallContext(
+            call_uuid="u4", channel_id="c4", caller_number="1000",
+            direction="outbound", task_id="t-choice-2",
+        )
+
+        greeting, _after, is_report = await gateway._opening(context, router)
+
+        assert "用哪种？" in greeting
+        assert "按 0 重听" not in greeting, "重听只会听到同一句残缺的话，不能引导过去"
+        assert "稍后再打给我" in greeting
+        assert greeting.endswith("汇报完毕。")
+        assert is_report is True
+        # router 要对准这次实际播报的任务，不能停在队首那个不相关的决策上
+        assert router.pending.task_id == "t-choice-2"
 
 
 class _FakeTasksForOpening:

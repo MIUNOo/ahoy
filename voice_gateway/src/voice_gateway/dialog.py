@@ -89,6 +89,79 @@ HOTKEY_HELP = (
     "按 1 批准，2 否决，3 听进度，4 切换 plan 模式，5 开关自动批准，0 重听，星号挂断。"
 )
 
+# 汇报的结束语。电话里没有进度条，用户分不清"念完了"和"线路断了" ——
+# 反馈里那句"有的时候在汇报中途就结束"，有一部分其实是正常念完的短汇报。
+REPORT_DONE = "汇报完毕。"
+
+
+def finish_report(text: str) -> str:
+    """给汇报稿加上结束语。已经有了就不再叠加。"""
+    text = text.strip()
+    if not text:
+        return REPORT_DONE
+    if text.endswith(REPORT_DONE):
+        return text
+    return f"{text} {REPORT_DONE}"
+
+
+def _decision_text(decision: PendingDecision) -> str:
+    if decision.kind == "choice":
+        if not decision.options:
+            # 正常的 choice 决策服务端至少会给一个选项——options 为空说明
+            # 调用方没能拿到这次播报对应任务的完整决策（比如队首另有别的
+            # 任务在冷却重试），只好用摘要拼了个空壳。这时绝不能摆出"选一个"
+            # 的架势却一个选项都报不出来，也不能引导按 0 重听——重听只会
+            # 听到同样残缺的这句，是死胡同。明说发生了什么、该怎么办。
+            return f"{decision.prompt} 有其他任务排在前面，这个选项暂时报不全，稍后再打给我。"
+        keys = "，".join(
+            f"按 {i} 选{option}" for i, option in enumerate(decision.options, 1)
+        )
+        return f"{decision.prompt} {keys}，按 0 重听。"
+    if decision.kind == "plan":
+        return f"计划好了。{decision.prompt} 按 1 批准执行，按 7 听完整计划，按 2 否决。"
+    # confirm：1/2 就是通用意义上的批准/否决，没有专属措辞，念通用按键表即可。
+    return f"{decision.prompt} {HOTKEY_HELP}"
+
+
+def decision_announcement(decision: PendingDecision, *, sign_off: bool = True) -> str:
+    """把一个待决策拼成能念的播报稿。
+
+    每个数字的含义都逐个念出来，不用 HOTKEY_HELP 那种固定串 —— 按键含义
+    是随决策类型变的（choice 挂着时 1234 临时变成选项），用户记不住这张
+    动态表，也不该记。三种 kind 都在这里收口。
+
+    **住在 dialog.py 而不是 __main__.py**：按 0 重听要按 kind 重拼一次这段话
+    （见 ``_act`` 的 REPEAT 分支），而 ``__main__`` 反过来 import 了 dialog，
+    放在那边会成环。两处各写一份更糟——它和 ``hotkeys_for`` 说的是同一张
+    动态按键表，分开写就是等着它们哪天对不上。
+
+    ``sign_off=False`` 给呼入开场白用：那句话不是一段汇报（不封锁指令），
+    后面还要接别的内容，中间插一句"汇报完毕"会让用户以为可以挂了。
+    """
+    text = _decision_text(decision)
+    return finish_report(text) if sign_off else text
+
+
+def waiting_notice(
+    decision: PendingDecision | None, waiting: int, *, lead: str = "有"
+) -> str:
+    """开场白里"还有几个在等你"那句话，连同当下挂着的那个决策该怎么念。
+
+    不能只念一句固定的 HOTKEY_HELP：挂着的若是 choice，按键表里 1234 已经
+    被改写成了选项，念"按 1 批准"等于让用户在一个选项都没听过的情况下按 1
+    定下一条不可逆的分支；想按 4 切 plan 模式的还会得到"只有 2 个选项"。
+    """
+    if not waiting:
+        return ""
+    if decision is None:
+        return f"{lead} {waiting} 个任务在等你确认。{HOTKEY_HELP}"
+    # plan/choice 不是"确认"，是"决定"——用户听到"确认"会以为按 1 就完事了。
+    noun = "确认" if decision.kind == "confirm" else "决定"
+    return (
+        f"{lead} {waiting} 个任务在等你{noun}。"
+        f"{decision_announcement(decision, sign_off=False)}"
+    )
+
 
 def hotkeys_for(kind: str | None) -> dict[str, Intent]:
     """按当前挂着的决策类型给出按键表。
@@ -278,19 +351,48 @@ class DialogRouter:
             # 2 否决——这正是它和 APPROVE/DENY/CHOOSE 的区别，不能清空。
             if self.pending is None or self.pending.kind != "plan":
                 return "现在没有计划要听。"
+            # 服务端给的是已经过 to_speech 清洗、也已经限过长度的那一份
+            # （TaskView.plan_speech）——原始 plan_text 是 Markdown，标题、
+            # 列表符号、反引号、完整路径直接丢给 TTS 就是灾难。这里只补上
+            # 结束语：这也是一段汇报，用户得知道它念完了。
             text = await self._client.plan_text(self.pending.task_id)
-            return text or "计划内容是空的。"
+            if not text:
+                return "计划内容是空的。"
+            return finish_report(text)
 
         if decision.intent is Intent.REPEAT:
-            # 优先重念"待批准的是什么"。用户按 0 通常是没听清要批准的内容，
-            # 而不是想再听一遍系统刚说的那句客套话。
-            pending = await self._client.pending_confirmation()
-            if pending:
-                detail = pending.pending_action or pending.spoken
-                return f"等你确认的是：{detail} {HOTKEY_HELP}"
+            # 优先重念"要你拍板的是什么"。用户按 0 通常是没听清这个，而不是
+            # 想再听一遍系统刚说的那句客套话。
+            #
+            # 必须走 self.pending 而不是 /pending-confirmation：那个端点只报
+            # needs_confirm，choice/plan 挂着时它返回 None，于是退回
+            # _last_spoken——而开场播报是 CallSession 直接念的、从没经过
+            # _dispatch，此刻 _last_spoken 是 None，用户听到"刚才没说什么。"
+            # 而播报里明写着"按 0 重听"。
+            if self.pending is None:
+                # 可能这通电话还没 arm 过（比如没接决策回拨、直接打进来按 0）
+                await self.arm()
+            if self.pending is not None:
+                if self.pending.kind == "confirm":
+                    # confirm 保持原有措辞
+                    return f"等你确认的是：{self.pending.prompt} {HOTKEY_HELP}"
+                return decision_announcement(self.pending)
             return self._last_spoken or "刚才没说什么。"
 
         if decision.intent in (Intent.APPROVE, Intent.DENY):
+            # choice 挂着时"可以/算了"不是批准也不是否决。
+            #
+            # classify() 的 awaiting_confirmation 由 pending_task_id 派生，
+            # 而它对 choice 同样为真，所以语音说"可以"会走到这里。放行下去
+            # 的话：pending 先被清空，approve() 撞上服务端的
+            # _APPROVABLE_STATUSES（不含 needs_choice）拿到 409，用户听到的
+            # 是"抱歉，后台服务连不上"——而且待决策已经没了，紧接着按 1 会
+            # 再来一次 409。所以在这里就地拦下，并且**保留** pending。
+            if self.pending is not None and self.pending.kind == "choice":
+                if not self.pending.options:
+                    return "这个问题要按数字键选，但选项现在报不全，稍后再打给我。"
+                return f"这个问题要按数字键选。{hotkey_help_for(self.pending)}"
+
             task_id = self.pending.task_id if self.pending else None
             self.pending = None
             if task_id is None:

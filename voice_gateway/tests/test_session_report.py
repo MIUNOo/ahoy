@@ -409,6 +409,164 @@ class TestOpeningAnnouncesPendingDecisions:
         assert router.pending.task_id == "t-choice-2"
 
 
+class _FakeAnnouncer:
+    def __init__(self, undelivered=()) -> None:
+        self._undelivered = list(undelivered)
+
+    async def undelivered(self):
+        return list(self._undelivered)
+
+
+class _FakeTasksForInbound:
+    """`_inbound_opening()` 只用得到 `auto_enabled`。"""
+
+    def __init__(self, *, auto: bool = False) -> None:
+        self._auto = auto
+
+    async def auto_enabled(self):
+        return self._auto
+
+
+class TestInboundOpeningUsesTheLiveHotkeyTable:
+    """呼入的开场白也要接上按键表 —— 此刻 `router.pending` 已由 `arm()` 填好。
+
+    用固定的 HOTKEY_HELP 在 choice 挂着时是有害的：`hotkeys_for("choice")`
+    已经把 1234 全改写成"选选项"，念"按 1 批准"等于让用户在一个选项都没
+    听过的情况下按 1 定下一条不可逆的分支；想按 4 切 plan 模式的会得到
+    "只有 2 个选项"。可达路径不止一条：主动打进来、回拨中途挂断后重拨、
+    以及回拨三次未接后落进 undelivered() 的补报。
+    """
+
+    def _gateway(self, *, undelivered=(), auto=False):
+        from voice_gateway.__main__ import Gateway
+
+        gateway = Gateway.__new__(Gateway)
+        gateway.tasks = _FakeTasksForInbound(auto=auto)
+        gateway.announcer = _FakeAnnouncer(undelivered)
+        return gateway
+
+    def _router(self, decision=None):
+        from voice_gateway.dialog import DialogRouter
+
+        router = DialogRouter(object(), "1000")
+        router.pending = decision
+        return router
+
+    async def test_a_pending_choice_is_read_out_option_by_option(self):
+        from voice_gateway.taskclient import PendingDecision
+
+        gateway = self._gateway()
+        router = self._router(
+            PendingDecision("choice", "t-1", "用哪种？", ("直接改", "新增函数"), 1)
+        )
+
+        greeting, _after, _is_report = await gateway._inbound_opening(router, 1)
+
+        assert "按 1 选直接改" in greeting
+        assert "按 2 选新增函数" in greeting
+        assert "批准" not in greeting, "1 现在是选项，不是批准"
+
+    async def test_a_pending_choice_asks_for_a_decision_not_a_confirmation(self):
+        from voice_gateway.taskclient import PendingDecision
+
+        gateway = self._gateway()
+        router = self._router(PendingDecision("choice", "t-1", "用哪种？", ("甲", "乙"), 1))
+
+        greeting, _after, _is_report = await gateway._inbound_opening(router, 1)
+        assert "等你决定" in greeting
+
+    async def test_a_pending_plan_offers_the_full_reading(self):
+        from voice_gateway.taskclient import PendingDecision
+
+        gateway = self._gateway()
+        router = self._router(PendingDecision("plan", "t-1", "要改三个文件。", (), 1))
+
+        greeting, _after, _is_report = await gateway._inbound_opening(router, 1)
+        assert "按 7" in greeting
+
+    async def test_a_pending_confirmation_keeps_the_old_wording(self):
+        """confirm 本来就对，改动不能让它退化。"""
+        from voice_gateway.taskclient import PendingDecision
+
+        gateway = self._gateway()
+        router = self._router(PendingDecision("confirm", "t-1", "要我继续吗？", (), 1))
+
+        greeting, _after, _is_report = await gateway._inbound_opening(router, 1)
+        assert "等你确认" in greeting
+        assert "按 1 批准" in greeting
+
+    async def test_nothing_waiting_still_greets_normally(self):
+        from voice_gateway.__main__ import DEFAULT_GREETING
+
+        gateway = self._gateway()
+        greeting, after, is_report = await gateway._inbound_opening(self._router(), 0)
+        assert greeting == DEFAULT_GREETING
+        assert after is None
+        assert is_report is False
+
+    async def test_the_undelivered_backlog_reads_a_choice_properly(self):
+        """回拨三次没接的 choice 会落进补报，那条也得逐个念出选项。"""
+        from voice_gateway.taskclient import PendingAnnouncement, PendingDecision
+
+        item = PendingAnnouncement(
+            task_id="t-1", status="needs_choice", announcement="用哪种？",
+            instruction="改一下", attempts=3,
+        )
+        gateway = self._gateway(undelivered=[item])
+        router = self._router(
+            PendingDecision("choice", "t-1", "用哪种？", ("直接改", "新增函数"), 1)
+        )
+
+        greeting, _after, is_report = await gateway._inbound_opening(router, 1)
+
+        assert "按 1 选直接改" in greeting
+        assert is_report is True
+        assert greeting.endswith("汇报完毕。")
+
+    async def test_a_backlog_item_that_is_not_the_armed_one_degrades_honestly(self):
+        """补报的这条不是队首那个决策时，不能摆出"选一个"的架势却报不出选项。"""
+        from voice_gateway.taskclient import PendingAnnouncement, PendingDecision
+
+        item = PendingAnnouncement(
+            task_id="t-2", status="needs_choice", announcement="用哪种？",
+            instruction="改一下", attempts=3,
+        )
+        gateway = self._gateway(undelivered=[item])
+        router = self._router(PendingDecision("choice", "t-1", "别的问题", ("A", "B"), 2))
+
+        greeting, _after, _is_report = await gateway._inbound_opening(router, 0)
+        assert "稍后再打给我" in greeting
+
+    async def test_a_terminal_backlog_item_is_still_read_verbatim(self):
+        """普通的完工/失败补报不该被决策播报的措辞污染。"""
+        from voice_gateway.taskclient import PendingAnnouncement
+
+        item = PendingAnnouncement(
+            task_id="t-1", status="done", announcement="改好了三个文件。",
+            instruction="改一下", attempts=3,
+        )
+        gateway = self._gateway(undelivered=[item])
+
+        greeting, _after, _is_report = await gateway._inbound_opening(self._router(), 0)
+        assert "改好了三个文件。" in greeting
+        assert "按 1" not in greeting
+
+    async def test_the_sign_off_is_not_scattered_through_the_greeting(self):
+        """"汇报完毕"只该出现在最后一次 —— 中途冒出来用户会以为可以挂了。"""
+        from voice_gateway.taskclient import PendingAnnouncement, PendingDecision
+
+        item = PendingAnnouncement(
+            task_id="t-1", status="needs_plan", announcement="要改三个文件。",
+            instruction="改一下", attempts=3,
+        )
+        gateway = self._gateway(undelivered=[item], auto=True)
+        router = self._router(PendingDecision("plan", "t-1", "要改三个文件。", (), 1))
+
+        greeting, _after, _is_report = await gateway._inbound_opening(router, 1)
+        assert greeting.count("汇报完毕。") == 1
+        assert greeting.endswith("汇报完毕。")
+
+
 class _FakeTasksForOpening:
     """`_opening()` 只用得到 `get_task` 和 `pending_decision` 这两个方法。"""
 

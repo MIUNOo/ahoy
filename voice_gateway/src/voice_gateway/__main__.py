@@ -25,31 +25,35 @@ from .ari import AriClient, AriError, parse_dtmf, parse_stasis_start
 from .asr import AsrSession, credentials_from_settings as asr_credentials
 from .audiosocket import AudioSocketConnection, ProtocolError, start_server
 from .config import settings
-from .dialog import HOTKEY_HELP, DialogRouter
+from .dialog import (
+    REPORT_DONE,
+    DialogRouter,
+    decision_announcement,
+    finish_report,
+    waiting_notice,
+)
 from .registry import CallContext, CallRegistry
 from .session import CallSession
-from .taskclient import PendingDecision, TaskClient, TaskServerError
+from .taskclient import PendingAnnouncement, PendingDecision, TaskClient, TaskServerError
 from .tts import TtsClient, credentials_from_settings as tts_credentials
 from .vad import VoiceActivityDetector
+
+# REPORT_DONE / finish_report / decision_announcement 现在住在 dialog.py：
+# 按 0 重听要按 kind 重拼一次决策播报，而 dialog 不能反向 import 这个模块
+# （__main__ 已经 import 了 dialog，会成环）。这里保持它们可从
+# `voice_gateway.__main__` 取到，调用方和既有测试都不用改。
+__all__ = [
+    "REPORT_DONE",
+    "Gateway",
+    "decision_announcement",
+    "finish_report",
+    "main",
+]
 
 DEFAULT_GREETING = "你好，我在。有什么要我做的？"
 
 # 补报积压时最多一口气念几条。念太多用户根本记不住，剩下的让他问进度。
 MAX_SPOKEN_BACKLOG = 2
-
-# 汇报的结束语。电话里没有进度条，用户分不清"念完了"和"线路断了" ——
-# 这次反馈的"有的时候在汇报中途就结束"里，有一部分其实是正常念完的短汇报。
-REPORT_DONE = "汇报完毕。"
-
-
-def finish_report(text: str) -> str:
-    """给汇报稿加上结束语。已经有了就不再叠加。"""
-    text = text.strip()
-    if not text:
-        return REPORT_DONE
-    if text.endswith(REPORT_DONE):
-        return text
-    return f"{text} {REPORT_DONE}"
 
 
 log = structlog.get_logger(__name__)
@@ -63,36 +67,6 @@ _WAITING_KIND = {
     "needs_plan": "plan",
     "needs_choice": "choice",
 }
-
-
-def decision_announcement(decision: PendingDecision) -> str:
-    """把一个待决策拼成能念的播报稿。
-
-    每个数字的含义都逐个念出来，不用 HOTKEY_HELP 那种固定串 —— 按键含义
-    是随决策类型变的（choice 挂着时 1234 临时变成选项），用户记不住这张
-    动态表，也不该记。三种 kind 都在这里收口，念完都要签上 REPORT_DONE：
-    电话里没有进度条，用户分不清"念完了"和"线路断了"。
-    """
-    if decision.kind == "choice":
-        if not decision.options:
-            # 正常的 choice 决策服务端至少会给一个选项——options 为空说明
-            # 调用方（_opening()）没能拿到这次播报对应任务的完整决策（比如
-            # 队首另有别的任务在冷却重试），只好用摘要拼了个空壳。这时绝不能
-            # 摆出"选一个"的架势却一个选项都报不出来，也不能引导按 0 重听——
-            # 重听只会听到同样残缺的这句，是死胡同。明说发生了什么、该怎么办。
-            return finish_report(
-                f"{decision.prompt} 有其他任务排在前面，这个选项暂时报不全，稍后再打给我。"
-            )
-        keys = "，".join(
-            f"按 {i} 选{option}" for i, option in enumerate(decision.options, 1)
-        )
-        return finish_report(f"{decision.prompt} {keys}，按 0 重听。")
-    if decision.kind == "plan":
-        return finish_report(
-            f"计划好了。{decision.prompt} 按 1 批准执行，按 7 听完整计划，按 2 否决。"
-        )
-    # confirm：1/2 就是通用意义上的批准/否决，没有专属措辞，念通用按键表即可。
-    return finish_report(f"{decision.prompt} {HOTKEY_HELP}")
 
 
 def configure_logging(level: str) -> None:
@@ -203,11 +177,39 @@ class Gateway:
         except TaskServerError:
             return False
 
+    def _backlog_line(self, router: DialogRouter, item: PendingAnnouncement) -> str:
+        """补报里的一条。
+
+        等待类状态不能只念 ``announcement``（那只是摘要）：用户听完这条就得
+        按键，而按键含义随决策类型变。挂着的若是 choice，念完摘要却不报选项，
+        用户按下的 1 就是一次没听过内容的不可逆选择。
+        """
+        kind = _WAITING_KIND.get(item.status)
+        if kind is None:
+            return item.announcement
+        # 优先用 arm() 拉到的那份（带着完整 options），前提是它确实指向这一条；
+        # 对不上就退化成只有 prompt 的空壳，decision_announcement 会明说
+        # "选项暂时报不全"，而不是摆出选一个的架势却报不出选项。
+        if router.pending is not None and router.pending.task_id == item.task_id:
+            decision = router.pending
+        else:
+            decision = PendingDecision(
+                kind=kind, task_id=item.task_id, prompt=item.announcement,
+                options=(), count=1,
+            )
+        return decision_announcement(decision, sign_off=False)
+
     async def _inbound_opening(self, router: DialogRouter, waiting: int):
         """呼入的开场白。
 
-        两件事要在这里补上：等你确认的任务，以及回拨没打通的结果。软电话退到
+        两件事要在这里补上：等你拍板的任务，以及回拨没打通的结果。软电话退到
         后台时打不进去，试满次数后就不再骚扰，改成等用户主动打来时说。
+
+        挂着的决策一律经 ``waiting_notice`` / ``_backlog_line`` 按 kind 念，
+        不用固定的 HOTKEY_HELP —— 此刻 ``router.pending`` 已经由 ``arm()``
+        填好，而按键表就是照它派生的。呼入这条路径可达的场景不止一种：用户
+        主动打进来、回拨中途挂断后重拨、以及回拨三次未接后落进 undelivered()
+        的补报。
         """
         undelivered = await self.announcer.undelivered()
         # 自动批准没有到期时间，很容易忘了它开着 —— 每通电话都提醒一次
@@ -215,7 +217,7 @@ class Gateway:
 
         if waiting and not undelivered:
             return (
-                f"有 {waiting} 个任务在等你确认。{HOTKEY_HELP}{auto_note}",
+                f"{waiting_notice(router.pending, waiting)}{auto_note}",
                 None,
                 False,
             )
@@ -223,12 +225,15 @@ class Gateway:
         if not undelivered:
             return DEFAULT_GREETING + auto_note, None, False
 
-        spoken = [item.announcement for item in undelivered[:MAX_SPOKEN_BACKLOG]]
+        spoken = [
+            self._backlog_line(router, item)
+            for item in undelivered[:MAX_SPOKEN_BACKLOG]
+        ]
         parts = [f"有 {len(undelivered)} 条结果之前没打通，现在告诉你。", *spoken]
         if len(undelivered) > MAX_SPOKEN_BACKLOG:
             parts.append(f"还有 {len(undelivered) - MAX_SPOKEN_BACKLOG} 条，问我进度就行。")
         if waiting:
-            parts.append(f"另外有 {waiting} 个任务在等你确认。{HOTKEY_HELP}")
+            parts.append(waiting_notice(router.pending, waiting, lead="另外有"))
         if auto_note:
             parts.append(auto_note.strip())
 

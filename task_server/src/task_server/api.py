@@ -24,6 +24,7 @@ from .executor import TaskExecutor
 from .policy import PolicyViolation, resolve_workdir
 from .runner import extract_choice
 from .store import Task, TaskNotFound, TaskStatus, TaskStore, WAITING_STATUSES
+from .summarize import PLAN_SPEECH_MAX_CHARS, to_speech
 
 log = structlog.get_logger(__name__)
 
@@ -109,6 +110,14 @@ class TaskView(BaseModel):
     # （念给用户的那句话），按 7 听全文要的是这个——没有为它专门开一条
     # 路由，/tasks/{id} 本来就是完整视图，缺的只是这一个字段。
     plan_text: str | None = None
+    # 同一份计划，清理成能念的样子。
+    #
+    # 为什么在这一侧算而不是让网关自己清：``to_speech`` 住在 task-server 里，
+    # 而网关是跑在 WSL 里的**另一个进程**，PYTHONPATH 只有 voice_gateway/src，
+    # 根本 import 不到它。要么在网关里再抄一份那些正则（两份必然会漂），
+    # 要么就在这里算好——而"播报文案在 task-server 拼好、网关只负责把字变成
+    # 声音"本来就是这个接口既定的分工。plan_text 原文照旧返回，不动。
+    plan_speech: str | None = None
 
     @classmethod
     def of(cls, task: Task) -> TaskView:
@@ -122,6 +131,11 @@ class TaskView(BaseModel):
             announce_attempts=task.announce_attempts,
             changed_files=task.changed_files,
             plan_text=task.plan_text,
+            plan_speech=(
+                to_speech(task.plan_text, max_chars=PLAN_SPEECH_MAX_CHARS)
+                if task.plan_text
+                else None
+            ),
         )
 
 

@@ -191,14 +191,20 @@ class TaskClient:
         """取完整计划正文，供按 7 时整段念出来。
 
         Task 6 的四个接口里没有专门开一条"读全文"的路由——`/pending-decision`
-        给的 `prompt` 只是摘要，按 7 要的是数据库里那份完整 `plan_text`。
-        没有新增端点：`/tasks/{id}` 本来就返回整个 `TaskView`，这里补的是
-        网关这一侧多取一个字段，比开新路由改动更小。
+        给的 `prompt` 只是摘要，按 7 要的是数据库里那份完整计划。没有新增
+        端点：`/tasks/{id}` 本来就返回整个 `TaskView`，这里补的是网关这一侧
+        多取一个字段，比开新路由改动更小。
+
+        取的是 `plan_speech` —— 服务端已经过 `to_speech()` 清洗并限过长度的
+        那一份。原始 `plan_text` 是 Markdown：标题、列表符号、反引号、完整
+        路径、代码块，在屏幕上没问题，念出来就是灾难。清洗只能在服务端做，
+        `to_speech` 住在 task-server 里，网关是另一个进程 import 不到它。
+        `plan_text` 是老服务端的兜底，不是首选。
         """
         data = await self._get(f"/tasks/{task_id}")
         if not isinstance(data, dict):
             return ""
-        return data.get("plan_text") or ""
+        return data.get("plan_speech") or data.get("plan_text") or ""
 
     async def mark_announced(self, task_id: str) -> None:
         await self._post(f"/tasks/{task_id}/announced")

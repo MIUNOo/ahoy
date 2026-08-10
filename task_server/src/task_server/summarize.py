@@ -15,6 +15,10 @@ import re
 # 电话里念稿的舒适上限。超过就在句子边界截断。
 DEFAULT_MAX_CHARS = 180
 
+# 按 7 听完整计划时的上限。比播报稿宽得多 —— 用户要的就是"全文" —— 但
+# 仍然要有上限：电话里没有暂停键也没有滚动条，一段没有尽头的朗读比截断更难受。
+PLAN_SPEECH_MAX_CHARS = 1000
+
 _CODE_BLOCK = re.compile(r"```.*?```", re.DOTALL)
 _INLINE_CODE = re.compile(r"`([^`]*)`")
 _MD_HEADING = re.compile(r"^\s{0,3}#{1,6}\s*", re.MULTILINE)

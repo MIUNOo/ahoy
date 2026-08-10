@@ -184,6 +184,57 @@ class TestPendingDecision:
         assert "另外" not in resp.json()["prompt"]
 
 
+class TestPlanTextIsSpeakable:
+    """按 7 念的是完整计划正文，那它也得先被清洗成能念的样子。
+
+    网关是跑在 WSL 里的另一个进程，import 不到 `to_speech`，所以清洗只能
+    在这一侧做。系统里其他每一句要念的话都过了 `to_speech()`，这条新路径
+    不能例外——Markdown 标题、列表符号、反引号、完整路径直接丢给 TTS 就是
+    灾难，`summarize.py` 的模块注释里写的就是这句话。
+    """
+
+    def test_plan_speech_strips_markdown(self, client, store):
+        task_id = _waiting_task(
+            store,
+            TaskStatus.NEEDS_PLAN,
+            announcement="要改三个文件。",
+            plan_text=(
+                "## 第一步\n"
+                "- 改 `voice_gateway/src/voice_gateway/dialog.py` 里的分支\n"
+                "```python\nprint('x')\n```\n"
+            ),
+        )
+        speech = client.get(f"/tasks/{task_id}").json()["plan_speech"]
+
+        assert "##" not in speech
+        assert "`" not in speech
+        assert "```" not in speech
+        assert "python" not in speech, "代码块整段不该念"
+        assert "voice_gateway/src" not in speech, "长路径只念文件名"
+        assert "dialog.py" in speech
+
+    def test_plan_speech_is_length_capped(self, client, store):
+        """电话里没有暂停键，一段没有尽头的朗读比截断更难受。"""
+        from task_server.summarize import PLAN_SPEECH_MAX_CHARS
+
+        task_id = _waiting_task(
+            store, TaskStatus.NEEDS_PLAN, plan_text="第一步做这个。" * 400
+        )
+        speech = client.get(f"/tasks/{task_id}").json()["plan_speech"]
+        assert 0 < len(speech) <= PLAN_SPEECH_MAX_CHARS + 1
+
+    def test_the_raw_plan_text_is_still_returned(self, client, store):
+        """原文照旧返回：清洗是为了念，不是把存下来的东西改掉。"""
+        task_id = _waiting_task(
+            store, TaskStatus.NEEDS_PLAN, plan_text="## 第一步\n改文件"
+        )
+        assert client.get(f"/tasks/{task_id}").json()["plan_text"] == "## 第一步\n改文件"
+
+    def test_a_task_without_a_plan_has_no_plan_speech(self, client, store):
+        task_id = _waiting_task(store, TaskStatus.NEEDS_CONFIRM, pending_action="要删文件")
+        assert client.get(f"/tasks/{task_id}").json()["plan_speech"] is None
+
+
 class TestChoose:
     def test_a_valid_choice_is_accepted(self, client, store):
         task_id = _waiting_task(

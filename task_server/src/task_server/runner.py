@@ -187,15 +187,18 @@ def extract_plan_summary(text: str) -> str | None:
 
 
 def extract_choice(text: str) -> Choice | None:
-    """取出多选问题。选项不足两个视为格式错误，返回 None。"""
+    """取出多选问题。选项不足两个视为格式错误，返回 None。
+
+    选项只从 ``NEEDS_CHOICE:`` **之后**开始收：正文里偶然出现的一行
+    ``CHOICE:``（比如模型在解释这个格式本身）不该变成一个假选项——选项
+    会被念给用户、能被按下，而且直接决定一条不可逆的分支。
+    """
     question: str | None = None
     options: list[str] = []
     for line in text.splitlines():
         if question is None:
-            value = _marker_value(line, CHOICE_QUESTION_MARKER)
-            if value:
-                question = value
-                continue
+            question = _marker_value(line, CHOICE_QUESTION_MARKER) or None
+            continue
         value = _marker_value(line, CHOICE_OPTION_MARKER)
         if value:
             options.append(value)

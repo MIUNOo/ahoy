@@ -57,6 +57,22 @@ class TestChoice:
     def test_no_marker_returns_none(self):
         assert extract_choice("普通输出") is None
 
+    def test_choice_lines_before_the_question_are_not_options(self):
+        """正文里偶然出现的 CHOICE: 不能变成一个假选项。
+
+        选项直接决定一条不可逆的分支，而且会被念给用户、还能被按下 ——
+        混进来一条正文，用户按下的就是一个 Claude 从没提供过的选择。
+        """
+        text = (
+            "我先说明一下格式：\nCHOICE: 这只是举例\n"
+            "NEEDS_CHOICE: 用哪种方案？\nCHOICE: 直接改\nCHOICE: 新增函数"
+        )
+        assert extract_choice(text).options == ("直接改", "新增函数")
+
+    def test_stray_choice_lines_alone_are_not_a_choice(self):
+        """没有问题就没有选择——一堆孤零零的 CHOICE: 不该凭空造出一个多选。"""
+        assert extract_choice("CHOICE: 甲\nCHOICE: 乙") is None
+
 
 class TestStripMarkers:
     def test_all_protocol_lines_are_removed(self):

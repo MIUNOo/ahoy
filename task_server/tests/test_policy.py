@@ -257,6 +257,37 @@ class TestPlanTools:
 
         assert set(PLAN_TOOLS) <= set(SAFE_TOOLS)
 
+    def test_plan_mode_has_no_executing_bash(self):
+        """光摘掉 Edit/Write 保证不了"计划期间不可能修改文件"。
+
+        跑项目自己的测试套件就是执行项目里的任意代码（conftest、fixture
+        想写哪儿写哪儿）；`Bash(cat *)` 也拦不住 `cat a > b` —— 前缀规则
+        管的是命令开头，重定向在它管辖之外。出一份计划不需要跑测试，
+        这个收益换不来那个风险面。
+        """
+        from task_server.policy import PLAN_TOOLS
+
+        for rule in PLAN_TOOLS:
+            if rule.startswith("Bash("):
+                assert rule.startswith("Bash(git "), f"计划阶段不该有执行型 Bash：{rule}"
+
+    def test_plan_mode_keeps_only_read_only_git(self):
+        """留下的 git 子命令一条都不许动工作区。"""
+        from task_server.policy import PLAN_TOOLS
+
+        readonly = ("status", "diff", "log", "show", "branch")
+        for rule in PLAN_TOOLS:
+            if rule.startswith("Bash(git "):
+                sub = rule[len("Bash(git ") :].split()[0].rstrip(")")
+                assert sub in readonly, f"{rule} 不是只读的 git 子命令"
+
+    def test_the_plan_prompt_does_not_overpromise(self):
+        """提示词说"没有写文件的工具"，那工具集里就真的不能有。"""
+        from task_server.policy import PLAN_PROTOCOL_PROMPT, PLAN_TOOLS
+
+        assert "计划" in PLAN_PROTOCOL_PROMPT
+        assert not (_WRITING_TOOLS & set(PLAN_TOOLS))
+
     def test_planning_policy_uses_plan_tools(self, tmp_path):
         from task_server.policy import PLAN_TOOLS
 

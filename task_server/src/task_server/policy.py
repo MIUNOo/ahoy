@@ -70,17 +70,44 @@ SAFE_TOOLS: tuple[str, ...] = (
     "Bash(ruff *)",
 )
 
-# plan 模式的工具集：能看不能改。
+# plan 模式允许的工具：只读的信息获取，加 git 的只读子命令。
 #
 # 为什么不用 CLI 的 --permission-mode plan：实测它无视 --allowedTools ——
 # 只放行 Read 时它仍然用了 Glob、PowerShell，并 Write 到 ~/.claude/plans/，
 # 那在白名单目录之外。工具白名单是这套系统的第二道防线，不能为了省事绕掉。
-PLAN_TOOLS: tuple[str, ...] = tuple(
-    t for t in SAFE_TOOLS if t not in ("Edit", "Write", "NotebookEdit")
+#
+# 为什么连 Bash(pytest *) / Bash(cat *) 这些"安全"的也一并摘掉：只去掉
+# Edit/Write/NotebookEdit 撑不起"计划期间不可能修改文件"这句话。跑项目
+# 自己的测试套件就是执行项目里的任意代码（conftest、fixture 想写哪儿写
+# 哪儿）；`cat a > b` 也匹配 `Bash(cat *)`——前缀规则管的是命令开头，
+# 重定向在它管辖之外。出一份计划本来就不需要跑测试，这点便利换不来那个
+# 风险面。
+#
+# 写成"从 SAFE_TOOLS 里挑"而不是"从 SAFE_TOOLS 里减"：加法默认拒绝，
+# 以后往 SAFE_TOOLS 里加一个新的执行型工具不会悄悄漏进计划阶段；同时
+# 也保证了 PLAN_TOOLS 始终是 SAFE_TOOLS 的子集。
+_PLAN_ALLOWED = frozenset(
+    {
+        "Read",
+        "Glob",
+        "Grep",
+        "TodoWrite",
+        "Bash(git status *)",
+        "Bash(git status)",
+        "Bash(git diff *)",
+        "Bash(git diff)",
+        "Bash(git log *)",
+        "Bash(git show *)",
+        "Bash(git branch *)",
+        "Bash(git branch)",
+    }
 )
 
+PLAN_TOOLS: tuple[str, ...] = tuple(t for t in SAFE_TOOLS if t in _PLAN_ALLOWED)
+
 PLAN_PROTOCOL_PROMPT = f"""\
-现在是计划模式。不要修改任何文件，只输出计划 —— 你也确实没有写文件的工具。
+现在是计划模式。不要修改任何文件，也不要试图跑测试或执行命令，只输出计划
+—— 你手上确实只有只读的工具（看文件、搜索、以及 git 的只读子命令）。
 
 回复的最后单独一行输出：
 {PLAN_SUMMARY_MARKER} <三到四句口语摘要：要改哪几个文件、干什么、风险在哪>

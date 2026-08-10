@@ -213,3 +213,161 @@ class TestOrdinaryCallsAreUnaffected:
         await session.run()
 
         assert asked == ["干活"]
+
+
+class TestDecisionAnnouncement:
+    """决策播报要把每个数字的含义逐个念出来。
+
+    按键含义随挂着的决策类型变（有多选问题挂着时 1234 临时变成选项），
+    用户记不住这张动态表，也不该记 —— 所以不能用固定的 HOTKEY_HELP 串，
+    要按当前决策现拼。
+    """
+
+    def test_each_option_is_read_with_its_digit(self):
+        from voice_gateway.__main__ import decision_announcement
+        from voice_gateway.taskclient import PendingDecision
+
+        text = decision_announcement(
+            PendingDecision("choice", "t1", "用哪种？", ("直接改", "新增函数"), 1)
+        )
+        assert "按 1" in text and "直接改" in text
+        assert "按 2" in text and "新增函数" in text
+
+    def test_a_plan_offers_the_full_reading(self):
+        from voice_gateway.__main__ import decision_announcement
+        from voice_gateway.taskclient import PendingDecision
+
+        text = decision_announcement(PendingDecision("plan", "t1", "要改三个文件。", (), 1))
+        assert "按 1" in text
+        assert "按 7" in text
+
+    def test_every_decision_is_signed_off(self):
+        """汇报都要有结束语，决策播报也是汇报。"""
+        from voice_gateway.__main__ import REPORT_DONE, decision_announcement
+        from voice_gateway.taskclient import PendingDecision
+
+        text = decision_announcement(PendingDecision("plan", "t1", "摘要", (), 1))
+        assert text.endswith(REPORT_DONE)
+
+    def test_a_bare_confirmation_still_gets_the_full_hotkey_table(self):
+        """confirm 没有专属的按键（1/2 就是原来的批准/否决），照旧用通用串念全。"""
+        from voice_gateway.__main__ import decision_announcement
+        from voice_gateway.taskclient import PendingDecision
+
+        text = decision_announcement(PendingDecision("confirm", "t1", "要我继续吗？", (), 1))
+        # confirm 没有 choice/plan 那种临时改写的按键，1/2 就是通用意义上的
+        # 批准/否决 —— 沿用既有的 HOTKEY_HELP 通用串即可，不需要专属措辞。
+        assert "按 1" in text and "批准" in text
+        assert "否决" in text
+        assert text.endswith("汇报完毕。")
+
+
+class TestOpeningAnnouncesPendingDecisions:
+    """回拨接通后，`_opening()` 要把待决策念成能听懂的播报稿，而不是干巴巴的摘要。
+
+    三种停顿（confirm/plan/choice）共用同一条路径 —— 播报结构一样，只是
+    措辞不同，所以这里对三种 kind 各测一遍，确认没有另开一条平行分支漏掉
+    某一种。
+    """
+
+    def _gateway(self, *, task, decision=None):
+        from voice_gateway.__main__ import Gateway
+
+        gateway = Gateway.__new__(Gateway)
+        gateway.tasks = _FakeTasksForOpening(task=task, decision=decision)
+        return gateway
+
+    async def test_choice_reads_each_option_and_arms_the_router(self):
+        from voice_gateway.dialog import DialogRouter
+        from voice_gateway.registry import CallContext
+        from voice_gateway.taskclient import PendingAnnouncement, PendingDecision
+
+        task = PendingAnnouncement(
+            task_id="t-choice", status="needs_choice", announcement="用哪种？", instruction="改一下"
+        )
+        decision = PendingDecision(
+            "choice", "t-choice", "用哪种？", ("直接改", "新增函数"), 1
+        )
+        gateway = self._gateway(task=task, decision=decision)
+        router = DialogRouter(gateway.tasks, "1000")
+        context = CallContext(
+            call_uuid="u1", channel_id="c1", caller_number="1000",
+            direction="outbound", task_id="t-choice",
+        )
+
+        greeting, _after, is_report = await gateway._opening(context, router)
+
+        assert "按 1" in greeting and "直接改" in greeting
+        assert "按 2" in greeting and "新增函数" in greeting
+        assert greeting.endswith("汇报完毕。")
+        assert is_report is True
+        # router 要对准这条正在播报的决策，接通后按键才能按选项处理，
+        # 不能停在 arm() 从服务端拉到的那个默认状态。
+        assert router.pending == decision
+
+    async def test_plan_reads_the_full_hotkey_meaning(self):
+        from voice_gateway.dialog import DialogRouter
+        from voice_gateway.registry import CallContext
+        from voice_gateway.taskclient import PendingAnnouncement, PendingDecision
+
+        task = PendingAnnouncement(
+            task_id="t-plan", status="needs_plan", announcement="要改三个文件。", instruction="重构一下"
+        )
+        decision = PendingDecision("plan", "t-plan", "要改三个文件。", (), 1)
+        gateway = self._gateway(task=task, decision=decision)
+        router = DialogRouter(gateway.tasks, "1000")
+        context = CallContext(
+            call_uuid="u2", channel_id="c2", caller_number="1000",
+            direction="outbound", task_id="t-plan",
+        )
+
+        greeting, _after, is_report = await gateway._opening(context, router)
+
+        assert "按 1" in greeting
+        assert "按 7" in greeting
+        assert greeting.endswith("汇报完毕。")
+        assert is_report is True
+
+    async def test_confirm_still_works_after_the_shared_refactor(self):
+        """needs_confirm 本来就有专属分支，重构成三选一共用之后不能退化。"""
+        from voice_gateway.dialog import DialogRouter
+        from voice_gateway.registry import CallContext
+        from voice_gateway.taskclient import PendingAnnouncement, PendingDecision
+
+        task = PendingAnnouncement(
+            task_id="t-confirm", status="needs_confirm", announcement="要我继续吗？", instruction="干活"
+        )
+        decision = PendingDecision("confirm", "t-confirm", "要我继续吗？", (), 1)
+        gateway = self._gateway(task=task, decision=decision)
+        router = DialogRouter(gateway.tasks, "1000")
+        context = CallContext(
+            call_uuid="u3", channel_id="c3", caller_number="1000",
+            direction="outbound", task_id="t-confirm",
+        )
+
+        greeting, _after, is_report = await gateway._opening(context, router)
+
+        assert "要我继续吗？" in greeting
+        assert "按 1" in greeting and "批准" in greeting
+        assert greeting.endswith("汇报完毕。")
+        assert is_report is True
+        assert router.pending_task_id == "t-confirm"
+
+
+class _FakeTasksForOpening:
+    """`_opening()` 只用得到 `get_task` 和 `pending_decision` 这两个方法。"""
+
+    def __init__(self, *, task, decision=None) -> None:
+        self._task = task
+        self._decision = decision
+        self.marked: list[str] = []
+
+    async def get_task(self, task_id):
+        assert task_id == self._task.task_id
+        return self._task
+
+    async def pending_decision(self):
+        return self._decision
+
+    async def mark_announced(self, task_id):
+        self.marked.append(task_id)

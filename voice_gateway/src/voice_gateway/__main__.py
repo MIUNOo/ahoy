@@ -28,7 +28,7 @@ from .config import settings
 from .dialog import HOTKEY_HELP, DialogRouter
 from .registry import CallContext, CallRegistry
 from .session import CallSession
-from .taskclient import TaskClient, TaskServerError
+from .taskclient import PendingDecision, TaskClient, TaskServerError
 
 DEFAULT_GREETING = "你好，我在。有什么要我做的？"
 
@@ -48,6 +48,40 @@ def finish_report(text: str) -> str:
     if text.endswith(REPORT_DONE):
         return text
     return f"{text} {REPORT_DONE}"
+
+
+# task-server 里三种"等用户拍板"的状态到 decision_announcement 用的 kind
+# 的映射，和 task_server/api.py 的 _DECISION_KIND 是同一套值。用字典而不是
+# if/elif 链，理由也一样：漏映射一种新状态在这里就是 KeyError（经
+# ``.get()`` 体现为播报走兜底分支），不会悄悄把新的停顿类型糊弄成老文案。
+_WAITING_KIND = {
+    "needs_confirm": "confirm",
+    "needs_plan": "plan",
+    "needs_choice": "choice",
+}
+
+
+def decision_announcement(decision: PendingDecision) -> str:
+    """把一个待决策拼成能念的播报稿。
+
+    每个数字的含义都逐个念出来，不用 HOTKEY_HELP 那种固定串 —— 按键含义
+    是随决策类型变的（choice 挂着时 1234 临时变成选项），用户记不住这张
+    动态表，也不该记。三种 kind 都在这里收口，念完都要签上 REPORT_DONE：
+    电话里没有进度条，用户分不清"念完了"和"线路断了"。
+    """
+    if decision.kind == "choice":
+        keys = "，".join(
+            f"按 {i} 选{option}" for i, option in enumerate(decision.options, 1)
+        )
+        return finish_report(f"{decision.prompt} {keys}，按 0 重听。")
+    if decision.kind == "plan":
+        return finish_report(
+            f"计划好了。{decision.prompt} 按 1 批准执行，按 7 听完整计划，按 2 否决。"
+        )
+    # confirm：1/2 就是通用意义上的批准/否决，没有专属措辞，念通用按键表即可。
+    return finish_report(f"{decision.prompt} {HOTKEY_HELP}")
+
+
 from .tts import TtsClient, credentials_from_settings as tts_credentials
 from .vad import VoiceActivityDetector
 
@@ -223,12 +257,6 @@ class Gateway:
             log.warning("取播报稿失败", task=context.task_id, error=str(exc))
             return finish_report("我这边有个任务有结果了，但详情没取到。"), None, True
 
-        announcement = task.announcement
-        if task.status == "needs_confirm":
-            # 回拨播报的就是这个待确认任务，把 router 直接对准它
-            router.expect_confirmation(task.task_id)
-            announcement = f"{announcement} {HOTKEY_HELP}"
-
         task_id = task.task_id
 
         async def mark_done() -> None:
@@ -236,7 +264,30 @@ class Gateway:
             await self.tasks.mark_announced(task_id)
             log.info("播报已销账", task=task_id)
 
-        return finish_report(announcement), mark_done, True
+        kind = _WAITING_KIND.get(task.status)
+        if kind is not None:
+            # 三种停顿（confirm/plan/choice）共用这一条路径，播报结构一样，
+            # 只是措辞不同 —— 不为它们各开一条平行分支。
+            #
+            # 优先用 arm() 从 /pending-decision 拉到的 PendingDecision（带着
+            # 完整的 options），前提是它确实指向这条正在播报的任务——服务端
+            # 那个接口只报"最早的那一个"，如果这次播报的不是队首（比如队首
+            # 那个正在冷却重试），这里退化成只用 task.announcement 当 prompt，
+            # 选项念不全也好过完全不提示。
+            decision = (
+                router.pending
+                if router.pending is not None and router.pending.task_id == task_id
+                else PendingDecision(
+                    kind=kind, task_id=task_id, prompt=task.announcement,
+                    options=(), count=1,
+                )
+            )
+            # 把 router 对准这条正在播报的决策：回拨接通后用户按键，
+            # 按键表（hotkeys_for）要看的就是 router.pending.kind。
+            router.pending = decision
+            return decision_announcement(decision), mark_done, True
+
+        return finish_report(task.announcement), mark_done, True
 
     # ── ARI 侧 ──────────────────────────────────────────
 

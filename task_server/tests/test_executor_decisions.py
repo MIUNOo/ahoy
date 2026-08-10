@@ -10,7 +10,22 @@ import pytest
 
 from task_server.executor import MAX_APPROVAL_ROUNDS, MAX_DECISION_ROUNDS
 from task_server.policy import CONFIRM_MARKER, PLAN_SUMMARY_MARKER
+from task_server.runner import RunResult
 from task_server.store import TaskStatus
+
+
+# claude 三条失败路径各自产出的 RunResult，形状照抄 runner.run_task 的返回：
+# 超时是 timed_out + 空 result_text；非零退出和 is_error 都只有 error，
+# result_text 可能是空的，也可能是半截文本。
+_FAILURES = {
+    "超时": RunResult(
+        ok=False, result_text="", error="任务执行超过 900 秒，已中止", timed_out=True
+    ),
+    "非零退出": RunResult(ok=False, result_text="", error="claude 退出码 1"),
+    "is_error": RunResult(
+        ok=False, result_text="我看了一半就", error="claude 返回错误"
+    ),
+}
 
 
 class TestPlanDispatch:
@@ -188,7 +203,102 @@ class TestPlanDispatch:
         assert store.get(task.id).status is TaskStatus.DONE
 
 
+class TestFailuresAreNotDisguisedAsDecisions:
+    """claude 跑失败了就是失败，不能被当成"计划好了"或"要你选一个"。
+
+    这条链最初是断的，后果是任务永久卡死：失败时 result_text 是空串或
+    半截文本，被当成计划落库之后 error 丢了、announcement 是空的，任务
+    进 pending_announcements() 却被网关的 _should_call() 以"没有播报稿"
+    跳过 —— 永远不回拨、永远不转终态，只在 list_active() 里挂着。
+    默认超时 900 秒，这不是边角场景。
+    """
+
+    @pytest.mark.parametrize("label", list(_FAILURES))
+    async def test_a_failed_plan_run_lands_in_failed(
+        self, executor, store, fake_claude, workdir, label
+    ):
+        executor.plan_mode.set(True)
+        fake_claude.run_result = _FAILURES[label]
+        task = store.create("干活", workdir, "1000")
+
+        await executor.run_once()
+        await executor.wait_idle()
+
+        current = store.get(task.id)
+        assert current.status is TaskStatus.FAILED, f"{label} 被伪装成了计划"
+        assert current.error, "失败原因不能被丢掉"
+
+    @pytest.mark.parametrize("label", list(_FAILURES))
+    async def test_a_failed_plan_run_still_has_something_to_say(
+        self, executor, store, fake_claude, workdir, label
+    ):
+        """播报稿为空就等于永远不回拨——网关那边直接 skip 掉没有播报稿的条目。"""
+        executor.plan_mode.set(True)
+        fake_claude.run_result = _FAILURES[label]
+        task = store.create("干活", workdir, "1000")
+
+        await executor.run_once()
+        await executor.wait_idle()
+
+        assert store.get(task.id).announcement
+
+    async def test_a_failed_run_that_mentions_choice_markers_still_fails(
+        self, executor, store, fake_claude, workdir
+    ):
+        """失败输出里带 NEEDS_CHOICE 也是失败。
+
+        半截输出里出现协议标记完全可能——模型正准备提问时被超时掐断就是
+        这个形状。按标记优先的话任务会进 needs_choice，用户接到一通"选
+        哪个"的电话，而这一轮其实什么都没跑成。
+        """
+        fake_claude.run_result = RunResult(
+            ok=False,
+            result_text="NEEDS_CHOICE: 用哪种？\nCHOICE: 甲\nCHOICE: 乙",
+            error="claude 退出码 1",
+        )
+        task = store.create("干活", workdir, "1000")
+
+        await executor.run_once()
+        await executor.wait_idle()
+
+        current = store.get(task.id)
+        assert current.status is TaskStatus.FAILED
+        assert current.error
+
+    async def test_a_failed_plan_run_does_not_spend_a_decision_round(
+        self, executor, store, fake_claude, workdir
+    ):
+        """失败不是一次"停下来问用户"，不该占用决策预算。"""
+        executor.plan_mode.set(True)
+        fake_claude.run_result = _FAILURES["超时"]
+        task = store.create("干活", workdir, "1000")
+
+        await executor.run_once()
+        await executor.wait_idle()
+
+        assert store.get(task.id).decision_rounds == 0
+
+
 class TestChoice:
+    async def test_choice_records_the_files_changed_before_it_asked(
+        self, executor, store, fake_claude, workdir
+    ):
+        """停下来提问之前那一轮改过的文件不能缺席——confirm/done 都落了这个字段。"""
+        fake_claude.run_result = RunResult(
+            ok=True,
+            result_text="NEEDS_CHOICE: 用哪种？\nCHOICE: 甲\nCHOICE: 乙",
+            session_id="fake-session",
+            changed_files=["a.py", "b.py"],
+        )
+        task = store.create("干活", workdir, "1000")
+
+        await executor.run_once()
+        await executor.wait_idle()
+
+        current = store.get(task.id)
+        assert current.status is TaskStatus.NEEDS_CHOICE
+        assert current.changed_files == ["a.py", "b.py"]
+
     async def test_choice_lands_in_needs_choice(
         self, executor, store, fake_claude, workdir
     ):

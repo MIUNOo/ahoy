@@ -54,9 +54,15 @@ class _FakeClaude:
     "执行器真的把这些东西传下去了"，而不是"常量本身长什么样"（后者已经
     在 test_policy.py / test_runner_markers.py 里测过，这里重复断言等于
     什么都没测）。
+
+    ``run_result`` 设了就原样返回，压过 ``result``。光靠文本只造得出
+    "成功"和"请求授权"两种结局，而超时、非零退出、``is_error`` 这三条
+    失败路径恰恰是最容易被上层伪装成"计划好了"的（它们的 result_text
+    是空串或半截文本），没有这个口子就测不到。
     """
 
     result: str = "好了"
+    run_result: RunResult | None = None
     last_instruction: str | None = field(default=None, init=False)
     last_allowed_tools: tuple[str, ...] = field(default=(), init=False)
     last_system_prompt: str = field(default="", init=False)
@@ -88,6 +94,9 @@ class _FakeClaude:
             argv[argv.index("--allowedTools") + 1].split(",")
         )
         self.last_system_prompt = argv[argv.index("--append-system-prompt") + 1]
+
+        if self.run_result is not None:
+            return self.run_result
 
         text = self.result
         confirmation = extract_confirmation(text)

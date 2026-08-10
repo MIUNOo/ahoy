@@ -268,44 +268,81 @@ class TaskExecutor:
 
         await self._settle(task, result, planning=planning)
 
+    def _pause(
+        self,
+        task: Task,
+        result: RunResult,
+        status: TaskStatus,
+        *,
+        stuck_reason: str | None = None,
+        **fields,
+    ) -> Task:
+        """把任务停成一个"等用户拍板"的状态，先扣全局决策预算。
+
+        三种停顿（confirm/plan/choice）共用这一段：记一次决策轮次、查
+        ``MAX_DECISION_ROUNDS``、超了就如实告诉用户而不是继续问。抽出来的
+        直接原因是这段逻辑原本有三份几乎相同的拷贝，而只有 confirm 那一份
+        写了失败兜底——另外两份因此把 claude 的执行失败伪装成了"计划好了"。
+
+        ``stuck_reason`` 是给 confirm 专用的第二道判据（``approval_rounds``，
+        识别"批准了还是执行不了"这一种更具体的死循环）。它由调用方算好再
+        传进来，而不是在这里判：**顺序不能调**，全局预算必须先记先查，否则
+        被 approval_rounds 判失败的那一轮会漏记一次决策轮次。
+        """
+        current = self._store.record_decision(task.id)
+        if current.decision_rounds > MAX_DECISION_ROUNDS:
+            return self._finish_failed(
+                task, f"问了 {current.decision_rounds} 轮还定不下来，先停了。", result
+            )
+        if stuck_reason is not None:
+            log.warning("停不下来，判定为无法完成", task=task.id, reason=stuck_reason[:120])
+            return self._finish_failed(task, stuck_reason, result)
+        return self._store.transition(task.id, status, **fields)
+
     async def _settle(
         self, task: Task, result: RunResult, *, planning: bool = False
     ) -> None:
         """把执行结果落成状态，并生成播报稿。
 
-        判定停顿类型的优先级（**一个任务同时只挂一个决策**，先到先得）：
+        判定优先级：
 
+        0. **这一轮跑失败了 → ``failed``。** 必须排在所有停顿判定之前：
+           超时、非零退出、``is_error`` 三条失败路径的 ``result_text`` 是
+           空串或半截文本，被当成计划或选项落库的话 ``error`` 就丢了、
+           ``announcement`` 是空的，任务卡在等待态却又因为没有播报稿而
+           被网关跳过——永远不回拨、永远不转终态。默认超时 900 秒，这条
+           不是边角场景。（``is_blocked`` 的 ``ok`` 也是 False，但那是
+           "按约定停下来请求授权"，不是失败，要排除掉。）
         1. ``extract_choice`` 命中 → ``needs_choice``。choice 协议在每一轮
-           非计划执行里都生效（见 ``_execute``），排最前是因为哪怕这一轮
-           其实是在出计划，模型也可能自己选择用这个格式提问。
+           非计划执行里都生效（见 ``_execute``），排在 planning 之前是因为
+           哪怕这一轮其实是在出计划，模型也可能自己选择用这个格式提问。
         2. 本轮是 planning → ``needs_plan``。
         3. 其余是原有 confirm / 终态逻辑。
 
-        三种停顿（confirm/plan/choice）都会 ``record_decision`` 并检查
+        三种停顿都经 :meth:`_pause`，也就都会 ``record_decision`` 并检查
         ``MAX_DECISION_ROUNDS``——这是全局预算，管的是"总共打扰用户几次"，
-        与是否被批准过无关。confirm 分支另外还保留它自己原有的
-        ``approval_rounds``/``MAX_APPROVAL_ROUNDS`` 检查，专门识别"批准了
-        还是执行不了"这一种更具体的死循环；两套机制并存、各查各的，谁先
-        触发谁说了算。
+        与是否被批准过无关。confirm 另外还保留它自己原有的
+        ``approval_rounds``/``MAX_APPROVAL_ROUNDS`` 检查；两套机制并存、
+        各查各的，谁先触发谁说了算。
         """
         if result.session_id:
             self._store.update_fields(task.id, session_id=result.session_id)
 
-        choice = extract_choice(result.result_text)
-        if choice is not None:
-            current = self._store.record_decision(task.id)
-            if current.decision_rounds > MAX_DECISION_ROUNDS:
-                updated = self._finish_failed(
-                    task, f"问了 {current.decision_rounds} 轮还定不下来，先停了。"
-                )
-            else:
-                updated = self._store.transition(
-                    task.id,
-                    TaskStatus.NEEDS_CHOICE,
-                    choice_options=list(choice.options),
-                    announcement=choice.question,
-                    result_text=result.result_text,
-                )
+        if not result.ok and not result.is_blocked:
+            updated = self._finish_failed(task, result.error or "未知错误", result)
+        elif (choice := extract_choice(result.result_text)) is not None:
+            updated = self._pause(
+                task,
+                result,
+                TaskStatus.NEEDS_CHOICE,
+                choice_options=list(choice.options),
+                announcement=choice.question,
+                result_text=result.result_text,
+                # 停下来提问之前那一轮改过的文件不能缺席——confirm / done
+                # 分支都落了这个字段，最终播报要靠它说清"改了什么"。
+                changed_files=result.changed_files,
+            )
+            if updated.status is TaskStatus.NEEDS_CHOICE:
                 log.info(
                     "任务待选择",
                     task=task.id,
@@ -314,75 +351,49 @@ class TaskExecutor:
                     dropped=choice.dropped,
                 )
         elif planning:
-            current = self._store.record_decision(task.id)
-            if current.decision_rounds > MAX_DECISION_ROUNDS:
-                updated = self._finish_failed(
-                    task, f"问了 {current.decision_rounds} 轮还定不下来，先停了。"
-                )
-            else:
-                plan_text = strip_markers(result.result_text)
-                # 模型不总是守协议，摘要缺席时回退到自动压缩，不能让任务失败。
-                summary = extract_plan_summary(result.result_text) or to_speech(plan_text)
-                updated = self._store.transition(
-                    task.id,
-                    TaskStatus.NEEDS_PLAN,
-                    plan_text=plan_text,
-                    announcement=summary,
-                    result_text=result.result_text,
-                )
-                log.info("计划已出，等待批准", task=task.id)
-        elif result.is_blocked:
-            # 全局决策预算：先查这个任务总共已经停下来问过用户几次
-            # （confirm + plan + choice 合计），不管这一轮具体是哪种类型。
-            current = self._store.record_decision(task.id)
-            if current.decision_rounds > MAX_DECISION_ROUNDS:
-                updated = self._finish_failed(
-                    task, f"问了 {current.decision_rounds} 轮还定不下来，先停了。"
-                )
-                if self._announce:
-                    try:
-                        await self._announce(updated)
-                    except Exception:
-                        log.exception("回拨播报失败", task=task.id)
-                return
-
-            # 反复索要授权是死循环的征兆：用户已经批准、权限也放开了，Claude
-            # 却还在要。再问下去只是一遍遍打扰，不如如实告诉用户做不到。
-            # 实测碰到过连问三次的（描述里写着"命令行权限已连续三次被拒绝"）。
-            if current.approval_rounds >= MAX_APPROVAL_ROUNDS:
-                log.warning(
-                    "批准后仍反复索要授权，判定为无法完成",
-                    task=task.id,
-                    rounds=current.approval_rounds,
-                    action=result.needs_confirmation,
-                )
-                updated = self._finish_failed(
-                    task,
-                    f"批准之后仍然执行不了：{result.needs_confirmation}",
-                    result,
-                )
-                if self._announce:
-                    try:
-                        await self._announce(updated)
-                    except Exception:
-                        log.exception("回拨播报失败", task=task.id)
-                return
-
-            announcement = build_announcement(
-                instruction=task.instruction,
-                ok=False,
-                pending_action=result.needs_confirmation or "",
-            )
-            updated = self._store.transition(
-                task.id,
-                TaskStatus.NEEDS_CONFIRM,
-                pending_action=result.needs_confirmation,
-                announcement=announcement,
+            plan_text = strip_markers(result.result_text)
+            # 模型不总是守协议，摘要缺席时回退到自动压缩，不能让任务失败。
+            summary = extract_plan_summary(result.result_text) or to_speech(plan_text)
+            updated = self._pause(
+                task,
+                result,
+                TaskStatus.NEEDS_PLAN,
+                plan_text=plan_text,
+                announcement=summary,
                 result_text=result.result_text,
                 changed_files=result.changed_files,
             )
-            log.info("任务待授权", task=task.id, action=result.needs_confirmation)
-        elif result.ok:
+            if updated.status is TaskStatus.NEEDS_PLAN:
+                log.info("计划已出，等待批准", task=task.id)
+        elif result.is_blocked:
+            # 反复索要授权是死循环的征兆：用户已经批准、权限也放开了，Claude
+            # 却还在要。再问下去只是一遍遍打扰，不如如实告诉用户做不到。
+            # 实测碰到过连问三次的（描述里写着"命令行权限已连续三次被拒绝"）。
+            #
+            # 读的是库里最新的 approval_rounds：approve() 和 auto 模式的自动
+            # 批准都在这一轮之前把它加过，``task`` 是开跑前的快照，不能拿来判。
+            rounds = self._store.get(task.id).approval_rounds
+            updated = self._pause(
+                task,
+                result,
+                TaskStatus.NEEDS_CONFIRM,
+                stuck_reason=(
+                    f"批准之后仍然执行不了：{result.needs_confirmation}"
+                    if rounds >= MAX_APPROVAL_ROUNDS
+                    else None
+                ),
+                pending_action=result.needs_confirmation,
+                announcement=build_announcement(
+                    instruction=task.instruction,
+                    ok=False,
+                    pending_action=result.needs_confirmation or "",
+                ),
+                result_text=result.result_text,
+                changed_files=result.changed_files,
+            )
+            if updated.status is TaskStatus.NEEDS_CONFIRM:
+                log.info("任务待授权", task=task.id, action=result.needs_confirmation)
+        else:
             announcement = build_announcement(
                 instruction=task.instruction,
                 ok=True,
@@ -397,8 +408,6 @@ class TaskExecutor:
                 changed_files=result.changed_files,
             )
             log.info("任务完成", task=task.id, changed=len(result.changed_files))
-        else:
-            updated = self._finish_failed(task, result.error or "未知错误", result)
 
         if self._announce:
             try:

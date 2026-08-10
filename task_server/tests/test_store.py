@@ -323,3 +323,45 @@ class TestDecisionStates:
         store.record_decision(task.id)
         store.record_decision(task.id)
         assert store.get(task.id).decision_rounds == 2
+
+
+class TestAnnouncedResetsOnResume:
+    """接了决策回拨之后，这个任务的完工回拨还得能发生。
+
+    ``announced`` 曾经是个一次性标志：``mark_announced()`` 置 1 之后没有
+    任何地方重置它。于是"按 1 批准 → 续跑 → 完工再回拨"这条 plan 模式的
+    全部卖点断在最后一步——只有用户**没接**那通决策回拨时，完工回拨才恰好
+    还能出去。choice 与 confirm 同理。
+    """
+
+    def test_resuming_clears_the_announced_flag(self, store):
+        task = store.create("干活", "C:/x", "1000")
+        store.transition(task.id, TaskStatus.RUNNING)
+        store.transition(task.id, TaskStatus.NEEDS_PLAN, announcement="计划好了")
+        store.mark_announced(task.id)
+        assert store.get(task.id).announced is True
+
+        assert store.transition(task.id, TaskStatus.RUNNING).announced is False
+
+    def test_the_completion_callback_still_happens_after_a_plan_is_approved(self, store):
+        """整条链路：出计划 → 用户接了回拨 → 批准 → 续跑 → 完工要能再回拨。"""
+        task = store.create("干活", "C:/x", "1000")
+        store.transition(task.id, TaskStatus.RUNNING)
+        store.transition(task.id, TaskStatus.NEEDS_PLAN, announcement="计划好了")
+        assert [t.id for t in store.pending_announcements()] == [task.id]
+
+        store.mark_announced(task.id)          # 用户接了这通决策回拨
+        store.transition(task.id, TaskStatus.RUNNING)   # 按 1 批准，续跑
+        store.transition(task.id, TaskStatus.DONE, announcement="干完了")
+
+        assert [t.id for t in store.pending_announcements()] == [task.id]
+
+    def test_a_chosen_option_also_gets_its_completion_callback(self, store):
+        task = store.create("干活", "C:/x", "1000")
+        store.transition(task.id, TaskStatus.RUNNING)
+        store.transition(task.id, TaskStatus.NEEDS_CHOICE, announcement="选哪个？")
+        store.mark_announced(task.id)
+        store.transition(task.id, TaskStatus.RUNNING)
+        store.transition(task.id, TaskStatus.DONE, announcement="干完了")
+
+        assert [t.id for t in store.pending_announcements()] == [task.id]

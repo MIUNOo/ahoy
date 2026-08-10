@@ -271,6 +271,13 @@ class TaskStore:
             # 重新开跑意味着上一轮的待确认动作已被处理掉
             if new_status is TaskStatus.RUNNING:
                 updates["pending_action"] = None
+                # announced 同理：它记的是"上一轮的播报已经结算完了"，
+                # 而不是"这个任务这辈子播报过了"。不在这里重置的话它就是个
+                # 一次性标志（mark_announced 之后没有任何地方清它），于是
+                # 用户**接了**那通决策回拨之后，这个任务的完工回拨永远不会
+                # 再发生——pending_announcements() 里再也看不到它。而
+                # "按 1 批准了它自己干完再打给你"正是 plan 模式的全部卖点。
+                updates["announced"] = False
 
             for key, value in fields.items():
                 if key not in _MUTABLE_FIELDS:

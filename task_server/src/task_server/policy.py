@@ -35,9 +35,11 @@ CONFIRM_PROTOCOL_PROMPT = f"""\
 规则：
 - 只在授权目录内工作，不要访问目录之外的任何路径。
 - 如果任务需要执行破坏性或不可逆的操作（删除文件、git push、git reset --hard、
-  修改权限、对外发起网络请求、安装或发布软件包等），不要执行，也不要寻找绕过办法。
+  修改权限、往外发送数据、安装或发布软件包等），不要执行，也不要寻找绕过办法。
   改为立刻停止，并在回复的最后单独一行输出：
   {CONFIRM_MARKER} <用一句中文说明你需要执行什么以及为什么>
+- 只读的联网查资料（WebSearch）不算破坏性操作。你手上有这个工具时直接用，
+  不要为它停下来请求授权。
 - 任务完成后，用两三句中文总结你做了什么。这段话会被念给用户听，
   所以不要念代码、完整路径或长列表，说人话。
 """
@@ -53,6 +55,11 @@ SAFE_TOOLS: tuple[str, ...] = (
     "Write",
     "NotebookEdit",
     "TodoWrite",
+    # 只读、无副作用，却曾经是最常见的卡点：调研类任务（"去查一下 X"）
+    # 没有它一步都走不动，只能停下来请求授权，而放行逻辑又给不出这个工具
+    # （见 executor.ESCALATION_TOOLS），于是白白打一通电话还是干不成。
+    # WebFetch 能拉取任意 URL，风险面大一截，仍然留在放行时才给的那一档。
+    "WebSearch",
     "Bash(git status *)",
     "Bash(git status)",
     "Bash(git diff *)",
@@ -126,6 +133,10 @@ CHOICE_PROTOCOL_PROMPT = f"""\
 
 最多四个选项，用户会在电话上按数字键选。选项要短，一句话能念完。
 不确定的细节自己决定就好，不要为小事打断用户。
+
+这个格式只用来问「往哪条路走」。**权限不够不要用它问** —— 缺工具、缺权限
+一律用上面的 {CONFIRM_MARKER} 那一行，那是系统唯一认得的授权通道，
+写成选项的话用户开着自动模式也批不掉它。
 """
 
 # 被识别为危险的命令。用于两处：校验放行请求的合理性，以及在执行器里
@@ -142,6 +153,27 @@ DANGEROUS_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\b(npm|pip|poetry|cargo)\s+publish\b", re.I), "发布软件包"),
     (re.compile(r"\bRemove-Item\b.*-Recurse", re.I), "递归删除"),
     (re.compile(r">\s*/dev/(sd|nvme)", re.I), "直接写块设备"),
+)
+
+
+# 放行请求里的**自然语言意图**特征。和 DANGEROUS_PATTERNS 分开两张表，因为
+# 两者的输入根本不是一回事：DANGEROUS_PATTERNS 审的是命令文本（"rm -rf x"），
+# 这张表读的是 claude 用中文写给用户听的那句请求（"我需要放行联网搜索和网页
+# 抓取"）。拿命令正则去匹配中文描述一条都命中不了 —— 实测就是这样只授予了
+# Bash，批准了等于没批准，续跑照样被拒，转头再问一次。
+#
+# 只列网络这一类：其余危险类别（删除、push、改权限……）都是 shell 命令，
+# 而放行时本来就会整个放开 Bash（见 executor.APPROVAL_SHELL），再逐条推断
+# 没有意义。真正会漏掉的只有 Bash 之外的独立工具。
+REQUEST_INTENT_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (
+        re.compile(
+            r"联网|上网|网络访问|访问网络|网页抓取|抓取网页|抓取.{0,4}页面"
+            r"|搜索引擎|联网搜索|网上搜|去网上|查阅.{0,6}网|访问.{0,6}(GitHub|HuggingFace|网站|网址|链接)",
+            re.I,
+        ),
+        "对外发起网络请求",
+    ),
 )
 
 
@@ -190,9 +222,26 @@ def resolve_workdir(requested: str | Path, allowed_dirs: list[Path]) -> Path:
 
 
 def find_dangerous(text: str) -> list[str]:
-    """在一段文本里找出所有危险操作特征，返回人话描述。"""
+    """在一段文本里找出所有危险操作特征，返回人话描述。
+
+    只认命令字面量。给授权请求推工具时用 :func:`find_request_intents`。
+    """
     hits: list[str] = []
     for pattern, description in DANGEROUS_PATTERNS:
+        if pattern.search(text) and description not in hits:
+            hits.append(description)
+    return hits
+
+
+def find_request_intents(text: str) -> list[str]:
+    """从一句授权请求里推出它要做的危险类别。
+
+    命令字面量和中文意图两条线都认 —— claude 写给用户听的那句请求既可能是
+    "需要用 curl 拉取远端数据"，也可能是"我需要放行联网搜索和网页抓取"，
+    只认前者的话后者会一无所获。
+    """
+    hits = find_dangerous(text)
+    for pattern, description in REQUEST_INTENT_PATTERNS:
         if pattern.search(text) and description not in hits:
             hits.append(description)
     return hits

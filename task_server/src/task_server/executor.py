@@ -25,7 +25,7 @@ from .policy import (
     PLAN_PROTOCOL_PROMPT,
     ExecutionPolicy,
     PolicyViolation,
-    find_dangerous,
+    find_request_intents,
     resolve_workdir,
 )
 from .runner import (
@@ -37,7 +37,7 @@ from .runner import (
     strip_markers,
 )
 from .runtime_state import AutoMode, PlanMode
-from .store import Task, TaskStatus, TaskStore
+from .store import InvalidTransition, Task, TaskStatus, TaskStore
 from .summarize import build_announcement, to_speech
 
 log = structlog.get_logger(__name__)
@@ -66,7 +66,7 @@ ESCALATION_TOOLS: dict[str, tuple[str, ...]] = {
     "推送到远端仓库": ("Bash(git push *)",),
     "丢弃本地改动": ("Bash(git reset *)",),
     "清除未跟踪文件": ("Bash(git clean *)",),
-    "对外发起网络请求": ("Bash(curl *)", "Bash(wget *)", "WebFetch"),
+    "对外发起网络请求": ("Bash(curl *)", "Bash(wget *)", "WebFetch", "WebSearch"),
     "修改文件权限": ("Bash(chmod *)", "Bash(chown *)"),
     "发布软件包": ("Bash(npm publish *)", "Bash(pip *)"),
 }
@@ -86,15 +86,44 @@ Announcer = Callable[[Task], Awaitable[None]]
 # 放开的也只是这一次续跑。
 APPROVAL_SHELL = ("Bash",)
 
+# auto 模式自动批准那一轮直接给的工具集，不再逐条从描述里推。
+#
+# 用户打开 auto 的语义就是"别问我，去干"，而逐条推断在这里只会重演它在
+# 手动放行里已经犯过的错：描述是中文自然语言，推错一次的代价是整轮续跑
+# 白跑，然后再问一次 —— 而 auto 模式下"再问一次"用掉的是死循环预算，
+# 用完就把任务判失败，用户看到的现象就是"开了自动模式还是要我授权"。
+#
+# 这里放宽的只是工具白名单。目录白名单（ALLOWED_DIRS）依然是硬边界，
+# auto 不碰它 —— 那才是这套系统真正的安全底线。
+AUTO_ESCALATION: tuple[str, ...] = (
+    *APPROVAL_SHELL,
+    *dict.fromkeys(tool for tools in ESCALATION_TOOLS.values() for tool in tools),
+)
+
+# auto 模式在岔路口追加给模型的指令。
+#
+# **不由我们代选。** 我们手上没有任何语义依据去判断哪个选项更对，代选等于
+# 静默替用户做一个可能不可逆的决定。改为把"现在没人可问"这个事实告诉模型，
+# 让它自己拍板 —— 它至少读过上下文 —— 并要求它在结尾说明选了哪个，
+# 用户在完工回拨里能听见。
+AUTO_CHOICE_DIRECTIVE = """\
+自动模式开着，用户不在电脑前，没有人能回答你刚才那个岔路口的问题。
+你自己判断走哪一条，把任务做完，不要再输出 NEEDS_CHOICE。
+最后用一句话说明你替用户选了哪一个、为什么 —— 这句会被念给他听。\
+"""
+
 
 def escalation_for(pending_action: str) -> tuple[str, ...]:
     """根据待确认动作的描述，推出该放开哪些工具。
 
     在通用 shell 之外，再按描述里识别出的危险类别补上对应工具 —— 这样
     ``Bash`` 之外的东西（比如 WebFetch）也能被正确授予。
+
+    读的是 ``find_request_intents`` 而不是 ``find_dangerous``：这里的输入是
+    claude 用中文写给用户听的一句请求，不是命令文本。
     """
     tools: list[str] = list(APPROVAL_SHELL)
-    for description in find_dangerous(pending_action):
+    for description in find_request_intents(pending_action):
         tools.extend(ESCALATION_TOOLS.get(description, ()))
     return tuple(dict.fromkeys(tools))
 
@@ -180,13 +209,13 @@ class TaskExecutor:
         task: Task,
         *,
         escalations: tuple[str, ...] = (),
-        instruction_suffix: str = "",
+        instruction_extra: str = "",
     ) -> None:
         async with self._lock:
             self._current = task
             try:
                 await self._execute(
-                    task, escalations=escalations, instruction_suffix=instruction_suffix
+                    task, escalations=escalations, instruction_extra=instruction_extra
                 )
             finally:
                 self._current = None
@@ -196,7 +225,7 @@ class TaskExecutor:
         task: Task,
         *,
         escalations: tuple[str, ...] = (),
-        instruction_suffix: str = "",
+        instruction_extra: str = "",
     ) -> None:
         bound = log.bind(task=task.id, instruction=task.instruction[:80])
         bound.info("开始执行")
@@ -208,11 +237,12 @@ class TaskExecutor:
             self._finish_failed(task, f"工作目录不被允许：{exc}")
             return
 
+        # 续跑时追加的那一段由调用方拼好原样带进来（choose() 带的是用户选的
+        # 选项原文，auto 的自动决断带的是 AUTO_CHOICE_DIRECTIVE）——不在这里
+        # 做任何转写，避免我们的转述引入歧义。
         instruction = task.instruction
-        if instruction_suffix:
-            # choose() 续跑时带的是用户选的选项原文，原样拼给 Claude——
-            # 不做任何转写，避免我们的转述引入歧义。
-            instruction = f"{instruction}\n\n用户选择了：{instruction_suffix}"
+        if instruction_extra:
+            instruction = f"{instruction}\n\n{instruction_extra}"
 
         # 只有首轮（这个任务还没问过任何决策）才出计划。批准之后的续跑
         # decision_rounds 已经不是 0，那时候要真干活，再用只读工具集就
@@ -222,6 +252,9 @@ class TaskExecutor:
         # 正常执行都可能在岔路口停下来问，这是"统一的待决策"设计的一部分。
         extra_prompt = PLAN_PROTOCOL_PROMPT if planning else CHOICE_PROTOCOL_PROMPT
 
+        # 每一轮都从原始指令重新拼，不在上一轮的基础上追加——否则自动决断
+        # 连着触发几次会把同一段指令叠上好几遍。
+        base_instruction = instruction
         session_id = task.session_id
         while True:
             if planning:
@@ -243,28 +276,59 @@ class TaskExecutor:
                 self._finish_failed(task, str(exc))
                 return
 
-            if not (result.is_blocked and self._auto.enabled):
+            if not self._auto.enabled:
                 break
 
-            # 自动批准：不回拨询问，直接放宽权限就地续跑。
-            # 死循环保护照样生效 —— 否则 auto 模式下一个解决不了的任务会
-            # 无限重跑，而每一轮都是一次完整的 claude 调用。
-            current = self._store.record_approval(task.id)
-            if current.approval_rounds > MAX_APPROVAL_ROUNDS:
-                bound.warning("自动批准已达上限，停止重试", rounds=current.approval_rounds)
-                break
+            # auto 要接管**所有**会停下来问用户的通道，只堵一条等于没堵：
+            # confirm 和 choice 都是"回拨打扰用户"，模型走哪条由它自己决定，
+            # 而实测它会把"给我权限"写成一个 choice 选项。两条都在这里就地
+            # 化解，各自带各自的死循环预算。
+            if result.is_blocked:
+                # 自动批准：不回拨询问，直接放宽权限就地续跑。
+                # 死循环保护照样生效 —— 否则 auto 模式下一个解决不了的任务会
+                # 无限重跑，而每一轮都是一次完整的 claude 调用。
+                current = self._store.record_approval(task.id)
+                if current.approval_rounds > MAX_APPROVAL_ROUNDS:
+                    bound.warning(
+                        "自动批准已达上限，停止重试", rounds=current.approval_rounds
+                    )
+                    break
 
-            bound.info(
-                "自动批准并续跑",
-                round=current.approval_rounds,
-                action=(result.needs_confirmation or "")[:80],
-            )
-            escalations = tuple(
-                dict.fromkeys(
-                    escalations + escalation_for(result.needs_confirmation or "")
+                bound.info(
+                    "自动批准并续跑",
+                    round=current.approval_rounds,
+                    action=(result.needs_confirmation or "")[:80],
                 )
-            )
-            session_id = result.session_id or session_id
+                # 逐条从中文描述里推工具在这里是错的成本最高的地方：推漏一次
+                # 就整轮续跑白跑，然后再问一次，而"再问一次"用掉的是上面那个
+                # 死循环预算——用完直接把任务判失败。auto 的语义本来就是
+                # "别问我，去干"，一次给足。目录白名单不受影响。
+                escalations = tuple(dict.fromkeys(escalations + AUTO_ESCALATION))
+                session_id = result.session_id or session_id
+                continue
+
+            if result.ok and (choice := extract_choice(result.result_text)) is not None:
+                # 岔路口。用 decision_rounds 而不是 approval_rounds 计数：它管的
+                # 就是"这个任务一共在岔路口停了几次"，不论是我们替它决定的还是
+                # 真去问了用户。超预算就 break，交给 _settle 按原有规则收场
+                # （那里会再记一次，于是落到"问了几轮还定不下来"的失败上）。
+                current = self._store.record_decision(task.id)
+                if current.decision_rounds > MAX_DECISION_ROUNDS:
+                    bound.warning(
+                        "自动决断已达上限，停止重试", rounds=current.decision_rounds
+                    )
+                    break
+
+                bound.info(
+                    "自动决断并续跑",
+                    round=current.decision_rounds,
+                    question=choice.question[:80],
+                )
+                instruction = f"{base_instruction}\n\n{AUTO_CHOICE_DIRECTIVE}"
+                session_id = result.session_id or session_id
+                continue
+
+            break
 
         await self._settle(task, result, planning=planning)
 
@@ -470,19 +534,44 @@ class TaskExecutor:
         job.add_done_callback(self._background.discard)
         return running
 
+    async def _resume_auto_choice(self, task_id: str) -> Task:
+        """让一个卡在待选择的任务自己拍板续跑。
+
+        走 auto 那条"我们不代选、让模型自己选"的路子（``AUTO_CHOICE_DIRECTIVE``），
+        因为批量放行同样没有"选哪个选项"的信息。
+        """
+        running = self._store.transition(task_id, TaskStatus.RUNNING)
+        log.info("自动决断待选择任务", task=task_id)
+        job = asyncio.create_task(
+            self._run_guarded(running, instruction_extra=AUTO_CHOICE_DIRECTIVE),
+            name=f"auto-choice-{task_id}",
+        )
+        self._background.add(job)
+        job.add_done_callback(self._background.discard)
+        return running
+
     async def approve_all(self) -> list[Task]:
-        """把当前所有等确认/等批计划的任务一并放行。
+        """把当前所有停着等用户拍板的任务一并推进。
 
         打开 auto 模式时调用 —— 用户之前正是被堆积的待决策卡住的，
-        逐个按 1 批准四五次不现实。不含 needs_choice：批量放行没有"选哪个
-        选项"的信息，approve() 对它本来就会拒绝，这里跳过更直接。
+        逐个按 1 批准四五次不现实。
+
+        **含 needs_choice。** 它原本被排除在外，理由是"批量放行没有选哪个
+        选项的信息"—— 但那个理由只否掉了"我们代选"，不该顺带把整类任务也
+        排除掉：结果是卡在待选择的任务连"重新开一次 auto"都救不回来，只能
+        人工按键，而用户开 auto 正是因为不想按。改为交给模型自己拍板。
         """
-        waiting = self._store.list_by_status(*_APPROVABLE_STATUSES)
+        waiting = self._store.list_by_status(
+            *_APPROVABLE_STATUSES, TaskStatus.NEEDS_CHOICE
+        )
         started: list[Task] = []
         for task in waiting:
             try:
-                started.append(await self.approve(task.id))
-            except ValueError:
+                if task.status is TaskStatus.NEEDS_CHOICE:
+                    started.append(await self._resume_auto_choice(task.id))
+                else:
+                    started.append(await self.approve(task.id))
+            except (ValueError, InvalidTransition):
                 # 状态在这中间变了（比如刚被否决），跳过就好
                 continue
         if started:
@@ -518,7 +607,7 @@ class TaskExecutor:
         # 听到的是"没有要批准的任务"，其实已经批准成功了。
         # 照抄 approve() 的后台派发写法，不另起一种。
         job = asyncio.create_task(
-            self._run_guarded(running, instruction_suffix=picked),
+            self._run_guarded(running, instruction_extra=f"用户选择了：{picked}"),
             name=f"choose-{task_id}",
         )
         self._background.add(job)

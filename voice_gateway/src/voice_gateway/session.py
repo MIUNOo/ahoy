@@ -161,6 +161,9 @@ class CallSession:
     async def say(self, text: str) -> None:
         """合成并播放一段话，边合成边播，全程可被打断。"""
         if not text.strip():
+            # 静默返回会让「它没念」和「它念了但没传出去」在日志上一模一样。
+            # 稿子被上游清洗成空串时，这是唯一的线索。
+            self._log.warning("没有内容可念", t=self._t)
             return
         started = time.monotonic()
         first_byte: float | None = None
@@ -176,6 +179,11 @@ class CallSession:
         async with self._speaking:
             try:
                 await self.player.play_stream(timed())
+            except (ConnectionResetError, BrokenPipeError):
+                # 用户挂断时 Asterisk 关掉 AudioSocket，正在 drain 的那一帧就炸。
+                # 这是正常结束，记成 error 会让日志看起来「老是出故障」，真正的
+                # 故障反而淹在里面 —— 实测 62 通电话里 7 次全是这个。
+                self._log.info("对端已挂断，停止播报", t=self._t)
             except Exception:
                 self._log.exception("合成或播放失败")
 

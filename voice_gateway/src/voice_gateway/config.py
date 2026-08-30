@@ -47,6 +47,12 @@ class Settings(BaseSettings):
     volc_tts_voice_type: str = "zh_female_wanwanxiaohe_moon_bigtts"
     volc_tts_speed_ratio: float = 1.0
 
+    # 等多久算「服务端不吐音频了」，超过就断开重连重念。
+    # 实测首包最慢 11.31 秒（通话第 100 秒），期间通话完全正常，就是没声音。
+    # 电话里 15 秒静默和掉线没有区别，宁可早点重连 —— 重连一次通常一秒内出声，
+    # 比干等着强。调低的代价是网络抖动时会多几次无谓重连。
+    volc_tts_response_timeout: float = 6.0
+
     # 决定「一句话说完了」多久被判定，也就直接决定了回复延迟。
     # force_to_speech_time 服务端默认 10000ms，不显式配置的话前 10 秒不判停，
     # 第一句回复必然等十秒以上 —— 必须覆盖掉。

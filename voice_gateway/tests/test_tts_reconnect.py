@@ -146,6 +146,44 @@ class TestReconnect:
         with pytest.raises(TtsError):
             await _collect(client)
 
+    async def test_a_stale_frame_from_the_previous_sentence_is_retried(self):
+        """连接复用留下的脏帧不能让这一段话彻底消失。
+
+        实测日志：``TtsError: 期待 {SESSION_STARTED}，实际收到事件 352``
+        （352 = TTS_RESPONSE）。一个 websocket 要念很多句，上一句若提前收工
+        （播放被打断、上层抛异常），剩下的音频帧还留在 socket 里，下一句的
+        握手就会先读到它。
+
+        这是**连接脏了**，不是服务端拒绝 —— 扔掉重连就好。旧代码把它归成
+        不可重试的 ``TtsError``，于是这一段一个字都没念，用户听到的就是
+        "播报中途没声音了"。
+        """
+        client = TtsClient(Credentials("a", "b", "c"))
+        client._ws = ScriptedSocket([_event_frame(TtsEvent.TTS_RESPONSE)])
+        handed_out = _wire(client, [ScriptedSocket(_good_script(b"\x04"))])
+
+        assert await _collect(client) == b"\x04" * 100
+        assert len(handed_out) == 1, "应该扔掉脏连接重连了一次"
+
+    async def test_a_server_refusal_is_still_not_retried(self):
+        """边界另一侧：服务端明确拒绝时重试纯属浪费时间。
+
+        音色没开通、参数不对这类，重来一遍还是会被拒。上一条测试放宽的是
+        「连接脏了」，不能顺手把这一类也放进去。
+        """
+        client = TtsClient(Credentials("a", "b", "c"))
+        client._ws = ScriptedSocket(
+            [
+                _event_frame(TtsEvent.SESSION_STARTED),
+                _event_frame(TtsEvent.SESSION_FAILED),
+            ]
+        )
+        handed_out = _wire(client, [ScriptedSocket(_good_script(b"\x05"))])
+
+        with pytest.raises(TtsError):
+            await _collect(client)
+        assert handed_out == [], "服务端拒绝不该触发重连"
+
     async def test_a_discarded_connection_is_not_reported_as_connected(self):
         client = TtsClient(Credentials("a", "b", "c"))
         assert not client.is_connected

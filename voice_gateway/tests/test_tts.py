@@ -220,3 +220,24 @@ class TestFailures:
         client.connect = fake_connect  # type: ignore[method-assign]
 
         assert b"".join(await _collect(client)) == b"\x09" * 40
+
+
+class TestResponseTimeout:
+    """等多久算「服务端不吐音频了」。
+
+    实测首包最慢一次 11.31 秒，发生在通话第 100 秒 —— 通话正常、RTP 正常，
+    就是没人说话。默认 15 秒意味着最坏情况下用户要听 15 秒静默才等到重连，
+    重连后还要再等一次首包。电话里 15 秒静默和掉线没有区别。
+    """
+
+    def test_the_default_is_short_enough_for_a_phone_call(self):
+        from voice_gateway.config import Settings
+
+        assert Settings().volc_tts_response_timeout <= 8.0
+
+    def test_the_client_default_matches_the_configured_default(self):
+        """两处默认值漂移的话，改了配置却没生效，最难查。"""
+        from voice_gateway.config import Settings
+
+        client = TtsClient(Credentials("a", "b", "c"))
+        assert client._response_timeout == Settings().volc_tts_response_timeout

@@ -83,7 +83,7 @@ class TtsClient:
         speed_ratio: float = 1.0,
         uid: str = "speech2agent",
         connect_timeout: float = 10.0,
-        response_timeout: float = 15.0,
+        response_timeout: float = 6.0,
     ) -> None:
         self._creds = credentials
         self._voice = voice
@@ -298,7 +298,12 @@ class TtsClient:
         if message.is_error:
             raise TtsError(f"TTS 报错：{message.payload[:200]!r}")
         if message.event not in {int(e) for e in expected}:
-            raise TtsError(f"期待 {expected}，实际收到事件 {message.event}")
+            # 连接层面的故障，不是服务端拒绝：一个 websocket 要念很多句，上一句
+            # 若提前收工（播放被打断、上层抛异常），剩下的音频帧还留在 socket 里，
+            # 下一句的握手就先读到它。归成不可重试的 TtsError 的话，这一段一个字
+            # 都念不出来 —— 实测日志 ``期待 {SESSION_STARTED}，实际收到事件 352``
+            # （352 = TTS_RESPONSE）就是这么来的。扔掉重连即可。
+            raise TtsUnavailable(f"期待 {expected}，实际收到事件 {message.event}")
         return message
 
     async def aclose(self) -> None:

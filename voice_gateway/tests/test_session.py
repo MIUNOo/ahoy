@@ -10,6 +10,7 @@ import asyncio
 import wave
 
 import pytest
+from structlog.testing import capture_logs
 
 from voice_gateway.asr import Transcript
 from voice_gateway.audiosocket import Frame, FrameType
@@ -365,3 +366,63 @@ class TestResilience:
     async def test_handles_any_amount_of_inbound_audio(self, frame_count):
         session = _session(FakeConnection(_audio_frames(frame_count)), greeting="")
         await session.run()
+
+
+class TestSilenceIsAlwaysExplained:
+    """「播报中途没声音了」必须在日志里留下痕迹。
+
+    这一层是用户唯一的排障入口 —— 电话那头听到的静默，如果日志里什么都
+    没有，就永远查不出是哪一类。
+    """
+
+    async def test_empty_text_is_logged_instead_of_silently_dropped(self):
+        """稿子被清洗成空串时不能一声不吭地返回。
+
+        `say()` 开头的 ``if not text.strip(): return`` 不留任何日志，于是
+        「它没念」和「它念了但没传出去」在日志上完全一样，无从区分。
+        """
+        conn = FakeConnection()
+        session = _session(conn)
+
+        with capture_logs() as logs:
+            await session.say("   ")
+
+        assert "没有内容可念" in [entry["event"] for entry in logs]
+        assert conn.sent == [], "空稿子不该推出任何音频"
+
+    async def test_peer_hangup_is_not_reported_as_a_failure(self):
+        """用户在播报途中挂断是正常结束，不是故障。
+
+        实测 62 通电话里有 7 次这样的 traceback，全是正常挂断被记成 error，
+        把日志污染得像是「老是出错」，真正的故障反而淹没在里面。
+        """
+
+        class HangsUpMidPlayback(FakeConnection):
+            async def send_frame(self, pcm_frame: bytes) -> None:
+                raise ConnectionResetError("Connection lost")
+
+        session = _session(HangsUpMidPlayback())
+
+        with capture_logs() as logs:
+            await session.say("很长的一段汇报")
+
+        events = [entry["event"] for entry in logs]
+        assert "合成或播放失败" not in events, "正常挂断不该记成失败"
+        assert "对端已挂断，停止播报" in events
+        levels = {e["log_level"] for e in logs if e["event"] == "对端已挂断，停止播报"}
+        assert levels == {"info"}
+
+    async def test_a_real_failure_is_still_reported(self):
+        """边界另一侧：真正的合成故障照样要留 traceback。"""
+
+        class BrokenTts:
+            async def synthesize(self, text):
+                raise RuntimeError("合成挂了")
+                yield b""  # pragma: no cover
+
+        session = _session(FakeConnection(), tts=BrokenTts())
+
+        with capture_logs() as logs:
+            await session.say("汇报")
+
+        assert "合成或播放失败" in [entry["event"] for entry in logs]

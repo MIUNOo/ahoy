@@ -5,6 +5,10 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 VENV="${GATEWAY_VENV:-/opt/speech2agent/venv}"
+# 服务的工作目录。必须落在 Linux 原生文件系统上，理由见下面 unit 里的注释。
+# 取 venv 的父目录而不是 venv 本身：venv 里有 bin/ 和 lib/，放进 sys.path[0]
+# 是白白给自己制造模块遮蔽的机会。
+RUNDIR="$(dirname "$VENV")"
 UNIT=/etc/systemd/system/speech2agent-gateway.service
 
 if [[ $EUID -ne 0 ]]; then
@@ -26,7 +30,15 @@ Wants=asterisk.service
 
 [Service]
 Type=simple
-WorkingDirectory=${REPO_ROOT}
+# **不要**把 WorkingDirectory 指向仓库根。仓库在 /mnt 上时那是 9p 挂载，
+# 而 python -m 会把 CWD 放在 sys.path[0] —— 于是每一次 import（包括运行
+# 途中才发生的惰性 import）都要先扫一遍这个挂载点。实测它会间歇性返回
+# OSError Errno 5 Input/output error，把正在跑的播报调度打断。
+#
+# 注意这只去掉了两个 9p 路径里的一个：PYTHONPATH 仍指向仓库里的源码，
+# 那一条要彻底消除只能把源码复制到 Linux 文件系统，代价是丢掉「在
+# Windows 上改完立刻生效」。
+WorkingDirectory=${RUNDIR}
 Environment=PYTHONPATH=${REPO_ROOT}/voice_gateway/src
 ExecStart=${VENV}/bin/python -m voice_gateway
 Restart=always

@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 import sys
 import textwrap
 
@@ -79,7 +80,11 @@ def policy(tmp_path):
 
 class TestResolveClaudeBinary:
     def test_finds_binary_on_path(self):
-        assert resolve_claude_binary("python") or resolve_claude_binary("python3")
+        # Windows 上叫 python、POSIX 上叫 python3，挑一个真在 PATH 里的名字。
+        # 早先写成 `resolve("python") or resolve("python3")`——or 接不住异常，
+        # 在没有 `python` 的 macOS 上第一个调用就抛了。
+        name = next(n for n in ("python3", "python") if shutil.which(n))
+        assert resolve_claude_binary(name)
 
     def test_missing_binary_raises(self):
         with pytest.raises(ClaudeNotFound, match="PATH"):

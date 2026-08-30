@@ -23,7 +23,12 @@ import structlog
 from .announcer import AnnouncementDispatcher
 from .ari import AriClient, AriError, parse_dtmf, parse_stasis_start
 from .asr import AsrSession, credentials_from_settings as asr_credentials
-from .audiosocket import AudioSocketConnection, ProtocolError, start_server
+from .audiosocket import (
+    AudioSocketConnection,
+    AudioSocketTransport,
+    ProtocolError,
+    start_server,
+)
 from .config import settings
 from .dialog import (
     REPORT_DONE,
@@ -151,7 +156,7 @@ class Gateway:
                     context, router
                 )
                 session = CallSession(
-                    conn,
+                    AudioSocketTransport(conn),
                     context,
                     asr=asr,
                     tts=tts,

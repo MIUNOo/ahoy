@@ -24,7 +24,12 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
 from enum import IntEnum
 
+import structlog
+
 from .constants import BYTES_PER_FRAME
+from .transport import AudioIn, DtmfIn, TransportEvent
+
+log = structlog.get_logger(__name__)
 
 HEADER_SIZE = 3
 MAX_PAYLOAD = 0xFFFF
@@ -200,6 +205,35 @@ class AudioSocketConnection:
                 await self._writer.wait_closed()
             except (ConnectionResetError, BrokenPipeError):
                 pass
+
+
+class AudioSocketTransport:
+    """把 AudioSocket 连接适配成 session 面对的 :class:`~voice_gateway.transport.Transport`。"""
+
+    def __init__(self, conn: AudioSocketConnection) -> None:
+        self._conn = conn
+
+    async def events(self) -> AsyncIterator[TransportEvent]:
+        async for frame in self._conn.frames():
+            if frame.type == FrameType.AUDIO:
+                yield AudioIn(frame.payload)
+            elif frame.type == FrameType.DTMF:
+                # 实测走不到这里：app_audiosocket 只转发音频帧。保留是因为
+                # 协议本身定义了这个帧类型，将来若换成 ARI 外部媒体就会生效。
+                # 真正的按键入口是网关侧的 ARI 事件，直接调 session.on_dtmf()。
+                digit = frame.payload.decode("ascii", "replace").strip()
+                if digit:
+                    log.info("AudioSocket 送来按键", digit=digit)
+                    yield DtmfIn(digit)
+            elif frame.type == FrameType.ERROR:
+                # 传输层自己的杂音，session 对它无事可做，就地消化。
+                log.warning("AudioSocket 报错", code=frame.payload.hex())
+
+    async def send_frame(self, pcm_frame: bytes) -> None:
+        await self._conn.send_frame(pcm_frame)
+
+    async def hangup(self) -> None:
+        await self._conn.hangup()
 
 
 Handler = Callable[[AudioSocketConnection], Awaitable[None]]

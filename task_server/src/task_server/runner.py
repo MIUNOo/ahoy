@@ -220,7 +220,12 @@ def strip_markers(text: str) -> str:
 
 
 async def _terminate(proc: asyncio.subprocess.Process) -> None:
-    """结束子进程。Windows 上要连同它拉起的 node 进程一起收掉。"""
+    """结束子进程，连同它拉起的整棵进程树。
+
+    claude 是 node 的包装，底下还有孙进程。Windows 用 taskkill /T 收树；
+    POSIX 靠创建时开的新进程组（见 run_task 的 start_new_session）整组发信号，
+    只 SIGTERM 直接子进程会留下孤儿 node。
+    """
     if proc.returncode is not None:
         return
     try:
@@ -230,7 +235,7 @@ async def _terminate(proc: asyncio.subprocess.Process) -> None:
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             )
         else:
-            proc.send_signal(signal.SIGTERM)
+            os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
     except (ProcessLookupError, OSError):
         return
 
@@ -238,7 +243,10 @@ async def _terminate(proc: asyncio.subprocess.Process) -> None:
         await asyncio.wait_for(proc.wait(), timeout=10)
     except asyncio.TimeoutError:
         try:
-            proc.kill()
+            if os.name == "nt":
+                proc.kill()
+            else:
+                os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
         except (ProcessLookupError, OSError):
             pass
 
@@ -281,6 +289,8 @@ async def run_task(
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
         limit=STREAM_LINE_LIMIT,
+        # POSIX 上开新进程组，超时/取消时 _terminate 才能整组收掉
+        start_new_session=(os.name != "nt"),
     )
     parser = StreamJsonParser()
 

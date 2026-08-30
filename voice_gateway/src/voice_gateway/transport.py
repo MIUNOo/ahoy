@@ -1,0 +1,58 @@
+"""传输层抽象：一路通话的音频与控制信令从哪来、到哪去。
+
+CallSession 只面对这个接口，不关心对端是 Asterisk 的 AudioSocket
+（SIP/Zoiper 路径）还是原生 App 的 WebSocket。入向收敛成两类事件：
+
+- :class:`AudioIn` —— 一段入向 PCM。
+- :class:`DtmfIn` —— 一次按键。SIP 路径的 DTMF 和 App 的热键按钮走同一种
+  事件，session 不必区分按键是从电话键盘还是屏幕按钮来的。
+
+App 路径的按住说话（talk_start / talk_end）到 M1 接 WebSocket 时再作为
+新事件类型加进来，接口本身不用动。
+
+传输层自己的杂音（协议错误帧之类）由各实现就地记日志消化，不进事件流——
+session 对它们无事可做，转发出来只是逼每个消费者写一个忽略分支。
+"""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator
+from dataclasses import dataclass
+from typing import Protocol
+
+
+@dataclass(frozen=True, slots=True)
+class AudioIn:
+    """一段入向音频，裸 PCM。"""
+
+    pcm: bytes
+
+
+@dataclass(frozen=True, slots=True)
+class DtmfIn:
+    """一次按键，digit 为单个字符（0-9、*、#）。"""
+
+    digit: str
+
+
+TransportEvent = AudioIn | DtmfIn
+
+
+class Transport(Protocol):
+    """一路通话的双向通道。
+
+    出向沿用 :class:`~voice_gateway.audio.FrameSink` 的 ``send_frame``
+    约定——Player 靠它逐帧限速推送，所以 Transport 天然可以直接交给 Player。
+    """
+
+    def events(self) -> AsyncIterator[TransportEvent]:
+        """迭代入向事件，直到对端挂断。"""
+        ...
+
+    async def send_frame(self, pcm_frame: bytes) -> None:
+        """发送单个 20ms 音频帧，节奏由调用方控制。"""
+        ...
+
+    async def hangup(self) -> None:
+        """主动结束这路通话。"""
+        ...

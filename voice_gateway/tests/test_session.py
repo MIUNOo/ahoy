@@ -13,22 +13,22 @@ import pytest
 from structlog.testing import capture_logs
 
 from voice_gateway.asr import Transcript
-from voice_gateway.audiosocket import Frame, FrameType
 from voice_gateway.constants import BYTES_PER_FRAME
 from voice_gateway.registry import CallContext
 from voice_gateway.session import CallSession, echo_responder
+from voice_gateway.transport import AudioIn, DtmfIn, TransportEvent
 from voice_gateway.vad import VadEvent, VadResult
 
 
-class FakeConnection:
-    def __init__(self, incoming: list[Frame] | None = None) -> None:
+class FakeTransport:
+    def __init__(self, incoming: list[TransportEvent] | None = None) -> None:
         self._incoming = incoming or []
         self.sent: list[bytes] = []
         self.hung_up = False
 
-    async def frames(self):
-        for frame in self._incoming:
-            yield frame
+    async def events(self):
+        for event in self._incoming:
+            yield event
             await asyncio.sleep(0)
 
     async def send_frame(self, pcm_frame: bytes) -> None:
@@ -108,25 +108,25 @@ def _session(conn, *, asr=None, tts=None, vad=None, **kw):
     return session
 
 
-def _audio_frames(n: int) -> list[Frame]:
-    return [Frame(FrameType.AUDIO, b"\x07" * BYTES_PER_FRAME) for _ in range(n)]
+def _audio_frames(n: int) -> list[AudioIn]:
+    return [AudioIn(b"\x07" * BYTES_PER_FRAME) for _ in range(n)]
 
 
 class TestGreeting:
     async def test_greeting_is_spoken_first(self):
         tts = FakeTts()
-        session = _session(FakeConnection(), tts=tts, greeting="你好，我在。")
+        session = _session(FakeTransport(), tts=tts, greeting="你好，我在。")
         await session.run()
         assert tts.spoken[0] == "你好，我在。"
 
     async def test_empty_greeting_is_skipped(self):
         tts = FakeTts()
-        session = _session(FakeConnection(), tts=tts, greeting="")
+        session = _session(FakeTransport(), tts=tts, greeting="")
         await session.run()
         assert tts.spoken == []
 
     async def test_warm_up_silence_precedes_greeting(self):
-        conn = FakeConnection()
+        conn = FakeTransport()
         session = _session(conn, greeting="喂", answer_delay_seconds=0.1)
         await session.run()
         # 前 5 帧（100ms）应为静音
@@ -147,7 +147,7 @@ class TestGreeting:
                 async for chunk in super().synthesize(text):
                     yield chunk
 
-        conn = FakeConnection(_audio_frames(6))
+        conn = FakeTransport(_audio_frames(6))
         session = _session(
             conn, asr=asr, tts=WatchingTts(), greeting="喂", answer_delay_seconds=0.05
         )
@@ -161,7 +161,7 @@ class TestResponding:
     async def test_definite_transcript_triggers_a_reply(self):
         tts = FakeTts()
         asr = FakeAsr([Transcript(text="帮我看看日志", definite=True)])
-        session = _session(FakeConnection(), asr=asr, tts=tts, greeting="")
+        session = _session(FakeTransport(), asr=asr, tts=tts, greeting="")
         await session.run()
         assert tts.spoken == ["我听到你说：帮我看看日志"]
 
@@ -173,14 +173,14 @@ class TestResponding:
                 Transcript(text="帮我看看", definite=False),
             ]
         )
-        session = _session(FakeConnection(), asr=asr, tts=tts, greeting="")
+        session = _session(FakeTransport(), asr=asr, tts=tts, greeting="")
         await session.run()
         assert tts.spoken == []
 
     async def test_blank_transcripts_are_ignored(self):
         tts = FakeTts()
         asr = FakeAsr([Transcript(text="   ", definite=True)])
-        session = _session(FakeConnection(), asr=asr, tts=tts, greeting="")
+        session = _session(FakeTransport(), asr=asr, tts=tts, greeting="")
         await session.run()
         assert tts.spoken == []
 
@@ -192,7 +192,7 @@ class TestResponding:
                 Transcript(text="第二句", definite=True),
             ]
         )
-        session = _session(FakeConnection(), asr=asr, tts=tts, greeting="")
+        session = _session(FakeTransport(), asr=asr, tts=tts, greeting="")
         await session.run()
         assert len(tts.spoken) == 2
 
@@ -203,7 +203,7 @@ class TestResponding:
         tts = FakeTts()
         asr = FakeAsr([Transcript(text="随便说说", definite=True)])
         session = _session(
-            FakeConnection(), asr=asr, tts=tts, greeting="", responder=silent
+            FakeTransport(), asr=asr, tts=tts, greeting="", responder=silent
         )
         await session.run()
         assert tts.spoken == []
@@ -217,7 +217,7 @@ class TestResponding:
         tts = FakeTts()
         asr = FakeAsr([Transcript(text="干活", definite=True)])
         session = _session(
-            FakeConnection(), asr=asr, tts=tts, greeting="", responder=broken
+            FakeTransport(), asr=asr, tts=tts, greeting="", responder=broken
         )
         await session.run()
         assert len(tts.spoken) == 1
@@ -235,7 +235,7 @@ class TestBargeIn:
         实测通话里所有「播放中检测到说话」全是回声，每次都把 AI 的回复掐断，
         表现为"回复被截断"。
         """
-        conn = FakeConnection()
+        conn = FakeTransport()
         vad = FakeVad({1: VadResult(VadEvent.SPEECH_START, 100, 0.9)})
         session = _session(conn, vad=vad, greeting="")
         session.player._frame_ms = 2
@@ -251,7 +251,7 @@ class TestBargeIn:
 
     async def test_speech_start_interrupts_playback_when_enabled(self):
         """显式开启后，用户一开口正在播的语音必须立刻停。"""
-        conn = FakeConnection(_audio_frames(3))
+        conn = FakeTransport(_audio_frames(3))
         vad = FakeVad({1: VadResult(VadEvent.SPEECH_START, 100, 0.8)})
         session = _session(conn, vad=vad, greeting="", barge_in_enabled=True)
 
@@ -270,7 +270,7 @@ class TestBargeIn:
 
     async def test_no_interrupt_when_not_playing(self):
         session = _session(
-            FakeConnection(),
+            FakeTransport(),
             vad=FakeVad({1: VadResult(VadEvent.SPEECH_START, 10, 0.9)}),
             barge_in_enabled=True,
         )
@@ -279,7 +279,7 @@ class TestBargeIn:
 
     async def test_speech_end_does_not_interrupt(self):
         """断句交给 ASR 的 definite，VAD 的结束事件不该影响播放。"""
-        conn = FakeConnection()
+        conn = FakeTransport()
         vad = FakeVad({1: VadResult(VadEvent.SPEECH_END, 100, 0.05)})
         session = _session(conn, vad=vad, greeting="", barge_in_enabled=True)
         session.player._frame_ms = 2
@@ -294,7 +294,7 @@ class TestBargeIn:
 class TestInboundHandling:
     async def test_audio_is_fed_to_asr(self):
         asr = FakeAsr()
-        conn = FakeConnection(_audio_frames(4))
+        conn = FakeTransport(_audio_frames(4))
         session = _session(conn, asr=asr, greeting="")
         await session.run()
         assert len(asr.fed) == 4
@@ -302,27 +302,40 @@ class TestInboundHandling:
     async def test_asr_is_finished_when_the_caller_hangs_up(self):
         """挂断后必须收尾，否则最后一句话的定稿结果永远拿不到。"""
         asr = FakeAsr()
-        session = _session(FakeConnection(_audio_frames(2)), asr=asr, greeting="")
+        session = _session(FakeTransport(_audio_frames(2)), asr=asr, greeting="")
         await session.run()
         assert asr.finished
 
-    async def test_dtmf_and_error_frames_do_not_crash(self):
-        conn = FakeConnection(
+    async def test_a_dtmf_event_without_a_handler_does_not_crash(self):
+        conn = FakeTransport(
             [
-                Frame(FrameType.DTMF, b"5"),
-                Frame(FrameType.ERROR, b"\x02"),
-                Frame(FrameType.AUDIO, b"\x09" * BYTES_PER_FRAME),
+                DtmfIn("5"),
+                AudioIn(b"\x09" * BYTES_PER_FRAME),
             ]
         )
         asr = FakeAsr()
         session = _session(conn, asr=asr, greeting="")
         await session.run()
-        assert len(asr.fed) == 1  # 只有音频帧被喂给 ASR
+        assert len(asr.fed) == 1  # 只有音频事件被喂给 ASR
+
+    async def test_a_dtmf_event_reaches_the_handler(self):
+        """WS 路径的热键按钮走传输层事件进来，必须落到 dtmf_handler。"""
+        handled: list[str] = []
+
+        async def handler(digit: str) -> None:
+            handled.append(digit)
+            return None
+
+        session = _session(
+            FakeTransport([DtmfIn("1")]), greeting="", dtmf_handler=handler
+        )
+        await session.run()
+        assert handled == ["1"]
 
 
 class TestRecording:
     async def test_inbound_audio_is_saved(self, tmp_path):
-        conn = FakeConnection(_audio_frames(4))
+        conn = FakeTransport(_audio_frames(4))
         session = _session(conn, greeting="", recordings_dir=tmp_path)
         await session.run()
 
@@ -334,18 +347,18 @@ class TestRecording:
 
     async def test_filename_carries_the_call_uuid(self, tmp_path):
         session = _session(
-            FakeConnection(_audio_frames(1)), greeting="", recordings_dir=tmp_path
+            FakeTransport(_audio_frames(1)), greeting="", recordings_dir=tmp_path
         )
         await session.run()
         assert list(tmp_path.glob("*u-1*.wav"))
 
     async def test_nothing_written_without_a_directory(self, tmp_path):
-        session = _session(FakeConnection(_audio_frames(2)), greeting="")
+        session = _session(FakeTransport(_audio_frames(2)), greeting="")
         await session.run()
         assert list(tmp_path.glob("*.wav")) == []
 
     async def test_silent_call_writes_no_file(self, tmp_path):
-        session = _session(FakeConnection([]), greeting="", recordings_dir=tmp_path)
+        session = _session(FakeTransport([]), greeting="", recordings_dir=tmp_path)
         await session.run()
         assert list(tmp_path.glob("*.wav")) == []
 
@@ -358,13 +371,13 @@ class TestResilience:
                 yield b""  # pragma: no cover
 
         asr = FakeAsr([Transcript(text="干活", definite=True)])
-        session = _session(FakeConnection(), asr=asr, tts=BrokenTts(), greeting="")
+        session = _session(FakeTransport(), asr=asr, tts=BrokenTts(), greeting="")
         await session.run()  # 不该抛出
         assert asr.finished
 
     @pytest.mark.parametrize("frame_count", [0, 1, 50])
     async def test_handles_any_amount_of_inbound_audio(self, frame_count):
-        session = _session(FakeConnection(_audio_frames(frame_count)), greeting="")
+        session = _session(FakeTransport(_audio_frames(frame_count)), greeting="")
         await session.run()
 
 
@@ -381,7 +394,7 @@ class TestSilenceIsAlwaysExplained:
         `say()` 开头的 ``if not text.strip(): return`` 不留任何日志，于是
         「它没念」和「它念了但没传出去」在日志上完全一样，无从区分。
         """
-        conn = FakeConnection()
+        conn = FakeTransport()
         session = _session(conn)
 
         with capture_logs() as logs:
@@ -397,7 +410,7 @@ class TestSilenceIsAlwaysExplained:
         把日志污染得像是「老是出错」，真正的故障反而淹没在里面。
         """
 
-        class HangsUpMidPlayback(FakeConnection):
+        class HangsUpMidPlayback(FakeTransport):
             async def send_frame(self, pcm_frame: bytes) -> None:
                 raise ConnectionResetError("Connection lost")
 
@@ -420,7 +433,7 @@ class TestSilenceIsAlwaysExplained:
                 raise RuntimeError("合成挂了")
                 yield b""  # pragma: no cover
 
-        session = _session(FakeConnection(), tts=BrokenTts())
+        session = _session(FakeTransport(), tts=BrokenTts())
 
         with capture_logs() as logs:
             await session.say("汇报")

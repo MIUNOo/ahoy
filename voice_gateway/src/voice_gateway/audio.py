@@ -31,7 +31,7 @@ class AudioFormatError(Exception):
 
 
 class FrameSink(Protocol):
-    """能逐帧接收音频的对象，AudioSocketConnection 即满足此协议。"""
+    """能逐帧接收音频的对象，Transport 的各实现均满足此协议。"""
 
     async def send_frame(self, pcm_frame: bytes) -> None: ...
 

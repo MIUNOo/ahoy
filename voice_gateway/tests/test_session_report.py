@@ -20,20 +20,20 @@ import asyncio
 import pytest
 
 from voice_gateway.asr import Transcript
-from voice_gateway.audiosocket import Frame, FrameType
 from voice_gateway.constants import BYTES_PER_FRAME
 from voice_gateway.registry import CallContext
 from voice_gateway.session import CallSession
+from voice_gateway.transport import TransportEvent
 
 
-class FakeConnection:
-    def __init__(self, incoming: list[Frame] | None = None) -> None:
+class FakeTransport:
+    def __init__(self, incoming: list[TransportEvent] | None = None) -> None:
         self._incoming = incoming or []
         self.sent: list[bytes] = []
 
-    async def frames(self):
-        for frame in self._incoming:
-            yield frame
+    async def events(self):
+        for event in self._incoming:
+            yield event
             await asyncio.sleep(0)
 
     async def send_frame(self, pcm_frame: bytes) -> None:
@@ -81,7 +81,7 @@ class FakeVad:
 
 def _session(*, tts=None, asr=None, conn=None, **kw):
     session = CallSession(
-        conn or FakeConnection(),
+        conn or FakeTransport(),
         CallContext(
             call_uuid="u-1",
             channel_id="c-1",
@@ -127,7 +127,7 @@ class TestReportIsNotInterrupted:
     async def test_report_audio_is_delivered_in_full(self):
         """汇报期间来了按键，音频量也不能少一帧。"""
         tts = SlowTts(frames=8)
-        conn = FakeConnection()
+        conn = FakeTransport()
 
         async def dtmf_handler(digit: str) -> str:
             return None

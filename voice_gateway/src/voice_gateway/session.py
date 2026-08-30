@@ -1,8 +1,9 @@
 """单通电话的会话编排：听、想、说，以及随时被打断。
 
-一通电话里同时跑两条流：
+只面对 :class:`~voice_gateway.transport.Transport`，不关心对端是 Asterisk
+的 AudioSocket 还是原生 App 的 WebSocket。一通电话里同时跑两条流：
 
-- **入向** —— AudioSocket 的音频帧进来，一份喂给 VAD（判断用户是否开口），
+- **入向** —— 传输层的音频事件进来，一份喂给 VAD（判断用户是否开口），
   一份喂给 ASR（转成文字）。
 - **出向** —— 拿到定稿文本后交给 responder 产生回复，合成成语音播回去。
 
@@ -27,8 +28,8 @@ import structlog
 
 from .asr import AsrSession
 from .audio import Player, pcm_duration_seconds, silence_pcm, write_wav
-from .audiosocket import AudioSocketConnection, FrameType
 from .registry import CallContext
+from .transport import AudioIn, DtmfIn, Transport
 from .tts import TtsClient
 from .vad import VadEvent, VoiceActivityDetector
 
@@ -48,7 +49,7 @@ async def echo_responder(text: str) -> str:
 class CallSession:
     def __init__(
         self,
-        conn: AudioSocketConnection,
+        transport: Transport,
         context: CallContext,
         *,
         asr: AsrSession,
@@ -78,9 +79,9 @@ class CallSession:
         # 回电播报用：开场白（即播报稿）念完之后才算真正播报过，
         # 在这里回调去销账。呼叫没接通或播放失败时不会触发，任务留在队列里重试。
         self._after_greeting = after_greeting
-        self.conn = conn
+        self.transport = transport
         self.context = context
-        self.player = Player(conn)
+        self.player = Player(transport)
         self._asr = asr
         self._tts = tts
         self._vad = vad
@@ -198,24 +199,19 @@ class CallSession:
     async def _read_inbound(self) -> None:
         """把入向音频同时分给 VAD 和 ASR，并在用户开口时打断播放。"""
         try:
-            async for frame in self.conn.frames():
-                if frame.type == FrameType.AUDIO:
-                    self._captured.extend(frame.payload)
-                    self._handle_vad(frame.payload)
-                    await self._asr.feed(frame.payload)
-                elif frame.type == FrameType.DTMF:
-                    # 实测走不到这里：app_audiosocket 只转发音频帧。保留是因为
-                    # 协议本身定义了这个帧类型，将来若换成 ARI 外部媒体就会生效。
-                    # 真正的按键入口是网关侧的 ARI 事件，见 on_dtmf()。
-                    digit = frame.payload.decode("ascii", "replace").strip()
-                    self._log.info("AudioSocket 送来按键", t=self._t, digit=digit)
+            async for event in self.transport.events():
+                if isinstance(event, AudioIn):
+                    self._captured.extend(event.pcm)
+                    self._handle_vad(event.pcm)
+                    await self._asr.feed(event.pcm)
+                elif isinstance(event, DtmfIn):
+                    # SIP 路径实际走不到这里（AudioSocket 不传 DTMF，按键从
+                    # ARI 事件直接调 on_dtmf()）；WS 路径的热键按钮从这里进。
+                    self._log.info("传输层送来按键", t=self._t, digit=event.digit)
                     self._last_activity = time.monotonic()
-                    if digit:
-                        self._dtmf_tasks.append(
-                            asyncio.create_task(self.on_dtmf(digit))
-                        )
-                elif frame.type == FrameType.ERROR:
-                    self._log.warning("AudioSocket 报错", code=frame.payload.hex())
+                    self._dtmf_tasks.append(
+                        asyncio.create_task(self.on_dtmf(event.digit))
+                    )
 
                 if time.monotonic() - self._last_activity > MAX_CALL_SECONDS:
                     self._log.warning("通话超过时长上限，主动挂断")

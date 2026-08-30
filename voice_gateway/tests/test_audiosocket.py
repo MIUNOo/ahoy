@@ -158,6 +158,46 @@ class TestAudioIteration:
         assert types == [FrameType.DTMF]
 
 
+class TestTransportAdapter:
+    """AudioSocketTransport 把线上帧映射成 session 面对的传输层事件。"""
+
+    def _transport(self, stream: bytes):
+        from voice_gateway.audiosocket import AudioSocketTransport
+
+        return AudioSocketTransport(
+            AudioSocketConnection(_reader_from(stream), _DummyWriter())
+        )
+
+    async def test_audio_frames_become_audio_events(self):
+        from voice_gateway.transport import AudioIn
+
+        stream = encode_audio(b"\x01" * 320) + encode_terminate()
+        events = [e async for e in self._transport(stream).events()]
+        assert events == [AudioIn(b"\x01" * 320)]
+
+    async def test_dtmf_frames_become_dtmf_events(self):
+        from voice_gateway.transport import DtmfIn
+
+        stream = Frame(FrameType.DTMF, b"5").encode() + encode_terminate()
+        events = [e async for e in self._transport(stream).events()]
+        assert events == [DtmfIn("5")]
+
+    async def test_error_frames_are_digested_not_forwarded(self):
+        """传输层的杂音不进事件流——session 对它无事可做。"""
+        stream = (
+            Frame(FrameType.ERROR, b"\x02").encode()
+            + encode_audio(b"\x07" * 320)
+            + encode_terminate()
+        )
+        events = [e async for e in self._transport(stream).events()]
+        assert len(events) == 1
+
+    async def test_an_empty_dtmf_payload_is_dropped(self):
+        stream = Frame(FrameType.DTMF, b" ").encode() + encode_terminate()
+        events = [e async for e in self._transport(stream).events()]
+        assert events == []
+
+
 class TestServerRoundTrip:
     async def test_handshake_and_bidirectional_audio(self):
         """起真实 TCP 服务端，模拟 Asterisk 侧客户端跑一次完整交互。"""

@@ -409,6 +409,149 @@ class TestOpeningAnnouncesPendingDecisions:
         assert router.pending.task_id == "t-choice-2"
 
 
+class TestOneCallbackCarriesTheWholeQueue:
+    """一通回拨要把队列里已完工的结果一起念掉，而不是一个任务打一次电话。
+
+    电话里说的每一句都是一个任务，执行器串行跑完，于是"说了三件事"变成
+    "被打三次电话"——用户的原话是"刚刚为什么给我打了"。响一次和响三次
+    能传达的信息是一样的，区别只是骚扰。
+    """
+
+    def _gateway(self, *, task, decision=None, queue=(), raises=False):
+        from voice_gateway.__main__ import Gateway
+
+        gateway = Gateway.__new__(Gateway)
+        gateway.tasks = _FakeTasksForOpening(
+            task=task, decision=decision, queue=queue, raises=raises
+        )
+        return gateway
+
+    def _context(self, task_id):
+        from voice_gateway.registry import CallContext
+
+        return CallContext(
+            call_uuid="u", channel_id="c", caller_number="1000",
+            direction="outbound", task_id=task_id,
+        )
+
+    def _done(self, task_id, announcement):
+        from voice_gateway.taskclient import PendingAnnouncement
+
+        return PendingAnnouncement(
+            task_id=task_id, status="done", announcement=announcement,
+            instruction="干活",
+        )
+
+    async def _open(self, gateway, task_id):
+        from voice_gateway.dialog import DialogRouter
+
+        router = DialogRouter(gateway.tasks, "1000")
+        return await gateway._opening(self._context(task_id), router)
+
+    async def test_other_finished_results_are_read_in_the_same_call(self):
+        gateway = self._gateway(
+            task=self._done("t-1", "第一件做完了。"),
+            queue=[self._done("t-2", "第二件做完了。")],
+        )
+
+        greeting, after, is_report = await self._open(gateway, "t-1")
+
+        assert "第一件做完了。" in greeting
+        assert "第二件做完了。" in greeting
+        assert is_report is True
+        assert greeting.count("汇报完毕。") == 1, "结束语只该在最后出现一次"
+
+        # 念完才一起销账 —— 顺带念的那条不能留在队列里，否则还是要再打一次
+        await after()
+        assert gateway.tasks.marked == ["t-1", "t-2"]
+
+    async def test_nothing_else_queued_reads_exactly_like_before(self):
+        gateway = self._gateway(task=self._done("t-1", "做完了。"))
+
+        greeting, after, _is_report = await self._open(gateway, "t-1")
+
+        assert greeting == "做完了。 汇报完毕。"
+        await after()
+        assert gateway.tasks.marked == ["t-1"]
+
+    async def test_a_pending_decision_is_read_last_so_the_keys_stay_fresh(self):
+        from voice_gateway.taskclient import PendingAnnouncement, PendingDecision
+
+        task = PendingAnnouncement(
+            task_id="t-choice", status="needs_choice", announcement="用哪种？",
+            instruction="改一下",
+        )
+        decision = PendingDecision("choice", "t-choice", "用哪种？", ("直接改", "新增函数"), 1)
+        gateway = self._gateway(
+            task=task, decision=decision, queue=[self._done("t-2", "别的做完了。")]
+        )
+
+        greeting, after, _is_report = await self._open(gateway, "t-choice")
+
+        assert greeting.index("别的做完了。") < greeting.index("用哪种？"), (
+            "按键表是听完立刻要用的，后面再接一段完工汇报，用户已经忘了该按几"
+        )
+        assert "按 1 选直接改" in greeting
+        await after()
+        assert gateway.tasks.marked == ["t-choice", "t-2"]
+
+    async def test_other_waiting_tasks_are_not_folded_in(self):
+        """等待类不折叠：按键表同时只能对准一个决策。"""
+        from voice_gateway.taskclient import PendingAnnouncement
+
+        waiting = PendingAnnouncement(
+            task_id="t-2", status="needs_confirm", announcement="要我继续吗？",
+            instruction="干活",
+        )
+        gateway = self._gateway(task=self._done("t-1", "做完了。"), queue=[waiting])
+
+        greeting, after, _is_report = await self._open(gateway, "t-1")
+
+        assert "要我继续吗？" not in greeting
+        await after()
+        assert gateway.tasks.marked == ["t-1"], "没念的不能销账，否则这条就没人管了"
+
+    async def test_a_long_queue_stops_at_the_cap_and_says_how_many_are_left(self):
+        from voice_gateway.__main__ import MAX_FOLDED_ANNOUNCEMENTS
+
+        queue = [self._done(f"t-{i}", f"第 {i} 件做完了。") for i in range(2, 6)]
+        gateway = self._gateway(task=self._done("t-1", "第一件做完了。"), queue=queue)
+
+        greeting, after, _is_report = await self._open(gateway, "t-1")
+
+        left = len(queue) - MAX_FOLDED_ANNOUNCEMENTS
+        assert f"还有 {left} 条结果" in greeting
+        await after()
+        assert len(gateway.tasks.marked) == 1 + MAX_FOLDED_ANNOUNCEMENTS
+
+    async def test_one_failed_write_off_does_not_strand_the_others(self):
+        """销账是一条一次 HTTP 调用，中间那条失败不该连累后面的。
+
+        排在后面的那条明明已经念给用户听了，却因为别人的错误留在队列里，
+        下一通电话会把它原样再念一遍 —— 折叠播报反而制造了重复播报。
+        """
+        gateway = self._gateway(
+            task=self._done("t-1", "第一件做完了。"),
+            queue=[self._done("t-2", "第二件做完了。"), self._done("t-3", "第三件做完了。")],
+        )
+        gateway.tasks.fail_marks = {"t-2"}
+
+        _greeting, after, _is_report = await self._open(gateway, "t-1")
+
+        await after()
+        assert gateway.tasks.marked == ["t-1", "t-3"]
+
+    async def test_a_broken_queue_still_delivers_this_one(self):
+        """拉不到队列是"少念几条"，不能升级成"这通电话白打了"。"""
+        gateway = self._gateway(task=self._done("t-1", "做完了。"), raises=True)
+
+        greeting, after, _is_report = await self._open(gateway, "t-1")
+
+        assert "做完了。" in greeting
+        await after()
+        assert gateway.tasks.marked == ["t-1"]
+
+
 class _FakeAnnouncer:
     def __init__(self, undelivered=()) -> None:
         self._undelivered = list(undelivered)
@@ -568,11 +711,19 @@ class TestInboundOpeningUsesTheLiveHotkeyTable:
 
 
 class _FakeTasksForOpening:
-    """`_opening()` 只用得到 `get_task` 和 `pending_decision` 这两个方法。"""
+    """`_opening()` 用得到 `get_task`、`pending_decision`、`pending_announcements`。
 
-    def __init__(self, *, task, decision=None) -> None:
+    ``queue`` 是待播报队列里**除这次播报之外**的其它任务；``raises`` 用来模拟
+    task-server 连不上，验证拿不到队列时至少还能把这一条念出去。``fail_marks``
+    里的 task_id 销账时会报错，用来模拟只有其中一条写不进去。
+    """
+
+    def __init__(self, *, task, decision=None, queue=(), raises=False) -> None:
         self._task = task
         self._decision = decision
+        self._queue = list(queue)
+        self._raises = raises
+        self.fail_marks: set[str] = set()
         self.marked: list[str] = []
 
     async def get_task(self, task_id):
@@ -582,5 +733,16 @@ class _FakeTasksForOpening:
     async def pending_decision(self):
         return self._decision
 
+    async def pending_announcements(self):
+        if self._raises:
+            from voice_gateway.taskclient import TaskServerError
+
+            raise TaskServerError("连不上")
+        return [self._task, *self._queue]
+
     async def mark_announced(self, task_id):
+        if task_id in self.fail_marks:
+            from voice_gateway.taskclient import TaskServerError
+
+            raise TaskServerError("销账写不进去")
         self.marked.append(task_id)

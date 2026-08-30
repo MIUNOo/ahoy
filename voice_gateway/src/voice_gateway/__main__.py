@@ -55,6 +55,10 @@ DEFAULT_GREETING = "你好，我在。有什么要我做的？"
 # 补报积压时最多一口气念几条。念太多用户根本记不住，剩下的让他问进度。
 MAX_SPOKEN_BACKLOG = 2
 
+# 一次回拨最多顺带念掉几条别的完工结果。上限的理由和 MAX_SPOKEN_BACKLOG 一样：
+# 电话里没有回滚条，念三条以上用户只会记住最后一条。
+MAX_FOLDED_ANNOUNCEMENTS = 2
+
 
 log = structlog.get_logger(__name__)
 
@@ -139,6 +143,7 @@ class Gateway:
                     tts_credentials(settings),
                     voice=settings.volc_tts_voice_type,
                     speed_ratio=settings.volc_tts_speed_ratio,
+                    response_timeout=settings.volc_tts_response_timeout,
                 ) as tts,
             ):
                 router = DialogRouter(self.tasks, context.caller_number)
@@ -198,6 +203,31 @@ class Gateway:
                 options=(), count=1,
             )
         return decision_announcement(decision, sign_off=False)
+
+    async def _foldable_announcements(self, task_id: str) -> list[PendingAnnouncement]:
+        """这次回拨可以顺带念掉的其它结果。
+
+        **为什么需要它**：一通电话里用户说的每一句都是一个任务，执行器又是
+        串行跑的，所以一口气说三件事就会攒下三条待播报；而播报是"一个任务
+        一通电话"，手机于是被连着打三次 —— 实测用户的反应是"刚刚为什么给
+        我打了"。接通一次就把已完成的都念了，响一次和响三次的信息量一样。
+
+        **只折叠终态的**：等待类（confirm/plan/choice）要用户按键拍板，而
+        按键表同时只能对准一个决策，第二个念出来用户按下的键会落到第一个
+        上。决策仍然一个一通电话，处理完一个 `arm()` 会接着报下一个。
+        """
+        try:
+            pending = await self.tasks.pending_announcements()
+        except TaskServerError as exc:
+            log.warning("拉取待播报队列失败，本次只念这一条", error=str(exc))
+            return []
+        return [
+            item
+            for item in pending
+            if item.task_id != task_id
+            and item.announcement
+            and _WAITING_KIND.get(item.status) is None
+        ]
 
     async def _inbound_opening(self, router: DialogRouter, waiting: int):
         """呼入的开场白。
@@ -271,10 +301,37 @@ class Gateway:
 
         task_id = task.task_id
 
+        # 队列里其它已完工的结果，这一通里一起念掉，不再各打一次电话。
+        foldable = await self._foldable_announcements(task_id)
+        folded = foldable[:MAX_FOLDED_ANNOUNCEMENTS]
+        left = len(foldable) - len(folded)
+        folded_ids = [item.task_id for item in folded]
+
         async def mark_done() -> None:
-            # 念完才销账。没接通或播放失败时不会走到这里，任务留在队列里重试。
-            await self.tasks.mark_announced(task_id)
-            log.info("播报已销账", task=task_id)
+            # 念完才销账。没接通或播放失败时不会走到这里，任务留在队列里重试 ——
+            # 顺带念的那几条同理，中途挂断它们就还在队列里，不会被吞掉。
+            #
+            # 逐条容错：销账是一条一次 HTTP 调用，中间那条失败不该连累后面的。
+            # 一起抛出去的话，排在后面的那条明明已经念给用户听了，却因为别人
+            # 的错误留在队列里，下一通电话会把它原样再念一遍。
+            marked = 0
+            for tid in (task_id, *folded_ids):
+                try:
+                    await self.tasks.mark_announced(tid)
+                except TaskServerError as exc:
+                    log.warning("销账失败，这条会再念一次", task=tid, error=str(exc))
+                    continue
+                marked += 1
+            log.info(
+                "播报已销账", task=task_id, marked=marked, folded=len(folded_ids)
+            )
+
+        # 超出上限没念的那些不会丢：留在队列里，下一通电话或问进度时再报。
+        more = f"还有 {left} 条结果，问我进度就行。" if left else ""
+        others = [item.announcement for item in folded]
+
+        def wrap_up(parts: list[str]) -> str:
+            return finish_report(" ".join(p for p in parts if p))
 
         kind = _WAITING_KIND.get(task.status)
         if kind is not None:
@@ -297,9 +354,17 @@ class Gateway:
                 # 按键表（hotkeys_for）要看的就是 router.pending.kind。arm()
                 # 拉到的那份（上面 if 分支）已经是同一个对象，不用重新赋值。
                 router.pending = decision
-            return decision_announcement(decision), mark_done, True
+            # 决策放最后念：按键表是听完立刻要用的，后面再接一段完工汇报，
+            # 用户听到末尾已经忘了刚才该按几。
+            return (
+                wrap_up(
+                    [*others, more, decision_announcement(decision, sign_off=False)]
+                ),
+                mark_done,
+                True,
+            )
 
-        return finish_report(task.announcement), mark_done, True
+        return wrap_up([task.announcement, *others, more]), mark_done, True
 
     # ── ARI 侧 ──────────────────────────────────────────
 

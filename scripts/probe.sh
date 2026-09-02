@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 探针的包装脚本，省掉从 PowerShell 穿透到 WSL bash 的多层引号转义。
+# 探针的包装脚本。
 #
 #   bash ./scripts/probe.sh asr            # 用最近一段通话录音
 #   bash ./scripts/probe.sh asr some.wav
@@ -7,7 +7,7 @@
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-VENV="${GATEWAY_VENV:-/opt/speech2agent/venv}"
+VENV="${GATEWAY_VENV:-$REPO_ROOT/.venv}"
 cd "$REPO_ROOT"
 
 mode="${1:-asr}"
@@ -24,13 +24,13 @@ case "$mode" in
             fi
             echo "使用最近的录音: $target"
         fi
-        PYTHONPATH="$REPO_ROOT/voice_gateway/src" "$VENV/bin/python" \
+        "$VENV/bin/python" \
             scripts/probe_volc.py asr "$target"
         ;;
     tts)
         text="${1:-你好，任务已经完成了。}"
         shift || true
-        PYTHONPATH="$REPO_ROOT/voice_gateway/src" "$VENV/bin/python" \
+        "$VENV/bin/python" \
             scripts/probe_volc.py tts "$text" "$@"
         ;;
     *)

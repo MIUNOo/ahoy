@@ -1,24 +1,27 @@
 #!/usr/bin/env bash
-# voice-gateway 的启停控制，跑在 WSL 里。
+# voice-gateway 的启停控制。
 #
-#   gatewayctl.sh start|stop|status
+#   gatewayctl.sh start|stop|restart|status
 #
-# 用 setsid + nohup 让它脱离调用者常驻：网关如果挂在某个终端或某次 wsl
-# 调用上，那个会话一结束它就跟着死 —— 这正是之前反复遇到的问题。
+# 装了 LaunchAgent 就一切交给 launchd。两套机制不能并存：手工 kill 掉进程后
+# launchd 的 KeepAlive 会立刻把它拉起来，表现为「关不掉」；而手工 start 又会
+# 和托管的实例抢 8090 端口。
 set -uo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-VENV="${GATEWAY_VENV:-/opt/speech2agent/venv}"
-PIDFILE=/run/speech2agent-gateway.pid
-LOGFILE=/var/log/speech2agent-gateway.log
-UNIT=speech2agent-gateway.service
+VENV="${GATEWAY_VENV:-$REPO_ROOT/.venv}"
+LABEL=com.speech2agent.gateway
+PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
+GUI="gui/$(id -u)"
+LOGFILE="$HOME/Library/Logs/speech2agent/$LABEL.log"
+PIDFILE="${TMPDIR:-/tmp}/speech2agent-gateway.pid"
 
-# 装了 systemd 服务就一切交给它。
-#
-# 两套机制不能并存：手工 kill 掉进程后 systemd 会立刻把它拉起来，表现为
-# "关不掉"；而手工 start 又会和服务抢 8090 端口。
-managed_by_systemd() {
-    [[ -f "/etc/systemd/system/$UNIT" ]]
+managed_by_launchd() {
+    [[ -f "$PLIST" ]]
+}
+
+launchd_running() {
+    launchctl print "$GUI/$LABEL" 2>/dev/null | grep -qE 'state = running'
 }
 
 running_pid() {
@@ -26,20 +29,26 @@ running_pid() {
     local pid
     pid="$(cat "$PIDFILE" 2>/dev/null)"
     [[ -n "$pid" ]] || return 1
-    # 校验这个 pid 确实是网关，而不是被别的进程复用了同一个号
-    grep -q voice_gateway "/proc/$pid/cmdline" 2>/dev/null || return 1
+    # 校验这个 pid 确实是网关，而不是被别的进程复用了同一个号。
+    # macOS 没有 /proc，用 ps 拿命令行。
+    ps -p "$pid" -o command= 2>/dev/null | grep -q voice_gateway || return 1
     echo "$pid"
 }
 
+listening_8090() {
+    lsof -nP -iTCP:8090 -sTCP:LISTEN >/dev/null 2>&1
+}
+
 start() {
-    if managed_by_systemd; then
-        systemctl start "$UNIT"
+    if managed_by_launchd; then
+        launchctl kickstart "$GUI/$LABEL" 2>/dev/null \
+            || launchctl bootstrap "$GUI" "$PLIST"
         sleep 2
-        if systemctl is-active --quiet "$UNIT"; then
-            echo "网关已启动（systemd）"
+        if launchd_running; then
+            echo "网关已启动（launchd）"
         else
-            echo "systemd 启动网关失败：" >&2
-            journalctl -u "$UNIT" -n 15 --no-pager >&2
+            echo "launchd 启动网关失败，日志尾部：" >&2
+            tail -20 "$LOGFILE" >&2 2>/dev/null
             return 1
         fi
         return 0
@@ -51,16 +60,16 @@ start() {
     fi
 
     if [[ ! -x "$VENV/bin/python" ]]; then
-        echo "找不到 $VENV/bin/python，先跑 scripts/setup-gateway-venv.sh" >&2
+        echo "找不到 $VENV/bin/python，先建 venv（见 README）" >&2
         return 1
     fi
 
-    touch "$LOGFILE" 2>/dev/null || LOGFILE=/tmp/speech2agent-gateway.log
+    mkdir -p "$(dirname "$LOGFILE")"
     cd "$REPO_ROOT" || return 1
 
-    PYTHONPATH="$REPO_ROOT/voice_gateway/src" \
-        setsid nohup "$VENV/bin/python" -m voice_gateway \
-        >>"$LOGFILE" 2>&1 &
+    # nohup + & 让它脱离调用者常驻：网关挂在某个终端上，那个会话一结束
+    # 它就跟着死。macOS 没有 setsid，nohup 足够。
+    nohup "$VENV/bin/python" -m voice_gateway >>"$LOGFILE" 2>&1 &
     echo $! > "$PIDFILE"
     sleep 3
 
@@ -74,9 +83,11 @@ start() {
 }
 
 stop() {
-    if managed_by_systemd; then
-        systemctl stop "$UNIT"
-        echo "网关已停止（systemd）"
+    if managed_by_launchd; then
+        # bootout 是「停下并卸载」，KeepAlive 不会再把它拉起来。
+        # 想保留托管只是重启，用 restart。
+        launchctl bootout "$GUI/$LABEL" 2>/dev/null
+        echo "网关已停止（launchd，已卸载；重装跑 install-launchagents.sh）"
         return 0
     fi
 
@@ -98,21 +109,21 @@ stop() {
 }
 
 status() {
-    if managed_by_systemd; then
-        if systemctl is-active --quiet "$UNIT"; then
-            echo "运行中（systemd，开机自启）"
-            ss -ltnp 2>/dev/null | grep -q ':8090' \
+    if managed_by_launchd; then
+        if launchd_running; then
+            echo "运行中（launchd，登录自启）"
+            listening_8090 \
                 && echo "AudioSocket 监听正常" \
                 || echo "警告：服务在但 8090 没监听"
             return 0
         fi
-        echo "未运行（systemd 服务已装但没起来）"
+        echo "未运行（LaunchAgent 已装但没起来）"
         return 1
     fi
 
     if pid="$(running_pid)"; then
         echo "运行中（pid $pid）"
-        ss -ltnp 2>/dev/null | grep -q ':8090' \
+        listening_8090 \
             && echo "AudioSocket 监听正常" \
             || echo "警告：进程在但 8090 没监听"
     else
@@ -124,7 +135,13 @@ status() {
 case "${1:-status}" in
     start)  start ;;
     stop)   stop ;;
-    restart) stop; start ;;
+    restart)
+        if managed_by_launchd; then
+            launchctl kickstart -k "$GUI/$LABEL" && echo "网关已重启（launchd）"
+        else
+            stop; start
+        fi
+        ;;
     status) status ;;
     *) echo "用法: gatewayctl.sh start|stop|restart|status" >&2; exit 1 ;;
 esac

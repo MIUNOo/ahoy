@@ -16,7 +16,7 @@
               │  SIP + RTP
               ▼
    ┌─────────────────────────────────────────┐
-   │ Asterisk 20  (WSL Ubuntu-24.04)         │
+   │ Asterisk 20  (macOS，源码编译)           │
    │  · 分机 1000 = 你                        │
    │  · 拨 1001 → Stasis → AudioSocket        │
    │  · ARI :8088（控制面，仅回环监听）        │
@@ -25,7 +25,7 @@
       │ 8kHz/16bit/mono, 320B per 20ms │
       ▼                                │
    ┌─────────────────────────────────────────┐
-   │ voice-gateway   (Python, WSL)           │
+   │ voice-gateway   (Python, 同机)           │
    │  · AudioSocket 服务端 + 会话编排          │
    │  · Silero VAD → barge-in 打断            │
    │  · 火山引擎流式 ASR / TTS                 │
@@ -34,7 +34,7 @@
       │ HTTP :8091
       ▼
    ┌─────────────────────────────────────────┐
-   │ task-server  (Python, Windows 宿主机)    │
+   │ task-server  (Python, 同机)              │
    │  · SQLite 任务队列 + 状态机               │
    │  · claude -p 子进程执行任务               │
    │  · 完成 → 生成播报稿 → 请网关回拨          │
@@ -48,8 +48,9 @@
 TCP 协议双向流给外部程序，SIP 信令、RTP、NAT、编解码全由 Asterisk 承担，
 Python 侧只面对裸 PCM。省掉了自己写 SIP 客户端和处理 RTP 的全部复杂度。
 
-**为什么 task-server 在 Windows**：它要 spawn `claude` CLI，跑在 Claude Code
-所在的宿主机上，直接操作 `F:\` 下的项目，避免跨 `/mnt/f` 的文件 IO 开销。
+**三个进程同机**：早先 Asterisk 和网关在 WSL、task-server 在 Windows，隔着
+9p 挂载和 mirrored 网络。搬到 macOS 之后塌成一层——同一个文件系统、同一个
+venv、全走 `127.0.0.1`。
 
 ### iOS 的限制，以及回电为什么走 SIP 而不是推送
 
@@ -75,104 +76,82 @@ iOS 自 iOS 10 起废除了后台 VoIP socket，**自建的 Asterisk 无法唤�
 
 | 组件 | 位置 | 说明 |
 |---|---|---|
-| Windows 11 + WSL 2.0+ | 宿主机 | 需支持 mirrored 网络模式 |
-| Ubuntu-24.04 (WSL) | `wsl -d Ubuntu-24.04` | Asterisk 20 + voice-gateway |
-| Python 3.11+ | 两侧 | |
-| Claude Code CLI | Windows | task-server 调用它执行任务 |
+| macOS（Apple Silicon 已验证） | 本机 | 三个进程都在这台机器上 |
+| Homebrew | 本机 | 装编译依赖用 |
+| Asterisk 20 | 本机 | 源码编译，见部署第 3 步 |
+| Python 3.11+ | 本机 | 一个 venv 装两个包 |
+| Claude Code CLI | 本机 | task-server 调用它执行任务 |
 | 火山引擎豆包语音 | 云端 | 流式 ASR + TTS，按量付费 |
 | Zoiper / Linphone | 手机 | 免费 SIP 软电话 |
 
 ## 部署
 
-### 1. WSL 网络改为 mirrored 模式
-
-`%USERPROFILE%\.wslconfig` 里需要有：
-
-```ini
-[wsl2]
-networkingMode=mirrored
-dnsTunneling=true
-firewall=true
-autoProxy=true
-
-[experimental]
-hostAddressLoopback=true
-```
-
-改完执行 `wsl --shutdown` 生效。这一步是为了让手机能直接用电脑的局域网 IP
-注册 SIP，同时避开 NAT 模式下 RTP 单向音频的经典问题。
-
-### 2. 生成配置
+### 1. 生成配置
 
 ```bash
-wsl -d Ubuntu-24.04 -- bash /mnt/f/git_project/Speech2agent/scripts/bootstrap-env.sh
+./scripts/bootstrap-env.sh
 ```
 
 它会从 `.env.example` 生成 `.env` 并随机化 SIP 与 ARI 密码。
 火山引擎的 `VOLC_APP_ID` / `VOLC_ACCESS_TOKEN` 需要自己去
-[控制台](https://console.volcengine.com/speech/app)申请后填进去（M3 才用得上）。
+[控制台](https://console.volcengine.com/speech/app)申请后填进去。
 
-### 3. 装 Asterisk 并部署配置
+还要按本机改两个值：`ALLOWED_DIRS` 指向你的项目目录，`CLAUDE_BIN` 填
+`which claude` 的完整结果——launchd 给的 PATH 极简，不写绝对路径托管起来
+就找不到它。
+
+### 2. 建 venv
+
+一个 venv，两个包都 editable 装进去：
 
 ```bash
-wsl -d Ubuntu-24.04 -u root
-cd /mnt/f/git_project/Speech2agent
+python3 -m venv .venv
+.venv/bin/pip install -e voice_gateway -e task_server
+# VAD 只要 ONNX 模型，不装 torch（arm64 有现成轮子）
+.venv/bin/pip install --no-deps silero-vad
+.venv/bin/python -m pytest        # 地基验掉，这一步完全不碰电话
+```
+
+### 3. 装 Asterisk（源码编译）
+
+```bash
 ./scripts/install-asterisk.sh
+```
+
+**为什么是源码编译**：Homebrew 没有 asterisk formula，社区 tap
+（leedm777/homebrew-asterisk）停在 2018 年的 Asterisk 15——那还在 AudioSocket
+引入（16.6）之前，装了也没用；MacPorts 同样没有这个 port。容器方案否掉的理由
+是 host networking 仍是 beta、UDP RTP 端口段映射慢，等于把 WSL 时代那个坑
+原样搬过来。
+
+脚本装到 `~/.local/asterisk`，全程不需要 sudo，并且替你绕过两个 macOS 上必踩的坑：
+
+- `main/Makefile` 把 pjproject 的目标三元组写死成 `aarch64-apple-darwin25.2.0`，
+  和本机 Darwin 版本对不上就链接失败，脚本改成跟随 pjproject 自己的 `build.mak`
+- `res_http_websocket.c` 用了 Linux 才有的 `TCP_KEEPIDLE`，脚本补一个指向
+  `TCP_KEEPALIVE` 的兼容宏。这个模块不能关，ARI 的事件流就走它
+- `res_geolocation` 传了 GNU ld 专有的 `-znoexecstack`，Apple 的 ld 不认；
+  本项目用不到，直接禁用
+
+装完会自动验 `app_audiosocket` / `chan_audiosocket` / `res_audiosocket` 三个
+模块都在——整条媒体链路都建立在它们上面，缺一个就别往下走。
+
+### 4. 部署 Asterisk 配置
+
+```bash
 ./scripts/deploy-asterisk-config.sh
-systemctl restart asterisk
-./scripts/verify-asterisk.sh     # 自检
+~/.local/asterisk/sbin/asterisk          # 后台起来
+./scripts/verify-asterisk.sh             # 自检
 ```
 
-### 4. 开放防火墙（只对 Tailscale 接口）
+**SIP 只绑 Tailscale 地址，不绑 `0.0.0.0`。** 脚本自己去问 Tailscale 要 IP
+（GUI 版的 CLI 在 App 包里，脚本会找）。macOS 的应用防火墙是按 App 放行的，
+做不到「只对 Tailscale 网卡开 UDP 5060」，所以这里用「不监听」代替「放行端口」——
+5060 根本不出现在 WiFi 网卡上，比防火墙规则更严格。
 
-以**管理员身份**打开 PowerShell：
+代价是 tailscaled 没起来时 Asterisk 绑不上，靠 launchd 的重试兜。
 
-```powershell
-powershell -ExecutionPolicy Bypass -File F:\git_project\Speech2agent\scripts\setup-firewall.ps1
-```
-
-只给 Tailscale 虚拟网卡放行 UDP 5060 与 10000-10100。局域网和公网探测不到这些端口，
-手机在外面用蜂窝网络也能拨进来。
-
-### 5. 让 WSL 常驻（必做，否则服务会自己停）
-
-**这一步不能跳过。** WSL2 在没有任何客户端进程挂着时会关掉整个虚拟机，
-systemd 和 Asterisk 跟着一起死。典型症状是：你刚在电脑上敲过任意 `wsl` 命令，
-手机就能注册成功；过一分钟再试就变成 **SIP 408**。日志里会看到反复的
-`Asterisk Ready` / `Executing last minute cleanups` 循环。
-
-第 1 步的 `.wslconfig` 里已经写了：
-
-```ini
-[wsl2]
-vmIdleTimeout=-1
-
-[general]
-instanceIdleTimeout=-1
-```
-
-绝大多数情况下这就够了，**不需要任何后台进程或计划任务**。但这两个设置在部分
-Windows 版本上被报告不生效，所以实测一下：
-
-```powershell
-powershell -ExecutionPolicy Bypass -File F:\git_project\Speech2agent\scripts\check-wsl-idle.ps1
-```
-
-它会启动 WSL 然后**故意什么都不做**地等 6 分钟——碰它就等于重置空闲计时器，
-边等边轮询的"检查"什么也测不出来。结束时告诉你虚拟机还在不在。
-
-只有当它报告 WSL 自己关掉了，才需要装兜底：
-
-```powershell
-powershell -ExecutionPolicy Bypass -File F:\git_project\Speech2agent\scripts\install-wsl-keepalive.ps1
-```
-
-兜底是一个用 `pythonw.exe` 跑的常驻进程，挂着一个 `sleep infinity` 的 WSL 会话
-把虚拟机钉住，会话一死立刻重来。它**只在登录时启动一次、不做轮询**——早先的版本
-是每 5 分钟唤醒一次 PowerShell 去检查，代价是每 5 分钟闪一个黑色控制台窗口。
-卸载用 `install-wsl-keepalive.ps1 -Uninstall`。
-
-### 6. 手机注册 SIP 分机
+### 5. 手机注册 SIP 分机
 
 先装 [Tailscale](https://tailscale.com/download) 并登录同一账号，再装
 [Zoiper](https://www.zoiper.com/) 或 [Linphone](https://www.linphone.org/)，新建 SIP 账号：
@@ -181,7 +160,7 @@ powershell -ExecutionPolicy Bypass -File F:\git_project\Speech2agent\scripts\ins
 |---|---|
 | 用户名 | `.env` 里的 `SIP_USER_EXT`（默认 `1000`） |
 | 密码 | `.env` 里的 `SIP_USER_PASSWORD` |
-| 域名 / 服务器 | 这台电脑的 **Tailscale IP**（`tailscale ip -4` 查看） |
+| 域名 / 服务器 | 这台 Mac 的 **Tailscale IP**（`tailscale ip -4` 查看） |
 | 传输 | UDP，端口 5060 |
 
 注册成功后：
@@ -190,27 +169,13 @@ powershell -ExecutionPolicy Bypass -File F:\git_project\Speech2agent\scripts\ins
 - 拨 **601** —— 放音测试，确认 Asterisk 能正常向手机推流
 - 拨 **1001** —— AI 分机，接通后就能说话派活（需要两个服务都起着，见下一节）
 
-### 7. 起两个服务
+### 6. 起两个服务
 
-先在 WSL 里建网关的运行环境（venv 放 WSL 自己的文件系统，跨 9p 挂载点跑 Python 慢很多）：
-
-```bash
-wsl -d Ubuntu-24.04 -u root -- bash /mnt/f/git_project/Speech2agent/scripts/setup-gateway-venv.sh
-```
-
-**voice-gateway**（WSL，要 root 才能收 AudioSocket 连接）：
+先手起，出问题日志直接在眼前：
 
 ```bash
-wsl -d Ubuntu-24.04 -u root
-PYTHONPATH=/mnt/f/git_project/Speech2agent/voice_gateway/src \
-  /opt/speech2agent/venv/bin/python -m voice_gateway
-```
-
-**task-server**（Windows，必须在装了 `claude` CLI 的那一侧）：
-
-```powershell
-cd F:\git_project\Speech2agent
-python -m task_server
+.venv/bin/python -m task_server      # 一个终端
+.venv/bin/python -m voice_gateway    # 另一个终端
 ```
 
 两个进程都会在启动时自检并拒绝带病运行：网关没有火山凭据直接退出，task-server
@@ -219,8 +184,32 @@ python -m task_server
 打通之前可以先单验语音链路，它用正式的 `asr.py` / `tts.py` 打真实服务：
 
 ```bash
-wsl -d Ubuntu-24.04 -- bash /mnt/f/git_project/Speech2agent/scripts/smoke.sh
+./scripts/smoke.sh
 ```
+
+### 7. 交给 launchd + 防睡眠
+
+```bash
+./scripts/install-launchagents.sh
+```
+
+两个都是**用户级 LaunchAgent**，不是 root 的 LaunchDaemon：task-server 要跑
+`claude`，而它的登录态在 `~/.claude`，做成 root daemon 就得处理跨用户凭据和
+TCC 授权，不值当。两个服务绑的端口都 >1024，本来也不需要 root。
+
+`KeepAlive` 比 Windows 时代的计划任务强：那边是登录时触发 + 重试 3 次就放弃，
+且**机器重启后没人登录就不恢复**；LaunchAgent 配合自动登录没有这个缺口，
+`KeepAlive` 也是真正的常驻监督。launchd 没有 systemd 的 `After=`，网关起来
+连不上 ARI 就靠 `ThrottleInterval` 重试到 Asterisk 就绪。
+
+还要做两件系统设置，否则等于白装：
+
+- **自动登录**：系统设置 → 用户与群组 → 自动以此用户身份登录。LaunchAgent 是
+  登录时加载的，不开这个，重启后没人登录就什么都不起来
+- **关掉插电时的自动睡眠**：系统设置 → 电池 → 选件。MacBook 睡下去就是服务器
+  失联，这是 macOS 版的「WSL 空闲回收」，性质一样、会一样地咬人
+
+验收方式只有一个，别省：**重启 Mac，不手动做任何事，直接拨电话。**
 
 ## 电话里能说什么
 
@@ -280,37 +269,22 @@ wsl -d Ubuntu-24.04 -- bash /mnt/f/git_project/Speech2agent/scripts/smoke.sh
 状态跨重启保留：「手动关闭前一直生效」意味着服务重启也得记着，否则它会
 悄悄变回询问模式而你以为还开着。
 
-### 8. 开机自启（可选，但建议）
-
-```powershell
-powershell -ExecutionPolicy Bypass -File F:\git_project\Speech2agent\scripts\install-autostart.ps1
-```
-
-两个服务分居两侧，所以自启方式也不同：voice-gateway 装成 WSL 里的 systemd
-服务（和 Asterisk 一样，崩了会自动重来），task-server 装成 Windows 的登录时
-计划任务（它需要 `claude` CLI，只能在 Windows 侧）。都不需要管理员权限。
-
-装完之后 `phone.ps1` 会自动改用 systemctl 管理网关——两套机制不能并存，
-手工 kill 掉进程 systemd 会立刻拉起来，表现为「关不掉」。
-
-前提是 WSL 本身在跑，也就是第 5 步的 keepalive。
-
 ## 开关：把电话接到当前项目
 
-```powershell
+```bash
 # 在你要干活的项目目录下执行
-powershell -ExecutionPolicy Bypass -File F:\git_project\Speech2agent\scripts\phone.ps1 on
+~/Projects/speech2agent/scripts/phone.sh on
 ```
 
 ```
-Speech2agent: bringing the phone online
-  asterisk: active
-  task-server: started
-  gateway: 网关已启动（systemd）
-  project: F:\git_project\PortfolioBlog
-  phone: registered
+Speech2agent：把电话接上
+  asterisk: 运行中
+  task-server: 已启动
+  gateway: 网关已启动（launchd）
+  project: /Users/you/Projects/PortfolioBlog
+  phone: 已注册
 
-Ready. Dial 1001 and say what you want done.
+就绪。拨 1001，说你要干什么。
 ```
 
 之后拨 1001 说的话，就落在那个目录里执行。`off` 断开，`status` 看状态。
@@ -326,8 +300,8 @@ Ready. Dial 1001 and say what you want done.
 
 ## 在 Claude Code 里用
 
-```powershell
-powershell -ExecutionPolicy Bypass -File F:\git_project\Speech2agent\scripts\install-skill.ps1
+```bash
+./scripts/install-skill.sh
 ```
 
 装到**用户级** skill 目录（`~/.claude/skills/`），这样在任何项目里都能用——
@@ -341,7 +315,7 @@ powershell -ExecutionPolicy Bypass -File F:\git_project\Speech2agent\scripts\ins
 
 | 你说 | 发生什么 |
 |---|---|
-| 「接上电话」 | 在当前目录执行 `phone.ps1 on`，手机接到这个项目上 |
+| 「接上电话」 | 在当前目录执行 `phone.sh on`，手机接到这个项目上 |
 | 「干完打电话告诉我」 | 派个活，跑完主动回拨播报 |
 | 「电话那边什么情况」 | 念出当前在跑 / 排队 / 待确认的任务 |
 
@@ -424,26 +398,26 @@ RTP，Asterisk 也就没有帧给我们。反直觉的地方在第二层后果�
 
 408 表示软电话发出了 REGISTER 但没收到任何回应。按这个顺序查：
 
-1. **WSL 是不是自己关掉了**（最常见）
-   ```powershell
-   wsl --list --verbose      # Ubuntu-24.04 应为 Running，显示 Stopped 就是这个问题
-   ```
-   见上面第 5 步的 keepalive 脚本。判别特征：刚敲过 `wsl` 命令就能注册，过一会儿就 408。
+1. **Mac 是不是睡过去了**（最常见）
+   合盖或空闲睡眠一来，服务器就失联，症状和当年 WSL 空闲回收一模一样。
+   见部署第 7 步的电池设置。
 
-2. **手机在不在 tailnet 里**
-   ```powershell
-   & "C:\Program Files\Tailscale\tailscale.exe" status
+2. **Asterisk 绑上地址没有**
+   ```bash
+   lsof -nP -iUDP:5060
    ```
-   手机那一行必须是 `active`，且服务器地址要填电脑的 Tailscale IP（不是局域网 IP）。
+   应该只显示 Tailscale 地址（`100.x.x.x`）。什么都不显示，多半是
+   tailscaled 比 Asterisk 起得晚，绑失败了——`launchctl kickstart` 重来一次。
 
-3. **防火墙规则还在不在**
-   ```powershell
-   Get-NetFirewallRule -DisplayName "Speech2agent*"
+3. **手机在不在 tailnet 里**
+   ```bash
+   tailscale status
    ```
+   手机那一行必须是 `active`，且服务器地址要填这台 Mac 的 Tailscale IP。
 
 4. **看包到底有没有到**
    ```bash
-   wsl -d Ubuntu-24.04 -u root -- timeout 60 tcpdump -i any -n 'udp port 5060'
+   sudo tcpdump -i any -n 'udp port 5060'
    ```
    有 REGISTER 进来但回 401 之后没下文 = 密码错；完全没有包 = 前三步的问题。
 
@@ -453,17 +427,21 @@ RTP，Asterisk 也就没有帧给我们。反直觉的地方在第二层后果�
 STUN 会让软电话上报公网 IP，SDP 里的媒体地址就是错的。再看 RTP：
 
 ```bash
-wsl -d Ubuntu-24.04 -u root -- asterisk -rx "rtp set debug on"
-wsl -d Ubuntu-24.04 -u root -- tail -f /var/log/asterisk/messages.log
+~/.local/asterisk/sbin/asterisk -rx "rtp set debug on"
+tail -f ~/.local/asterisk/var/log/asterisk/messages
 ```
 
-只看到一个方向的 RTP 就是单向音频，检查 10000-10100 的防火墙规则。
+只看到一个方向的 RTP 就是单向音频。Tailscale 是点对点专线，两端都在 tailnet
+里的话不该出现这种情况——先确认手机连的确实是 Tailscale IP。
 
 ### 服务端自检
 
 ```bash
-wsl -d Ubuntu-24.04 -u root -- bash /mnt/f/git_project/Speech2agent/scripts/verify-asterisk.sh
+./scripts/verify-asterisk.sh
 ```
+
+服务日志在 `~/Library/Logs/speech2agent/`（launchd 托管时），
+或者跑 `./scripts/phone.sh status` 看全局。
 
 ## 进度
 

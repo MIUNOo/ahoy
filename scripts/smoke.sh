@@ -4,7 +4,7 @@
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-VENV="${GATEWAY_VENV:-/opt/speech2agent/venv}"
+VENV="${GATEWAY_VENV:-$REPO_ROOT/.venv}"
 cd "$REPO_ROOT"
 
-PYTHONPATH="$REPO_ROOT/voice_gateway/src" "$VENV/bin/python" scripts/smoke_voice.py "$@"
+"$VENV/bin/python" scripts/smoke_voice.py "$@"

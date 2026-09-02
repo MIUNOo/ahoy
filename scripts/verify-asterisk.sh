@@ -3,6 +3,8 @@
 set -uo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ASTERISK_PREFIX="${ASTERISK_PREFIX:-$HOME/.local/asterisk}"
+ASTERISK_BIN="${ASTERISK_BIN:-$ASTERISK_PREFIX/sbin/asterisk}"
 set -a
 # shellcheck disable=SC1091
 source "$REPO_ROOT/.env"
@@ -21,18 +23,22 @@ check() {
 
 echo "Asterisk 自检"
 
-systemctl is-active --quiet asterisk && check "服务在运行" 1 || check "服务在运行" 0
+"$ASTERISK_BIN" -rx 'core show version' >/dev/null 2>&1 \
+    && check "Asterisk 在运行" 1 || check "Asterisk 在运行" 0
 
-mods="$(asterisk -rx 'module show like audiosocket' 2>/dev/null)"
+mods="$("$ASTERISK_BIN" -rx 'module show like audiosocket' 2>/dev/null)"
 for m in app_audiosocket chan_audiosocket res_audiosocket; do
     grep -q "^$m.*Running" <<<"$mods" && check "$m" 1 || check "$m" 0
 done
 
-grep -q 'transport-udp.*0.0.0.0:5060' \
-    <<<"$(asterisk -rx 'pjsip show transports' 2>/dev/null)" \
-    && check "SIP 监听 0.0.0.0:5060" 1 || check "SIP 监听 0.0.0.0:5060" 0
+# 现在只绑 Tailscale 地址，不该再出现 0.0.0.0（那等于把 5060 暴露给整个局域网）
+transports="$("$ASTERISK_BIN" -rx 'pjsip show transports' 2>/dev/null)"
+grep -qE 'transport-udp.*100\.[0-9]+\.[0-9]+\.[0-9]+:5060' <<<"$transports" \
+    && check "SIP 只绑 Tailscale 地址" 1 || check "SIP 只绑 Tailscale 地址" 0
+grep -q 'transport-udp.*0\.0\.0\.0:5060' <<<"$transports" \
+    && check "SIP 未绑 0.0.0.0" 0 "5060 暴露在所有网卡上" || check "SIP 未绑 0.0.0.0" 1
 
-endpoints="$(asterisk -rx 'pjsip show endpoints' 2>/dev/null)"
+endpoints="$("$ASTERISK_BIN" -rx 'pjsip show endpoints' 2>/dev/null)"
 grep -q "Endpoint:  ${SIP_USER_EXT}/" <<<"$endpoints" \
     && check "分机 ${SIP_USER_EXT} 已配置" 1 || check "分机 ${SIP_USER_EXT} 已配置" 0
 
@@ -42,7 +48,7 @@ else
     echo "  · 分机 ${SIP_USER_EXT} 尚未注册 —— 手机上的 SIP 软电话还没连上（M1 待办）"
 fi
 
-dialplan="$(asterisk -rx 'dialplan show from-internal' 2>/dev/null)"
+dialplan="$("$ASTERISK_BIN" -rx 'dialplan show from-internal' 2>/dev/null)"
 for ext in 600 601 "${SIP_AGENT_EXT}"; do
     grep -q "'$ext' =>" <<<"$dialplan" && check "分机 $ext 拨号计划" 1 || check "分机 $ext 拨号计划" 0
 done
@@ -54,8 +60,9 @@ code="$(curl -s -o /dev/null -w '%{http_code}' \
 
 echo
 if [[ $fail -eq 0 ]]; then
-    echo "全部通过。局域网地址："
-    ip -4 addr show | awk '/inet 192\.168\.|inet 10\.[0-9]|inet 172\.(1[6-9]|2[0-9]|3[01])\./ {print "  " $2}'
+    ts="$(command -v tailscale || echo /Applications/Tailscale.app/Contents/MacOS/Tailscale)"
+    echo "全部通过。手机 SIP 账号要填的地址（Tailscale）："
+    echo "  $("$ts" ip -4 2>/dev/null | head -1)"
 else
     echo "有检查未通过，见上。"
 fi

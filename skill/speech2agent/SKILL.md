@@ -9,14 +9,14 @@ description: Use when the user wants to connect their phone to this project ("�
 说一句话，就会有一个独立的 Claude Code 进程在这个目录里干活，干完主动回拨
 用语音播报结果。
 
-系统装在 `F:\git_project\Speech2agent`（可用环境变量 `SPEECH2AGENT_HOME` 覆盖）。
+系统装在 `~/Projects/speech2agent`（可用环境变量 `SPEECH2AGENT_HOME` 覆盖）。
 
 ## 接上电话
 
 用户说「接上电话」「开启电话」「phone on」或类似意思时，**在他当前所在的目录**执行：
 
-```powershell
-powershell -ExecutionPolicy Bypass -File F:\git_project\Speech2agent\scripts\phone.ps1 on
+```bash
+~/Projects/speech2agent/scripts/phone.sh on
 ```
 
 **必须在用户的项目目录下运行**，不要 `cd` 到 Speech2agent 去。脚本会把
@@ -29,26 +29,26 @@ powershell -ExecutionPolicy Bypass -File F:\git_project\Speech2agent\scripts\pho
 
 ### 常见结果
 
-- `project: REFUSED` —— 当前目录不在 `.env` 的 `ALLOWED_DIRS` 之内。这是安全
+- `project: 被拒绝` —— 当前目录不在 `.env` 的 `ALLOWED_DIRS` 之内。这是安全
   边界，不是 bug。告诉用户要么换到白名单内的目录，要么自己去 `.env` 里加。
   **不要自作主张改 `.env` 放宽边界。**
-- `phone: NOT registered` —— 手机上的 SIP 软电话没连上。让用户打开 Zoiper
+- `phone: 未注册` —— 手机上的 SIP 软电话没连上。让用户打开 Zoiper
   （iOS 上退到后台就会掉线）。
-- `task-server: FAILED to start` —— 通常是 `ALLOWED_DIRS` 没配或 venv 没建，
-  错误详情在 `%TEMP%\speech2agent-task-server.log.err`。
+- `task-server: 启动失败` —— 通常是 `ALLOWED_DIRS` 没配或 venv 没建，
+  错误详情在 `~/Library/Logs/speech2agent/com.speech2agent.taskserver.log`。
 
 ## 断开
 
-```powershell
-powershell -ExecutionPolicy Bypass -File F:\git_project\Speech2agent\scripts\phone.ps1 off
+```bash
+~/Projects/speech2agent/scripts/phone.sh off
 ```
 
-Asterisk 是 systemd 服务，不会被停掉 —— 手机仍然能注册，只是拨 1001 没人接。
+Asterisk 不会被停掉 —— 手机仍然能注册，只是拨 1001 没人接。
 
 ## 查看状态
 
-```powershell
-powershell -ExecutionPolicy Bypass -File F:\git_project\Speech2agent\scripts\phone.ps1 status
+```bash
+~/Projects/speech2agent/scripts/phone.sh status
 ```
 
 ## 让它打电话给用户
@@ -56,10 +56,10 @@ powershell -ExecutionPolicy Bypass -File F:\git_project\Speech2agent\scripts\pho
 用户说「干完打电话告诉我」「念给我听」时，不必等他打进来，直接派个任务，
 它跑完会主动回拨：
 
-```powershell
-python F:\git_project\Speech2agent\scripts\call-me.py "总结当前分支的改动"
-python F:\git_project\Speech2agent\scripts\call-me.py "跑一下测试并报告" --do
-python F:\git_project\Speech2agent\scripts\call-me.py --status
+```bash
+~/Projects/speech2agent/.venv/bin/python ~/Projects/speech2agent/scripts/call-me.py "总结当前分支的改动"
+~/Projects/speech2agent/.venv/bin/python ~/Projects/speech2agent/scripts/call-me.py "跑一下测试并报告" --do
+~/Projects/speech2agent/.venv/bin/python ~/Projects/speech2agent/scripts/call-me.py --status
 ```
 
 默认**只读**（脚本会追加「只需回答，不要修改任何文件」），要动手得显式加 `--do`。

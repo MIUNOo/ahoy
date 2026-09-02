@@ -5,12 +5,18 @@
 [transport-udp]
 type = transport
 protocol = udp
-bind = 0.0.0.0:5060
-; WSL 处于 mirrored 网络模式，与 Windows 共享网卡，无需 external_media_address。
-; 若改回 NAT 模式，需在此补 external_media_address / external_signaling_address。
+; 只绑 Tailscale 地址，不绑 0.0.0.0：SIP 端口根本不出现在 WiFi 网卡上，
+; 免掉一整个 SIP 爆破面。macOS 的应用防火墙按 App 放行，做不到「只对某张
+; 网卡开 UDP 5060」，所以用「不监听」代替「放行端口」。
+; 代价：tailscaled 没起来时 Asterisk 绑不上，靠 launchd 重试兜。
+bind = ${SIP_BIND_ADDRESS}:5060
+; Asterisk 和网关同机，无需 external_media_address。
 local_net = 192.168.0.0/16
 local_net = 10.0.0.0/8
 local_net = 172.16.0.0/12
+; Tailscale 的 CGNAT 段。不写的话对端会被当成外网，虽然有 force_rport /
+; rewrite_contact 兜着，但那是在打补丁而不是把网络描述对。
+local_net = 100.64.0.0/10
 
 ; ─────────────────────────────────────────────
 ; 分机 ${SIP_USER_EXT} —— 你的手机（Zoiper / Linphone）

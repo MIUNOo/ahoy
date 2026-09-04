@@ -17,6 +17,8 @@ ASTERISK_PREFIX="${ASTERISK_PREFIX:-$HOME/.local/asterisk}"
 ASTERISK_BIN="${ASTERISK_BIN:-$ASTERISK_PREFIX/sbin/asterisk}"
 TASK_LABEL=com.speech2agent.taskserver
 TASK_PLIST="$HOME/Library/LaunchAgents/$TASK_LABEL.plist"
+ASTERISK_LABEL=com.speech2agent.asterisk
+ASTERISK_PLIST="$HOME/Library/LaunchAgents/$ASTERISK_LABEL.plist"
 GUI="gui/$(id -u)"
 LOG_DIR="$HOME/Library/Logs/speech2agent"
 TASK_LOG="$LOG_DIR/$TASK_LABEL.log"
@@ -87,9 +89,18 @@ assert_asterisk() {
         return 0
     fi
     echo "  asterisk: 没在跑，启动它"
-    # 不带 -c/-f 就是后台守护模式
-    "$ASTERISK_BIN" >/dev/null 2>&1
-    sleep 2
+    if [[ -f "$ASTERISK_PLIST" ]]; then
+        # 归 launchd 管的时候不能手工拉，两边会抢同一个 pid 文件
+        launchctl kickstart "$GUI/$ASTERISK_LABEL" 2>/dev/null \
+            || launchctl bootstrap "$GUI" "$ASTERISK_PLIST"
+    else
+        # 不带 -c/-f 就是后台守护模式
+        "$ASTERISK_BIN" >/dev/null 2>&1
+    fi
+    for _ in $(seq 20); do
+        sleep 0.5
+        "$ASTERISK_BIN" -rx 'core show version' >/dev/null 2>&1 && break
+    done
     "$ASTERISK_BIN" -rx 'core show version' >/dev/null 2>&1 \
         && echo "  asterisk: 已启动" \
         || { echo "  asterisk: 启动失败" >&2; return 1; }

@@ -193,21 +193,34 @@ python3 -m venv .venv
 ./scripts/install-launchagents.sh
 ```
 
-两个都是**用户级 LaunchAgent**，不是 root 的 LaunchDaemon：task-server 要跑
+托管三个：`com.speech2agent.asterisk` / `.gateway` / `.taskserver`。Asterisk 也
+在里面——验收标准是「重启后不碰任何东西直接拨号」，少了它必挂。它用 `-f`
+（不 fork）跑，否则 launchd 盯不住进程，会以为服务一起来就退了。
+
+三个都是**用户级 LaunchAgent**，不是 root 的 LaunchDaemon：task-server 要跑
 `claude`，而它的登录态在 `~/.claude`，做成 root daemon 就得处理跨用户凭据和
-TCC 授权，不值当。两个服务绑的端口都 >1024，本来也不需要 root。
+TCC 授权，不值当。绑的端口（5060/8088/8090/8091）全都 >1024，本来也不需要 root。
 
 `KeepAlive` 比 Windows 时代的计划任务强：那边是登录时触发 + 重试 3 次就放弃，
 且**机器重启后没人登录就不恢复**；LaunchAgent 配合自动登录没有这个缺口，
-`KeepAlive` 也是真正的常驻监督。launchd 没有 systemd 的 `After=`，网关起来
-连不上 ARI 就靠 `ThrottleInterval` 重试到 Asterisk 就绪。
+`KeepAlive` 也是真正的常驻监督。启动顺序也全靠它——launchd 没有 systemd 的
+`After=`，Asterisk 要等 tailscaled 起来才绑得上 Tailscale 地址，网关起来要连
+ARI，起早了就退出，`ThrottleInterval` 5 秒后重拉，直到依赖就绪。**装完立刻看
+到 gateway「没在跑」是正常的**，等几秒再 `launchctl print` 就是 running 了。
 
 还要做两件系统设置，否则等于白装：
 
 - **自动登录**：系统设置 → 用户与群组 → 自动以此用户身份登录。LaunchAgent 是
   登录时加载的，不开这个，重启后没人登录就什么都不起来
-- **关掉插电时的自动睡眠**：系统设置 → 电池 → 选件。MacBook 睡下去就是服务器
-  失联，这是 macOS 版的「WSL 空闲回收」，性质一样、会一样地咬人
+- **关掉插电时的自动睡眠**：MacBook 睡下去就是服务器失联，这是 macOS 版的
+  「WSL 空闲回收」，性质一样、会一样地咬人。系统设置 → 电池 → 选件，或者：
+
+  ```bash
+  sudo pmset -c sleep 0 disksleep 0   # -c = 接通电源时
+  pmset -g custom                     # 确认 AC Power 段的 sleep 变成 0
+  ```
+
+  出厂默认可能是 `sleep 1`（空闲一分钟就睡），务必确认改掉了。
 
 验收方式只有一个，别省：**重启 Mac，不手动做任何事，直接拨电话。**
 

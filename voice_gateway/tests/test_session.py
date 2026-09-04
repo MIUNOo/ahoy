@@ -60,6 +60,43 @@ class FakeAsr:
             await asyncio.sleep(0)
 
 
+class ScriptedTransport(FakeTransport):
+    """事件由测试逐个推入，用来精确控制按钮与 ASR 定稿的先后。"""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._queue: asyncio.Queue = asyncio.Queue()
+
+    def push(self, event: TransportEvent) -> None:
+        self._queue.put_nowait(event)
+
+    def close(self) -> None:
+        self._queue.put_nowait(None)
+
+    async def events(self):
+        while (event := await self._queue.get()) is not None:
+            yield event
+
+
+class ScriptedAsr(FakeAsr):
+    """识别结果由测试推入；finish() 结束结果流。"""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._queue: asyncio.Queue = asyncio.Queue()
+
+    def push(self, transcript: Transcript) -> None:
+        self._queue.put_nowait(transcript)
+
+    async def finish(self) -> None:
+        self.finished = True
+        self._queue.put_nowait(None)
+
+    async def results(self):
+        while (transcript := await self._queue.get()) is not None:
+            yield transcript
+
+
 class FakeTts:
     """把每次合成的文字记下来，并按字数产出对应长度的假音频。"""
 
@@ -95,13 +132,17 @@ def _ctx(**kw):
     return CallContext(**defaults)
 
 
-def _session(conn, *, asr=None, tts=None, vad=None, **kw):
+_DEFAULT_VAD = object()
+
+
+def _session(conn, *, asr=None, tts=None, vad=_DEFAULT_VAD, **kw):
+    # vad=None 是 App 的按住说话模式，不能被 ``or`` 悄悄换成 FakeVad。
     session = CallSession(
         conn,
         _ctx(),
         asr=asr or FakeAsr(),
         tts=tts or FakeTts(),
-        vad=vad or FakeVad(),
+        vad=FakeVad() if vad is _DEFAULT_VAD else vad,
         **kw,
     )
     session.player._frame_ms = 1  # 别让测试真的按 20ms 走
@@ -378,31 +419,134 @@ class TestPushToTalk:
         assert asr.fed == []
 
     async def test_a_full_turn_start_audio_end(self):
-        asr = FakeAsr([Transcript(text="看下磁盘", definite=True)])
+        asr = ScriptedAsr()
         tts = FakeTts()
-        conn = FakeTransport(
-            [
-                TalkStart(),
-                AudioIn(b"\x07" * BYTES_PER_FRAME),
-                AudioIn(b"\x07" * BYTES_PER_FRAME),
-                TalkEnd(),
-            ]
+        conn = ScriptedTransport()
+        session = _session(
+            conn, asr=asr, tts=tts, vad=None, greeting="", ptt_endpoint_seconds=0.01
         )
-        session = _session(conn, asr=asr, tts=tts, greeting="")
-        await session.run()
+        run = asyncio.create_task(session.run())
+        conn.push(TalkStart())
+        conn.push(AudioIn(b"\x07" * BYTES_PER_FRAME))
+        conn.push(AudioIn(b"\x07" * BYTES_PER_FRAME))
+        conn.push(TalkEnd())
+        await asyncio.sleep(0.02)
+        asr.push(Transcript(text="看下磁盘", definite=True))
+        await asyncio.sleep(0.05)
+        conn.close()
+        await run
         # 两帧真实音频 + 松手补的静音都进了 ASR
         assert len(asr.fed) >= 3
         assert tts.spoken == ["我听到你说：看下磁盘"]
 
 
+class TestPushToTalkEndpoint:
+    """按住说话模式里，按钮才是端点：按住期间的定稿攒着，松手后一起行动。"""
+
+    def _ptt(self, monkeypatch, grace: float = 0.05):
+        from voice_gateway import session as session_mod
+
+        monkeypatch.setattr(session_mod, "PTT_FLUSH_GRACE_SECONDS", grace)
+        asr, tts, conn = ScriptedAsr(), FakeTts(), ScriptedTransport()
+        session = _session(
+            conn, asr=asr, tts=tts, vad=None, greeting="", ptt_endpoint_seconds=0.01
+        )
+        return session, asr, tts, conn
+
+    async def test_definite_while_holding_waits_for_release(self, monkeypatch):
+        """中途停顿让 ASR 提前定稿，不能把半句话派出去。"""
+        session, asr, tts, conn = self._ptt(monkeypatch)
+        run = asyncio.create_task(session.run())
+        conn.push(TalkStart())
+        await asyncio.sleep(0.01)
+        asr.push(Transcript(text="把 README", definite=True))
+        await asyncio.sleep(0.05)
+        assert tts.spoken == [], "还按着呢，不该行动"
+
+        conn.push(TalkEnd())
+        await asyncio.sleep(0.01)
+        asr.push(Transcript(text="改一下", definite=True))
+        await asyncio.sleep(0.05)
+        assert tts.spoken == ["我听到你说：把 README改一下"]
+        conn.close()
+        await run
+
+    async def test_release_without_a_tail_acts_after_grace(self, monkeypatch):
+        """松手前 ASR 已经把话定稿完了，尾巴不会再来——超时后用攒下的行动。"""
+        session, asr, tts, conn = self._ptt(monkeypatch, grace=0.05)
+        run = asyncio.create_task(session.run())
+        conn.push(TalkStart())
+        await asyncio.sleep(0.01)
+        asr.push(Transcript(text="看下磁盘", definite=True))
+        await asyncio.sleep(0.01)
+        conn.push(TalkEnd())
+        await asyncio.sleep(0.02)
+        assert tts.spoken == [], "宽限期内还在等尾巴"
+        await asyncio.sleep(0.1)
+        assert tts.spoken == ["我听到你说：看下磁盘"]
+        conn.close()
+        await run
+
+    async def test_repress_within_grace_continues_the_same_utterance(self, monkeypatch):
+        session, asr, tts, conn = self._ptt(monkeypatch, grace=0.2)
+        run = asyncio.create_task(session.run())
+        conn.push(TalkStart())
+        await asyncio.sleep(0.01)
+        asr.push(Transcript(text="把 README", definite=True))
+        conn.push(TalkEnd())
+        await asyncio.sleep(0.02)
+        conn.push(TalkStart())  # 宽限期内又按下：续上一句
+        await asyncio.sleep(0.01)
+        asr.push(Transcript(text="改一下", definite=True))
+        conn.push(TalkEnd())
+        await asyncio.sleep(0.01)
+        asr.push(Transcript(text="谢谢", definite=True))
+        await asyncio.sleep(0.05)
+        assert tts.spoken == ["我听到你说：把 README改一下谢谢"]
+        conn.close()
+        await run
+
+    async def test_release_with_nothing_heard_stays_silent(self, monkeypatch):
+        session, _asr, tts, conn = self._ptt(monkeypatch, grace=0.02)
+        run = asyncio.create_task(session.run())
+        conn.push(TalkStart())
+        conn.push(TalkEnd())
+        await asyncio.sleep(0.1)
+        assert tts.spoken == []
+        conn.close()
+        await run
+
+
 class TestVadIsOptional:
     """App 路径传 vad=None：按钮给出开口与端点，没有可判的东西。"""
 
-    async def test_audio_still_reaches_asr_without_a_vad(self):
+    async def test_audio_outside_a_press_is_dropped(self):
+        """没按着按钮送来的音频不进 ASR——这是回声环路的入口。
+
+        实测：Mac 上扬声器里的「收到，我这就去办」被麦克风录回去，当成新指令
+        派了两单。
+        """
         asr = FakeAsr()
         session = _session(
             FakeTransport(_audio_frames(3)), asr=asr, vad=None, greeting=""
         )
+        await session.run()
+        assert asr.fed == []
+
+    async def test_audio_during_a_press_reaches_asr(self):
+        asr = FakeAsr()
+        session = _session(
+            FakeTransport([TalkStart(), *_audio_frames(3)]),
+            asr=asr,
+            vad=None,
+            greeting="",
+        )
+        await session.run()
+        assert len(asr.fed) == 3
+
+    async def test_phone_path_with_a_vad_has_no_gate(self):
+        asr = FakeAsr()
+        session = _session(FakeTransport(_audio_frames(3)), asr=asr, greeting="")
         await session.run()
         assert len(asr.fed) == 3
 

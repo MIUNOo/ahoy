@@ -47,6 +47,10 @@ MAX_CALL_SECONDS = 600.0
 # AsrSession 加真正的 flush() 端点接口，这段就能撤掉。
 PTT_ENDPOINT_SILENCE_SECONDS = 1.1
 
+# 松手之后再多等这么久，等补的静音让 ASR 把尾巴那句定稿吐出来。过了还没来，
+# 就认为按住期间攒下的定稿已经是全部内容，直接行动。
+PTT_FLUSH_GRACE_SECONDS = 0.8
+
 Responder = Callable[[str], Awaitable[str | None]]
 DtmfHandler = Callable[[str], Awaitable[str | None]]
 # App 字幕回推用的钩子，SIP 路径不传（AudioSocket 没有文本信道）。
@@ -90,6 +94,18 @@ class CallSession:
         # 「按住说话」是否正按着。松手补静音、以及日志里区分 PTT 发言和
         # 电话那种连续音频，都看它。
         self._ptt_active = False
+        # 没有 VAD 就是「按住说话」模式（App 路径）：按钮是唯一的话筒开关，也是
+        # 唯一的端点。两条规则都从这里派生：
+        #   1. 没按着按钮时到达的音频一律丢弃。Mac / 手机上没有 AEC，扬声器里
+        #      的回复会被麦克风录回去。实测第一版就把自己念的「收到，我这就去办」
+        #      当成新指令派出去了两单，一句回复引出一句回复，自言自语。
+        #   2. 按住期间 ASR 自己吐的定稿先攒着，松手后才一起行动。否则中途
+        #      停顿 800ms 就被 ASR 当成说完了，半句话派出去，后半句被丢。
+        # 电话路径（有 VAD）维持原逻辑：定稿即行动。
+        self._ptt_mode = vad is None
+        self._ptt_pending: list[str] = []
+        self._ptt_flush: asyncio.Task | None = None
+        self._ptt_dropped = 0
         # 汇报期间不接受指令：音频通道不能被抢走，否则用户听到的就是
         # "汇报中途结束"。从构造时就置位而不是等播放开始，免得读音频的任务
         # 抢先跑起来时窗口还没打开。
@@ -174,7 +190,7 @@ class CallSession:
         except Exception:
             self._log.exception("会话异常")
         finally:
-            for task in (*self._dtmf_tasks, consumer, reader):
+            for task in (*self._dtmf_tasks, self._ptt_flush, consumer, reader):
                 if task and not task.done():
                     task.cancel()
                     with contextlib.suppress(asyncio.CancelledError):
@@ -258,6 +274,12 @@ class CallSession:
         try:
             async for event in self.transport.events():
                 if isinstance(event, AudioIn):
+                    if self._ptt_mode and not self._ptt_active:
+                        # 见 __init__ 里 _ptt_mode 的说明：这是回声环路的入口。
+                        self._ptt_dropped += 1
+                        if self._ptt_dropped == 1:
+                            self._log.info("未按住时收到音频，丢弃", t=self._t)
+                        continue
                     self._captured.extend(event.pcm)
                     self._handle_vad(event.pcm)
                     await self._asr.feed(event.pcm)
@@ -274,6 +296,11 @@ class CallSession:
                     # 压住 VAD 的回声误判，而按钮是物理事件，没有误判。
                     self._ptt_active = True
                     self._last_activity = time.monotonic()
+                    if self._ptt_dropped:
+                        self._log.info("未按住期间丢弃的音频帧", t=self._t, frames=self._ptt_dropped)
+                        self._ptt_dropped = 0
+                    # 松手后的等待期内又按下：当作同一句话的续，攒着的不动。
+                    self._cancel_ptt_flush()
                     self._log.info(
                         "按住说话", t=self._t, 正在播放=self.player.is_playing
                     )
@@ -287,6 +314,13 @@ class CallSession:
                         self._last_activity = time.monotonic()
                         self._log.info("松开说话，补静音触发定稿", t=self._t)
                         await self._asr.feed(silence_pcm(self._ptt_endpoint_seconds))
+                        if self._ptt_mode:
+                            self._ptt_flush = asyncio.create_task(
+                                self._flush_ptt_after(
+                                    self._ptt_endpoint_seconds + PTT_FLUSH_GRACE_SECONDS
+                                ),
+                                name="ptt-flush",
+                            )
                     else:
                         self._log.debug("孤立的 talk_end，忽略", t=self._t)
 
@@ -417,16 +451,53 @@ class CallSession:
             self._log.info("听到（定稿）", t=self._t, 说完后等待=waited, text=transcript.text)
             self._speech_ended_at = None
 
-            think_started = time.monotonic()
-            try:
-                reply = await self._responder(transcript.text)
-            except Exception:
-                self._log.exception("responder 异常")
-                reply = "抱歉，我这边出了点问题。"
-            if reply:
-                self._log.info("开始合成", t=self._t, 思考耗时=round(time.monotonic() - think_started, 2))
-                await self.say(reply)
-                self._log.info("播放完毕", t=self._t)
+            if self._ptt_mode:
+                if self._ptt_active:
+                    self._ptt_pending.append(transcript.text)
+                    self._log.info("按住中，定稿先攒着等松手", t=self._t)
+                    continue
+                # 松手后的尾巴到了，不用再等超时。
+                self._cancel_ptt_flush()
+                await self._act_on(self._take_ptt_pending(transcript.text))
+            else:
+                await self._act_on(transcript.text)
+
+    async def _act_on(self, text: str) -> None:
+        """把一句完整的话交给 responder，并念出回复。"""
+        think_started = time.monotonic()
+        try:
+            reply = await self._responder(text)
+        except Exception:
+            self._log.exception("responder 异常")
+            reply = "抱歉，我这边出了点问题。"
+        if reply:
+            self._log.info("开始合成", t=self._t, 思考耗时=round(time.monotonic() - think_started, 2))
+            await self.say(reply)
+            self._log.info("播放完毕", t=self._t)
+
+    # ── 按住说话 ────────────────────────────────────────
+
+    def _take_ptt_pending(self, tail: str = "") -> str:
+        parts = [*self._ptt_pending, tail]
+        self._ptt_pending = []
+        return "".join(part.strip() for part in parts if part.strip())
+
+    def _cancel_ptt_flush(self) -> None:
+        if self._ptt_flush is not None and not self._ptt_flush.done():
+            self._ptt_flush.cancel()
+        self._ptt_flush = None
+
+    async def _flush_ptt_after(self, delay: float) -> None:
+        """松手后等尾巴定稿的兜底：等不到就用攒下的内容行动。"""
+        await asyncio.sleep(delay)
+        # 先摘掉引用再行动：行动期间再来的定稿不会 cancel 到正在念的回复。
+        self._ptt_flush = None
+        text = self._take_ptt_pending()
+        if text:
+            self._log.info("松手后没等到尾巴定稿，用攒下的内容行动", t=self._t, text=text)
+            await self._act_on(text)
+        else:
+            self._log.info("松手后没听到内容", t=self._t)
 
     # ── 收尾 ────────────────────────────────────────────
 

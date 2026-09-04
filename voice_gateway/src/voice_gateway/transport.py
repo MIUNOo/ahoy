@@ -6,9 +6,9 @@ CallSession 只面对这个接口，不关心对端是 Asterisk 的 AudioSocket
 - :class:`AudioIn` —— 一段入向 PCM。
 - :class:`DtmfIn` —— 一次按键。SIP 路径的 DTMF 和 App 的热键按钮走同一种
   事件，session 不必区分按键是从电话键盘还是屏幕按钮来的。
-
-App 路径的按住说话（talk_start / talk_end）到 M1 接 WebSocket 时再作为
-新事件类型加进来，接口本身不用动。
+- :class:`TalkStart` / :class:`TalkEnd` —— App 的「按住说话」按钮。SIP 路径
+  永远不发这两个：那边靠 VAD 猜用户有没有开口，而按钮是物理事件，按下就是
+  打断、松开就是端点，没有误判。只有 WebSocket 传输层会产生它们。
 
 传输层自己的杂音（协议错误帧之类）由各实现就地记日志消化，不进事件流——
 session 对它们无事可做，转发出来只是逼每个消费者写一个忽略分支。
@@ -35,7 +35,25 @@ class DtmfIn:
     digit: str
 
 
-TransportEvent = AudioIn | DtmfIn
+@dataclass(frozen=True, slots=True)
+class TalkStart:
+    """「按住说话」按钮按下。
+
+    语义有两层，session 都要照做：立刻掐掉正在播的语音（不看 barge-in 开关，
+    按钮不是 VAD，没有回声误判的问题），并开始把随后的入向音频当作一次发言。
+    """
+
+
+@dataclass(frozen=True, slots=True)
+class TalkEnd:
+    """「按住说话」按钮松开。
+
+    这一刻就是权威端点。SIP 路径要等 800ms 静音、还会被手机静音抑制骗到，
+    这里全都不存在——松手即定稿。
+    """
+
+
+TransportEvent = AudioIn | DtmfIn | TalkStart | TalkEnd
 
 
 class Transport(Protocol):

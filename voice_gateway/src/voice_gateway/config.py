@@ -30,6 +30,13 @@ class Settings(BaseSettings):
     audiosocket_host: str = "0.0.0.0"
     audiosocket_port: int = 8090
 
+    # WebSocket 服务端（原生 App 直连，替代 SIP/AudioSocket 那条链路）。
+    # 独立进程 `python -m voice_gateway.ws_server`，联调不需要 Asterisk。
+    ws_host: str = "0.0.0.0"
+    ws_port: int = 8092
+    # hello 帧里的鉴权令牌。留空 = 不校验，仅限本机联调；对外暴露必须设。
+    ws_auth_token: str = ""
+
     # Asterisk ARI —— 网关独占话务控制面：呼入接管、鉴权、呼出回拨都走这里
     ari_url: str = "http://127.0.0.1:8088/ari"
     ari_user: str = "speech2agent"

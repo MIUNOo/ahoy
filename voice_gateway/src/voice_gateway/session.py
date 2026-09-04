@@ -4,7 +4,8 @@
 的 AudioSocket 还是原生 App 的 WebSocket。一通电话里同时跑两条流：
 
 - **入向** —— 传输层的音频事件进来，一份喂给 VAD（判断用户是否开口），
-  一份喂给 ASR（转成文字）。
+  一份喂给 ASR（转成文字）。按住说话的 App 路径传 ``vad=None``：开口和端点
+  都由按钮给出，VAD 没有可判的东西。
 - **出向** —— 拿到定稿文本后交给 responder 产生回复，合成成语音播回去。
 
 两条流通过 :meth:`_on_speech_start` 交汇：用户一开口，若我们正在说话，
@@ -26,10 +27,10 @@ from pathlib import Path
 
 import structlog
 
-from .asr import AsrSession
+from .asr import AsrSession, Transcript
 from .audio import Player, pcm_duration_seconds, silence_pcm, write_wav
 from .registry import CallContext
-from .transport import AudioIn, DtmfIn, Transport
+from .transport import AudioIn, DtmfIn, TalkEnd, TalkStart, Transport
 from .tts import TtsClient
 from .vad import VadEvent, VoiceActivityDetector
 
@@ -37,8 +38,20 @@ log = structlog.get_logger(__name__)
 
 MAX_CALL_SECONDS = 600.0
 
+# 「按住说话」松手后，往 ASR 补这么久的静音，逼它的端点检测吐出定稿。
+# 必须大于火山 ASR 的 end_window_size（默认 800ms），否则松手后这一句
+# 永远等不到定稿。ws_server 会按实际配置传入更贴合的值。
+#
+# 这是明知故犯地用「补静音」——重构方案里要退役的是被手机静音抑制逼出来的
+# **非自愿**补帧；这里是松手这个物理事件主动触发的一次、有界的补帧。M2 若给
+# AsrSession 加真正的 flush() 端点接口，这段就能撤掉。
+PTT_ENDPOINT_SILENCE_SECONDS = 1.1
+
 Responder = Callable[[str], Awaitable[str | None]]
 DtmfHandler = Callable[[str], Awaitable[str | None]]
+# App 字幕回推用的钩子，SIP 路径不传（AudioSocket 没有文本信道）。
+AsrHook = Callable[[Transcript], Awaitable[None]]
+SayHook = Callable[[str], Awaitable[None]]
 
 
 async def echo_responder(text: str) -> str:
@@ -54,7 +67,7 @@ class CallSession:
         *,
         asr: AsrSession,
         tts: TtsClient,
-        vad: VoiceActivityDetector,
+        vad: VoiceActivityDetector | None,
         responder: Responder = echo_responder,
         greeting: str = "你好，我在。有什么要我做的？",
         answer_delay_seconds: float = 0.0,
@@ -63,8 +76,20 @@ class CallSession:
         after_greeting: Callable[[], Awaitable[None]] | None = None,
         dtmf_handler: DtmfHandler | None = None,
         greeting_is_report: bool = False,
+        on_asr: AsrHook | None = None,
+        on_say_start: SayHook | None = None,
+        on_say_end: Callable[[], Awaitable[None]] | None = None,
+        ptt_endpoint_seconds: float = PTT_ENDPOINT_SILENCE_SECONDS,
     ) -> None:
         self._dtmf_handler = dtmf_handler
+        # App 路径的回推钩子。SIP 路径全为 None，下面每处调用都先判空。
+        self._on_asr = on_asr
+        self._on_say_start = on_say_start
+        self._on_say_end = on_say_end
+        self._ptt_endpoint_seconds = ptt_endpoint_seconds
+        # 「按住说话」是否正按着。松手补静音、以及日志里区分 PTT 发言和
+        # 电话那种连续音频，都看它。
+        self._ptt_active = False
         # 汇报期间不接受指令：音频通道不能被抢走，否则用户听到的就是
         # "汇报中途结束"。从构造时就置位而不是等播放开始，免得读音频的任务
         # 抢先跑起来时窗口还没打开。
@@ -178,6 +203,7 @@ class CallSession:
                 yield chunk
 
         async with self._speaking:
+            await self._notify_say_start(text)
             try:
                 await self.player.play_stream(timed())
             except (ConnectionResetError, BrokenPipeError):
@@ -187,6 +213,37 @@ class CallSession:
                 self._log.info("对端已挂断，停止播报", t=self._t)
             except Exception:
                 self._log.exception("合成或播放失败")
+            finally:
+                await self._notify_say_end()
+
+    async def _notify_say_start(self, text: str) -> None:
+        """告诉 App「开始念这段」——字幕气泡随 TTS 音频一起出现。钩子炸了不能拖累通话。"""
+        if self._on_say_start is None:
+            return
+        try:
+            await self._on_say_start(text)
+        except Exception:
+            self._log.exception("on_say_start 钩子失败")
+
+    async def _notify_say_end(self) -> None:
+        if self._on_say_end is None:
+            return
+        try:
+            await self._on_say_end()
+        except Exception:
+            self._log.exception("on_say_end 钩子失败")
+
+    async def _notify_asr(self, transcript: Transcript) -> None:
+        """把识别结果（中间态和定稿都算）回推给 App 做实时字幕。
+
+        汇报期间也照推——字幕只是显示，和「这句话算不算指令」是两回事。
+        """
+        if self._on_asr is None:
+            return
+        try:
+            await self._on_asr(transcript)
+        except Exception:
+            self._log.exception("on_asr 钩子失败")
 
     async def _warm_up(self) -> None:
         """开口前先推一段静音预热 RTP 通路，避免开头的字被吃掉。"""
@@ -212,6 +269,26 @@ class CallSession:
                     self._dtmf_tasks.append(
                         asyncio.create_task(self.on_dtmf(event.digit))
                     )
+                elif isinstance(event, TalkStart):
+                    # 按钮按下即打断，不看 barge_in_enabled —— 那个开关是为了
+                    # 压住 VAD 的回声误判，而按钮是物理事件，没有误判。
+                    self._ptt_active = True
+                    self._last_activity = time.monotonic()
+                    self._log.info(
+                        "按住说话", t=self._t, 正在播放=self.player.is_playing
+                    )
+                    self.player.interrupt()
+                elif isinstance(event, TalkEnd):
+                    # 松手就是端点。补一段静音喂给 ASR，逼它的端点检测吐定稿——
+                    # 见 PTT_ENDPOINT_SILENCE_SECONDS 的说明。没按过 talk_start
+                    # 的孤立 talk_end 忽略，别平白往 ASR 灌一秒静音。
+                    if self._ptt_active:
+                        self._ptt_active = False
+                        self._last_activity = time.monotonic()
+                        self._log.info("松开说话，补静音触发定稿", t=self._t)
+                        await self._asr.feed(silence_pcm(self._ptt_endpoint_seconds))
+                    else:
+                        self._log.debug("孤立的 talk_end，忽略", t=self._t)
 
                 if time.monotonic() - self._last_activity > MAX_CALL_SECONDS:
                     self._log.warning("通话超过时长上限，主动挂断")
@@ -254,6 +331,10 @@ class CallSession:
             await self.on_dtmf(digit)
 
     def _handle_vad(self, pcm: bytes) -> None:
+        if self._vad is None:
+            # push-to-talk 路径（WS）：开口与端点都由按钮给出，VAD 无事可做。
+            # 白跑一遍 silero 只换来一串"检测到说话"日志和每帧的推理开销。
+            return
         for result in self._vad.feed(pcm):
             now = time.monotonic()
             if result.event is VadEvent.SPEECH_START:
@@ -307,6 +388,7 @@ class CallSession:
             if transcript.is_empty:
                 continue
             self._last_activity = time.monotonic()
+            await self._notify_asr(transcript)
 
             if not transcript.definite:
                 self._partial_count += 1

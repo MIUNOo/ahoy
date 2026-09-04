@@ -20,9 +20,16 @@ dev = [
     "pytest-asyncio>=0.23",
     "ruff>=0.5",
 ]
+# scripts/ws-client.py 用：Mac 麦克风 + 键盘。只有跑命令行客户端才需要，
+# 网关本身不依赖。装：uv pip install -e 'voice_gateway[client]'
+client = [
+    "sounddevice>=0.4",
+    "pynput>=1.7",
+]
 
 [project.scripts]
 voice-gateway = "voice_gateway.__main__:main"
+voice-gateway-ws = "voice_gateway.ws_server:main"
 
 [build-system]
 requires = ["hatchling"]

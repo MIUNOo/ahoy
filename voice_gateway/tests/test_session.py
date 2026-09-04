@@ -16,7 +16,7 @@ from voice_gateway.asr import Transcript
 from voice_gateway.constants import BYTES_PER_FRAME
 from voice_gateway.registry import CallContext
 from voice_gateway.session import CallSession, echo_responder
-from voice_gateway.transport import AudioIn, DtmfIn, TransportEvent
+from voice_gateway.transport import AudioIn, DtmfIn, TalkEnd, TalkStart, TransportEvent
 from voice_gateway.vad import VadEvent, VadResult
 
 
@@ -331,6 +331,149 @@ class TestInboundHandling:
         )
         await session.run()
         assert handled == ["1"]
+
+
+class TestPushToTalk:
+    """App 的「按住说话」：按下即打断、松开即端点。"""
+
+    async def test_talk_start_interrupts_playback_even_with_barge_in_off(self):
+        """按钮不是 VAD，没有回声误判 —— barge_in 开关不该拦住它。"""
+        conn = FakeTransport([TalkStart()])
+        session = _session(conn, greeting="", barge_in_enabled=False)
+        session.player._frame_ms = 2
+
+        play_task = asyncio.create_task(
+            session.player.play(b"\x44" * (BYTES_PER_FRAME * 400))
+        )
+        await asyncio.sleep(0.01)
+        assert session.player.is_playing
+
+        # run() 会读到 TalkStart 并打断
+        await session.run()
+        result = await play_task
+        assert result.name == "INTERRUPTED"
+        assert len(conn.sent) < 400
+
+    async def test_talk_end_feeds_silence_to_force_a_definite(self):
+        """松手后往 ASR 补一段静音，长度要盖过 end_window。"""
+        asr = FakeAsr()
+        session = _session(
+            FakeTransport([TalkStart(), TalkEnd()]),
+            asr=asr,
+            greeting="",
+            ptt_endpoint_seconds=1.1,
+        )
+        await session.run()
+        assert asr.fed, "松手没有向 ASR 补任何音频"
+        injected = b"".join(asr.fed)
+        assert set(injected) == {0}, "补的必须是静音"
+        # 1.1s @ 8kHz/16bit = 17600 字节，允许成帧取整的少量出入
+        assert len(injected) >= 8000 * 2 * 1.0
+
+    async def test_a_lone_talk_end_injects_nothing(self):
+        """没按过 talk_start 的孤立 talk_end 不该往 ASR 灌静音。"""
+        asr = FakeAsr()
+        session = _session(FakeTransport([TalkEnd()]), asr=asr, greeting="")
+        await session.run()
+        assert asr.fed == []
+
+    async def test_a_full_turn_start_audio_end(self):
+        asr = FakeAsr([Transcript(text="看下磁盘", definite=True)])
+        tts = FakeTts()
+        conn = FakeTransport(
+            [
+                TalkStart(),
+                AudioIn(b"\x07" * BYTES_PER_FRAME),
+                AudioIn(b"\x07" * BYTES_PER_FRAME),
+                TalkEnd(),
+            ]
+        )
+        session = _session(conn, asr=asr, tts=tts, greeting="")
+        await session.run()
+        # 两帧真实音频 + 松手补的静音都进了 ASR
+        assert len(asr.fed) >= 3
+        assert tts.spoken == ["我听到你说：看下磁盘"]
+
+
+class TestVadIsOptional:
+    """App 路径传 vad=None：按钮给出开口与端点，没有可判的东西。"""
+
+    async def test_audio_still_reaches_asr_without_a_vad(self):
+        asr = FakeAsr()
+        session = _session(
+            FakeTransport(_audio_frames(3)), asr=asr, vad=None, greeting=""
+        )
+        await session.run()
+        assert len(asr.fed) == 3
+
+    async def test_no_vad_means_no_barge_in_from_audio(self):
+        """没有 VAD 就不该有声学打断 —— 打断只能来自 TalkStart。"""
+        conn = FakeTransport(_audio_frames(3))
+        session = _session(conn, vad=None, greeting="", barge_in_enabled=True)
+        session.player._frame_ms = 2
+
+        play_task = asyncio.create_task(
+            session.player.play(b"\x44" * (BYTES_PER_FRAME * 40))
+        )
+        await session.run()
+        result = await play_task
+        assert result.name == "COMPLETED"
+
+
+class TestSubtitleHooks:
+    """字幕/回复钩子：App 靠它显示「听到了什么、答了什么」。"""
+
+    async def test_on_asr_gets_partials_and_finals(self):
+        seen: list[tuple[str, bool]] = []
+
+        async def on_asr(t: Transcript) -> None:
+            seen.append((t.text, t.definite))
+
+        asr = FakeAsr(
+            [
+                Transcript(text="看下", definite=False),
+                Transcript(text="看下日志", definite=True),
+            ]
+        )
+        session = _session(FakeTransport(), asr=asr, greeting="", on_asr=on_asr)
+        await session.run()
+        assert seen == [("看下", False), ("看下日志", True)]
+
+    async def test_say_hooks_bracket_each_spoken_line(self):
+        events: list[str] = []
+
+        async def on_say_start(text: str) -> None:
+            events.append(f"start:{text}")
+
+        async def on_say_end() -> None:
+            events.append("end")
+
+        asr = FakeAsr([Transcript(text="干活", definite=True)])
+        session = _session(
+            FakeTransport(),
+            asr=asr,
+            greeting="喂",
+            on_say_start=on_say_start,
+            on_say_end=on_say_end,
+        )
+        await session.run()
+        # 问候语一对，回复一对，且严格 start/end 交替
+        assert events[0] == "start:喂"
+        assert events[1] == "end"
+        assert events[-2].startswith("start:")
+        assert events[-1] == "end"
+
+    async def test_a_broken_hook_does_not_kill_the_call(self):
+        async def boom(_t: Transcript) -> None:
+            raise RuntimeError("hook 挂了")
+
+        asr = FakeAsr([Transcript(text="干活", definite=True)])
+        tts = FakeTts()
+        session = _session(
+            FakeTransport(), asr=asr, tts=tts, greeting="", on_asr=boom
+        )
+        await session.run()  # 不该抛
+        assert tts.spoken == ["我听到你说：干活"]
 
 
 class TestRecording:

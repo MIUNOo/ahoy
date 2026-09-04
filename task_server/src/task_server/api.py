@@ -22,7 +22,6 @@ from pydantic import BaseModel, Field
 from .config import settings
 from .executor import TaskExecutor
 from .policy import PolicyViolation, resolve_workdir
-from .runner import extract_choice
 from .store import Task, TaskNotFound, TaskStatus, TaskStore, WAITING_STATUSES
 from .summarize import PLAN_SPEECH_MAX_CHARS, to_speech
 
@@ -197,6 +196,25 @@ class ChooseOption(BaseModel):
     index: int
 
 
+class ApproveScope(BaseModel):
+    """批准的作用域。
+
+    ``once``（默认，也是不带 body 时的行为）只放行阻塞着的这一次调用；
+    ``session`` 对应"本会话总是允许"——把 SDK 建议的权限规则回声回去，
+    同类调用之后不再问。电话侧目前只按 1（不带 body），所以默认必须是 once：
+    "批准一次"绝不能悄悄变成"以后都别问我"。
+    """
+
+    scope: str = "once"
+
+
+class TranscriptEventView(BaseModel):
+    seq: int
+    ts: str
+    kind: str
+    payload: dict[str, Any]
+
+
 # 三种等待类状态到 /pending-decision 的 kind 字段的映射。
 # 用字典而不是 if/elif 链是为了让"漏映射一种状态"在这里就是个 KeyError，
 # 而不是悄悄退化成某个默认值把新状态的停顿吞掉。
@@ -220,6 +238,9 @@ def create_app(
         try:
             yield
         finally:
+            # 先把挂着的权限请求掐掉，否则 run_task 会一直悬在 await 上，
+            # worker.cancel() 之后那次 SDK 调用也收不干净。
+            await executor.shutdown()
             worker.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await worker
@@ -393,22 +414,11 @@ def create_app(
         first = waiting[0]
         kind = _DECISION_KIND[first.status]
 
+        # dropped（因超过按键上限没能报出来的选项数）已经在执行器停下来的那一刻
+        # 拼进 announcement 了——那时才是唯一知道它的地方。M2 之前这里要拿
+        # extract_choice 把 result_text 重新解析一遍才能算出来，那套文本协议
+        # 连同解析函数一起退役了。
         prompt = first.announcement or "有个任务在等你决定。"
-        if kind == "choice":
-            # dropped（因超过按键上限而没能给用户的选项数）没有单独的数据库
-            # 列——这是 Task 4 的裁定：extract_choice 是纯函数，result_text
-            # 里存着 claude 的原始输出，在这里对它重新解析一次就能拿到
-            # dropped，和专门存一列等价，却省掉一次迁移。静默丢弃选项会让
-            # 用户以为系统没听懂他的问题，所以必须念出来，不能只是接口内部
-            # 知道。解析不出来（老数据没有 result_text，或者格式对不上）
-            # 就当没有丢弃，不能因为算不出这个数就让整个接口报错。
-            dropped = 0
-            if first.result_text:
-                choice = extract_choice(first.result_text)
-                if choice is not None:
-                    dropped = choice.dropped
-            if dropped:
-                prompt = f"{prompt}另外还有 {dropped} 个选项超过了按键上限，没能报出来。"
 
         return {
             "kind": kind,
@@ -419,10 +429,16 @@ def create_app(
         }
 
     @app.post("/tasks/{task_id}/approve", response_model=SpokenReply)
-    async def approve(task_id: str) -> SpokenReply:
+    async def approve(task_id: str, payload: ApproveScope | None = None) -> SpokenReply:
+        """放行阻塞着的那一次工具调用。
+
+        body 可选：网关（电话按 1）不带 body，等价于 ``{"scope": "once"}``。
+        """
         _get(task_id)
         try:
-            task = await executor.approve(task_id)
+            task = await executor.approve(
+                task_id, remember=(payload is not None and payload.scope == "session")
+            )
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=str(exc))
         # 续跑是后台进行的，这里不能报"完成"，只能报"已经开始"
@@ -464,6 +480,26 @@ def create_app(
             task_id=task.id,
             status=str(task.status),
         )
+
+    @app.get("/tasks/{task_id}/transcript")
+    async def transcript(task_id: str, after: int = 0) -> dict[str, Any]:
+        """终端式 transcript：这个任务从头到尾发生了什么。
+
+        ``after`` 是客户端已经拿到的最大 seq，只回它之后的几条——断线重连时
+        就是靠它补齐漏掉的部分，不用整段重传。M2 只落库 + 读接口，
+        M3 才把它转推到 WS。
+        """
+        _get(task_id)
+        events = store.list_events(task_id, after=after)
+        return {
+            "task_id": task_id,
+            "events": [
+                TranscriptEventView(
+                    seq=e.seq, ts=e.ts, kind=e.kind, payload=e.payload
+                ).model_dump()
+                for e in events
+            ],
+        }
 
     @app.get("/announcements", response_model=list[TaskView])
     async def pending_announcements() -> list[TaskView]:

@@ -249,7 +249,7 @@ class TestConfirmation:
         """接口不能等 claude 跑完 —— 电话那头按了 1 会干等到超时。"""
         task = self._park(store, workspace)
 
-        async def fake_approve(task_id):
+        async def fake_approve(task_id, *, remember=False):
             return store.transition(task_id, TaskStatus.RUNNING)
 
         monkeypatch.setattr(executor, "approve", fake_approve)
@@ -258,10 +258,23 @@ class TestConfirmation:
         assert body["status"] == "running"
         assert "回拨" in body["spoken"], "要告诉用户结果稍后回拨，而不是谎称已完成"
 
-    def test_deny_cancels(self, client, store, workspace):
+    def test_deny_lets_the_task_carry_on(self, client, store, workspace, executor, monkeypatch):
+        """否决一个灰区工具**不再**取消整个任务。
+
+        M2 之前 deny 就是终态 cancelled，因为那条链路没有"让模型改口"这种
+        可能——它是一个已经退出的进程，只能重开或者放弃。现在拒绝理由直接
+        送到还阻塞着的那次调用上，模型读到之后换个办法收尾，所以任务回到
+        running，话术也不能再说"已经取消了"。
+        """
         task = self._park(store, workspace)
+
+        async def fake_deny(task_id):
+            store.transition(task_id, TaskStatus.RUNNING)
+            return store.update_fields(task_id, announcement="好的，那个操作我不做，我看看还能怎么办。")
+
+        monkeypatch.setattr(executor, "deny", fake_deny)
         body = client.post(f"/tasks/{task.id}/deny").json()
-        assert body["status"] == "cancelled"
+        assert body["status"] == "running"
         assert body["spoken"]
 
     def test_approving_a_task_that_is_not_waiting_is_409(
@@ -300,3 +313,81 @@ class TestAnnouncements:
     def test_queued_tasks_are_not_announceable(self, client, store, workspace):
         _make_task(store, workspace)
         assert client.get("/announcements").json() == []
+
+
+class TestTranscript:
+    """终端式 transcript 的读接口。M2 只落库 + 读，M3 才转推到 WS。"""
+
+    def test_events_come_back_in_order(self, client, store, workspace):
+        task = _make_task(store, workspace)
+        store.append_event(task.id, "user_instruction", {"text": "补全 README"})
+        store.append_event(task.id, "tool_use", {"name": "Read", "tool_use_id": "t1"})
+        store.append_event(task.id, "result", {"is_error": False})
+
+        body = client.get(f"/tasks/{task.id}/transcript").json()
+        assert body["task_id"] == task.id
+        assert [e["kind"] for e in body["events"]] == [
+            "user_instruction",
+            "tool_use",
+            "result",
+        ]
+        assert [e["seq"] for e in body["events"]] == [1, 2, 3]
+        assert body["events"][1]["payload"]["name"] == "Read"
+
+    def test_after_only_returns_the_tail(self, client, store, workspace):
+        """断线重连靠 seq 补齐，不用整段重传。"""
+        task = _make_task(store, workspace)
+        for i in range(4):
+            store.append_event(task.id, "assistant_text", {"text": f"第 {i} 句"})
+
+        body = client.get(f"/tasks/{task.id}/transcript?after=2").json()
+        assert [e["seq"] for e in body["events"]] == [3, 4]
+
+    def test_a_task_with_no_events_is_empty_not_an_error(self, client, store, workspace):
+        task = _make_task(store, workspace)
+        assert client.get(f"/tasks/{task.id}/transcript").json()["events"] == []
+
+    def test_unknown_task_is_404(self, client):
+        assert client.get("/tasks/nope/transcript").status_code == 404
+
+    def test_seq_is_per_task(self, client, store, workspace):
+        a = _make_task(store, workspace, "活 A")
+        b = _make_task(store, workspace, "活 B")
+        store.append_event(a.id, "assistant_text", {"text": "a1"})
+        store.append_event(b.id, "assistant_text", {"text": "b1"})
+        assert store.list_events(b.id)[0].seq == 1
+
+
+class TestApproveScope:
+    """按 1 是"这一次"，不能悄悄变成"以后都别问我"。"""
+
+    def _park(self, store, workspace):
+        task = _make_task(store, workspace)
+        store.transition(task.id, TaskStatus.RUNNING)
+        store.transition(task.id, TaskStatus.NEEDS_CONFIRM, pending_action="要跑 curl")
+        return task
+
+    def test_no_body_means_once(self, client, store, workspace, executor, monkeypatch):
+        seen = {}
+
+        async def fake_approve(task_id, *, remember=False):
+            seen["remember"] = remember
+            return store.transition(task_id, TaskStatus.RUNNING)
+
+        monkeypatch.setattr(executor, "approve", fake_approve)
+        task = self._park(store, workspace)
+        # 网关（电话按 1）就是不带 body 的这一发
+        client.post(f"/tasks/{task.id}/approve")
+        assert seen["remember"] is False
+
+    def test_session_scope_is_opt_in(self, client, store, workspace, executor, monkeypatch):
+        seen = {}
+
+        async def fake_approve(task_id, *, remember=False):
+            seen["remember"] = remember
+            return store.transition(task_id, TaskStatus.RUNNING)
+
+        monkeypatch.setattr(executor, "approve", fake_approve)
+        task = self._park(store, workspace)
+        client.post(f"/tasks/{task.id}/approve", json={"scope": "session"})
+        assert seen["remember"] is True

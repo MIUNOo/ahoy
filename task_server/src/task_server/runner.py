@@ -1,69 +1,125 @@
-"""Claude Code headless 执行器。
+"""Claude Agent SDK 执行器。
 
-把一条电话口令交给 ``claude -p``，边跑边解析它的 ``stream-json`` 事件流，
-从中提取三样东西：
+M2 之前这里是「拉一个 ``claude -p`` 子进程 + 增量解析 stream-json」。现在换成
+``claude_agent_sdk``，为的只有一件事：**权限按钮必达**。
 
-- **session_id** —— 任务因危险操作被卡住时，放行后靠它 ``--resume`` 续跑。
-- **改动的文件** —— 从 Edit / Write 工具调用里收集，播报时用得上。
-- **最终文本** —— 既是播报稿的原料，也是用户追问时的依据。
+原来的授权链路是四步猜测——模型愿不愿意按约定输出 ``NEEDS_CONFIRMATION:``、
+我们能不能解析到、正则能不能从那句中文里猜对该放开哪个工具、``--resume``
+起的新进程会不会在同一个地方以同样方式再试。四步每步都能掉链子，用户按下的
+「批准」到不了 claude。
 
-如果结果里出现 :data:`~task_server.policy.CONFIRM_MARKER`，说明 Claude 按约定
-停下来请求授权，此时任务转入 ``needs_confirm`` 等待电话里的口头放行。
+SDK 的 ``can_use_tool`` 回调把这四步压成零：工具名和完整入参由 SDK 结构化地
+交到手上（不猜），``tool_use_id`` 精确对应这一次调用（不映射），回调返回
+allow 之后**同一个进程从阻塞点继续**（不 resume）。
+
+spike 实测记录（2026-09-05，claude-agent-sdk 0.2.152 / CLI 2.1.260）：
+
+- ``ClaudeSDKClient`` 不带 prompt 连接、再用 ``client.query()`` 送指令，
+  输入流会一直开着，``can_use_tool`` 才有机会被调用。用
+  ``query(prompt=生成器)`` 的话 SDK 会在最后一条消息之后关掉输入流，
+  回调根本等不到——除非有 hook 或 in-process MCP 撑着。我们有 PreToolUse
+  hook（目录白名单），两条件都满足，但仍然用 client 写法，因为 plan 模式
+  批准后要 ``set_permission_mode("default")``。
+- ``context.title`` 恒为 None；``context.display_name`` 就是工具名；
+  ``context.description`` 只有 Bash / Edit 有（是模型自己写的一句英文说明）。
+  所以念给用户听的那句话得我们自己拼，见 :func:`describe_request`。
+- plan 模式收尾的工具名是 **ExitPlanMode**，入参
+  ``{"plan": "<计划全文 markdown>", "planFilePath": "~/.claude/plans/xxx.md"}``。
+  放行后工具结果是 "User has approved your plan. You can now start coding."，
+  模型在同一进程里接着干。
+- ``AskUserQuestion`` 入参是 ``{"questions": [{question, header,
+  options: [{label, description}], multiSelect}]}``，**一次可能问多个问题**。
+  回填格式是 ``updated_input={"questions": <原样>, "answers": {问题原文: 选项label}}``。
+- ``resume=<session_id>`` 续跑后 ``ResultMessage.session_id`` 还是同一个 id。
 """
 
 from __future__ import annotations
 
 import asyncio
 import json
-import os
-import shutil
-import signal
-import subprocess
-from collections.abc import Callable
+import re
+import time
+import warnings
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 import structlog
 
 from .policy import (
-    CHOICE_OPTION_MARKER,
-    CHOICE_QUESTION_MARKER,
-    CONFIRM_MARKER,
-    PLAN_SUMMARY_MARKER,
+    EXTRA_SYSTEM_PROMPT,
+    PATH_TOOLS,
+    WRITING_TOOLS,
     ExecutionPolicy,
-    build_claude_command,
+    find_red_lines,
+    path_allowed,
 )
 
 log = structlog.get_logger(__name__)
 
-# stream-json 的单行可能很长（大段工具输出），远超 asyncio 默认的 64KB 上限。
-STREAM_LINE_LIMIT = 16 * 1024 * 1024
-
-# 会往文件里写东西的工具，用来收集改动清单。
-_WRITING_TOOLS = frozenset({"Edit", "Write", "NotebookEdit", "MultiEdit"})
-
 # 电话上按键选择的上限。再多用户也记不住，而且 1234 只有四个。
 MAX_CHOICE_OPTIONS = 4
 
-_ALL_MARKERS = (
-    CONFIRM_MARKER,
-    PLAN_SUMMARY_MARKER,
-    CHOICE_QUESTION_MARKER,
-    CHOICE_OPTION_MARKER,
-)
+# 工具结果落库时保留的字节数。一个 `cat` 可能几千行，全存进 SQLite 没有意义
+# ——终端页要看全文的话去 Claude Code 自己的 jsonl 读。
+TOOL_RESULT_MAX_CHARS = 4096
 
+# 三种停顿的 kind，和 store 的 needs_* 状态、/pending-decision 的 kind 一一对应。
+KIND_CONFIRM = "confirm"
+KIND_CHOICE = "choice"
+KIND_PLAN = "plan"
 
-@dataclass(frozen=True, slots=True)
-class Choice:
-    question: str
-    options: tuple[str, ...]
-    # 因为超过上限而没能给用户的选项数。必须能上报 —— 静默丢弃会让用户
-    # 以为它没听懂自己的问题。
-    dropped: int = 0
+PLAN_TOOL = "ExitPlanMode"
+ASK_TOOL = "AskUserQuestion"
 
 
 class ClaudeNotFound(Exception):
-    """PATH 里找不到 claude 可执行文件。"""
+    """找不到 claude 可执行文件。"""
+
+
+@dataclass(frozen=True, slots=True)
+class ToolRequest:
+    """一次需要用户拍板的工具调用。
+
+    ``tool_use_id`` 直接来自 SDK 的 ``ToolPermissionContext``——它就是「按钮对应
+    哪一次调用」的答案，中间没有任何推断步骤。
+    """
+
+    kind: str
+    tool_name: str
+    tool_use_id: str | None
+    # 念给用户听的一句话
+    description: str
+    input: dict[str, Any]
+    # choice 专用
+    question: str = ""
+    options: tuple[str, ...] = ()
+    # 因为超过按键上限而没能给用户的选项数。必须能上报——静默丢弃会让用户
+    # 以为它没听懂自己的问题。
+    dropped: int = 0
+    # plan 专用：计划全文
+    plan_text: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class Decision:
+    """用户（或 auto 模式）对一次 ToolRequest 的答复。"""
+
+    allow: bool
+    # 拒绝时给模型看的理由。模型会读到它并改口，所以说清楚"为什么不行"。
+    message: str = ""
+    # True 表示直接掐掉这一轮而不是让模型继续找别的办法。
+    # 只用在「否决整份计划」和「30 分钟没人应答」两处。
+    interrupt: bool = False
+    # 「本会话总是允许」：把 SDK 给的 suggestion 回声过去
+    remember: bool = False
+    # choice 专用：用户选中的选项文本
+    answer: str | None = None
+
+
+Decider = Callable[[ToolRequest], Awaitable[Decision]]
+EventSink = Callable[[str, dict[str, Any]], None]
 
 
 @dataclass(slots=True)
@@ -72,290 +128,504 @@ class RunResult:
     result_text: str = ""
     session_id: str | None = None
     changed_files: list[str] = field(default_factory=list)
-    # 非 None 表示 Claude 请求授权某个危险操作，内容是它的说明
-    needs_confirmation: str | None = None
     error: str | None = None
     timed_out: bool = False
+    # 由用户的一次 deny(interrupt=True) 掐掉的，不是失败
+    interrupted: bool = False
+    duration_ms: int = 0
+    cost_usd: float | None = None
 
-    @property
-    def is_blocked(self) -> bool:
-        return self.needs_confirmation is not None
 
+def resolve_cli_path(claude_bin: str | None) -> str | None:
+    """解析 ``CLAUDE_BIN`` 成一个能交给 ``ClaudeAgentOptions.cli_path`` 的路径。
 
-def resolve_claude_binary(claude_bin: str) -> str:
-    """解析出 claude 的完整路径。
-
-    Windows 上 ``claude`` 通常是 ``.cmd`` 包装脚本，而 asyncio 的
-    ``create_subprocess_exec`` 不做 PATHEXT 查找，必须先自己解析。
+    SDK 自带一份 CLI（``claude_agent_sdk/_bundled/claude``），不指定就用它。
+    但这台机器上 ``/opt/homebrew/bin/claude`` 是**已登录**的那一个，鉴权状态
+    实测可用，所以 .env 里配了就优先用它。配了但找不到就抛——静默回落到 bundled
+    会让"我明明指定了另一个 CLI"变成一个查不出来的谜。
     """
-    if os.path.sep in claude_bin or (os.path.altsep and os.path.altsep in claude_bin):
+    import shutil
+
+    if not claude_bin:
+        return None
+    if Path(claude_bin).is_absolute() or "/" in claude_bin:
         if Path(claude_bin).exists():
             return claude_bin
         raise ClaudeNotFound(f"指定的 claude 路径不存在：{claude_bin}")
-
     resolved = shutil.which(claude_bin)
     if not resolved:
         raise ClaudeNotFound(f"PATH 中找不到 {claude_bin!r}，请在 .env 里设置 CLAUDE_BIN")
     return resolved
 
 
-class StreamJsonParser:
-    """增量解析 ``claude -p --output-format stream-json`` 的事件流。"""
-
-    def __init__(self) -> None:
-        self.session_id: str | None = None
-        self.changed_files: list[str] = []
-        self.result_text: str = ""
-        self.is_error: bool = False
-        self.error_message: str | None = None
-
-    def feed_line(self, line: str) -> dict | None:
-        """吃一行，返回解析出的事件；不是合法 JSON 则返回 None。"""
-        line = line.strip()
-        if not line:
-            return None
-        try:
-            event = json.loads(line)
-        except json.JSONDecodeError:
-            # claude 偶尔会往 stdout 混入非 JSON 的告警行，跳过即可。
-            log.debug("跳过非 JSON 输出", line=line[:200])
-            return None
-        if isinstance(event, dict):
-            self._absorb(event)
-            return event
-        return None
-
-    def _absorb(self, event: dict) -> None:
-        if sid := event.get("session_id"):
-            self.session_id = sid
-
-        etype = event.get("type")
-        if etype == "assistant":
-            self._collect_changed_files(event)
-        elif etype == "result":
-            self.is_error = bool(event.get("is_error"))
-            text = event.get("result")
-            if isinstance(text, str):
-                self.result_text = text
-            if self.is_error:
-                self.error_message = event.get("error") or self.result_text or "claude 返回错误"
-
-    def _collect_changed_files(self, event: dict) -> None:
-        message = event.get("message")
-        if not isinstance(message, dict):
-            return
-        for block in message.get("content") or []:
-            if not isinstance(block, dict) or block.get("type") != "tool_use":
-                continue
-            if block.get("name") not in _WRITING_TOOLS:
-                continue
-            path = (block.get("input") or {}).get("file_path")
-            if isinstance(path, str) and path not in self.changed_files:
-                self.changed_files.append(path)
+_URL_HOST = re.compile(r"https?://([^/\s'\"]+)", re.I)
 
 
-def extract_confirmation(text: str) -> str | None:
-    """从最终输出里取出授权请求。没有则返回 None。"""
-    for line in text.splitlines():
-        stripped = line.strip()
-        if stripped.startswith(CONFIRM_MARKER):
-            request = stripped[len(CONFIRM_MARKER) :].strip()
-            return request or "需要执行一项危险操作，但没有说明具体内容"
-    return None
+def _hosts_in(text: str) -> list[str]:
+    """从一段文本里取出所有 URL 的域名（去重、保序）。"""
+    return list(dict.fromkeys(m.group(1) for m in _URL_HOST.finditer(text)))
 
 
-def strip_confirmation(text: str) -> str:
-    """去掉授权请求那一行，剩下的才适合念给用户听。"""
-    kept = [ln for ln in text.splitlines() if not ln.strip().startswith(CONFIRM_MARKER)]
-    return "\n".join(kept).strip()
+def describe_request(tool_name: str, input_data: dict[str, Any], fallback: str = "") -> str:
+    """把一次工具调用说成一句能念的中文。
 
+    这句话会被念给电话那头的人听，他要靠它决定按 1 还是按 2，所以必须具体：
+    「跑一条命令」等于什么都没说，「用 curl 访问 example.com」才是能判断的。
 
-def _marker_value(line: str, marker: str) -> str | None:
-    stripped = line.strip()
-    if not stripped.startswith(marker):
-        return None
-    return stripped[len(marker) :].strip()
+    **域名要单独说一遍。** 播报稿会过 ``summarize.to_speech``，而那里的 URL
+    规则会把 ``https://example.com`` 整段压成「一个链接」——念摘要时这是对的
+    （谁也不想听人念一串 query string），但用在权限确认上就毁了这句话的全部
+    价值：用户听到的是"要访问一个链接，批准吗"。所以这里把不带协议头的域名
+    再说一次，压缩规则不认它，它能活到 TTS 那头。实测踩过（e2e 第一单的
+    prompt 就是"执行命令 curl -sS -i 一个链接"）。
 
-
-def extract_plan_summary(text: str) -> str | None:
-    """取出计划摘要。没有则返回 None，调用方回退到 summarize。"""
-    for line in text.splitlines():
-        value = _marker_value(line, PLAN_SUMMARY_MARKER)
-        if value:
-            return value
-    return None
-
-
-def extract_choice(text: str) -> Choice | None:
-    """取出多选问题。选项不足两个视为格式错误，返回 None。
-
-    选项只从 ``NEEDS_CHOICE:`` **之后**开始收：正文里偶然出现的一行
-    ``CHOICE:``（比如模型在解释这个格式本身）不该变成一个假选项——选项
-    会被念给用户、能被按下，而且直接决定一条不可逆的分支。
+    ``fallback`` 是 SDK 给的 ``context.description``（模型自己写的说明，
+    通常是英文），只在我们拼不出更好的时候用。
     """
-    question: str | None = None
-    options: list[str] = []
-    for line in text.splitlines():
-        if question is None:
-            question = _marker_value(line, CHOICE_QUESTION_MARKER) or None
-            continue
-        value = _marker_value(line, CHOICE_OPTION_MARKER)
-        if value:
-            options.append(value)
+    def _s(key: str) -> str:
+        value = input_data.get(key)
+        return value if isinstance(value, str) else ""
 
-    if question is None or len(options) < 2:
-        return None
-    dropped = max(0, len(options) - MAX_CHOICE_OPTIONS)
-    return Choice(question, tuple(options[:MAX_CHOICE_OPTIONS]), dropped)
+    if tool_name == "Bash":
+        command = _s("command").strip()
+        if command:
+            hosts = _hosts_in(command)
+            if hosts:
+                return f"执行命令 {command}，访问的是 {'、'.join(hosts)}"
+            return f"执行命令 {command}"
+    elif tool_name == "WebFetch":
+        url = _s("url")
+        if url:
+            hosts = _hosts_in(url)
+            return f"访问网页 {hosts[0]}" if hosts else f"访问网页 {url}"
+    elif tool_name in WRITING_TOOLS:
+        path = _s("file_path")
+        if path:
+            return f"修改文件 {path}"
+    elif tool_name == PLAN_TOOL:
+        return "执行刚才那份计划"
+
+    if fallback:
+        return f"使用 {tool_name}：{fallback}"
+    return f"使用 {tool_name}"
 
 
-def strip_markers(text: str) -> str:
-    """去掉所有协议行，剩下的才适合念给用户听。"""
-    kept = [
-        ln
-        for ln in text.splitlines()
-        if not any(ln.strip().startswith(m) for m in _ALL_MARKERS)
-    ]
-    return "\n".join(kept).strip()
+def _truncate(text: str) -> tuple[str, bool]:
+    if len(text) <= TOOL_RESULT_MAX_CHARS:
+        return text, False
+    return text[:TOOL_RESULT_MAX_CHARS] + "…（已截断）", True
 
 
-async def _terminate(proc: asyncio.subprocess.Process) -> None:
-    """结束子进程，连同它拉起的整棵进程树。
-
-    claude 是 node 的包装，底下还有孙进程。Windows 用 taskkill /T 收树；
-    POSIX 靠创建时开的新进程组（见 run_task 的 start_new_session）整组发信号，
-    只 SIGTERM 直接子进程会留下孤儿 node。
-    """
-    if proc.returncode is not None:
-        return
+def _as_text(content: Any) -> str:
+    if content is None:
+        return ""
+    if isinstance(content, str):
+        return content
     try:
-        if os.name == "nt":
-            await asyncio.create_subprocess_exec(
-                "taskkill", "/PID", str(proc.pid), "/T", "/F",
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        return json.dumps(content, ensure_ascii=False)
+    except (TypeError, ValueError):
+        return str(content)
+
+
+class _PermissionBridge:
+    """``can_use_tool`` 回调的实现：把一次工具调用变成一次「等人按按钮」。
+
+    它自己不知道用户是怎么答复的——那是 executor 的事（落库、回拨、等 Future）。
+    这里只负责把 SDK 的结构化请求翻译成 :class:`ToolRequest`，以及把
+    :class:`Decision` 翻译回 SDK 的 PermissionResult。
+
+    **等待时间要单独记账**：``waited_seconds`` 累计所有阻塞在人身上的时间，
+    超时判定要把它减掉。等人不该算进任务超时——那是在等人，不是在跑。
+    """
+
+    def __init__(self, decide: Decider, on_event: EventSink | None) -> None:
+        self._decide = decide
+        self._on_event = on_event
+        self.waited_seconds: float = 0.0
+        # 连接建立后由 run_task 填上。plan 被批准时要立刻用它把权限模式切回
+        # default —— 放到消息循环里做会晚一拍（下一条消息到达才切），而模型
+        # 批准后紧接着就开始动手。
+        self.client: Any = None
+
+    def _emit(self, kind: str, payload: dict[str, Any]) -> None:
+        if self._on_event is not None:
+            self._on_event(kind, payload)
+
+    async def _ask(self, request: ToolRequest) -> Decision:
+        self._emit(
+            "permission_request",
+            {
+                "kind": request.kind,
+                "tool_name": request.tool_name,
+                "tool_use_id": request.tool_use_id,
+                "description": request.description,
+                "input": request.input,
+                "options": list(request.options),
+                "dropped": request.dropped,
+            },
+        )
+        started = time.monotonic()
+        try:
+            decision = await self._decide(request)
+        finally:
+            self.waited_seconds += time.monotonic() - started
+        self._emit(
+            "permission_decision",
+            {
+                "tool_use_id": request.tool_use_id,
+                "tool_name": request.tool_name,
+                "allow": decision.allow,
+                "message": decision.message,
+                "answer": decision.answer,
+                "remember": decision.remember,
+            },
+        )
+        return decision
+
+    async def __call__(self, tool_name: str, input_data: dict[str, Any], context: Any):
+        from claude_agent_sdk.types import PermissionResultAllow, PermissionResultDeny
+
+        if tool_name == ASK_TOOL:
+            return await self._handle_questions(input_data, context)
+
+        kind = KIND_PLAN if tool_name == PLAN_TOOL else KIND_CONFIRM
+        plan_text = input_data.get("plan") if kind == KIND_PLAN else None
+        request = ToolRequest(
+            kind=kind,
+            tool_name=tool_name,
+            tool_use_id=getattr(context, "tool_use_id", None),
+            description=describe_request(
+                tool_name, input_data, getattr(context, "description", None) or ""
+            ),
+            input=input_data,
+            plan_text=plan_text if isinstance(plan_text, str) else None,
+        )
+        decision = await self._ask(request)
+
+        if not decision.allow:
+            return PermissionResultDeny(
+                message=decision.message or "用户拒绝了这个操作",
+                interrupt=decision.interrupt,
             )
-        else:
-            os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
-    except (ProcessLookupError, OSError):
-        return
 
-    try:
-        await asyncio.wait_for(proc.wait(), timeout=10)
-    except asyncio.TimeoutError:
+        if kind == KIND_PLAN and self.client is not None:
+            # 批完计划就把模式切回 default，否则后面每一次文件改动还会被 plan
+            # 模式挡回回调 —— 用户批了计划还要再按十次按钮。
+            await self.client.set_permission_mode("default")
+
+        updated_permissions = None
+        if decision.remember:
+            updated_permissions = _session_scoped(getattr(context, "suggestions", None))
+        return PermissionResultAllow(
+            updated_input=input_data, updated_permissions=updated_permissions
+        )
+
+    async def _handle_questions(self, input_data: dict[str, Any], context: Any):
+        """``AskUserQuestion``：一次可能问好几个问题，逐个问过去。
+
+        电话上一次只能报一个问题、四个选项，所以这里串行地问：第一个问题变成
+        一次 ``needs_choice`` 停顿，用户按了数字键才问第二个。全程在同一个
+        回调里，也就是同一个进程、同一次工具调用——不需要任何 resume。
+
+        用户中途否决（``allow=False``）就整条 deny 掉，让模型自己判断怎么办。
+        """
+        from claude_agent_sdk.types import PermissionResultAllow, PermissionResultDeny
+
+        questions = input_data.get("questions")
+        if not isinstance(questions, list) or not questions:
+            # 格式对不上就原样放行：这个工具本身没有副作用，卡住它没有收益。
+            return PermissionResultAllow(updated_input=input_data)
+
+        answers: dict[str, Any] = {}
+        for item in questions:
+            if not isinstance(item, dict):
+                continue
+            question = str(item.get("question") or item.get("header") or "").strip()
+            raw_options = [
+                str(opt.get("label"))
+                for opt in item.get("options") or []
+                if isinstance(opt, dict) and opt.get("label")
+            ]
+            if not question or len(raw_options) < 2:
+                continue
+            dropped = max(0, len(raw_options) - MAX_CHOICE_OPTIONS)
+            request = ToolRequest(
+                kind=KIND_CHOICE,
+                tool_name=ASK_TOOL,
+                tool_use_id=getattr(context, "tool_use_id", None),
+                description=question,
+                input=item,
+                question=question,
+                options=tuple(raw_options[:MAX_CHOICE_OPTIONS]),
+                dropped=dropped,
+            )
+            decision = await self._ask(request)
+            if not decision.allow:
+                return PermissionResultDeny(
+                    message=decision.message or "用户没有回答这个问题",
+                    interrupt=decision.interrupt,
+                )
+            if decision.answer:
+                answers[question] = decision.answer
+
+        if not answers:
+            return PermissionResultAllow(updated_input=input_data)
+        return PermissionResultAllow(
+            updated_input={"questions": questions, "answers": answers}
+        )
+
+
+def _session_scoped(suggestions: Any) -> list[Any] | None:
+    """把 SDK 建议的权限规则改写成「只在本会话生效」。
+
+    SDK 默认给的 suggestion 是 ``destination='localSettings'``，那会写进项目的
+    ``.claude/settings.local.json`` —— 用户在电话里说的是「这次这类操作都别再
+    问我了」，不是「永久改掉这个仓库的权限配置」。改成 ``session`` 就是原话。
+    """
+    if not suggestions:
+        return None
+    scoped = []
+    for suggestion in suggestions:
         try:
-            if os.name == "nt":
-                proc.kill()
-            else:
-                os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
-        except (ProcessLookupError, OSError):
-            pass
+            import dataclasses
+
+            scoped.append(dataclasses.replace(suggestion, destination="session"))
+        except Exception:  # pragma: no cover - suggestion 结构变了就原样用
+            scoped.append(suggestion)
+    return scoped or None
+
+
+def build_path_guard(policy: ExecutionPolicy):
+    """造一个 ``PreToolUse`` hook：目录白名单 + 红线命令，两样都硬拒。
+
+    为什么是 hook 而不是 ``disallowed_tools``：SDK 的权限求值顺序里 hook 跑在
+    **所有**步骤之前，连 ``bypassPermissions`` 都拦不住它；而 allow 规则会在
+    回调之前就把调用放掉，deny 规则的 Bash 匹配又只认命令开头，``sudo dd``、
+    ``x && dd`` 这种躲得过去。目录白名单是这套系统真正的安全底线，必须放在
+    躲不过去的那一层。
+    """
+    whitelist = policy.dir_whitelist
+
+    async def guard(input_data: dict[str, Any], tool_use_id: Any, context: Any):
+        tool_name = input_data.get("tool_name") or ""
+        tool_input = input_data.get("tool_input") or {}
+
+        if tool_name in PATH_TOOLS:
+            target = tool_input.get("file_path")
+            if isinstance(target, str) and target and not path_allowed(target, whitelist):
+                return _deny_hook(f"{target} 不在允许的目录白名单内")
+
+        if tool_name == "Bash":
+            command = tool_input.get("command")
+            if isinstance(command, str):
+                hits = find_red_lines(command)
+                if hits:
+                    return _deny_hook(f"这是不允许自动执行的操作（{'、'.join(hits)}）")
+                # Bash 的越界靠 cwd 判：命令里的相对路径都相对它解析。
+                cwd = tool_input.get("cwd")
+                if isinstance(cwd, str) and cwd and not path_allowed(cwd, whitelist):
+                    return _deny_hook(f"{cwd} 不在允许的目录白名单内")
+
+        # 返回空 dict = 放行（不是 allow 决定，只是"我没意见"）。
+        # 返回 allow 会把整个 can_use_tool 回调跳过掉，那就等于关掉了权限按钮。
+        return {}
+
+    return guard
+
+
+def _deny_hook(reason: str) -> dict[str, Any]:
+    log.warning("hook 拦下越界操作", reason=reason)
+    return {
+        "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "deny",
+            "permissionDecisionReason": reason,
+        }
+    }
 
 
 async def run_task(
     instruction: str,
     policy: ExecutionPolicy,
     *,
-    claude_bin: str = "claude",
+    decide: Decider,
     timeout: float = 900,
     resume_session: str | None = None,
-    extra_system_prompt: str = "",
-    on_event: Callable[[dict], None] | None = None,
+    plan_mode: bool = False,
+    claude_bin: str | None = None,
+    on_event: EventSink | None = None,
 ) -> RunResult:
-    """跑一条任务，直到 claude 结束、超时或被要求授权。
+    """跑一条任务，直到模型结束、超时，或用户 deny 掉整轮。
 
-    ``extra_system_prompt`` 透传给 :func:`build_claude_command`——它是
-    plan / choice 协议提示词进入系统提示的唯一路径。调用方（executor）算出
-    了提示词却不往这里传，模型就永远不知道要输出 ``PLAN_SUMMARY:`` 之类的
-    标记，而这条断链在只 mock 掉更上层的单测里完全看不出来。
+    ``decide`` 是权限按钮：每一次落到灰区的工具调用都会 await 它，它想等多久
+    就等多久（用户可能在开会）。等待期间**不算超时**——见 ``_PermissionBridge``。
     """
-    binary = resolve_claude_binary(claude_bin)
-    argv = build_claude_command(
-        instruction,
-        policy,
-        claude_bin=binary,
-        resume_session=resume_session,
-        extra_system_prompt=extra_system_prompt,
+    from claude_agent_sdk import ClaudeAgentOptions, ClaudeSDKClient
+    from claude_agent_sdk.types import (
+        AssistantMessage,
+        HookMatcher,
+        ResultMessage,
+        TextBlock,
+        ToolResultBlock,
+        ToolUseBlock,
+        UserMessage,
     )
+
+    bridge = _PermissionBridge(decide, on_event)
+    options = ClaudeAgentOptions(
+        cwd=str(policy.workdir),
+        add_dirs=[str(p) for p in policy.dir_whitelist],
+        allowed_tools=list(policy.allowed_tools),
+        disallowed_tools=list(policy.disallowed_tools),
+        permission_mode="plan" if plan_mode else "default",
+        can_use_tool=bridge,
+        hooks={"PreToolUse": [HookMatcher(matcher=None, hooks=[build_path_guard(policy)])]},
+        # 逐字流式：M2 只是打开它，partial 不落库（终端页的最终文本以
+        # AssistantMessage 为准，那本来就是合并后的结果）。M3 转推 WS 时要用。
+        include_partial_messages=True,
+        resume=resume_session,
+        cli_path=resolve_cli_path(claude_bin),
+        system_prompt={
+            "type": "preset",
+            "preset": "claude_code",
+            "append": EXTRA_SYSTEM_PROMPT,
+        },
+    )
+
     log.info(
-        "启动 claude",
+        "启动 Agent SDK",
         workdir=str(policy.workdir),
         resume=bool(resume_session),
+        plan=plan_mode,
         instruction=instruction[:120],
     )
+    if on_event is not None:
+        on_event("user_instruction", {"text": instruction})
 
-    proc = await asyncio.create_subprocess_exec(
-        *argv,
-        cwd=str(policy.workdir),
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-        limit=STREAM_LINE_LIMIT,
-        # POSIX 上开新进程组，超时/取消时 _terminate 才能整组收掉
-        start_new_session=(os.name != "nt"),
-    )
-    parser = StreamJsonParser()
+    state = RunResult(ok=False)
+    started = time.monotonic()
 
-    async def pump_stdout() -> None:
-        assert proc.stdout is not None
+    async def pump(client) -> None:
+        async for message in client.receive_response():
+            if isinstance(message, AssistantMessage):
+                for block in message.content:
+                    if isinstance(block, TextBlock):
+                        if block.text.strip() and on_event is not None:
+                            on_event("assistant_text", {"text": block.text})
+                    elif isinstance(block, ToolUseBlock):
+                        if block.name in WRITING_TOOLS:
+                            path = block.input.get("file_path")
+                            if isinstance(path, str) and path not in state.changed_files:
+                                state.changed_files.append(path)
+                        if on_event is not None:
+                            on_event(
+                                "tool_use",
+                                {
+                                    "tool_use_id": block.id,
+                                    "name": block.name,
+                                    "input": block.input,
+                                },
+                            )
+            elif isinstance(message, UserMessage) and isinstance(message.content, list):
+                for block in message.content:
+                    if isinstance(block, ToolResultBlock) and on_event is not None:
+                        text, truncated = _truncate(_as_text(block.content))
+                        on_event(
+                            "tool_result",
+                            {
+                                "tool_use_id": block.tool_use_id,
+                                "is_error": bool(block.is_error),
+                                "content": text,
+                                "truncated": truncated,
+                            },
+                        )
+            elif isinstance(message, ResultMessage):
+                state.session_id = message.session_id
+                state.result_text = message.result or ""
+                state.duration_ms = message.duration_ms
+                state.cost_usd = message.total_cost_usd
+                state.ok = not message.is_error
+                if message.is_error:
+                    state.error = message.result or "claude 返回错误"
+                if on_event is not None:
+                    on_event(
+                        "result",
+                        {
+                            "is_error": message.is_error,
+                            "session_id": message.session_id,
+                            "duration_ms": message.duration_ms,
+                            "cost_usd": message.total_cost_usd,
+                            "num_turns": message.num_turns,
+                            "terminal_reason": message.terminal_reason,
+                            "text": message.result or "",
+                        },
+                    )
+                if (message.terminal_reason or "").startswith("aborted"):
+                    state.interrupted = True
+
+    async def watchdog(client) -> None:
+        """超时看门狗。等人的时间不计入——那是在等人，不是在跑。"""
         while True:
-            try:
-                raw = await proc.stdout.readline()
-            except (asyncio.LimitOverrunError, ValueError):
-                # 单行超出缓冲上限：丢弃这一行继续，不让整个任务失败。
-                log.warning("stream-json 单行超长，已跳过")
-                continue
-            if not raw:
-                break
-            event = parser.feed_line(raw.decode("utf-8", errors="replace"))
-            if event is not None and on_event is not None:
-                on_event(event)
+            await asyncio.sleep(1.0)
+            running = time.monotonic() - started - bridge.waited_seconds
+            if running > timeout:
+                log.warning("执行超时，中断", timeout=timeout)
+                state.timed_out = True
+                with_suppress = getattr(client, "interrupt", None)
+                if with_suppress is not None:
+                    try:
+                        await client.interrupt()
+                    except Exception:
+                        log.debug("interrupt 失败，直接断开")
+                return
 
-    stdout_task = asyncio.create_task(pump_stdout())
     try:
-        await asyncio.wait_for(asyncio.gather(stdout_task, proc.wait()), timeout=timeout)
-    except asyncio.TimeoutError:
-        stdout_task.cancel()
-        await _terminate(proc)
-        log.warning("claude 执行超时", timeout=timeout)
+        # SDK 会为 allowed_tools 里的裸工具名（Read/Grep/WebSearch…）发一条
+        # CanUseToolShadowedWarning，提醒"这些不会走 can_use_tool"。那正是
+        # 白名单档的定义，不是配置错误，压掉噪音。
+        from claude_agent_sdk.types import CanUseToolShadowedWarning
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", CanUseToolShadowedWarning)
+            client = ClaudeSDKClient(options=options)
+            await client.connect()
+        bridge.client = client
+        try:
+            await client.query(instruction)
+            guard = asyncio.create_task(watchdog(client), name="run-timeout")
+            pumping = asyncio.create_task(pump(client), name="run-pump")
+            try:
+                done, _ = await asyncio.wait(
+                    {guard, pumping}, return_when=asyncio.FIRST_COMPLETED
+                )
+            finally:
+                for job in (guard, pumping):
+                    if not job.done():
+                        job.cancel()
+                for job in (guard, pumping):
+                    try:
+                        await job
+                    except asyncio.CancelledError:
+                        pass
+        finally:
+            await client.disconnect()
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:  # SDK 的异常种类很多，统一收成一次失败
+        log.exception("Agent SDK 执行失败")
+        if on_event is not None:
+            on_event("error", {"message": str(exc)})
         return RunResult(
             ok=False,
-            session_id=parser.session_id,
-            changed_files=parser.changed_files,
-            error=f"任务执行超过 {int(timeout)} 秒，已中止",
-            timed_out=True,
-        )
-    finally:
-        if not stdout_task.done():
-            stdout_task.cancel()
-
-    stderr_bytes = await proc.stderr.read() if proc.stderr else b""
-    stderr_text = stderr_bytes.decode("utf-8", errors="replace").strip()
-
-    confirmation = extract_confirmation(parser.result_text)
-    if confirmation:
-        log.info("claude 请求授权", request=confirmation)
-        return RunResult(
-            ok=False,
-            result_text=strip_confirmation(parser.result_text),
-            session_id=parser.session_id,
-            changed_files=parser.changed_files,
-            needs_confirmation=confirmation,
+            session_id=state.session_id,
+            changed_files=state.changed_files,
+            error=str(exc) or exc.__class__.__name__,
         )
 
-    if proc.returncode != 0 or parser.is_error:
-        error = parser.error_message or stderr_text or f"claude 退出码 {proc.returncode}"
-        log.warning("claude 执行失败", returncode=proc.returncode, error=error[:300])
-        return RunResult(
-            ok=False,
-            result_text=parser.result_text,
-            session_id=parser.session_id,
-            changed_files=parser.changed_files,
-            error=error,
-        )
+    if state.timed_out:
+        state.ok = False
+        state.error = f"任务执行超过 {int(timeout)} 秒，已中止"
+        return state
 
-    log.info("claude 执行完成", changed=len(parser.changed_files))
-    return RunResult(
-        ok=True,
-        result_text=parser.result_text,
-        session_id=parser.session_id,
-        changed_files=parser.changed_files,
-    )
+    log.info("执行结束", ok=state.ok, changed=len(state.changed_files))
+    return state

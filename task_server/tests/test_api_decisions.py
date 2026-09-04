@@ -6,12 +6,14 @@
 
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 from fastapi.testclient import TestClient
 
 from task_server.api import ActiveProject, create_app
-from task_server.executor import TaskExecutor
-from task_server.policy import CHOICE_OPTION_MARKER, CHOICE_QUESTION_MARKER
+from task_server.executor import TaskExecutor, _Pending
+from task_server.runner import ToolRequest
 from task_server.runtime_state import build_switches
 from task_server.store import TaskStatus, TaskStore
 
@@ -68,16 +70,28 @@ def client(store, executor, active, monkeypatch):
 
 
 def _waiting_task(store, status, **fields):
-    """造一个停在某个待决策状态上的任务。
-
-    workdir 故意写死成不在白名单内的 "C:/work"：choose() 会把后台续跑派
-    到 asyncio 任务里，真跑起来会在 resolve_workdir 那一步就被拒绝并安全
-    落成 failed，不会意外起一个真的 claude 子进程。
-    """
-    task = store.create("干活", "C:/work", "1000")
+    """造一个停在某个待决策状态上的任务。只读接口用这个就够。"""
+    task = store.create("干活", "/nowhere", "1000")
     store.transition(task.id, TaskStatus.RUNNING)
     store.transition(task.id, status, **fields)
     return task.id
+
+
+def _arm(executor, task_id, request: ToolRequest):
+    """给任务挂一条"正在等人"的权限请求。
+
+    M2 之后按钮的另一端是一个活在进程内存里的 Future，不是数据库里的一个
+    状态字段——所以光把任务改成 needs_choice 是按不动的（接口会如实回
+    "现在没有在等决定"）。测试要按按钮就得先把 Future 挂上，这也正是
+    "进程重启后挂着的请求救不回来"那条行为的来源。
+    """
+    loop = asyncio.new_event_loop()
+    try:
+        future = loop.create_future()
+    finally:
+        loop.close()
+    executor._pending[task_id] = _Pending(request=request, future=future)
+    return future
 
 
 class TestPlanSwitch:
@@ -147,32 +161,23 @@ class TestPendingDecision:
         assert body["task_id"] == first
         assert body["count"] == 2
 
-    def test_dropped_choice_options_are_recomputed_and_spoken(self, client, store):
-        """dropped 没有单独的数据库列（Task 4 裁定不补列）：靠对 result_text
-        重新跑一遍 extract_choice 拿到。这里造一个超过按键上限（4 个）的选择
-        题，验证重算链路真的接上了，而不是静默丢掉那几个选项。
+    def test_dropped_choice_options_are_spoken(self, client, store):
+        """超出按键上限被截掉的选项必须念出来。
+
+        M2 之前这个数字要在接口里对 result_text 重跑一遍 extract_choice 才能
+        算出来；现在执行器在停下来的那一刻就知道了（SDK 直接给了完整的
+        options 数组），直接拼进 announcement。接口这边不再有重算逻辑。
         """
-        result_text = (
-            f"{CHOICE_QUESTION_MARKER} 用哪个？\n"
-            f"{CHOICE_OPTION_MARKER} 甲\n"
-            f"{CHOICE_OPTION_MARKER} 乙\n"
-            f"{CHOICE_OPTION_MARKER} 丙\n"
-            f"{CHOICE_OPTION_MARKER} 丁\n"
-            f"{CHOICE_OPTION_MARKER} 戊\n"
-            f"{CHOICE_OPTION_MARKER} 己\n"
-        )
         _waiting_task(
             store,
             TaskStatus.NEEDS_CHOICE,
             choice_options=["甲", "乙", "丙", "丁"],
-            announcement="用哪个？",
-            result_text=result_text,
+            announcement="用哪个？另外还有 2 个选项超过了按键上限，没能报出来。",
         )
         body = client.get("/pending-decision").json()
-        assert "2" in body["prompt"]
+        assert "2 个选项" in body["prompt"]
 
-    def test_missing_result_text_defaults_dropped_to_zero(self, client, store):
-        """老数据没有 result_text 时不能因为算 dropped 而报错，退化成 0。"""
+    def test_a_plain_choice_says_nothing_about_dropped(self, client, store):
         _waiting_task(
             store,
             TaskStatus.NEEDS_CHOICE,
@@ -235,32 +240,56 @@ class TestPlanTextIsSpeakable:
         assert client.get(f"/tasks/{task_id}").json()["plan_speech"] is None
 
 
+def _choice_request():
+    return ToolRequest(
+        kind="choice",
+        tool_name="AskUserQuestion",
+        tool_use_id="toolu_x",
+        description="用哪个？",
+        input={},
+        question="用哪个？",
+        options=("甲", "乙"),
+    )
+
+
 class TestChoose:
-    def test_a_valid_choice_is_accepted(self, client, store):
+    def test_a_valid_choice_reaches_the_pending_call(self, client, store, executor):
         task_id = _waiting_task(
             store, TaskStatus.NEEDS_CHOICE, choice_options=["甲", "乙"]
         )
+        future = _arm(executor, task_id, _choice_request())
         assert (
             client.post(f"/tasks/{task_id}/choose", json={"index": 2}).status_code
             == 200
         )
+        # 按下的那个键真的送到了阻塞着的那次调用上
+        assert future.result().answer == "乙"
 
-    def test_out_of_range_is_a_400(self, client, store):
+    def test_out_of_range_is_a_400(self, client, store, executor):
         task_id = _waiting_task(
             store, TaskStatus.NEEDS_CHOICE, choice_options=["甲", "乙"]
         )
+        _arm(executor, task_id, _choice_request())
         resp = client.post(f"/tasks/{task_id}/choose", json={"index": 9})
         assert resp.status_code == 400
 
     def test_choosing_a_task_that_is_not_waiting_is_a_400(self, client, store):
-        task = store.create("干活", "C:/work", "1000")
+        task = store.create("干活", "/nowhere", "1000")
         resp = client.post(f"/tasks/{task.id}/choose", json={"index": 1})
         assert resp.status_code == 400
 
-    def test_valid_choice_returns_a_speakable_reply(self, client, store):
+    def test_choosing_with_nothing_pending_is_a_400(self, client, store):
+        """状态说在等，但 Future 没了（比如服务重启过）——如实报错，别假装成功。"""
         task_id = _waiting_task(
             store, TaskStatus.NEEDS_CHOICE, choice_options=["甲", "乙"]
         )
+        assert client.post(f"/tasks/{task_id}/choose", json={"index": 1}).status_code == 400
+
+    def test_valid_choice_returns_a_speakable_reply(self, client, store, executor):
+        task_id = _waiting_task(
+            store, TaskStatus.NEEDS_CHOICE, choice_options=["甲", "乙"]
+        )
+        _arm(executor, task_id, _choice_request())
         body = client.post(f"/tasks/{task_id}/choose", json={"index": 1}).json()
         assert body["spoken"]
         assert body["task_id"] == task_id

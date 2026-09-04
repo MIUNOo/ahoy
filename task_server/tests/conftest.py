@@ -1,28 +1,31 @@
 """跨测试文件共享的 fixture。
 
-`test_executor_decisions.py` 需要在"参数真的传到 argv 里"这一层做断言——
-比如协议提示词有没有被传进 ``--append-system-prompt``。这正是
-`test_executor.py` 里的 ``stub_run`` 测不出来的：那个 fixture 直接替换掉
-``run_task`` 本身，完全跳过了 ``build_claude_command`` 的参数拼装，
-extra_system_prompt 漏传这种 bug 在那种写法下全绿也测不出来。
+M2 之前这里有个 ``_FakeClaude``，它替掉 ``run_task`` 之后自己去调真正的
+``build_claude_command``，为的是能断言"参数有没有真的传进 argv"。那条链路
+（拼 argv → 起子进程 → 解析 stream-json）整个没了，所以假货也换了形状。
 
-所以这里的假 claude（``fake_claude``）自己调用真正的 ``build_claude_command``
-去拼 argv、记录关键字段，只是不真的起子进程——这样"参数有没有传到位"和
-"最终产生了什么 argv"都能被断言到，同时不依赖机器上装没装 claude。
+现在的 :class:`FakeAgent` 顶替 ``run_task``，模拟的是 **Agent SDK 的权限回调**：
+它按脚本依次把 :class:`~task_server.runner.ToolRequest` 抛给执行器给的
+``decide``，**并且真的 await**。这是关键——测试里那次 ``await`` 和线上模型
+停在工具调用上等人是同一件事，只有这样才测得到"批准之后从阻塞点继续"，
+而不是"批准之后又起了一轮"。
 """
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
 
 import pytest
 
 from task_server import executor as executor_module
 from task_server.executor import TaskExecutor
-from task_server.policy import ExecutionPolicy, build_claude_command
-from task_server.runner import RunResult, extract_confirmation, strip_confirmation
-from task_server.runtime_state import PlanMode
-from task_server.store import TaskStore
+from task_server.policy import ExecutionPolicy
+from task_server.runner import Decision, RunResult, ToolRequest
+from task_server.runtime_state import AutoMode, PlanMode
+from task_server.store import TaskStatus, TaskStore
 
 
 @pytest.fixture
@@ -45,89 +48,151 @@ def store(tmp_path):
     s.close()
 
 
+def confirm_request(description: str = "执行命令 curl https://example.com") -> ToolRequest:
+    return ToolRequest(
+        kind="confirm",
+        tool_name="Bash",
+        tool_use_id="toolu_fake_1",
+        description=description,
+        input={"command": "curl https://example.com"},
+    )
+
+
+def choice_request(
+    question: str = "用哪种语言？",
+    options: tuple[str, ...] = ("Python", "Go"),
+    dropped: int = 0,
+) -> ToolRequest:
+    return ToolRequest(
+        kind="choice",
+        tool_name="AskUserQuestion",
+        tool_use_id="toolu_fake_2",
+        description=question,
+        input={"question": question},
+        question=question,
+        options=options,
+        dropped=dropped,
+    )
+
+
+def plan_request(plan_text: str = "先读 README，再补一节安装步骤。") -> ToolRequest:
+    return ToolRequest(
+        kind="plan",
+        tool_name="ExitPlanMode",
+        tool_use_id="toolu_fake_3",
+        description="执行刚才那份计划",
+        input={"plan": plan_text},
+        plan_text=plan_text,
+    )
+
+
 @dataclass
-class _FakeClaude:
-    """顶替 ``run_task`` 的假 claude。
+class FakeAgent:
+    """顶替 ``run_task`` 的假 agent。
 
-    ``result`` 是下一次调用要返回的原始文本（模拟 claude 的最终输出），
-    可写；另外三个是只读的、取自最后一次调用实际拼出的 argv，用来断言
-    "执行器真的把这些东西传下去了"，而不是"常量本身长什么样"（后者已经
-    在 test_policy.py / test_runner_markers.py 里测过，这里重复断言等于
-    什么都没测）。
-
-    ``run_result`` 设了就原样返回，压过 ``result``。光靠文本只造得出
-    "成功"和"请求授权"两种结局，而超时、非零退出、``is_error`` 这三条
-    失败路径恰恰是最容易被上层伪装成"计划好了"的（它们的 result_text
-    是空串或半截文本），没有这个口子就测不到。
+    ``requests`` 是这一轮里模型会撞上的权限点，按顺序抛给 ``decide`` 并**等**
+    答复。``decisions`` 记下拿到的每个答复，测试据此断言"用户按的那个键真的
+    到达了模型"——这正是 M2 要证明的事。
     """
 
-    result: str = "好了"
-    run_result: RunResult | None = None
-    last_instruction: str | None = field(default=None, init=False)
-    last_allowed_tools: tuple[str, ...] = field(default=(), init=False)
-    last_system_prompt: str = field(default="", init=False)
+    requests: list[ToolRequest] = field(default_factory=list)
+    result: RunResult | None = None
+    decisions: list[Decision] = field(default_factory=list, init=False)
+    calls: list[dict[str, Any]] = field(default_factory=list, init=False)
+    events: list[tuple[str, dict]] = field(default_factory=list, init=False)
+    # run_task 被调用了几次。M2 的核心断言之一：不论中间停了几次，
+    # 一个任务只跑一次，不再有"批准 → 新进程 --resume"那一轮。
+    runs: int = field(default=0, init=False)
 
     async def run(
         self,
         instruction: str,
         policy: ExecutionPolicy,
         *,
-        claude_bin: str = "claude",
+        decide,
         timeout: float = 900,
         resume_session: str | None = None,
-        extra_system_prompt: str = "",
+        plan_mode: bool = False,
+        claude_bin: str | None = None,
         on_event=None,
     ) -> RunResult:
-        # 走真正的 build_claude_command，而不是自己拼一份假的——否则
-        # "extra_system_prompt 有没有被拼进 argv" 这条链路本身就测不到。
-        # claude_bin 故意不经过 resolve_claude_binary：测试机器不一定装了
-        # claude，这里只关心 argv 的形状，不关心可执行文件是否存在。
-        argv = build_claude_command(
-            instruction,
-            policy,
-            claude_bin=claude_bin,
-            resume_session=resume_session,
-            extra_system_prompt=extra_system_prompt,
+        self.runs += 1
+        self.calls.append(
+            {
+                "instruction": instruction,
+                "policy": policy,
+                "timeout": timeout,
+                "resume_session": resume_session,
+                "plan_mode": plan_mode,
+            }
         )
-        self.last_instruction = instruction
-        self.last_allowed_tools = tuple(
-            argv[argv.index("--allowedTools") + 1].split(",")
-        )
-        self.last_system_prompt = argv[argv.index("--append-system-prompt") + 1]
 
-        if self.run_result is not None:
-            return self.run_result
+        def emit(kind: str, payload: dict) -> None:
+            self.events.append((kind, payload))
+            if on_event is not None:
+                on_event(kind, payload)
 
-        text = self.result
-        confirmation = extract_confirmation(text)
-        if confirmation:
-            return RunResult(
-                ok=False,
-                result_text=strip_confirmation(text),
-                session_id="fake-session",
-                needs_confirmation=confirmation,
+        emit("user_instruction", {"text": instruction})
+        for request in list(self.requests):
+            emit(
+                "permission_request",
+                {"kind": request.kind, "tool_name": request.tool_name},
             )
-        return RunResult(ok=True, result_text=text, session_id="fake-session")
+            decision = await decide(request)
+            self.decisions.append(decision)
+            emit("permission_decision", {"allow": decision.allow})
+            if not decision.allow and decision.interrupt:
+                return RunResult(
+                    ok=True,
+                    interrupted=True,
+                    session_id="fake-session",
+                    result_text="",
+                )
+
+        result = self.result or RunResult(
+            ok=True, result_text="好了", session_id="fake-session"
+        )
+        emit("result", {"is_error": not result.ok, "text": result.result_text})
+        return result
 
 
 @pytest.fixture
-def fake_claude() -> _FakeClaude:
-    return _FakeClaude()
+def fake_agent() -> FakeAgent:
+    return FakeAgent()
 
 
 @pytest.fixture
-def executor(store, workspace, fake_claude, monkeypatch):
-    """接了假 claude 的执行器，plan_mode 默认关闭，测试里按需 ``.set(True)``。"""
+def executor(store, workspace, fake_agent, monkeypatch):
+    """接了假 agent 的执行器。plan/auto 默认关闭，测试里按需 ``.set(True)``。"""
 
     async def fake_run_task(instruction, policy, **kwargs):
-        return await fake_claude.run(instruction, policy, **kwargs)
+        return await fake_agent.run(instruction, policy, **kwargs)
 
     monkeypatch.setattr(executor_module, "run_task", fake_run_task)
 
     return TaskExecutor(
         store,
-        allowed_dirs=[workspace],
+        allowed_dirs=[Path(workspace)],
         claude_bin="claude",
         timeout_seconds=60,
+        auto_mode=AutoMode(),
         plan_mode=PlanMode(),
+        permission_timeout=5,
+    )
+
+
+async def wait_status(store: TaskStore, task_id: str, status: TaskStatus, timeout=2.0):
+    """等任务走到某个状态。
+
+    执行器现在会在一轮之内停下来等人，所以测试得先等它停稳、再按按钮——
+    直接 approve 会撞上"现在没有在等决定"。
+    """
+    deadline = asyncio.get_running_loop().time() + timeout
+    while asyncio.get_running_loop().time() < deadline:
+        task = store.get(task_id)
+        if task.status is status:
+            return task
+        await asyncio.sleep(0.01)
+    raise AssertionError(
+        f"{task_id} 没能在 {timeout}s 内进入 {status}，当前是 {store.get(task_id).status}"
     )

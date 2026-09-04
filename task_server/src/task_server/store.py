@@ -4,12 +4,18 @@
 
     queued ──► running ──┬──► done
                  ▲       ├──► failed
-                 │       └──► needs_confirm / needs_plan / needs_choice ──┬──► running   (口头放行/按键选择)
+                 │       └──► needs_confirm / needs_plan / needs_choice ──┬──► running   (按钮放行/按键选择)
                  └──────────────────────────────────────────────────────┘
-                                                                          └──► cancelled (口头否决)
+                                                                          ├──► cancelled (否决整份计划)
+                                                                          └──► failed    (进程没了，救不回来)
 
 ``done`` / ``failed`` / ``cancelled`` 是终态。终态与三种 ``WAITING_STATUSES`` 都会触发回拨：
-前者播报成果或失败原因，后者请求用户做一个决定（口头放行 / 批准计划 / 选一个岔路）。
+前者播报成果或失败原因，后者请求用户做一个决定（放行一个工具 / 批准计划 / 选一个岔路）。
+
+**等待态不是"停在那儿等着就行"**（M2 起）：它对应一次真的阻塞在
+``can_use_tool`` 里的工具调用，另一端是活在进程内存里的 Future。所以等待态
+也能直接落 ``failed`` —— 进程被杀之后那条挂着的调用谁也救不回来，
+``recover_orphans`` 要能如实收掉它。
 """
 
 from __future__ import annotations
@@ -62,9 +68,17 @@ _ALLOWED_TRANSITIONS: dict[TaskStatus, frozenset[TaskStatus]] = {
     TaskStatus.RUNNING: frozenset(
         {TaskStatus.DONE, TaskStatus.FAILED, TaskStatus.CANCELLED} | WAITING_STATUSES
     ),
-    TaskStatus.NEEDS_CONFIRM: frozenset({TaskStatus.RUNNING, TaskStatus.CANCELLED}),
-    TaskStatus.NEEDS_PLAN: frozenset({TaskStatus.RUNNING, TaskStatus.CANCELLED}),
-    TaskStatus.NEEDS_CHOICE: frozenset({TaskStatus.RUNNING, TaskStatus.CANCELLED}),
+    # FAILED 是 M2 加的：一条挂着的权限请求对应一个活在进程内存里的 Future，
+    # 进程被杀之后这个任务谁也救不回来，recover_orphans 要能如实把它判失败。
+    TaskStatus.NEEDS_CONFIRM: frozenset(
+        {TaskStatus.RUNNING, TaskStatus.CANCELLED, TaskStatus.FAILED}
+    ),
+    TaskStatus.NEEDS_PLAN: frozenset(
+        {TaskStatus.RUNNING, TaskStatus.CANCELLED, TaskStatus.FAILED}
+    ),
+    TaskStatus.NEEDS_CHOICE: frozenset(
+        {TaskStatus.RUNNING, TaskStatus.CANCELLED, TaskStatus.FAILED}
+    ),
     TaskStatus.DONE: frozenset(),
     TaskStatus.FAILED: frozenset(),
     TaskStatus.CANCELLED: frozenset(),
@@ -98,28 +112,42 @@ class Task:
     # 压缩成适合朗读的播报稿
     announcement: str | None = None
     error: str | None = None
-    # claude session id，用于 needs_confirm 放行后 --resume 续跑
+    # claude 的会话 id。M2 之前它的用途是"放行之后 --resume 起一个新进程"——
+    # 那条路没了（放行就在原进程里继续）。现在它是"下一轮接着这条对话聊"的
+    # 依据，M3 会把它提升成 Session 的一等字段。
     session_id: str | None = None
-    # 待确认的危险操作描述
+    # 待放行的那次工具调用，一句能念的描述
     pending_action: str | None = None
     announced: bool = False
     # 回拨尝试次数。持久化而不是留在网关内存里 —— 否则网关一重启就
     # 重新开始拨号，"放弃"就形同虚设。
     announce_attempts: int = 0
-    # 被口头放行过几轮。用来识别"批准了还是执行不了"的死循环。
-    approval_rounds: int = 0
     changed_files: list[str] = field(default_factory=list)
-    # plan 模式下的完整计划正文。存库而不是存 ~/.claude/plans/ ——
-    # 那个目录在白名单之外写不进去，而且我们本来就要在电话里念它。
+    # plan 模式下的完整计划正文，取自 ExitPlanMode 的入参。
+    # 存库而不是去读 ~/.claude/plans/ 里那份草稿：电话里本来就要念它，
+    # 而且那个文件是 Claude Code 的内部实现，不该成为我们的数据源。
     plan_text: str | None = None
     choice_options: list[str] = field(default_factory=list)
-    # confirm + plan + choice 的总轮次。防的是"一个想不明白的任务
-    # 无限问下去"，而每一轮都是一次完整 claude 调用加一通电话。
-    decision_rounds: int = 0
 
     @property
     def is_terminal(self) -> bool:
         return self.status in TERMINAL_STATUSES
+
+
+@dataclass(slots=True)
+class TranscriptEvent:
+    """终端式 transcript 里的一行。
+
+    ``seq`` 按任务递增，是断线补齐的唯一依据；``payload`` 的形状随 ``kind``
+    变，不做成强类型 —— 这层就是如实转录 SDK 的事件流，加一层 schema 只会在
+    SDK 多出一种事件时把它吞掉。
+    """
+
+    task_id: str
+    seq: int
+    ts: str
+    kind: str
+    payload: dict
 
 
 _SCHEMA = """
@@ -143,15 +171,45 @@ CREATE TABLE IF NOT EXISTS tasks (
 );
 CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status);
 CREATE INDEX IF NOT EXISTS idx_tasks_created ON tasks(created_at);
+
+CREATE TABLE IF NOT EXISTS transcript_events (
+    task_id      TEXT NOT NULL,
+    seq          INTEGER NOT NULL,
+    ts           TEXT NOT NULL,
+    kind         TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    PRIMARY KEY (task_id, seq)
+);
 """
 
+# 权限请求也走这张表，没有单开一张 permission_requests。
+#
+# 理由：一条权限请求要么正在被人回答（对应的 Future 活在进程内存里，进程一死
+# 这次调用就丢了——SDK 文档明说的），要么已经有了决定、只剩「发生过什么」这层
+# 意义。前者存库救不回来，后者正是 transcript 要记的东西。多一张表只会让 M3
+# 的 sessions 改造多改一处。
+TRANSCRIPT_KINDS = frozenset(
+    {
+        "user_instruction",
+        "assistant_text",
+        "tool_use",
+        "tool_result",
+        "permission_request",
+        "permission_decision",
+        "result",
+        "error",
+    }
+)
+
 # 建表之后陆续新增的列。老库靠 _migrate() 补上。
+# approval_rounds / decision_rounds 曾经也在这里。M2 把两套死循环预算都删了
+# —— 它们防的是"批准了还是执行不了"，而那种死循环只在"批准 = 猜工具 + 起新
+# 进程 resume"的旧链路里存在。现在批准就是让阻塞中的回调返回 allow，没有
+# 「下一轮」可以再问一次。老库里那两列留着不管，没人读它。
 _ADDED_COLUMNS = {
     "announce_attempts": "announce_attempts INTEGER NOT NULL DEFAULT 0",
-    "approval_rounds": "approval_rounds INTEGER NOT NULL DEFAULT 0",
     "plan_text": "plan_text TEXT",
     "choice_options": "choice_options TEXT NOT NULL DEFAULT '[]'",
-    "decision_rounds": "decision_rounds INTEGER NOT NULL DEFAULT 0",
 }
 
 
@@ -172,11 +230,9 @@ def _row_to_task(row: sqlite3.Row) -> Task:
         pending_action=row["pending_action"],
         announced=bool(row["announced"]),
         announce_attempts=row["announce_attempts"],
-        approval_rounds=row["approval_rounds"],
         changed_files=json.loads(row["changed_files"] or "[]"),
         plan_text=row["plan_text"],
         choice_options=json.loads(row["choice_options"] or "[]"),
-        decision_rounds=row["decision_rounds"],
     )
 
 
@@ -316,26 +372,44 @@ class TaskStore:
     def mark_announced(self, task_id: str) -> Task:
         return self.update_fields(task_id, announced=True)
 
-    def record_approval(self, task_id: str) -> Task:
-        """记一次口头放行。用来识别"批准了还是执行不了"的死循环。"""
-        with self._write() as conn:
-            cur = conn.execute(
-                "UPDATE tasks SET approval_rounds = approval_rounds + 1 WHERE id = ?",
-                (task_id,),
-            )
-            if cur.rowcount == 0:
-                raise TaskNotFound(task_id)
-            row = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
-        return _row_to_task(row)
+    def append_event(self, task_id: str, kind: str, payload: dict) -> TranscriptEvent:
+        """往任务的 transcript 尾巴上追一条事件。
 
-    def record_decision(self, task_id: str) -> Task:
-        """记一次决策轮次（confirm/plan/choice 共用）。防的是想不明白的任务无限问下去。"""
+        ``seq`` 在写锁里算（``MAX(seq)+1``），所以同一个任务的事件序号连续、
+        可比较——断线重连时客户端就是靠 ``after=seq`` 补齐漏掉的那几条。
+        """
+        ts = _now()
         with self._write() as conn:
-            conn.execute(
-                "UPDATE tasks SET decision_rounds = decision_rounds + 1 WHERE id = ?",
+            row = conn.execute(
+                "SELECT COALESCE(MAX(seq), 0) AS m FROM transcript_events WHERE task_id = ?",
                 (task_id,),
+            ).fetchone()
+            seq = int(row["m"]) + 1
+            conn.execute(
+                "INSERT INTO transcript_events (task_id, seq, ts, kind, payload_json)"
+                " VALUES (?, ?, ?, ?, ?)",
+                (task_id, seq, ts, kind, json.dumps(payload, ensure_ascii=False, default=str)),
             )
-        return self.get(task_id)
+        return TranscriptEvent(task_id=task_id, seq=seq, ts=ts, kind=kind, payload=payload)
+
+    def list_events(self, task_id: str, *, after: int = 0, limit: int = 500) -> list[TranscriptEvent]:
+        """读 transcript。``after`` 是已经拿到的最大 seq，只回它之后的。"""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM transcript_events WHERE task_id = ? AND seq > ?"
+                " ORDER BY seq LIMIT ?",
+                (task_id, after, limit),
+            ).fetchall()
+        return [
+            TranscriptEvent(
+                task_id=r["task_id"],
+                seq=r["seq"],
+                ts=r["ts"],
+                kind=r["kind"],
+                payload=json.loads(r["payload_json"]),
+            )
+            for r in rows
+        ]
 
     def record_announce_attempt(self, task_id: str) -> Task:
         """记一次回拨尝试。达到上限后调度器就不再拨了。"""
@@ -385,15 +459,20 @@ class TaskStore:
         return [_row_to_task(r) for r in rows]
 
     def recover_orphans(self) -> list[Task]:
-        """把上次进程退出时卡在 running 的任务收尾掉。
+        """把上次进程退出时卡在 running 或等待态的任务收尾掉。
 
         领取逻辑只挑 queued，所以进程被杀时正在跑的任务会永远停在 running，
         既不会重跑也不会有人知道。
 
+        **等待态一并收掉**（M2 起）：一条挂着的权限请求就是一个活在进程内存里
+        的 Future，进程一死它就没了。留着这些 needs_confirm 任务只会让
+        /pending-decision 一直报一个按了也不会有反应的决定 —— 按钮点下去
+        找不到 Future，用户听到的是"现在没有在等决定"。如实说它断了。
+
         **不重新排队而是标记失败**：被中断的任务可能已经改了一半文件，盲目重跑
         会重复副作用。宁可如实告诉用户"这个任务中断了"，让他决定要不要再派一次。
         """
-        orphans = self.list_by_status(TaskStatus.RUNNING)
+        orphans = self.list_by_status(TaskStatus.RUNNING, *WAITING_STATUSES)
         recovered: list[Task] = []
         for task in orphans:
             recovered.append(
@@ -445,11 +524,9 @@ _MUTABLE_FIELDS = frozenset(
         "pending_action",
         "announced",
         "announce_attempts",
-        "approval_rounds",
         "changed_files",
         "plan_text",
         "choice_options",
-        "decision_rounds",
     }
 )
 

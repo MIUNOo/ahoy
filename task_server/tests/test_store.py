@@ -241,14 +241,20 @@ class TestOrphanRecovery:
         assert store.get(queued.id).status is TaskStatus.QUEUED
         assert store.get(done.id).status is TaskStatus.DONE
 
-    def test_needs_confirm_survives_a_restart(self, store):
-        """待确认是有意停在那里等人，不是崩溃残留，不能被回收掉。"""
+    def test_needs_confirm_is_recovered_too(self, store):
+        """待确认也要收掉——M2 起它不再是"有意停在那里等人"那么简单。
+
+        按钮的另一端是一条活在进程内存里的 Future，进程一死这条挂着的调用
+        就没了。留着这个 needs_confirm 只会让 /pending-decision 一直报一个
+        按了也不会有反应的决定：用户在电话里按 1，听到的是"现在没有在等
+        决定"。如实说它断了。
+        """
         task = _new_task(store)
         store.transition(task.id, TaskStatus.RUNNING)
         store.transition(task.id, TaskStatus.NEEDS_CONFIRM, pending_action="rm -rf")
 
         store.recover_orphans()
-        assert store.get(task.id).status is TaskStatus.NEEDS_CONFIRM
+        assert store.get(task.id).status is TaskStatus.FAILED
 
     def test_recovery_on_a_clean_store_does_nothing(self, store):
         assert store.recover_orphans() == []
@@ -318,11 +324,10 @@ class TestDecisionStates:
         store.update_fields(task.id, plan_text="第一步……")
         assert store.get(task.id).plan_text == "第一步……"
 
-    def test_decision_rounds_increment(self, store):
+    def test_choice_options_survive(self, store):
         task = store.create("干活", "C:/x", "1000")
-        store.record_decision(task.id)
-        store.record_decision(task.id)
-        assert store.get(task.id).decision_rounds == 2
+        store.update_fields(task.id, choice_options=["甲", "乙"])
+        assert store.get(task.id).choice_options == ["甲", "乙"]
 
 
 class TestAnnouncedResetsOnResume:

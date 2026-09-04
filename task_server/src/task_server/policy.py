@@ -1,15 +1,27 @@
-"""安全边界：目录白名单、工具白名单、危险操作口头确认。
+"""安全边界：目录白名单、三档工具权限、红线硬拒。
 
 一个能被电话唤起的 agent 等于把 shell 暴露在电话线上，所以这里的约束是硬性的，
-不做成可选项。三道防线：
+不做成可选项。
 
-1. **目录白名单** —— agent 只能在 ``ALLOWED_DIRS`` 之下工作，路径解析后再校验，
-   ``..`` 和符号链接都跑不出去。
-2. **工具白名单** —— ``claude -p`` 只拿到安全工具集，配合 ``--permission-mode dontAsk``，
-   不在白名单里的操作会被直接拒绝而不是挂起等人（headless 下没人能应答）。
-3. **口头确认** —— 需要危险操作时，让 Claude 停下来输出一个约定标记而不是硬闯。
-   执行器据此把任务转入 ``needs_confirm`` 并回拨请求放行，得到许可后再用
-   ``--resume`` 带着放宽的权限续跑。
+M2 之前这里还有第四样东西：一套「让模型输出 ``NEEDS_CONFIRMATION:`` 文本标记
+来求助」的口头确认协议。它整批退役了 —— 授权通道现在是 Agent SDK 的
+``can_use_tool`` 回调，工具名和入参由 SDK 结构化地交到手上，不再从中文描述里
+用正则猜。四步猜测链路（模型愿不愿意输出标记 → 我们能不能解析 → 正则能不能
+猜对工具 → 新进程 resume 后会不会以同样方式再试）连同它衍生出的那些死循环
+预算一起删掉了。
+
+现在是三档：
+
+1. **白名单**（``SAFE_TOOLS`` → ``allowed_tools``）—— 自动放行，不打扰用户。
+2. **灰区**（其余一切）—— 落到 ``can_use_tool`` 回调，变成电话上的一次按键。
+3. **红线**（``RED_LINE_TOOLS`` → ``disallowed_tools``，外加 ``PreToolUse`` hook）
+   —— 永不自动，auto 模式也批不掉。
+
+外加一道贯穿三档的**目录白名单**：agent 只能在 ``ALLOWED_DIRS`` 之下工作，
+路径解析后再校验，``..`` 和符号链接都跑不出去。它由 ``PreToolUse`` hook 强制，
+而不是靠 ``allowed_tools`` —— 实测（见 SDK 权限文档的求值顺序）hook 跑在所有
+权限步骤**之前**，连 ``bypassPermissions`` 都拦不住它，而 allow 规则会把工具
+调用在回调之前就放掉。
 """
 
 from __future__ import annotations
@@ -19,27 +31,20 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
-# Claude 需要危险操作时，约定输出这一行而不是直接执行。
-# 执行器扫描 stdout 找它，取出后面的描述作为 pending_action。
-CONFIRM_MARKER = "NEEDS_CONFIRMATION:"
+# 追加到 Claude Code 预设系统提示后面的一段。
+#
+# 只剩「你在被电话调度、说人话」这一半：原来那一半（约定输出
+# NEEDS_CONFIRMATION / NEEDS_CHOICE / PLAN_SUMMARY 标记）已经由 SDK 的权限
+# 回调取代。**不要**再往这里写「遇到没权限的操作就停下来告诉用户」之类的话——
+# 那正是我们要它别做的事：它该照常发起工具调用，权限由回调阻塞并询问用户，
+# 它会在同一个进程里从阻塞点继续。
+EXTRA_SYSTEM_PROMPT = """\
+你正在被一个电话语音系统调度执行任务，用户不在电脑前，看不到屏幕。
 
-# 计划模式的文本标记，与 CONFIRM_MARKER 并列
-PLAN_SUMMARY_MARKER = "PLAN_SUMMARY:"
-CHOICE_QUESTION_MARKER = "NEEDS_CHOICE:"
-CHOICE_OPTION_MARKER = "CHOICE:"
-
-# 追加到系统提示，把「停下来请求确认」的协议讲清楚。
-CONFIRM_PROTOCOL_PROMPT = f"""\
-你正在被一个电话语音系统调度执行任务，用户不在电脑前，无法回答任何交互式提问。
-
-规则：
 - 只在授权目录内工作，不要访问目录之外的任何路径。
-- 如果任务需要执行破坏性或不可逆的操作（删除文件、git push、git reset --hard、
-  修改权限、往外发送数据、安装或发布软件包等），不要执行，也不要寻找绕过办法。
-  改为立刻停止，并在回复的最后单独一行输出：
-  {CONFIRM_MARKER} <用一句中文说明你需要执行什么以及为什么>
-- 只读的联网查资料（WebSearch）不算破坏性操作。你手上有这个工具时直接用，
-  不要为它停下来请求授权。
+- 需要权限的操作**照常发起**，系统会替你征求用户同意再继续；不要为了绕开
+  权限而换一条更隐蔽的路子，也不要停下来用文字请求授权。
+- 被拒绝时如实说明做不到，或者换一个不需要该权限的办法。
 - 任务完成后，用两三句中文总结你做了什么。这段话会被念给用户听，
   所以不要念代码、完整路径或长列表，说人话。
 """
@@ -47,6 +52,9 @@ CONFIRM_PROTOCOL_PROMPT = f"""\
 # 默认工具集：读写授权目录内的文件，以及一批只读的 shell 命令。
 # 注意 Bash 规则里 ` *` 前的空格不能省 —— 没有它 `Bash(git diff*)` 会连
 # `git diff-index` 一起放行。
+#
+# 这一档进 SDK 的 ``allowed_tools``，也就是**不会**触发 can_use_tool。
+# SDK 为此会发一条 CanUseToolShadowedWarning，那正是我们要的效果，见 runner。
 SAFE_TOOLS: tuple[str, ...] = (
     "Read",
     "Glob",
@@ -56,9 +64,8 @@ SAFE_TOOLS: tuple[str, ...] = (
     "NotebookEdit",
     "TodoWrite",
     # 只读、无副作用，却曾经是最常见的卡点：调研类任务（"去查一下 X"）
-    # 没有它一步都走不动，只能停下来请求授权，而放行逻辑又给不出这个工具
-    # （见 executor.ESCALATION_TOOLS），于是白白打一通电话还是干不成。
-    # WebFetch 能拉取任意 URL，风险面大一截，仍然留在放行时才给的那一档。
+    # 没有它一步都走不动。WebFetch 能拉取任意 URL，风险面大一截，
+    # 仍然留在灰区（每次问一句）。
     "WebSearch",
     "Bash(git status *)",
     "Bash(git status)",
@@ -77,104 +84,65 @@ SAFE_TOOLS: tuple[str, ...] = (
     "Bash(ruff *)",
 )
 
-# plan 模式允许的工具：只读的信息获取，加 git 的只读子命令。
+# 红线：连 auto 模式也不该批的那几类，写成 scoped 规则进 ``disallowed_tools``。
 #
-# 为什么不用 CLI 的 --permission-mode plan：实测它无视 --allowedTools ——
-# 只放行 Read 时它仍然用了 Glob、PowerShell，并 Write 到 ~/.claude/plans/，
-# 那在白名单目录之外。工具白名单是这套系统的第二道防线，不能为了省事绕掉。
+# 从原来的 DANGEROUS_PATTERNS 里挑出来的**只有**这几类。其余那些（rm、
+# git push、chmod、curl……）不再是"危险模式"而是普通灰区：它们会规规矩矩地
+# 弹一次按钮，用户批了就干。把它们也写进红线等于永远做不了，而用户明明是
+# 想让它做才打的电话。
 #
-# 为什么连 Bash(pytest *) / Bash(cat *) 这些"安全"的也一并摘掉：只去掉
-# Edit/Write/NotebookEdit 撑不起"计划期间不可能修改文件"这句话。跑项目
-# 自己的测试套件就是执行项目里的任意代码（conftest、fixture 想写哪儿写
-# 哪儿）；`cat a > b` 也匹配 `Bash(cat *)`——前缀规则管的是命令开头，
-# 重定向在它管辖之外。出一份计划本来就不需要跑测试，这点便利换不来那个
-# 风险面。
+# 为什么用 scoped 规则（``Bash(dd *)``）而不是裸名（``Bash``）：裸名的 deny
+# 规则会把整个 Bash 工具从模型上下文里摘掉——那样连 `ls` 都跑不了。scoped
+# 规则只拦匹配的那几条命令，其余 Bash 调用照常落到灰区回调。
 #
-# 写成"从 SAFE_TOOLS 里挑"而不是"从 SAFE_TOOLS 里减"：加法默认拒绝，
-# 以后往 SAFE_TOOLS 里加一个新的执行型工具不会悄悄漏进计划阶段；同时
-# 也保证了 PLAN_TOOLS 始终是 SAFE_TOOLS 的子集。
-_PLAN_ALLOWED = frozenset(
-    {
-        "Read",
-        "Glob",
-        "Grep",
-        "TodoWrite",
-        "Bash(git status *)",
-        "Bash(git status)",
-        "Bash(git diff *)",
-        "Bash(git diff)",
-        "Bash(git log *)",
-        "Bash(git show *)",
-        "Bash(git branch *)",
-        "Bash(git branch)",
-    }
+# **不能只靠它**：Bash 规则匹配的是命令开头，`sudo dd ...`、`x && dd ...`
+# 这种写法未必命中。真正的兜底是下面的 RED_LINE_PATTERNS + PreToolUse hook，
+# hook 跑在所有权限步骤之前，连 bypassPermissions 都拦不住。两道一起上。
+RED_LINE_TOOLS: tuple[str, ...] = (
+    "Bash(dd *)",
+    "Bash(mkfs *)",
+    "Bash(mkfs.*)",
+    "Bash(diskpart *)",
+    "Bash(format *)",
+    "Bash(shutdown *)",
+    "Bash(reboot *)",
+    "Bash(reboot)",
+    "Bash(halt *)",
+    "Bash(halt)",
+    "Bash(npm publish *)",
+    "Bash(npm publish)",
+    "Bash(pip publish *)",
+    "Bash(poetry publish *)",
+    "Bash(poetry publish)",
+    "Bash(cargo publish *)",
+    "Bash(cargo publish)",
 )
 
-PLAN_TOOLS: tuple[str, ...] = tuple(t for t in SAFE_TOOLS if t in _PLAN_ALLOWED)
-
-PLAN_PROTOCOL_PROMPT = f"""\
-现在是计划模式。不要修改任何文件，也不要试图跑测试或执行命令，只输出计划
-—— 你手上确实只有只读的工具（看文件、搜索、以及 git 的只读子命令）。
-
-回复的最后单独一行输出：
-{PLAN_SUMMARY_MARKER} <三到四句口语摘要：要改哪几个文件、干什么、风险在哪>
-
-这一行会被念给用户听，所以说人话，不要念路径、代码或长列表。
-摘要之外的正文写详细计划，用户可以按键要求听全文。
-"""
-
-CHOICE_PROTOCOL_PROMPT = f"""\
-如果你遇到必须由用户拍板才能继续的岔路（而不是你自己能判断的细节），
-停下来，在回复最后按这个格式输出，然后结束本轮：
-
-{CHOICE_QUESTION_MARKER} <一句话问题>
-{CHOICE_OPTION_MARKER} <选项一>
-{CHOICE_OPTION_MARKER} <选项二>
-
-最多四个选项，用户会在电话上按数字键选。选项要短，一句话能念完。
-不确定的细节自己决定就好，不要为小事打断用户。
-
-这个格式只用来问「往哪条路走」。**权限不够不要用它问** —— 缺工具、缺权限
-一律用上面的 {CONFIRM_MARKER} 那一行，那是系统唯一认得的授权通道，
-写成选项的话用户开着自动模式也批不掉它。
-"""
-
-# 被识别为危险的命令。用于两处：校验放行请求的合理性，以及在执行器里
-# 对 Claude 声称要做的事做一次独立复核，不完全依赖模型自觉。
-DANGEROUS_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
-    (re.compile(r"\brm\s+(-\w*[rf]\w*\s+)+", re.I), "递归或强制删除文件"),
-    (re.compile(r"\bgit\s+push\b", re.I), "推送到远端仓库"),
-    (re.compile(r"\bgit\s+reset\s+--hard\b", re.I), "丢弃本地改动"),
-    (re.compile(r"\bgit\s+clean\s+-\w*[fd]", re.I), "清除未跟踪文件"),
-    (re.compile(r"\b(curl|wget|Invoke-WebRequest)\b", re.I), "对外发起网络请求"),
-    (re.compile(r"\b(chmod|chown|icacls)\b", re.I), "修改文件权限"),
-    (re.compile(r"\b(dd|mkfs|diskpart|format)\b", re.I), "磁盘级操作"),
-    (re.compile(r"\b(shutdown|reboot|Stop-Computer)\b", re.I), "关机或重启"),
-    (re.compile(r"\b(npm|pip|poetry|cargo)\s+publish\b", re.I), "发布软件包"),
-    (re.compile(r"\bRemove-Item\b.*-Recurse", re.I), "递归删除"),
-    (re.compile(r">\s*/dev/(sd|nvme)", re.I), "直接写块设备"),
+# hook 侧的红线判据：同样几类，但认的是命令文本任意位置，管道、`&&`、
+# `sudo` 前缀都躲不掉。描述文案会原样念给用户听，所以写成人话。
+RED_LINE_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"(?:^|[\s;&|(])(dd|mkfs(\.\w+)?|diskpart|newfs)\s", re.I), "磁盘级操作"),
+    (re.compile(r"(?:^|[\s;&|(])(shutdown|reboot|halt|poweroff)\b", re.I), "关机或重启"),
+    (re.compile(r"\b(npm|pip|pip3|poetry|cargo|gem|twine)\s+publish\b", re.I), "发布软件包"),
+    (re.compile(r"\btwine\s+upload\b", re.I), "发布软件包"),
+    (re.compile(r">\s*/dev/(sd|nvme|disk)", re.I), "直接写块设备"),
 )
 
+# 会往文件里写东西的工具，用来收集改动清单，也用来决定 hook 要不要校验路径。
+WRITING_TOOLS = frozenset({"Edit", "Write", "NotebookEdit", "MultiEdit"})
 
-# 放行请求里的**自然语言意图**特征。和 DANGEROUS_PATTERNS 分开两张表，因为
-# 两者的输入根本不是一回事：DANGEROUS_PATTERNS 审的是命令文本（"rm -rf x"），
-# 这张表读的是 claude 用中文写给用户听的那句请求（"我需要放行联网搜索和网页
-# 抓取"）。拿命令正则去匹配中文描述一条都命中不了 —— 实测就是这样只授予了
-# Bash，批准了等于没批准，续跑照样被拒，转头再问一次。
+# 带 file_path 参数、需要过一遍目录白名单的工具。Read 也在内——白名单管的是
+# "能看到哪些文件"，不只是"能改哪些文件"。
+PATH_TOOLS = frozenset(WRITING_TOOLS | {"Read"})
+
+# 目录白名单之外仍然放行的例外。
 #
-# 只列网络这一类：其余危险类别（删除、push、改权限……）都是 shell 命令，
-# 而放行时本来就会整个放开 Bash（见 executor.APPROVAL_SHELL），再逐条推断
-# 没有意义。真正会漏掉的只有 Bash 之外的独立工具。
-REQUEST_INTENT_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
-    (
-        re.compile(
-            r"联网|上网|网络访问|访问网络|网页抓取|抓取网页|抓取.{0,4}页面"
-            r"|搜索引擎|联网搜索|网上搜|去网上|查阅.{0,6}网|访问.{0,6}(GitHub|HuggingFace|网站|网址|链接)",
-            re.I,
-        ),
-        "对外发起网络请求",
-    ),
-)
+# ``~/.claude/plans/`` 是 plan 模式实测会写的地方：spike 里模型在出计划时
+# 先 Write 了一份 `~/.claude/plans/xxx.md`，再用 ExitPlanMode 把全文交上来。
+# 拦掉它 plan 模式就跑不动，而那是 Claude Code 自己的草稿目录，不是用户数据。
+# 计划正文我们本来就从 ExitPlanMode 的入参里拿，不依赖这个文件。
+def _path_exceptions() -> tuple[Path, ...]:
+    return (Path.home() / ".claude" / "plans",)
 
 
 class PolicyViolation(Exception):
@@ -182,7 +150,7 @@ class PolicyViolation(Exception):
 
 
 def _normalized(path: Path) -> str:
-    """归一化到可比较的形式。Windows 路径大小写不敏感，必须 normcase。"""
+    """归一化到可比较的形式。macOS 路径大小写不敏感，必须 normcase。"""
     return os.path.normcase(str(path))
 
 
@@ -221,93 +189,52 @@ def resolve_workdir(requested: str | Path, allowed_dirs: list[Path]) -> Path:
     raise PolicyViolation(f"{resolved} 不在允许的工作目录白名单内")
 
 
-def find_dangerous(text: str) -> list[str]:
-    """在一段文本里找出所有危险操作特征，返回人话描述。
-
-    只认命令字面量。给授权请求推工具时用 :func:`find_request_intents`。
-    """
+def find_red_lines(text: str) -> list[str]:
+    """在一段命令文本里找出所有红线操作，返回人话描述。"""
     hits: list[str] = []
-    for pattern, description in DANGEROUS_PATTERNS:
+    for pattern, description in RED_LINE_PATTERNS:
         if pattern.search(text) and description not in hits:
             hits.append(description)
     return hits
 
 
-def find_request_intents(text: str) -> list[str]:
-    """从一句授权请求里推出它要做的危险类别。
+def path_allowed(path: str | Path, allowed_dirs: list[Path]) -> bool:
+    """一个文件路径是否落在白名单目录（或例外目录）之内。
 
-    命令字面量和中文意图两条线都认 —— claude 写给用户听的那句请求既可能是
-    "需要用 curl 拉取远端数据"，也可能是"我需要放行联网搜索和网页抓取"，
-    只认前者的话后者会一无所获。
+    **不要求路径已存在**：Write 的目标文件通常还没被创建，``resolve(strict=True)``
+    会直接抛。用非严格 resolve —— 它照样会把 ``..`` 和已存在部分的符号链接
+    折叠掉，够用。
     """
-    hits = find_dangerous(text)
-    for pattern, description in REQUEST_INTENT_PATTERNS:
-        if pattern.search(text) and description not in hits:
-            hits.append(description)
-    return hits
+    try:
+        target = Path(path).expanduser().resolve()
+    except (OSError, RuntimeError):
+        return False
+
+    for allowed in (*allowed_dirs, *_path_exceptions()):
+        try:
+            allowed_resolved = allowed.expanduser().resolve()
+        except (OSError, RuntimeError):
+            continue
+        if contains(allowed_resolved, target):
+            return True
+    return False
 
 
 @dataclass(frozen=True, slots=True)
 class ExecutionPolicy:
-    """一次 claude -p 调用的权限配置。"""
+    """一次执行的权限配置。
+
+    ``escalations`` 那个字段没了：提权曾经是"批准之后带着放宽的工具集起一个新
+    进程 resume"，而现在批准就是让阻塞中的回调返回 allow，同一个进程从原地
+    继续，没有"下一轮该给哪些工具"这个问题。
+    """
 
     workdir: Path
     allowed_tools: tuple[str, ...] = SAFE_TOOLS
-    # 放行某个危险操作时临时追加的规则，例如 ("Bash(git push *)",)
-    escalations: tuple[str, ...] = ()
+    disallowed_tools: tuple[str, ...] = RED_LINE_TOOLS
+    # hook 校验路径时用的白名单。为空表示只认 workdir 自己。
+    allowed_dirs: tuple[Path, ...] = ()
 
     @property
-    def tool_argument(self) -> str:
-        return ",".join((*self.allowed_tools, *self.escalations))
-
-    def escalated_with(self, extra_tools: tuple[str, ...]) -> ExecutionPolicy:
-        return ExecutionPolicy(
-            workdir=self.workdir,
-            allowed_tools=self.allowed_tools,
-            escalations=(*self.escalations, *extra_tools),
-        )
-
-    @classmethod
-    def for_planning(cls, workdir: Path) -> ExecutionPolicy:
-        """只读的计划用配置。escalations 恒为空 —— 计划阶段没有任何理由提权。"""
-        return cls(workdir=workdir, allowed_tools=PLAN_TOOLS)
-
-
-def build_claude_command(
-    instruction: str,
-    policy: ExecutionPolicy,
-    *,
-    claude_bin: str = "claude",
-    resume_session: str | None = None,
-    extra_system_prompt: str = "",
-) -> list[str]:
-    """拼出 headless 调用的完整 argv。
-
-    - ``--output-format stream-json --verbose`` 让我们能边跑边看事件流，
-      从中提取 session_id、改动的文件和最终结果。
-    - ``--permission-mode dontAsk`` 关键：headless 下没人能应答权限提问，
-      未授权的操作必须被直接拒绝而不是把进程挂在那里。
-    """
-    system_prompt = CONFIRM_PROTOCOL_PROMPT
-    if extra_system_prompt:
-        system_prompt = f"{system_prompt}\n{extra_system_prompt}"
-
-    argv = [
-        claude_bin,
-        "-p",
-        instruction,
-        "--output-format",
-        "stream-json",
-        "--verbose",
-        "--permission-mode",
-        "dontAsk",
-        "--allowedTools",
-        policy.tool_argument,
-        "--add-dir",
-        str(policy.workdir),
-        "--append-system-prompt",
-        system_prompt,
-    ]
-    if resume_session:
-        argv += ["--resume", resume_session]
-    return argv
+    def dir_whitelist(self) -> list[Path]:
+        return list(self.allowed_dirs) or [self.workdir]

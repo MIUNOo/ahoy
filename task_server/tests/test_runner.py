@@ -1,256 +1,439 @@
-"""Claude Code headless 执行器测试。
+"""Agent SDK 执行器测试。
 
-用一个假的 claude 脚本喂出预设的 stream-json，从而在不真正调用模型的前提下
-验证事件流解析、授权拦截、失败与超时处理。
+M2 之前这个文件测的是 ``StreamJsonParser``——增量解析 ``claude -p`` 的
+stream-json 事件流。那一整层没了（SDK 直接给对象），所以这里测的换成了新
+链路上真正会出错的三处：
+
+1. **``can_use_tool`` 桥接**——把 SDK 的结构化请求翻成 ToolRequest、把用户的
+   Decision 翻回 PermissionResult。翻错了就是"按钮没到达"，也就是 M2 要修的
+   那个 bug 本身。
+2. **``PreToolUse`` hook**——目录白名单和红线。它是唯一躲不过去的一层。
+3. **可读描述**——那句话会被念给电话那头的人听，他要靠它决定按 1 还是按 2。
+
+真正起 SDK 进程的部分不在单测里跑（那要一个登录过的 claude 和几十秒），
+由端到端验证覆盖。
 """
 
 from __future__ import annotations
 
-import json
-import shutil
-import sys
-import textwrap
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
 
 import pytest
+from claude_agent_sdk.types import (
+    PermissionResultAllow,
+    PermissionResultDeny,
+    PermissionRuleValue,
+    PermissionUpdate,
+)
 
-from task_server import runner
-from task_server.policy import CONFIRM_MARKER, ExecutionPolicy
+from task_server.policy import ExecutionPolicy, find_red_lines, path_allowed
 from task_server.runner import (
+    ASK_TOOL,
+    MAX_CHOICE_OPTIONS,
+    PLAN_TOOL,
     ClaudeNotFound,
-    StreamJsonParser,
-    extract_confirmation,
-    resolve_claude_binary,
-    run_task,
-    strip_confirmation,
+    Decision,
+    ToolRequest,
+    _PermissionBridge,
+    _truncate,
+    build_path_guard,
+    describe_request,
+    resolve_cli_path,
 )
 
 
-def _assistant_event(*tool_calls):
-    return {
-        "type": "assistant",
-        "session_id": "sess-1",
-        "message": {
-            "content": [
-                {"type": "tool_use", "name": name, "input": {"file_path": path}}
-                for name, path in tool_calls
-            ]
-        },
-    }
+@dataclass
+class FakeContext:
+    """顶替 SDK 的 ToolPermissionContext。
 
-
-@pytest.fixture
-def fake_claude(tmp_path, monkeypatch):
-    """造一个假 claude：按给定的行逐条打到 stdout，然后以指定退出码结束。
-
-    通过替换 build_claude_command 接管 argv 构造，这样测试不依赖真实的
-    claude 可执行文件，也不需要在 PATH 里放东西。
+    字段照 spike 实测的样子来：``title`` 恒为 None，``display_name`` 就是工具名，
+    ``description`` 只有 Bash / Edit 有。
     """
 
-    def _install(lines: list[str], *, exit_code: int = 0, delay: float = 0.0):
-        script = tmp_path / "fake_claude.py"
-        script.write_text(
-            textwrap.dedent(
-                f"""
-                import sys, time
-                lines = {json.dumps(lines)}
-                for line in lines:
-                    print(line, flush=True)
-                    time.sleep({delay})
-                sys.exit({exit_code})
-                """
-            ),
-            encoding="utf-8",
+    tool_use_id: str | None = "toolu_1"
+    title: str | None = None
+    display_name: str | None = None
+    description: str | None = None
+    suggestions: list[Any] = field(default_factory=list)
+
+
+class _Recorder:
+    """按脚本回答的 decide。"""
+
+    def __init__(self, *decisions: Decision) -> None:
+        self._queue = list(decisions)
+        self.requests: list[ToolRequest] = []
+
+    async def __call__(self, request: ToolRequest) -> Decision:
+        self.requests.append(request)
+        return self._queue.pop(0) if self._queue else Decision(allow=True)
+
+
+class TestDescribeRequest:
+    def test_bash_says_the_actual_command(self):
+        text = describe_request("Bash", {"command": "curl https://example.com"})
+        # 「跑一条命令」等于什么都没说，用户得听见是哪条命令才能判断
+        assert "curl https://example.com" in text
+
+    def test_webfetch_says_the_url(self):
+        assert "example.com" in describe_request("WebFetch", {"url": "https://example.com"})
+
+    def test_write_says_the_file(self):
+        assert "a.py" in describe_request("Write", {"file_path": "/tmp/a.py"})
+
+    def test_exit_plan_mode(self):
+        assert describe_request(PLAN_TOOL, {"plan": "..."}) == "执行刚才那份计划"
+
+    def test_falls_back_to_the_sdk_description(self):
+        text = describe_request("SomeTool", {}, "does a thing")
+        assert "SomeTool" in text and "does a thing" in text
+
+    def test_bare_fallback(self):
+        assert describe_request("SomeTool", {}) == "使用 SomeTool"
+
+
+class TestPermissionBridge:
+    async def test_allow_passes_the_input_through(self):
+        decide = _Recorder(Decision(allow=True))
+        bridge = _PermissionBridge(decide, None)
+        payload = {"command": "curl https://example.com"}
+        result = await bridge("Bash", payload, FakeContext())
+
+        assert isinstance(result, PermissionResultAllow)
+        assert result.updated_input == payload
+        assert result.updated_permissions is None
+        # tool_use_id 直接来自 SDK，中间没有任何推断步骤
+        assert decide.requests[0].tool_use_id == "toolu_1"
+        assert decide.requests[0].kind == "confirm"
+
+    async def test_deny_carries_the_reason_to_the_model(self):
+        decide = _Recorder(Decision(allow=False, message="用户拒绝了"))
+        bridge = _PermissionBridge(decide, None)
+        result = await bridge("Bash", {"command": "rm -rf /"}, FakeContext())
+
+        assert isinstance(result, PermissionResultDeny)
+        assert result.message == "用户拒绝了"
+        assert result.interrupt is False
+
+    async def test_deny_can_interrupt(self):
+        decide = _Recorder(Decision(allow=False, message="用户未响应", interrupt=True))
+        bridge = _PermissionBridge(decide, None)
+        result = await bridge("Bash", {"command": "ls"}, FakeContext())
+        assert result.interrupt is True
+
+    async def test_remember_rewrites_the_suggestion_to_session_scope(self):
+        """「本会话总是允许」不该顺手改掉这个仓库的 settings.local.json。"""
+        suggestion = PermissionUpdate(
+            type="addRules",
+            rules=[PermissionRuleValue(tool_name="Bash", rule_content="curl *")],
+            behavior="allow",
+            destination="localSettings",
         )
+        decide = _Recorder(Decision(allow=True, remember=True))
+        bridge = _PermissionBridge(decide, None)
+        result = await bridge(
+            "Bash", {"command": "curl x"}, FakeContext(suggestions=[suggestion])
+        )
+        assert [u.destination for u in result.updated_permissions] == ["session"]
 
-        def fake_build(instruction, policy, **kwargs):
-            return [sys.executable, str(script)]
+    async def test_plan_mode_is_recognised(self):
+        decide = _Recorder(Decision(allow=True))
+        bridge = _PermissionBridge(decide, None)
+        await bridge(PLAN_TOOL, {"plan": "计划全文"}, FakeContext())
+        request = decide.requests[0]
+        assert request.kind == "plan"
+        assert request.plan_text == "计划全文"
 
-        monkeypatch.setattr(runner, "build_claude_command", fake_build)
-        monkeypatch.setattr(runner, "resolve_claude_binary", lambda b: b)
+    async def test_plan_approval_switches_the_mode_back(self):
+        """批完计划要把权限模式切回 default，否则后面每次改文件还得再按一次。"""
+        switched = []
 
-    return _install
+        class FakeClient:
+            async def set_permission_mode(self, mode):
+                switched.append(mode)
 
+        bridge = _PermissionBridge(_Recorder(Decision(allow=True)), None)
+        bridge.client = FakeClient()
+        await bridge(PLAN_TOOL, {"plan": "x"}, FakeContext())
+        assert switched == ["default"]
 
-@pytest.fixture
-def policy(tmp_path):
-    workdir = tmp_path / "work"
-    workdir.mkdir()
-    return ExecutionPolicy(workdir=workdir)
+    async def test_plan_denial_does_not_switch_the_mode(self):
+        switched = []
 
+        class FakeClient:
+            async def set_permission_mode(self, mode):
+                switched.append(mode)
 
-class TestResolveClaudeBinary:
-    def test_finds_binary_on_path(self):
-        # Windows 上叫 python、POSIX 上叫 python3，挑一个真在 PATH 里的名字。
-        # 早先写成 `resolve("python") or resolve("python3")`——or 接不住异常，
-        # 在没有 `python` 的 macOS 上第一个调用就抛了。
-        name = next(n for n in ("python3", "python") if shutil.which(n))
-        assert resolve_claude_binary(name)
+        bridge = _PermissionBridge(_Recorder(Decision(allow=False, message="不干")), None)
+        bridge.client = FakeClient()
+        await bridge(PLAN_TOOL, {"plan": "x"}, FakeContext())
+        assert switched == []
 
-    def test_missing_binary_raises(self):
-        with pytest.raises(ClaudeNotFound, match="PATH"):
-            resolve_claude_binary("definitely-not-a-real-binary-xyz")
+    async def test_events_are_emitted_around_the_wait(self):
+        seen = []
+        bridge = _PermissionBridge(
+            _Recorder(Decision(allow=True)), lambda k, p: seen.append((k, p))
+        )
+        await bridge("Bash", {"command": "ls"}, FakeContext())
+        assert [k for k, _ in seen] == ["permission_request", "permission_decision"]
 
-    def test_explicit_path_that_exists_is_returned(self, tmp_path):
-        target = tmp_path / "claude.exe"
-        target.write_text("", encoding="utf-8")
-        assert resolve_claude_binary(str(target)) == str(target)
+    async def test_waiting_time_is_accounted_separately(self):
+        """等人的时间不能算进任务超时——那是在等人，不是在跑。"""
+        import asyncio
 
-    def test_explicit_path_that_is_missing_raises(self, tmp_path):
-        with pytest.raises(ClaudeNotFound, match="不存在"):
-            resolve_claude_binary(str(tmp_path / "nope" / "claude"))
+        async def slow(request):
+            await asyncio.sleep(0.05)
+            return Decision(allow=True)
 
-
-class TestStreamJsonParser:
-    def test_captures_session_id(self):
-        p = StreamJsonParser()
-        p.feed_line(json.dumps({"type": "system", "subtype": "init", "session_id": "abc"}))
-        assert p.session_id == "abc"
-
-    def test_collects_written_files_in_order(self):
-        p = StreamJsonParser()
-        p.feed_line(json.dumps(_assistant_event(("Edit", "a.py"), ("Write", "b.md"))))
-        assert p.changed_files == ["a.py", "b.md"]
-
-    def test_deduplicates_repeated_edits(self):
-        p = StreamJsonParser()
-        p.feed_line(json.dumps(_assistant_event(("Edit", "a.py"))))
-        p.feed_line(json.dumps(_assistant_event(("Edit", "a.py"))))
-        assert p.changed_files == ["a.py"]
-
-    def test_ignores_read_only_tools(self):
-        p = StreamJsonParser()
-        p.feed_line(json.dumps(_assistant_event(("Read", "a.py"), ("Grep", "b.py"))))
-        assert p.changed_files == []
-
-    def test_captures_result_text(self):
-        p = StreamJsonParser()
-        p.feed_line(json.dumps({"type": "result", "result": "改好了", "is_error": False}))
-        assert p.result_text == "改好了"
-        assert p.is_error is False
-
-    def test_flags_error_result(self):
-        p = StreamJsonParser()
-        p.feed_line(json.dumps({"type": "result", "result": "炸了", "is_error": True}))
-        assert p.is_error is True
-        assert p.error_message == "炸了"
-
-    def test_skips_non_json_noise(self):
-        p = StreamJsonParser()
-        assert p.feed_line("Warning: something happened") is None
-        assert p.feed_line("") is None
-        assert p.session_id is None
-
-    def test_skips_json_that_is_not_an_object(self):
-        p = StreamJsonParser()
-        assert p.feed_line("[1, 2, 3]") is None
+        bridge = _PermissionBridge(slow, None)
+        await bridge("Bash", {"command": "ls"}, FakeContext())
+        assert bridge.waited_seconds >= 0.05
 
 
-class TestConfirmationExtraction:
-    def test_extracts_request_text(self):
-        text = f"我需要清理构建产物。\n{CONFIRM_MARKER} 需要执行 rm -rf dist 删除旧的构建输出"
-        assert extract_confirmation(text) == "需要执行 rm -rf dist 删除旧的构建输出"
+class TestAskUserQuestion:
+    """spike 实测的回填格式：updated_input = {questions: 原样, answers: {问题: label}}。"""
 
-    def test_returns_none_when_absent(self):
-        assert extract_confirmation("一切正常，已完成。") is None
+    QUESTIONS = {
+        "questions": [
+            {
+                "question": "用哪种语言？",
+                "header": "语言",
+                "options": [
+                    {"label": "Python", "description": "..."},
+                    {"label": "Go", "description": "..."},
+                ],
+                "multiSelect": False,
+            }
+        ]
+    }
 
-    def test_marker_without_detail_still_blocks(self):
-        assert extract_confirmation(CONFIRM_MARKER) is not None
+    async def test_answer_is_filled_back(self):
+        decide = _Recorder(Decision(allow=True, answer="Go"))
+        bridge = _PermissionBridge(decide, None)
+        result = await bridge(ASK_TOOL, self.QUESTIONS, FakeContext())
 
-    def test_strip_removes_only_the_marker_line(self):
-        text = f"第一行\n{CONFIRM_MARKER} 要删东西\n第三行"
-        assert strip_confirmation(text) == "第一行\n第三行"
+        assert isinstance(result, PermissionResultAllow)
+        assert result.updated_input["questions"] == self.QUESTIONS["questions"]
+        assert result.updated_input["answers"] == {"用哪种语言？": "Go"}
+        assert decide.requests[0].kind == "choice"
+        assert decide.requests[0].options == ("Python", "Go")
 
-    def test_strip_is_noop_without_marker(self):
-        assert strip_confirmation("干净的输出") == "干净的输出"
-
-
-class TestRunTask:
-    async def test_successful_run(self, fake_claude, policy):
-        fake_claude(
-            [
-                json.dumps({"type": "system", "subtype": "init", "session_id": "sess-9"}),
-                json.dumps(_assistant_event(("Write", "README.md"))),
-                json.dumps(
-                    {"type": "result", "result": "已补全 README。", "is_error": False,
-                     "session_id": "sess-9"}
-                ),
+    async def test_multiple_questions_are_asked_one_by_one(self):
+        """一次 AskUserQuestion 可能问好几个问题，电话上一次只能报一个。"""
+        payload = {
+            "questions": [
+                {
+                    "question": "语言？",
+                    "options": [{"label": "Python"}, {"label": "Go"}],
+                },
+                {
+                    "question": "要测试吗？",
+                    "options": [{"label": "要"}, {"label": "不要"}],
+                },
             ]
+        }
+        decide = _Recorder(
+            Decision(allow=True, answer="Python"), Decision(allow=True, answer="要")
         )
-        result = await run_task("补全 README", policy)
+        bridge = _PermissionBridge(decide, None)
+        result = await bridge(ASK_TOOL, payload, FakeContext())
 
-        assert result.ok is True
-        assert result.result_text == "已补全 README。"
-        assert result.session_id == "sess-9"
-        assert result.changed_files == ["README.md"]
-        assert result.is_blocked is False
-        assert result.error is None
+        assert len(decide.requests) == 2
+        assert result.updated_input["answers"] == {"语言？": "Python", "要测试吗？": "要"}
 
-    async def test_confirmation_request_blocks_the_task(self, fake_claude, policy):
-        final = f"准备清理构建目录。\n{CONFIRM_MARKER} 需要执行 rm -rf dist"
-        fake_claude(
-            [
-                json.dumps({"type": "system", "session_id": "sess-5"}),
-                json.dumps({"type": "result", "result": final, "is_error": False}),
+    async def test_options_beyond_the_keypad_limit_are_reported(self):
+        payload = {
+            "questions": [
+                {
+                    "question": "选一个",
+                    "options": [{"label": f"选项{i}"} for i in range(6)],
+                }
             ]
+        }
+        decide = _Recorder(Decision(allow=True, answer="选项0"))
+        bridge = _PermissionBridge(decide, None)
+        await bridge(ASK_TOOL, payload, FakeContext())
+        request = decide.requests[0]
+        assert len(request.options) == MAX_CHOICE_OPTIONS
+        # 静默丢弃会让用户以为系统没听懂他的问题
+        assert request.dropped == 2
+
+    async def test_denial_stops_the_whole_call(self):
+        decide = _Recorder(Decision(allow=False, message="没人可问"))
+        bridge = _PermissionBridge(decide, None)
+        result = await bridge(ASK_TOOL, self.QUESTIONS, FakeContext())
+        assert isinstance(result, PermissionResultDeny)
+        assert result.message == "没人可问"
+
+    async def test_malformed_input_is_passed_through(self):
+        """格式对不上就原样放行：这个工具本身没有副作用，卡住它没有收益。"""
+        decide = _Recorder()
+        bridge = _PermissionBridge(decide, None)
+        result = await bridge(ASK_TOOL, {"questions": []}, FakeContext())
+        assert isinstance(result, PermissionResultAllow)
+        assert decide.requests == []
+
+
+class TestPathGuard:
+    @pytest.fixture
+    def guard(self, tmp_path):
+        allowed = tmp_path / "projects"
+        allowed.mkdir()
+        policy = ExecutionPolicy(workdir=allowed, allowed_dirs=(allowed,))
+        return build_path_guard(policy), allowed
+
+    async def test_inside_the_whitelist_passes(self, guard):
+        hook, allowed = guard
+        out = await hook(
+            {"tool_name": "Write", "tool_input": {"file_path": str(allowed / "a.py")}},
+            None,
+            None,
         )
-        result = await run_task("清理构建产物", policy)
+        # 空 dict = "我没意见"。返回 allow 会把 can_use_tool 整个跳过，
+        # 那等于关掉了权限按钮。
+        assert out == {}
 
-        assert result.ok is False
-        assert result.is_blocked is True
-        assert result.needs_confirmation == "需要执行 rm -rf dist"
-        # 播报稿里不该带上这行协议标记
-        assert CONFIRM_MARKER not in result.result_text
-        assert result.result_text == "准备清理构建目录。"
-        # session_id 必须留下，放行后要靠它续跑
-        assert result.session_id == "sess-5"
-
-    async def test_nonzero_exit_is_a_failure(self, fake_claude, policy):
-        fake_claude([json.dumps({"type": "system", "session_id": "s"})], exit_code=2)
-        result = await run_task("x", policy)
-        assert result.ok is False
-        assert result.error is not None
-        assert result.is_blocked is False
-
-    async def test_error_result_event_is_a_failure(self, fake_claude, policy):
-        fake_claude(
-            [json.dumps({"type": "result", "result": "模型报错", "is_error": True})]
+    async def test_outside_is_denied(self, guard, tmp_path):
+        hook, _ = guard
+        out = await hook(
+            {"tool_name": "Write", "tool_input": {"file_path": str(tmp_path / "x.py")}},
+            None,
+            None,
         )
-        result = await run_task("x", policy)
-        assert result.ok is False
-        assert result.error == "模型报错"
+        assert out["hookSpecificOutput"]["permissionDecision"] == "deny"
 
-    async def test_timeout_kills_the_process(self, fake_claude, policy):
-        fake_claude(
-            [json.dumps({"type": "system", "session_id": "s"})] * 50,
-            delay=0.5,
+    async def test_dotdot_cannot_escape(self, guard, tmp_path):
+        hook, allowed = guard
+        out = await hook(
+            {
+                "tool_name": "Read",
+                "tool_input": {"file_path": str(allowed / ".." / "secret.txt")},
+            },
+            None,
+            None,
         )
-        result = await run_task("很慢的活", policy, timeout=0.8)
+        assert out["hookSpecificOutput"]["permissionDecision"] == "deny"
 
-        assert result.ok is False
-        assert result.timed_out is True
-        assert "中止" in (result.error or "")
-        # 超时也要保留已知的 session_id，方便事后追查
-        assert result.session_id == "s"
-
-    async def test_events_are_forwarded_to_callback(self, fake_claude, policy):
-        fake_claude(
-            [
-                json.dumps({"type": "system", "session_id": "s"}),
-                json.dumps({"type": "result", "result": "好了", "is_error": False}),
-            ]
+    async def test_bash_cwd_outside_is_denied(self, guard, tmp_path):
+        hook, _ = guard
+        out = await hook(
+            {"tool_name": "Bash", "tool_input": {"command": "ls", "cwd": str(tmp_path)}},
+            None,
+            None,
         )
-        seen: list[str] = []
-        await run_task("x", policy, on_event=lambda e: seen.append(e.get("type", "")))
-        assert seen == ["system", "result"]
+        assert out["hookSpecificOutput"]["permissionDecision"] == "deny"
 
-    async def test_noise_lines_do_not_break_parsing(self, fake_claude, policy):
-        fake_claude(
-            [
-                "Warning: 某个无关告警",
-                json.dumps({"type": "result", "result": "完成", "is_error": False}),
-                "另一行噪声",
-            ]
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "dd if=/dev/zero of=/dev/disk0",
+            "sudo shutdown -h now",
+            "cd x && npm publish",
+            "cat x > /dev/sda",
+        ],
+    )
+    async def test_red_lines_are_denied_even_in_the_whitelist(self, guard, command):
+        """红线 hook 认的是命令文本任意位置，`sudo` 前缀和 `&&` 都躲不掉。"""
+        hook, allowed = guard
+        out = await hook(
+            {"tool_name": "Bash", "tool_input": {"command": command, "cwd": str(allowed)}},
+            None,
+            None,
         )
-        result = await run_task("x", policy)
-        assert result.ok is True
-        assert result.result_text == "完成"
+        assert out["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+    @pytest.mark.parametrize("command", ["rm -rf build", "git push origin main", "curl https://x"])
+    async def test_grey_zone_commands_reach_the_button(self, guard, command):
+        """删文件、push、联网都不是红线——它们该弹一次按钮，用户批了就干。"""
+        hook, allowed = guard
+        out = await hook(
+            {"tool_name": "Bash", "tool_input": {"command": command, "cwd": str(allowed)}},
+            None,
+            None,
+        )
+        assert out == {}
+
+
+class TestRedLinePatterns:
+    def test_finds_all_categories(self):
+        assert find_red_lines("dd if=/dev/zero of=/dev/disk0") == ["磁盘级操作"]
+        assert find_red_lines("reboot") == ["关机或重启"]
+        assert find_red_lines("poetry publish") == ["发布软件包"]
+
+    def test_ordinary_commands_are_clean(self):
+        assert find_red_lines("pytest -q") == []
+        assert find_red_lines("git status") == []
+        # "add"、"address" 这类词里带 dd，不能误伤
+        assert find_red_lines("git add .") == []
+
+
+class TestPathAllowed:
+    def test_nonexistent_target_still_checks_out(self, tmp_path):
+        """Write 的目标文件通常还不存在，strict resolve 会直接抛。"""
+        assert path_allowed(tmp_path / "not-yet" / "a.py", [tmp_path]) is True
+
+    def test_claude_plans_dir_is_an_exception(self, tmp_path):
+        """plan 模式实测会往 ~/.claude/plans/ 写草稿，拦掉它 plan 就跑不动。"""
+        target = Path.home() / ".claude" / "plans" / "x.md"
+        assert path_allowed(target, [tmp_path]) is True
+
+
+class TestTruncate:
+    def test_short_text_untouched(self):
+        assert _truncate("abc") == ("abc", False)
+
+    def test_long_text_is_marked(self):
+        text, truncated = _truncate("x" * 9000)
+        assert truncated is True
+        assert text.endswith("（已截断）")
+
+
+class TestResolveCliPath:
+    def test_empty_means_use_the_bundled_cli(self):
+        assert resolve_cli_path("") is None
+        assert resolve_cli_path(None) is None
+
+    def test_missing_absolute_path_raises(self):
+        # 静默回落到 bundled 会让"我明明指定了另一个 CLI"变成一个查不出来的谜
+        with pytest.raises(ClaudeNotFound):
+            resolve_cli_path("/nope/claude")
+
+    def test_missing_on_path_raises(self):
+        with pytest.raises(ClaudeNotFound):
+            resolve_cli_path("definitely-not-a-real-binary-xyz")
+
+    def test_existing_absolute_path_is_kept(self, tmp_path):
+        fake = tmp_path / "claude"
+        fake.write_text("#!/bin/sh\n")
+        assert resolve_cli_path(str(fake)) == str(fake)
+
+
+class TestUrlHostsAreSpokenSeparately:
+    """播报稿会过 to_speech，那里的 URL 规则会把整段链接压成"一个链接"。
+
+    念摘要时这是对的，用在权限确认上就毁了这句话的全部价值——用户听到的是
+    "要访问一个链接，批准吗"，没法判断。所以域名要不带协议头再说一遍。
+    """
+
+    def test_bash_with_a_url_names_the_host(self):
+        from task_server.summarize import to_speech
+
+        text = describe_request("Bash", {"command": "curl -sS -i https://example.com"})
+        assert "example.com" in to_speech(text)
+
+    def test_webfetch_names_the_host(self):
+        from task_server.summarize import to_speech
+
+        text = describe_request("WebFetch", {"url": "https://example.com/a/b?q=1"})
+        assert "example.com" in to_speech(text)
+
+    def test_no_url_no_extra_clause(self):
+        assert describe_request("Bash", {"command": "rm -rf build"}) == "执行命令 rm -rf build"
+
+    def test_several_hosts_are_all_named(self):
+        text = describe_request(
+            "Bash", {"command": "curl https://a.example.com && curl https://b.example.com"}
+        )
+        assert "a.example.com" in text and "b.example.com" in text

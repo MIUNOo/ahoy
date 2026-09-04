@@ -1,9 +1,11 @@
 [project]
 name = "task-server"
 version = "0.1.0"
-description = "任务队列与 Claude Code headless 执行器，含 ARI 回拨触发"
+description = "任务队列与 Claude Agent SDK 执行器，含权限回调与事件落库"
+# Agent SDK 要求 >=3.10；这里跟着仓库原有的 3.11 底线走。
 requires-python = ">=3.11"
 dependencies = [
+    "claude-agent-sdk>=0.2.152",
     "fastapi>=0.111",
     "uvicorn[standard]>=0.30",
     "pydantic>=2.7",

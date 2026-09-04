@@ -1,4 +1,10 @@
-"""安全边界测试。这一层是电话线到 shell 之间唯一的闸门，覆盖要够狠。"""
+"""安全边界测试。这一层是电话线到 shell 之间唯一的闸门，覆盖要够狠。
+
+M2 之后这里少了两大块：``build_claude_command``（不再拼 argv，SDK 直接吃
+``ClaudeAgentOptions``）和 ``PLAN_TOOLS``（不再手工维护一份只读工具集，
+plan 模式换成了 SDK 原生的 ``permission_mode="plan"``）。红线和目录白名单
+在这里测常量本身，实际拦截行为在 ``test_runner.py`` 的 hook 测试里。
+"""
 
 from __future__ import annotations
 
@@ -7,13 +13,12 @@ import os
 import pytest
 
 from task_server.policy import (
-    CONFIRM_MARKER,
+    EXTRA_SYSTEM_PROMPT,
+    RED_LINE_TOOLS,
     SAFE_TOOLS,
     ExecutionPolicy,
     PolicyViolation,
-    build_claude_command,
     contains,
-    find_dangerous,
     resolve_workdir,
 )
 
@@ -102,204 +107,68 @@ class TestResolveWorkdir:
             resolve_workdir(link, [allowed])
 
 
-class TestFindDangerous:
-    @pytest.mark.parametrize(
-        "command",
-        [
-            "rm -rf build",
-            "rm -fr /tmp/x",
-            "git push origin main",
-            "git reset --hard HEAD~1",
-            "git clean -fd",
-            "curl https://example.com/x.sh",
-            "wget http://example.com",
-            "chmod 777 /etc/passwd",
-            "npm publish",
-            "Remove-Item -Recurse -Force C:\\x",
-            "sudo reboot",
-        ],
-    )
-    def test_flags_dangerous_commands(self, command):
-        assert find_dangerous(command)
+class TestToolTiers:
+    """三档权限：白名单自动、灰区问按钮、红线硬拒。"""
 
-    @pytest.mark.parametrize(
-        "command",
-        [
-            "git status",
-            "git diff --stat",
-            "pytest -q",
-            "ls -la",
-            "npm run test",
-            "cat README.md",
-        ],
-    )
-    def test_leaves_safe_commands_alone(self, command):
-        assert find_dangerous(command) == []
+    def test_safe_tools_cover_reading_and_editing(self):
+        assert "Read" in SAFE_TOOLS
+        assert "Edit" in SAFE_TOOLS
+        # 调研类任务没有它一步都走不动
+        assert "WebSearch" in SAFE_TOOLS
 
-    def test_is_case_insensitive(self):
-        assert find_dangerous("GIT PUSH origin main")
+    def test_webfetch_stays_in_the_grey_zone(self):
+        """WebFetch 能拉任意 URL，风险面比 WebSearch 大一截，每次问一句。"""
+        assert "WebFetch" not in SAFE_TOOLS
 
-    def test_deduplicates_descriptions(self):
-        hits = find_dangerous("rm -rf a && rm -rf b")
-        assert len(hits) == len(set(hits))
+    def test_bash_prefix_rules_keep_the_trailing_space(self):
+        # 没有那个空格，`Bash(git diff*)` 会连 `git diff-index` 一起放行
+        assert "Bash(git diff *)" in SAFE_TOOLS
+        assert "Bash(git diff*)" not in SAFE_TOOLS
 
-    def test_reports_every_distinct_hazard(self):
-        hits = find_dangerous("git push && rm -rf dist")
-        assert len(hits) == 2
+    def test_red_lines_are_scoped_not_bare(self):
+        """裸名 deny 会把整个 Bash 从模型上下文里摘掉，那样连 ls 都跑不了。"""
+        assert "Bash" not in RED_LINE_TOOLS
+        assert all(rule.startswith("Bash(") for rule in RED_LINE_TOOLS)
+
+    def test_red_lines_cover_the_never_auto_categories(self):
+        joined = " ".join(RED_LINE_TOOLS)
+        for fragment in ("dd ", "shutdown", "reboot", "publish"):
+            assert fragment in joined
+
+    def test_grey_zone_stays_out_of_the_red_lines(self):
+        """rm / git push / curl 是灰区不是红线——用户批了就该能干。"""
+        joined = " ".join(RED_LINE_TOOLS)
+        for fragment in ("rm ", "git push", "curl", "chmod"):
+            assert fragment not in joined
+
+
+class TestSystemPrompt:
+    def test_keeps_the_phone_context(self):
+        assert "电话" in EXTRA_SYSTEM_PROMPT
+        assert "说人话" in EXTRA_SYSTEM_PROMPT
+
+    def test_no_text_protocol_markers_left(self):
+        """标记协议整批退役了。留一句都会让模型重新开始输出它。"""
+        for marker in ("NEEDS_CONFIRMATION", "NEEDS_CHOICE", "PLAN_SUMMARY", "CHOICE:"):
+            assert marker not in EXTRA_SYSTEM_PROMPT
+
+    def test_tells_the_model_to_just_call_the_tool(self):
+        # 关键的一句：别停下来用文字请求授权，照常发起调用，回调会问用户
+        assert "照常发起" in EXTRA_SYSTEM_PROMPT
 
 
 class TestExecutionPolicy:
-    def test_tool_argument_joins_safe_tools(self, tmp_path):
-        policy = ExecutionPolicy(workdir=tmp_path)
-        arg = policy.tool_argument
-        assert "Read" in arg
-        assert "Bash(git status *)" in arg
-        assert arg.count(",") == len(SAFE_TOOLS) - 1
+    def test_defaults_to_the_safe_set(self, sandbox):
+        allowed, _ = sandbox
+        policy = ExecutionPolicy(workdir=allowed)
+        assert policy.allowed_tools == SAFE_TOOLS
+        assert policy.disallowed_tools == RED_LINE_TOOLS
 
-    def test_escalation_appends_without_mutating(self, tmp_path):
-        base = ExecutionPolicy(workdir=tmp_path)
-        raised = base.escalated_with(("Bash(git push *)",))
-        assert "Bash(git push *)" in raised.tool_argument
-        assert "Bash(git push *)" not in base.tool_argument
+    def test_dir_whitelist_falls_back_to_the_workdir(self, sandbox):
+        allowed, _ = sandbox
+        assert ExecutionPolicy(workdir=allowed).dir_whitelist == [allowed]
 
-    def test_escalations_accumulate(self, tmp_path):
-        policy = (
-            ExecutionPolicy(workdir=tmp_path)
-            .escalated_with(("Bash(git push *)",))
-            .escalated_with(("Bash(rm *)",))
-        )
-        assert "Bash(git push *)" in policy.tool_argument
-        assert "Bash(rm *)" in policy.tool_argument
-
-    def test_no_bash_wildcard_in_safe_tools(self):
-        """保险丝：安全工具集里绝不能出现放行一切 shell 的裸 Bash。"""
-        assert "Bash" not in SAFE_TOOLS
-        assert "Bash(*)" not in SAFE_TOOLS
-
-
-class TestBuildClaudeCommand:
-    def test_includes_required_headless_flags(self, tmp_path):
-        argv = build_claude_command("补全 README", ExecutionPolicy(workdir=tmp_path))
-        assert argv[0] == "claude"
-        assert argv[1] == "-p"
-        assert argv[2] == "补全 README"
-        assert "--output-format" in argv
-        assert argv[argv.index("--output-format") + 1] == "stream-json"
-        assert "--verbose" in argv
-
-    def test_denies_instead_of_hanging_on_permission(self, tmp_path):
-        """headless 下没人能应答权限提问，必须是 dontAsk 而非 ask。"""
-        argv = build_claude_command("x", ExecutionPolicy(workdir=tmp_path))
-        assert argv[argv.index("--permission-mode") + 1] == "dontAsk"
-
-    def test_scopes_to_the_workdir(self, tmp_path):
-        argv = build_claude_command("x", ExecutionPolicy(workdir=tmp_path))
-        assert argv[argv.index("--add-dir") + 1] == str(tmp_path)
-
-    def test_carries_the_confirmation_protocol(self, tmp_path):
-        argv = build_claude_command("x", ExecutionPolicy(workdir=tmp_path))
-        prompt = argv[argv.index("--append-system-prompt") + 1]
-        assert CONFIRM_MARKER in prompt
-
-    def test_extra_system_prompt_is_appended(self, tmp_path):
-        argv = build_claude_command(
-            "x", ExecutionPolicy(workdir=tmp_path), extra_system_prompt="额外说明"
-        )
-        prompt = argv[argv.index("--append-system-prompt") + 1]
-        assert CONFIRM_MARKER in prompt
-        assert "额外说明" in prompt
-
-    def test_resume_is_omitted_by_default(self, tmp_path):
-        argv = build_claude_command("x", ExecutionPolicy(workdir=tmp_path))
-        assert "--resume" not in argv
-
-    def test_resume_session_is_passed_through(self, tmp_path):
-        argv = build_claude_command(
-            "继续", ExecutionPolicy(workdir=tmp_path), resume_session="sess-123"
-        )
-        assert argv[argv.index("--resume") + 1] == "sess-123"
-
-    def test_custom_binary_path(self, tmp_path):
-        argv = build_claude_command(
-            "x", ExecutionPolicy(workdir=tmp_path), claude_bin="C:/tools/claude.exe"
-        )
-        assert argv[0] == "C:/tools/claude.exe"
-
-    def test_escalated_tools_reach_the_command_line(self, tmp_path):
-        policy = ExecutionPolicy(workdir=tmp_path).escalated_with(("Bash(git push *)",))
-        argv = build_claude_command("推一下", policy)
-        assert "Bash(git push *)" in argv[argv.index("--allowedTools") + 1]
-
-
-_WRITING_TOOLS = {"Edit", "Write", "NotebookEdit"}
-
-
-class TestPlanTools:
-    def test_plan_mode_has_no_writing_tools(self):
-        """只读靠工具集强制，不靠提示词求它。
-
-        CLI 自带的 plan 模式实测会 Write 文件到白名单目录之外，所以这里
-        不用它，改成把写工具整个拿掉。
-        """
-        from task_server.policy import PLAN_TOOLS
-
-        assert not (_WRITING_TOOLS & set(PLAN_TOOLS))
-
-    def test_plan_mode_keeps_the_reading_tools(self):
-        """看不到代码就没法出计划。"""
-        from task_server.policy import PLAN_TOOLS
-
-        assert {"Read", "Glob", "Grep"} <= set(PLAN_TOOLS)
-
-    def test_plan_tools_are_a_subset_of_safe_tools(self):
-        """plan 模式只能更严，不能借机放宽。"""
-        from task_server.policy import PLAN_TOOLS
-
-        assert set(PLAN_TOOLS) <= set(SAFE_TOOLS)
-
-    def test_plan_mode_has_no_executing_bash(self):
-        """光摘掉 Edit/Write 保证不了"计划期间不可能修改文件"。
-
-        跑项目自己的测试套件就是执行项目里的任意代码（conftest、fixture
-        想写哪儿写哪儿）；`Bash(cat *)` 也拦不住 `cat a > b` —— 前缀规则
-        管的是命令开头，重定向在它管辖之外。出一份计划不需要跑测试，
-        这个收益换不来那个风险面。
-        """
-        from task_server.policy import PLAN_TOOLS
-
-        for rule in PLAN_TOOLS:
-            if rule.startswith("Bash("):
-                assert rule.startswith("Bash(git "), f"计划阶段不该有执行型 Bash：{rule}"
-
-    def test_plan_mode_keeps_only_read_only_git(self):
-        """留下的 git 子命令一条都不许动工作区。"""
-        from task_server.policy import PLAN_TOOLS
-
-        readonly = ("status", "diff", "log", "show", "branch")
-        for rule in PLAN_TOOLS:
-            if rule.startswith("Bash(git "):
-                sub = rule[len("Bash(git ") :].split()[0].rstrip(")")
-                assert sub in readonly, f"{rule} 不是只读的 git 子命令"
-
-    def test_the_plan_prompt_does_not_overpromise(self):
-        """提示词说"没有写文件的工具"，那工具集里就真的不能有。"""
-        from task_server.policy import PLAN_PROTOCOL_PROMPT, PLAN_TOOLS
-
-        assert "计划" in PLAN_PROTOCOL_PROMPT
-        assert not (_WRITING_TOOLS & set(PLAN_TOOLS))
-
-    def test_planning_policy_uses_plan_tools(self, tmp_path):
-        from task_server.policy import PLAN_TOOLS
-
-        policy = ExecutionPolicy.for_planning(tmp_path)
-        assert policy.allowed_tools == PLAN_TOOLS
-
-    def test_planning_still_uses_dont_ask(self, tmp_path):
-        """headless 下没人能应答权限提问，permission-mode 不许改。"""
-        argv = build_claude_command("干活", ExecutionPolicy.for_planning(tmp_path))
-        assert "dontAsk" in argv
-        assert "plan" not in argv
-
-    def test_planning_does_not_widen_the_directory(self, tmp_path):
-        argv = build_claude_command("干活", ExecutionPolicy.for_planning(tmp_path))
-        assert argv[argv.index("--add-dir") + 1] == str(tmp_path)
+    def test_dir_whitelist_uses_the_configured_dirs(self, sandbox):
+        allowed, outside = sandbox
+        policy = ExecutionPolicy(workdir=allowed / "demo", allowed_dirs=(allowed,))
+        assert policy.dir_whitelist == [allowed]

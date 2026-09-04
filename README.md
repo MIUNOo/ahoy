@@ -391,11 +391,12 @@ python scripts/call-me.py --status                   # 只看当前任务状况
 |---|---|
 | 谁能派活 | `ALLOWED_CALLER_IDS` 主叫白名单，名单外的来电直接挂掉；可另配 `VOICE_PIN` |
 | 能在哪干活 | `ALLOWED_DIRS` 目录白名单，路径先 `resolve()` 再比对，`..` 和符号链接都跑不出去 |
-| 能用什么工具 | `claude -p` 只拿到读写 + 一批只读 shell 命令的白名单，配 `--permission-mode dontAsk`，未授权操作被直接拒绝而不是挂起等人 |
-| 危险操作 | 追加的系统提示要求 Claude 停下来输出 `NEEDS_CONFIRMATION:` 而不是硬闯；执行器另外用正则独立复核一遍，不完全依赖模型自觉 |
+| 能用什么工具 | 三档：`SAFE_TOOLS` 白名单自动放行；其余一切（任意 Bash、WebFetch、git push…）落到 Agent SDK 的 `can_use_tool` 回调，变成电话上的一次按键；红线走 `disallowed_tools` 硬拒 |
+| 危险操作 | **不靠模型自觉。** SDK 把工具名和完整入参结构化地交到回调手上，进程阻塞在那次调用上等按钮，批准后从阻塞点继续——不猜工具、不重起进程（见 M2） |
 
-被认定为危险的包括：递归删除、`git push`、`git reset --hard`、`git clean -fd`、
-对外发网络请求、改权限、磁盘级操作、关机重启、发布软件包。命中后任务转入
+红线（`disallowed_tools` + `PreToolUse` hook，auto 模式也批不掉）：磁盘级操作、
+关机重启、发布软件包、直接写块设备，以及白名单目录之外的任何路径。
+删除、`git push`、改权限、对外发网络请求这些不是红线而是灰区，命中后任务转入
 `needs_confirm` 等你口头放行，得到许可才用 `--resume` 带着放宽的权限续跑。
 
 ## 已知问题
@@ -498,9 +499,10 @@ tail -f ~/.local/asterisk/var/log/asterisk/messages
 - [x] **M4** 派活链路 —— 语音派活 → `claude -p` 执行 → 落终态并生成播报稿，已实拨验证
 - [x] **M5** 回电播报 —— 完整闭环已实拨跑通：电话派活 → 挂断 → 后台执行 →
       主动回拨 → 语音播报 → 念完销账
-- [x] **M6** 安全边界 —— 主叫白名单、目录白名单、工具白名单、危险操作拦截与
-      `NEEDS_CONFIRMATION` 协议均已生效，且在真实通话中被触发验证过
-      （模型要求重命名文件时主动停下请求授权）
+- [x] **M6** 安全边界 —— 主叫白名单、目录白名单、工具白名单、危险操作拦截均
+      已生效，且在真实通话中被触发验证过（模型要求重命名文件时主动停下请求授权）。
+      当时的授权通道是文本标记协议，已在原生 App 重构的 M2 里被 Agent SDK 的
+      权限回调取代
 - [x] **M7** Claude Code skill 与完整文档 —— `skill/speech2agent/SKILL.md`
       与 `scripts/call-me.py`，可在 Claude Code 里或命令行直接触发回拨
 

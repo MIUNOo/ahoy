@@ -32,6 +32,8 @@ class Settings(BaseSettings):
     task_server_port: int = 8091
 
     task_db_path: str = "./data/tasks.db"
+    # Agent SDK 自带一份 CLI，留空就用它。这台机器上 /opt/homebrew/bin/claude
+    # 是已登录的那一个，所以默认还是指向系统里的 claude（见 runner.resolve_cli_path）。
     claude_bin: str = "claude"
     task_timeout_seconds: int = 900
 

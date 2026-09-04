@@ -202,8 +202,8 @@ python3 -m venv .venv
 TCC 授权，不值当。绑的端口（5060/8088/8090/8091）全都 >1024，本来也不需要 root。
 
 `KeepAlive` 比 Windows 时代的计划任务强：那边是登录时触发 + 重试 3 次就放弃，
-且**机器重启后没人登录就不恢复**；LaunchAgent 配合自动登录没有这个缺口，
-`KeepAlive` 也是真正的常驻监督。启动顺序也全靠它——launchd 没有 systemd 的
+`KeepAlive` 是真正的常驻监督。但「重启后没人登录就不恢复」这个缺口
+**LaunchAgent 并没有完全填上**，见下面的 FileVault 一节。启动顺序也全靠它——launchd 没有 systemd 的
 `After=`，Asterisk 要等 tailscaled 起来才绑得上 Tailscale 地址，网关起来要连
 ARI，起早了就退出，`ThrottleInterval` 5 秒后重拉，直到依赖就绪。**装完立刻看
 到 gateway「没在跑」是正常的**，等几秒再 `launchctl print` 就是 running 了。
@@ -211,7 +211,8 @@ ARI，起早了就退出，`ThrottleInterval` 5 秒后重拉，直到依赖就�
 还要做两件系统设置，否则等于白装：
 
 - **自动登录**：系统设置 → 用户与群组 → 自动以此用户身份登录。LaunchAgent 是
-  登录时加载的，不开这个，重启后没人登录就什么都不起来
+  登录时加载的，不开这个，重启后没人登录就什么都不起来。
+  **开着 FileVault 的话这一项是灰的**，见下一节
 - **关掉插电时的自动睡眠**：MacBook 睡下去就是服务器失联，这是 macOS 版的
   「WSL 空闲回收」，性质一样、会一样地咬人。系统设置 → 电池 → 选件，或者：
 
@@ -223,6 +224,37 @@ ARI，起早了就退出，`ThrottleInterval` 5 秒后重拉，直到依赖就�
   出厂默认可能是 `sleep 1`（空闲一分钟就睡），务必确认改掉了。
 
 验收方式只有一个，别省：**重启 Mac，不手动做任何事，直接拨电话。**
+
+验收时确认服务确实是开机起来的，而不是你登录后手工拉的——pid 是三位数、且
+`uptime` 和日志里第一条 `通话开始` 只差一两分钟，才算数：
+
+```bash
+uptime
+for l in asterisk gateway taskserver; do
+    launchctl print "gui/$(id -u)/com.speech2agent.$l" | grep -E 'state = running|pid = '
+done
+```
+
+### FileVault：无人值守到不了 100%
+
+**FileVault 开着时自动登录不可用**，这是 macOS 的硬限制：开机必须先拿到解锁
+密码，而 LaunchAgent 是登录之后才加载的。所以开着 FileVault 的机器，真实
+情况是：
+
+- 计划内的重启 → 用 `sudo fdesetup authrestart`。它把解锁密钥在内存里留一次，
+  重启后自动解锁并登录，服务照常起来，全程无人值守
+- 意外掉电后来电 → **服务不会自己回来**，必须有人去机器前输密码
+
+三选一，按机器的实际处境定：
+
+| 做法 | 无人值守 | 代价 |
+|---|---|---|
+| 保留 FileVault，计划内重启走 `authrestart` | 掉电时断 | 无 |
+| 关 FileVault + 开自动登录 | 完全 | 整盘明文，笔记本不建议 |
+| 改 LaunchDaemon（root，登录前加载） | 完全 | 要处理 `~/.claude` 的跨用户凭据和 TCC 授权 |
+
+固定放在家里插电常开的机器，第一行就够——意外断电是低频事件，为它把整盘
+加密关掉不划算。
 
 ## 电话里能说什么
 

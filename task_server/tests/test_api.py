@@ -10,6 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from task_server.api import ActiveProject, create_app, describe_active
+from task_server.events import Event, sse_frame
 from task_server.executor import TaskExecutor
 from task_server.store import Task, TaskStatus, TaskStore
 
@@ -350,12 +351,42 @@ class TestTranscript:
     def test_unknown_task_is_404(self, client):
         assert client.get("/tasks/nope/transcript").status_code == 404
 
-    def test_seq_is_per_task(self, client, store, workspace):
+    def test_seq_is_per_session(self, client, store, workspace):
+        """seq 按**会话**递增（M3 改的；M2 时是按任务）。
+
+        同一个会话里的第二个任务接着上一个的号往下排——会话页要把这条对话的
+        所有事件连成一条流，断线时客户端只带一个 after=seq 回来补齐。
+        """
+        a = _make_task(store, workspace, "活 A")
+        b = _make_task(store, workspace, "活 B")
+        assert a.session_id == b.session_id  # 同 workdir，落进同一个会话
+        store.append_event(a.id, "assistant_text", {"text": "a1"})
+        store.append_event(b.id, "assistant_text", {"text": "b1"})
+        assert store.list_events(b.id)[0].seq == 2
+        assert [e.seq for e in store.list_session_events(a.session_id)] == [1, 2]
+
+    def test_session_transcript_aggregates_the_whole_conversation(
+        self, client, store, workspace
+    ):
         a = _make_task(store, workspace, "活 A")
         b = _make_task(store, workspace, "活 B")
         store.append_event(a.id, "assistant_text", {"text": "a1"})
         store.append_event(b.id, "assistant_text", {"text": "b1"})
-        assert store.list_events(b.id)[0].seq == 1
+        body = client.get(f"/sessions/{a.session_id}/transcript").json()
+        assert [e["seq"] for e in body["events"]] == [1, 2]
+        assert [e["task_id"] for e in body["events"]] == [a.id, b.id]
+
+    def test_session_transcript_after_returns_only_the_tail(
+        self, client, store, workspace
+    ):
+        a = _make_task(store, workspace, "活 A")
+        store.append_event(a.id, "assistant_text", {"text": "a1"})
+        store.append_event(a.id, "assistant_text", {"text": "a2"})
+        body = client.get(f"/sessions/{a.session_id}/transcript?after=1").json()
+        assert [e["payload"]["text"] for e in body["events"]] == ["a2"]
+
+    def test_session_transcript_of_an_unknown_session_is_404(self, client):
+        assert client.get("/sessions/nope/transcript").status_code == 404
 
 
 class TestApproveScope:
@@ -391,3 +422,111 @@ class TestApproveScope:
         task = self._park(store, workspace)
         client.post(f"/tasks/{task.id}/approve", json={"scope": "session"})
         assert seen["remember"] is True
+
+
+class TestSessionsApi:
+    """会话的增删查改。App 首页那一屏全靠这几条。"""
+
+    def test_list_starts_empty(self, client):
+        assert client.get("/sessions").json() == []
+
+    def test_create_defaults_to_the_current_project(self, client, workspace):
+        body = client.post("/sessions", json={}).json()
+        assert body["workdir"] == str(workspace.resolve())
+        assert body["status"] == "idle"
+        assert body["claude_session_id"] is None
+
+    def test_create_refuses_a_directory_outside_the_whitelist(self, client, tmp_path):
+        outside = tmp_path / "别处"
+        outside.mkdir()
+        # 新开会话不等于放宽边界，走的是和执行时同一套目录校验
+        assert client.post("/sessions", json={"workdir": str(outside)}).status_code == 403
+
+    def test_get_one(self, client):
+        created = client.post("/sessions", json={"title": "甲"}).json()
+        assert client.get(f"/sessions/{created['id']}").json()["title"] == "甲"
+
+    def test_get_unknown_is_404(self, client):
+        assert client.get("/sessions/nope").status_code == 404
+
+    def test_rename(self, client):
+        created = client.post("/sessions", json={}).json()
+        renamed = client.patch(
+            f"/sessions/{created['id']}", json={"title": "重构 README"}
+        ).json()
+        assert renamed["title"] == "重构 README"
+        assert client.get(f"/sessions/{created['id']}").json()["title"] == "重构 README"
+
+    def test_rename_unknown_is_404(self, client):
+        assert client.patch("/sessions/nope", json={"title": "x"}).status_code == 404
+
+    def test_delete_archives_instead_of_deleting(self, client):
+        created = client.post("/sessions", json={}).json()
+        assert client.delete(f"/sessions/{created['id']}").json()["archived"] is True
+        assert client.get("/sessions").json() == []
+        # 归档不是删除：直接问它还在
+        assert client.get(f"/sessions/{created['id']}").status_code == 200
+        assert len(client.get("/sessions?include_archived=true").json()) == 1
+
+    def test_delete_unknown_is_404(self, client):
+        assert client.delete("/sessions/nope").status_code == 404
+
+
+class TestDispatchLandsInASession:
+    """派活必须有归属。电话入口不会说"哪个会话"，服务端得替它决定。"""
+
+    def test_without_a_session_it_lands_in_the_latest_active_one(self, client):
+        first = client.post("/sessions", json={"title": "甲"}).json()
+        second = client.post("/sessions", json={"title": "乙"}).json()
+        # 最近建的那个就是最近活跃的
+        body = client.post("/tasks", json={"instruction": "补全 README"}).json()
+        assert body["session_id"] == second["id"]
+        assert body["session_id"] != first["id"]
+
+    def test_without_any_session_one_is_created(self, client, workspace):
+        body = client.post("/tasks", json={"instruction": "补全 README"}).json()
+        assert body["session_id"]
+        sessions = client.get("/sessions").json()
+        assert [s["id"] for s in sessions] == [body["session_id"]]
+        # 首条指令给会话起了名
+        assert sessions[0]["title"] == "补全 README"
+        assert sessions[0]["workdir"] == str(workspace.resolve())
+
+    def test_an_explicit_session_wins(self, client):
+        target = client.post("/sessions", json={"title": "甲"}).json()
+        client.post("/sessions", json={"title": "乙"})  # 更近，但没被指定
+        body = client.post(
+            "/tasks", json={"instruction": "干活", "session_id": target["id"]}
+        ).json()
+        assert body["session_id"] == target["id"]
+
+    def test_an_unknown_session_is_404(self, client):
+        response = client.post(
+            "/tasks", json={"instruction": "干活", "session_id": "nope"}
+        )
+        assert response.status_code == 404
+
+    def test_the_task_view_carries_the_session(self, client):
+        body = client.post("/tasks", json={"instruction": "干活"}).json()
+        assert client.get(f"/tasks/{body['task_id']}").json()["session_id"] == body["session_id"]
+
+
+class TestSseFrame:
+    """SSE 的线上格式。
+
+    这里只测「一条事件长什么样」，不起 HTTP 流：``/events`` 是一条**故意不
+    结束**的响应，用 TestClient 的同步 portal 或 httpx 的 ASGI transport 去读
+    都会在收尾时挂死（两种都实测过）。端到端那一步用 `curl -N` 验真流，
+    消费侧的解析由网关的 `test_taskclient_events` 覆盖。
+    """
+
+    def test_carries_id_type_and_json(self):
+        frame = sse_frame(Event(seq=7, type="transcript", data={"text": "改完了"}))
+        assert frame.startswith(b"id: 7\nevent: transcript\ndata: ")
+        assert frame.endswith(b"\n\n")
+        assert "改完了" in frame.decode("utf-8")
+
+    def test_json_stays_on_one_line(self):
+        """SSE 靠换行分帧，data 里混进真换行就是把一条事件劈成两半。"""
+        frame = sse_frame(Event(seq=1, type="transcript", data={"text": "第一行\n第二行"}))
+        assert frame.decode("utf-8").count("\n") == 4  # id / event / data / 空行

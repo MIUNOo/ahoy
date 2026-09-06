@@ -116,8 +116,8 @@ class TestFieldUpdates:
     def test_update_fields_leaves_status_alone(self, store):
         task = _new_task(store)
         store.transition(task.id, TaskStatus.RUNNING)
-        updated = store.update_fields(task.id, session_id="sess-abc")
-        assert updated.session_id == "sess-abc"
+        updated = store.update_fields(task.id, claude_session_id="sess-abc")
+        assert updated.claude_session_id == "sess-abc"
         assert updated.status is TaskStatus.RUNNING
 
     def test_changed_files_round_trip_as_json(self, store):
@@ -133,7 +133,7 @@ class TestFieldUpdates:
 
     def test_update_missing_task_raises(self, store):
         with pytest.raises(TaskNotFound):
-            store.update_fields("nope", session_id="x")
+            store.update_fields("nope", claude_session_id="x")
 
 
 class TestQueries:

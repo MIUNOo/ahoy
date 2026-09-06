@@ -14,17 +14,30 @@
   C→S        ``hello {token, device_token?}``        鉴权 + 上报 APNs 设备令牌（M4 才用）
   C→S        ``talk_start`` / ``talk_end``           按住说话按钮按下 / 松开
   C→S        ``hotkey {key}``                        1/2/3/5/0 等热键，等价于电话按键
+  C→S        ``session_open {session_id, after_seq}`` 绑定这条连接的当前 agent 会话
+  C→S        ``permission {request_id, decision}``   权限按钮：allow / deny / allow_always
+  C→S        ``answer {request_id, choice}``         回答 agent 的多选提问
   C→S        ``bye``                                 主动结束会话
   S→C        ``asr_partial {text}`` / ``asr_final``  实时字幕
   S→C        ``say_start {text}`` / ``say_end``      agent 回复的文字版，随 TTS 音频同步
+  S→C        ``session_list {sessions}``             握手后的会话列表快照
+  S→C        ``session_event {session}``             单个会话的状态变化（全量推）
+  S→C        ``transcript {session_id, seq, event}`` 终端式逐条事件（只推当前会话）
+  S→C        ``permission_request {...}``            agent 卡在一次要授权的调用上（全量推）
+  S→C        ``task_event {task}``                   任务状态变化
   S→C        ``error {message}``                     鉴权失败等，紧接着关连接
   =========  =====================================  ===================================
 
-``task_event`` / ``report``（M3 / M4）尚未接入。
+``report``（M6）尚未接入，播报仍走 announcer 的轮询回拨。
+
+**命名**：task-server 的 Session 在这里一律叫 ``agent_session``。本模块里的
+"session"（:class:`~voice_gateway.session.CallSession`）说的是一通电话，两者
+不是一回事，混着写会让每一处 ``session_id`` 都要先猜是哪一种。
 
 :class:`~voice_gateway.session.CallSession` 只认 :class:`~voice_gateway.transport.Transport`，
-所以这里的活是三件：把 WS 帧翻译成 ``TransportEvent``（:class:`WsTransport`）、
-把 session 的字幕钩子翻译成 S→C 文本帧、再按 ``__main__`` 里那套把 ASR / TTS /
+所以这里的活是四件：把 WS 帧翻译成 ``TransportEvent``（:class:`WsTransport`）、
+把控制帧交给 :class:`AppClient`（会话绑定与权限按钮）、把 task-server 的 SSE
+扇给所有连接（:class:`EventHub`）、再按 ``__main__`` 里那套把 ASR / TTS /
 :class:`~voice_gateway.dialog.DialogRouter` 拼起来跑一次会话。
 
 独立进程，联调不需要 Asterisk：``python -m voice_gateway.ws_server``。
@@ -38,7 +51,7 @@ import contextlib
 import json
 import signal
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 
 import structlog
 import websockets
@@ -51,7 +64,7 @@ from .constants import BYTES_PER_FRAME
 from .dialog import DialogRouter
 from .registry import CallContext
 from .session import CallSession
-from .taskclient import TaskClient
+from .taskclient import AgentSession, ServerEvent, TaskClient, TaskServerError
 from .transport import AudioIn, DtmfIn, TalkEnd, TalkStart, TransportEvent
 from .tts import TtsClient, credentials_from_settings as tts_credentials
 
@@ -59,6 +72,14 @@ log = structlog.get_logger(__name__)
 
 # 握手帧要在这么多秒内到，否则当作坏连接踢掉。
 HANDSHAKE_TIMEOUT = 5.0
+
+# 事件流断了之后隔多久重连。断线期间发生的事不会丢：重连时带 after=<seq>，
+# 服务端把这中间的补齐（补不齐会先给一条 reset，见 EventHub._fanout）。
+EVENT_RECONNECT_SECONDS = 2.0
+
+# 走 AppClient 而不是 Transport 的控制帧。它们不是"通话里发生的事"，
+# 和音频、按键不同路：会话绑定和权限按钮跟有没有在说话完全无关。
+CONTROL_TYPES = frozenset({"session_open", "permission", "answer"})
 
 
 class WsProtocolError(Exception):
@@ -155,8 +176,11 @@ class WsTransport:
     """把 :class:`WsConnection` 适配成 session 面对的
     :class:`~voice_gateway.transport.Transport`。"""
 
-    def __init__(self, conn: WsConnection) -> None:
+    def __init__(self, conn: WsConnection, on_control=None) -> None:
         self._conn = conn
+        # 会话绑定和权限按钮这类控制帧交给它。走同一个读循环而不是另开一个
+        # 读者：一条 WS 只能有一个人在 recv，两个读者会互相抢帧。
+        self._on_control = on_control
         # 二进制帧可能不是 20ms 对齐的。攒着，只吐整帧给 session ——
         # VAD 和 AudioSocket 路径一样期望 320 字节一帧。
         self._pcm = bytearray()
@@ -197,6 +221,12 @@ class WsTransport:
                     yield DtmfIn(key)
                 else:
                     log.warning("hotkey 帧没带 key")
+            elif kind in CONTROL_TYPES:
+                if self._on_control is None:
+                    log.warning("这条连接没接控制面，丢弃控制帧", type=kind)
+                    continue
+                # 控制帧不产生 TransportEvent：它们和"通话里发生了什么"无关。
+                await self._on_control(msg)
             elif kind == "bye":
                 log.info("App 主动结束会话")
                 return
@@ -210,6 +240,276 @@ class WsTransport:
 
     async def hangup(self) -> None:
         await self._conn.hangup()
+
+
+class AppClient:
+    """一条 App 连接的控制面：绑哪个 agent 会话、收哪些事件、按钮打回哪里。
+
+    和 :class:`WsConnection` 分工明确：那个只管帧的收发，这个管协议语义。
+    分开是为了能单测——控制面的每一条规则（只收当前会话的 transcript、
+    session_event 全量推、按钮打到 request_id）都不需要 ASR/TTS 就能验。
+
+    **只收当前会话的 transcript，但 session_event 和 permission_request 全量推。**
+    终端页一次只看一个会话，混进别的会话的行就是串台；而列表页要看所有会话的
+    状态和红点，漏推等于用户在列表上看不到"另一个会话在等你批准"。
+    """
+
+    def __init__(self, conn: WsConnection, tasks: TaskClient) -> None:
+        self._conn = conn
+        self._tasks = tasks
+        self.agent_session_id: str | None = None
+        # 绑定变化时通知外面（run_session 用它把 DialogRouter 也对准同一个
+        # 会话）。控制面和对话路由是两个对象，不接这根线的话，App 明明
+        # session_open 到了 A，说出口的话却派到了别的会话里。
+        self.on_bind: Callable[[str], None] | None = None
+        # 已经发给 App 的最大 transcript seq。断线重连、事件流 reset 之后
+        # 都从它往下补。
+        self.last_seq = 0
+
+    # ── 下行 ────────────────────────────────────────────
+
+    async def send_session_list(self) -> None:
+        """握手之后的第一帧：会话列表快照。App 首页那一屏。"""
+        try:
+            sessions = await self._tasks.list_agent_sessions()
+        except TaskServerError as exc:
+            log.warning("拉会话列表失败", error=str(exc))
+            await self._conn.send_text("error", message=f"取会话列表失败：{exc}")
+            return
+        await self._conn.send_text(
+            "session_list", sessions=[s.as_dict() for s in sessions]
+        )
+
+    async def send_pending_permissions(self) -> None:
+        """把此刻还挂着的权限请求补给刚连上来的这个 App。
+
+        权限请求只在发生的那一刻推一次。App 是后连上来的（或者刚重连），
+        那一刻它不在，于是屏幕上一个按钮都没有——而模型正阻塞在那次调用上
+        等人，谁也不会再问一遍。补这一发是"按钮必达"在断线场景下的兜底。
+        """
+        try:
+            requests = await self._tasks.pending_permissions()
+        except TaskServerError as exc:
+            log.warning("拉挂着的权限请求失败", error=str(exc))
+            return
+        for request in requests:
+            await self._conn.send_text("permission_request", **request)
+
+    async def bind(self, agent_session: AgentSession, after_seq: int = 0) -> None:
+        """把这条连接绑到一个 agent 会话上，并补齐它的 transcript。
+
+        ``after_seq`` 是 App 手上已有的最大 seq —— 重连时带回来，只补漏掉的
+        那几条，不用整段重传（一个会话的 transcript 可能上千行）。
+        """
+        self.agent_session_id = agent_session.id
+        self.last_seq = after_seq
+        if self.on_bind is not None:
+            self.on_bind(agent_session.id)
+        # bound=True 把"这是你刚绑上的那个"和"某个会话状态变了"区分开。
+        # 不标的话客户端只能猜（比如"session_open 之后的第一条"），而列表页上
+        # 别的会话随时可能在这中间变状态，猜错就绑错了页面。
+        await self._conn.send_text(
+            "session_event", session=agent_session.as_dict(), bound=True
+        )
+        await self._catch_up()
+
+    async def _catch_up(self) -> None:
+        if not self.agent_session_id:
+            return
+        try:
+            events = await self._tasks.agent_session_transcript(
+                self.agent_session_id, after=self.last_seq
+            )
+        except TaskServerError as exc:
+            log.warning("补 transcript 失败", error=str(exc))
+            return
+        for event in events:
+            await self._send_transcript(event)
+
+    async def _send_transcript(self, event: dict) -> None:
+        seq = int(event.get("seq") or 0)
+        if seq <= self.last_seq:
+            return  # 补齐和实时流会重叠，按 seq 去重
+        self.last_seq = seq
+        await self._conn.send_text(
+            "transcript",
+            session_id=self.agent_session_id,
+            seq=seq,
+            event={
+                "kind": event.get("kind"),
+                "ts": event.get("ts"),
+                "task_id": event.get("task_id"),
+                "payload": event.get("payload") or {},
+            },
+        )
+
+    async def deliver(self, event: ServerEvent) -> None:
+        """把 task-server 的一条事件推给这个 App。"""
+        if event.type == "transcript":
+            if event.data.get("session_id") != self.agent_session_id:
+                return
+            await self._send_transcript(event.data)
+        elif event.type == "session":
+            await self._conn.send_text("session_event", session=event.data)
+        elif event.type == "permission_request":
+            await self._conn.send_text("permission_request", **event.data)
+        elif event.type == "task":
+            await self._conn.send_text("task_event", task=event.data)
+        elif event.type == "reset":
+            # 事件流断得太久，补不齐了。重新拉全量而不是装作没事——装作没事
+            # 的后果是会话页永远停在一个不存在的状态上。
+            log.warning("事件流要求重拉全量", 原因=event.data.get("reason"))
+            await self.resync()
+
+    async def resync(self) -> None:
+        await self.send_session_list()
+        await self._catch_up()
+        await self.send_pending_permissions()
+
+    # ── 上行：控制帧 ────────────────────────────────────
+
+    async def handle_control(self, msg: dict) -> None:
+        kind = msg.get("type")
+        try:
+            if kind == "session_open":
+                await self._open(msg)
+            elif kind == "permission":
+                await self._permission(msg)
+            elif kind == "answer":
+                await self._answer(msg)
+        except TaskServerError as exc:
+            log.warning("控制帧处理失败", type=kind, error=str(exc))
+            # 不关连接：这不是握手失败，是一次操作没成功。关掉的话用户会
+            # 以为整条链路断了，而其实再按一次就好。
+            await self._conn.send_text("error", message=str(exc))
+
+    async def _open(self, msg: dict) -> None:
+        """``session_open{session_id | "new" | "latest", workdir?, after_seq?}``"""
+        target = str(msg.get("session_id") or "latest")
+        after_seq = int(msg.get("after_seq") or 0)
+        if target == "new":
+            agent_session = await self._tasks.create_agent_session(
+                workdir=msg.get("workdir") or None
+            )
+        elif target == "latest":
+            sessions = await self._tasks.list_agent_sessions()
+            agent_session = (
+                sessions[0]
+                if sessions
+                else await self._tasks.create_agent_session(
+                    workdir=msg.get("workdir") or None
+                )
+            )
+        else:
+            agent_session = await self._tasks.get_agent_session(target)
+        log.info(
+            "App 绑定会话",
+            agent_session=agent_session.id,
+            title=agent_session.title,
+            after_seq=after_seq,
+        )
+        await self.bind(agent_session, after_seq)
+
+    async def _permission(self, msg: dict) -> None:
+        request_id = str(msg.get("request_id") or "")
+        decision = str(msg.get("decision") or "")
+        if not request_id or decision not in ("allow", "deny", "allow_always"):
+            await self._conn.send_text("error", message="permission 帧缺 request_id 或 decision")
+            return
+        log.info("App 权限按钮", request=request_id, decision=decision)
+        await self._tasks.decide_permission(request_id, decision)
+
+    async def _answer(self, msg: dict) -> None:
+        request_id = str(msg.get("request_id") or "")
+        choice = msg.get("choice")
+        if not request_id or choice in (None, ""):
+            await self._conn.send_text("error", message="answer 帧缺 request_id 或 choice")
+            return
+        log.info("App 回答提问", request=request_id, choice=choice)
+        await self._tasks.answer_permission(request_id, choice)
+
+
+class EventHub:
+    """一条 SSE 订阅，扇给所有 App 连接。
+
+    **只订一条**：每来一个连接就开一条 SSE 是纯浪费——事件内容完全一样，
+    "谁该收哪条"的过滤规则在扇出这一侧（见 :meth:`AppClient.deliver`）。
+
+    断线自己重连，带 ``after=<最后拿到的 seq>``，服务端补齐这中间的。
+    """
+
+    def __init__(self, tasks: TaskClient) -> None:
+        self._tasks = tasks
+        self._clients: set[AppClient] = set()
+        self._after = 0
+        self._task: asyncio.Task | None = None
+
+    @property
+    def clients(self) -> set[AppClient]:
+        return self._clients
+
+    def add(self, client: AppClient) -> None:
+        self._clients.add(client)
+
+    def discard(self, client: AppClient) -> None:
+        self._clients.discard(client)
+
+    def start(self) -> asyncio.Task:
+        if self._task is None or self._task.done():
+            self._task = asyncio.create_task(self.run_forever(), name="event-hub")
+        return self._task
+
+    async def aclose(self) -> None:
+        if self._task is not None:
+            self._task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self._task
+            self._task = None
+        await self._tasks.aclose()
+
+    async def run_forever(self) -> None:
+        while True:
+            try:
+                async for event in self._tasks.events(self._after):
+                    await self._fanout(event)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                log.warning("事件流断开，稍后重连", error=str(exc), after=self._after)
+            await asyncio.sleep(EVENT_RECONNECT_SECONDS)
+
+    async def _fanout(self, event: ServerEvent) -> None:
+        if event.seq <= self._after and event.type != "reset":
+            # 号往回走了：只可能是 task-server 重启过（它的全局 seq 是进程内
+            # 计数）。这时我们手上的游标毫无意义，让所有连接重拉一次全量。
+            log.info("task-server 像是重启过，重拉全量", 旧游标=self._after, 新号=event.seq)
+            self._after = event.seq
+            for client in list(self._clients):
+                await client.resync()
+            return
+        self._after = event.seq
+        for client in list(self._clients):
+            try:
+                await client.deliver(event)
+            except Exception:
+                # 一个连接炸了不该连累其它连接收不到事件
+                log.exception("推送事件失败", type=event.type)
+
+
+# 进程内唯一的事件扇出。
+#
+# 全局的理由：它对应"这个网关进程和 task-server 之间的那一条 SSE"，天然是
+# 单例；挂在每条连接上就会变成 N 条订阅。惰性创建是因为它要 asyncio 任务，
+# 而模块导入时还没有事件循环。
+_hub: EventHub | None = None
+
+
+def event_hub() -> EventHub:
+    global _hub
+    if _hub is None:
+        _hub = EventHub(TaskClient(settings.task_server_url))
+        _hub.start()
+    return _hub
 
 
 def _notifiers(conn: WsConnection):
@@ -233,10 +533,11 @@ def _make_session(
     tts: TtsClient,
     router: DialogRouter,
     context: CallContext,
+    on_control=None,
 ) -> CallSession:
     on_asr, on_say_start, on_say_end = _notifiers(conn)
     return CallSession(
-        WsTransport(conn),
+        WsTransport(conn, on_control=on_control),
         context,
         asr=asr,
         tts=tts,
@@ -268,7 +569,16 @@ async def run_session(conn: WsConnection) -> None:
     clog.info("App 会话开始")
 
     tasks = TaskClient(settings.task_server_url)
+    hub = event_hub()
+    client = AppClient(conn, tasks)
+    hub.add(client)
     try:
+        # 握手之后的第一帧就是会话列表：App 首页要立刻有东西可显示，
+        # 而不是先白一屏再等它自己去问。
+        await client.send_session_list()
+        # 连上来的时候可能已经有东西在等人按了。不补这一发，模型会一直
+        # 阻塞在那次调用上，而屏幕上什么都没有。
+        await client.send_pending_permissions()
         async with (
             AsrSession(
                 asr_credentials(settings),
@@ -283,12 +593,34 @@ async def run_session(conn: WsConnection) -> None:
             ) as tts,
         ):
             router = DialogRouter(tasks, context.caller_number)
+
+            def bound(agent_session_id: str) -> None:
+                # 之后这条连接派的活都归这个会话
+                router.agent_session_id = agent_session_id
+
+            client.on_bind = bound
+
+            async def on_agent_session(agent_session_id: str) -> None:
+                """App 没发 session_open 就派活时，服务端替它选了一个会话。
+
+                回一帧告诉它绑到了哪个——不然它的终端页不知道该订哪条
+                transcript，会一直空着。
+                """
+                if client.agent_session_id == agent_session_id:
+                    return
+                with contextlib.suppress(TaskServerError):
+                    await client.bind(await tasks.get_agent_session(agent_session_id))
+
+            router.on_agent_session = on_agent_session
             # 和电话侧一致：每次会话开始先拉一遍待决策，上通电话没批完的
             # 这通还能接着按。
             await router.arm()
-            session = _make_session(conn, asr, tts, router, context)
+            session = _make_session(
+                conn, asr, tts, router, context, on_control=client.handle_control
+            )
             await session.run()
     finally:
+        hub.discard(client)
         await tasks.aclose()
         clog.info("App 会话结束")
 

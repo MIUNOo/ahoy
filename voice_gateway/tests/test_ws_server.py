@@ -21,7 +21,10 @@ from voice_gateway import ws_server
 from voice_gateway.asr import Transcript
 from voice_gateway.constants import BYTES_PER_FRAME
 from voice_gateway.transport import AudioIn, DtmfIn, TalkEnd, TalkStart
+from voice_gateway.taskclient import AgentSession, ServerEvent, TaskServerError
 from voice_gateway.ws_server import (
+    AppClient,
+    EventHub,
     WsConnection,
     WsProtocolError,
     WsTransport,
@@ -415,3 +418,403 @@ class TestCliArgs:
     def test_overrides_are_taken(self):
         args = _parse_args(["--host", "127.0.0.1", "--port", "9099"])
         assert (args.host, args.port) == ("127.0.0.1", 9099)
+
+
+class FakeTasks:
+    """够 AppClient / EventHub 用的最小 TaskClient。"""
+
+    def __init__(self, sessions=None, transcript=None) -> None:
+        self.sessions = list(sessions or [])
+        # agent_session_id -> [事件字典]
+        self.transcript = dict(transcript or {})
+        self.decided: list[tuple[str, str]] = []
+        self.answered: list[tuple[str, object]] = []
+        self.created: list[str | None] = []
+        self.transcript_calls: list[tuple[str, int]] = []
+        # 此刻挂在服务端等人按的权限请求
+        self.pending: list[dict] = []
+
+    async def list_agent_sessions(self):
+        return list(self.sessions)
+
+    async def get_agent_session(self, agent_session_id):
+        for session in self.sessions:
+            if session.id == agent_session_id:
+                return session
+        raise TaskServerError(f"没有会话 {agent_session_id}")
+
+    async def create_agent_session(self, workdir=None, title=""):
+        self.created.append(workdir)
+        session = AgentSession(
+            id=f"s{len(self.sessions) + 1}", title=title, workdir=workdir or "/proj",
+            status="idle",
+        )
+        self.sessions.insert(0, session)
+        return session
+
+    async def agent_session_transcript(self, agent_session_id, after=0):
+        self.transcript_calls.append((agent_session_id, after))
+        return [
+            e for e in self.transcript.get(agent_session_id, []) if e["seq"] > after
+        ]
+
+    async def pending_permissions(self):
+        return list(self.pending)
+
+    async def decide_permission(self, request_id, decision):
+        self.decided.append((request_id, decision))
+
+    async def answer_permission(self, request_id, choice):
+        self.answered.append((request_id, choice))
+
+
+def _session(id_: str, title: str = "甲", status: str = "idle") -> AgentSession:
+    return AgentSession(id=id_, title=title, workdir="/proj", status=status)
+
+
+def _event(seq: int, kind: str = "assistant_text", text: str = "改完了") -> dict:
+    return {"seq": seq, "kind": kind, "ts": "2026-09-07T00:00:00+00:00",
+            "task_id": "t1", "payload": {"text": text}}
+
+
+def _client(fake: FakeServerConn, tasks: FakeTasks) -> AppClient:
+    return AppClient(WsConnection(fake), tasks)
+
+
+class TestAppClientSessions:
+    """握手之后的会话面：列表、绑定、补齐。"""
+
+    async def test_session_list_goes_out_after_the_handshake(self):
+        fake = FakeServerConn()
+        tasks = FakeTasks([_session("s1"), _session("s2", "乙")])
+        await _client(fake, tasks).send_session_list()
+        [frame] = fake.text_frames
+        assert frame["type"] == "session_list"
+        assert [s["id"] for s in frame["sessions"]] == ["s1", "s2"]
+        assert frame["sessions"][1]["title"] == "乙"
+
+    async def test_a_dead_task_server_says_so_instead_of_hanging(self):
+        class Broken(FakeTasks):
+            async def list_agent_sessions(self):
+                raise TaskServerError("连不上")
+
+        fake = FakeServerConn()
+        await _client(fake, Broken()).send_session_list()
+        assert fake.text_frames[0]["type"] == "error"
+
+    async def test_session_open_binds_and_replays_the_transcript(self):
+        fake = FakeServerConn()
+        tasks = FakeTasks([_session("s1")], {"s1": [_event(1), _event(2)]})
+        client = _client(fake, tasks)
+        await client.handle_control({"type": "session_open", "session_id": "s1"})
+
+        assert client.agent_session_id == "s1"
+        kinds = [f["type"] for f in fake.text_frames]
+        assert kinds == ["session_event", "transcript", "transcript"]
+        assert [f["seq"] for f in fake.text_frames[1:]] == [1, 2]
+
+    async def test_reconnecting_with_after_seq_only_sends_the_tail(self):
+        """断线重连补齐：一个会话的 transcript 可能上千行，不能整段重传。"""
+        fake = FakeServerConn()
+        tasks = FakeTasks([_session("s1")], {"s1": [_event(1), _event(2), _event(3)]})
+        client = _client(fake, tasks)
+        await client.handle_control(
+            {"type": "session_open", "session_id": "s1", "after_seq": 2}
+        )
+        assert tasks.transcript_calls == [("s1", 2)]
+        assert [f["seq"] for f in fake.text_frames if f["type"] == "transcript"] == [3]
+
+    async def test_session_open_new_creates_one(self):
+        fake = FakeServerConn()
+        tasks = FakeTasks()
+        client = _client(fake, tasks)
+        await client.handle_control(
+            {"type": "session_open", "session_id": "new", "workdir": "/proj/x"}
+        )
+        assert tasks.created == ["/proj/x"]
+        assert client.agent_session_id == "s1"
+
+    async def test_session_open_latest_takes_the_first(self):
+        fake = FakeServerConn()
+        tasks = FakeTasks([_session("s9"), _session("s8")])
+        client = _client(fake, tasks)
+        await client.handle_control({"type": "session_open", "session_id": "latest"})
+        assert client.agent_session_id == "s9"
+
+    async def test_latest_with_no_sessions_creates_one(self):
+        fake = FakeServerConn()
+        tasks = FakeTasks()
+        client = _client(fake, tasks)
+        await client.handle_control({"type": "session_open", "session_id": "latest"})
+        assert client.agent_session_id == "s1"
+
+    async def test_an_unknown_session_is_an_error_not_a_disconnect(self):
+        """一次操作没成功不该让用户以为整条链路断了。"""
+        fake = FakeServerConn()
+        client = _client(fake, FakeTasks())
+        await client.handle_control({"type": "session_open", "session_id": "nope"})
+        assert fake.text_frames[0]["type"] == "error"
+        assert not fake.closed
+
+    async def test_binding_tells_the_outside_world(self):
+        fake = FakeServerConn()
+        client = _client(fake, FakeTasks([_session("s1")]))
+        bound: list[str] = []
+        client.on_bind = bound.append
+        await client.handle_control({"type": "session_open", "session_id": "s1"})
+        # 不接这根线的话，App session_open 到了 s1，说出口的话却派到别处
+        assert bound == ["s1"]
+
+
+class TestPendingPermissionsOnConnect:
+    """后连上来的 App 也得看到"正在等你按"的那条。
+
+    权限请求只在发生的那一刻推一次。App 是后连上来的（或者刚重连），那一刻
+    它不在，屏幕上就一个按钮都没有——而模型正阻塞在那次调用上等人。
+    """
+
+    async def test_pending_requests_are_replayed(self):
+        fake = FakeServerConn()
+        tasks = FakeTasks()
+        tasks.pending = [
+            {"request_id": "r1", "session_id": "s1", "tool": "Bash", "kind": "confirm"}
+        ]
+        await _client(fake, tasks).send_pending_permissions()
+        assert fake.text_frames[0]["type"] == "permission_request"
+        assert fake.text_frames[0]["request_id"] == "r1"
+
+    async def test_nothing_pending_sends_nothing(self):
+        fake = FakeServerConn()
+        await _client(fake, FakeTasks()).send_pending_permissions()
+        assert fake.text_frames == []
+
+    async def test_a_dead_task_server_does_not_break_the_connection(self):
+        class Broken(FakeTasks):
+            async def pending_permissions(self):
+                raise TaskServerError("连不上")
+
+        fake = FakeServerConn()
+        await _client(fake, Broken()).send_pending_permissions()  # 不该抛
+        assert not fake.closed
+
+
+class TestAppClientFanout:
+    """谁该收哪条事件。"""
+
+    async def test_only_the_current_sessions_transcript_arrives(self):
+        fake = FakeServerConn()
+        client = _client(fake, FakeTasks([_session("s1")]))
+        await client.bind(_session("s1"))
+        fake.sent.clear()
+
+        await client.deliver(
+            ServerEvent(seq=1, type="transcript", data={"session_id": "s2", "seq": 1})
+        )
+        assert fake.text_frames == []  # 别的会话的，不该串台
+
+        await client.deliver(
+            ServerEvent(
+                seq=2, type="transcript",
+                data={"session_id": "s1", "seq": 1, "kind": "assistant_text",
+                      "payload": {"text": "好了"}},
+            )
+        )
+        assert fake.text_frames[0]["type"] == "transcript"
+        assert fake.text_frames[0]["event"]["payload"] == {"text": "好了"}
+
+    async def test_session_events_are_pushed_even_for_other_sessions(self):
+        """列表页要看所有会话的状态，漏推等于用户看不到别的会话在跑。"""
+        fake = FakeServerConn()
+        client = _client(fake, FakeTasks())
+        await client.deliver(
+            ServerEvent(seq=1, type="session", data={"id": "s7", "status": "running"})
+        )
+        assert fake.text_frames[0] == {
+            "type": "session_event",
+            "session": {"id": "s7", "status": "running"},
+        }
+
+    async def test_permission_requests_are_pushed_for_every_session(self):
+        """红点要在列表页上亮起来，而看列表的人未必开着那个会话。"""
+        fake = FakeServerConn()
+        client = _client(fake, FakeTasks())
+        await client.bind(_session("s1"))
+        fake.sent.clear()
+        await client.deliver(
+            ServerEvent(
+                seq=1, type="permission_request",
+                data={"request_id": "r1", "session_id": "s2", "tool": "Bash"},
+            )
+        )
+        assert fake.text_frames[0]["type"] == "permission_request"
+        assert fake.text_frames[0]["session_id"] == "s2"
+
+    async def test_task_events_go_out(self):
+        fake = FakeServerConn()
+        client = _client(fake, FakeTasks())
+        await client.deliver(ServerEvent(seq=1, type="task", data={"id": "t1"}))
+        assert fake.text_frames[0] == {"type": "task_event", "task": {"id": "t1"}}
+
+    async def test_duplicate_seqs_are_dropped(self):
+        """补齐和实时流会重叠，同一条不能推两次。"""
+        fake = FakeServerConn()
+        client = _client(fake, FakeTasks([_session("s1")], {"s1": [_event(1)]}))
+        await client.handle_control({"type": "session_open", "session_id": "s1"})
+        fake.sent.clear()
+        await client.deliver(
+            ServerEvent(seq=9, type="transcript", data={"session_id": "s1", "seq": 1})
+        )
+        assert fake.text_frames == []
+
+    async def test_reset_makes_the_client_pull_everything_again(self):
+        """补不齐就重拉全量。装作没事的后果是会话页停在一个不存在的状态上。"""
+        fake = FakeServerConn()
+        tasks = FakeTasks([_session("s1")], {"s1": [_event(1)]})
+        client = _client(fake, tasks)
+        await client.bind(_session("s1"))
+        fake.sent.clear()
+        # 断流期间又发生了一条
+        tasks.transcript["s1"].append(_event(2))
+        await client.deliver(ServerEvent(seq=5, type="reset", data={"reason": "x"}))
+        kinds = [f["type"] for f in fake.text_frames]
+        assert kinds == ["session_list", "transcript"]  # 没有挂着的权限请求
+        assert fake.text_frames[1]["seq"] == 2
+
+
+class TestAppClientButtons:
+    async def test_permission_frame_reaches_the_request(self):
+        fake = FakeServerConn()
+        tasks = FakeTasks()
+        client = _client(fake, tasks)
+        await client.handle_control(
+            {"type": "permission", "request_id": "r1", "decision": "allow"}
+        )
+        assert tasks.decided == [("r1", "allow")]
+
+    async def test_allow_always_passes_through(self):
+        fake = FakeServerConn()
+        tasks = FakeTasks()
+        await _client(fake, tasks).handle_control(
+            {"type": "permission", "request_id": "r1", "decision": "allow_always"}
+        )
+        assert tasks.decided == [("r1", "allow_always")]
+
+    async def test_a_bogus_decision_is_refused_locally(self):
+        fake = FakeServerConn()
+        tasks = FakeTasks()
+        await _client(fake, tasks).handle_control(
+            {"type": "permission", "request_id": "r1", "decision": "maybe"}
+        )
+        assert tasks.decided == []
+        assert fake.text_frames[0]["type"] == "error"
+
+    async def test_answer_frame_reaches_the_question(self):
+        fake = FakeServerConn()
+        tasks = FakeTasks()
+        await _client(fake, tasks).handle_control(
+            {"type": "answer", "request_id": "r2", "choice": 2}
+        )
+        assert tasks.answered == [("r2", 2)]
+
+    async def test_answer_without_a_choice_is_refused(self):
+        fake = FakeServerConn()
+        tasks = FakeTasks()
+        await _client(fake, tasks).handle_control({"type": "answer", "request_id": "r2"})
+        assert tasks.answered == []
+        assert fake.text_frames[0]["type"] == "error"
+
+    async def test_a_failing_server_does_not_kill_the_connection(self):
+        class Broken(FakeTasks):
+            async def decide_permission(self, request_id, decision):
+                raise TaskServerError("409 已经不在等了")
+
+        fake = FakeServerConn()
+        await _client(fake, Broken()).handle_control(
+            {"type": "permission", "request_id": "r1", "decision": "allow"}
+        )
+        assert fake.text_frames[0]["type"] == "error"
+        assert not fake.closed
+
+
+class TestControlFramesOnTheTransport:
+    async def test_control_frames_go_to_the_handler_not_the_session(self):
+        seen: list[dict] = []
+
+        async def on_control(msg):
+            seen.append(msg)
+
+        fake = FakeServerConn(
+            [
+                json.dumps({"type": "session_open", "session_id": "s1"}),
+                json.dumps({"type": "permission", "request_id": "r1", "decision": "allow"}),
+                json.dumps({"type": "talk_start"}),
+            ]
+        )
+        transport = WsTransport(WsConnection(fake), on_control=on_control)
+        events = [event async for event in transport.events()]
+        # 控制帧不是"通话里发生的事"，不该变成 TransportEvent
+        assert events == [TalkStart()]
+        assert [m["type"] for m in seen] == ["session_open", "permission"]
+
+    async def test_without_a_handler_they_are_dropped_not_crashed(self):
+        fake = FakeServerConn([json.dumps({"type": "permission", "request_id": "r"})])
+        assert await _drain(fake) == []
+
+
+class TestEventHub:
+    """一条 SSE 订阅扇给所有连接。"""
+
+    def _hub_with(self, *clients) -> EventHub:
+        hub = EventHub(FakeTasks())
+        for client in clients:
+            hub.add(client)
+        return hub
+
+    async def test_each_connection_only_sees_its_own_transcript(self):
+        """两个 App 各开一个会话，各看各的 —— 但都收到对方的 session_event。"""
+        fake_a, fake_c = FakeServerConn(), FakeServerConn()
+        a, c = _client(fake_a, FakeTasks()), _client(fake_c, FakeTasks())
+        await a.bind(_session("A"))
+        await c.bind(_session("C"))
+        fake_a.sent.clear()
+        fake_c.sent.clear()
+
+        hub = self._hub_with(a, c)
+        await hub._fanout(
+            ServerEvent(seq=1, type="transcript", data={"session_id": "A", "seq": 1})
+        )
+        await hub._fanout(
+            ServerEvent(seq=2, type="session", data={"id": "C", "status": "running"})
+        )
+
+        assert [f["type"] for f in fake_a.text_frames] == ["transcript", "session_event"]
+        assert [f["type"] for f in fake_c.text_frames] == ["session_event"]
+
+    async def test_a_broken_connection_does_not_starve_the_others(self):
+        class Exploding(FakeServerConn):
+            async def send(self, data):
+                raise RuntimeError("这条连接坏了")
+
+        fake_ok = FakeServerConn()
+        ok = _client(fake_ok, FakeTasks())
+        await ok.bind(_session("A"))
+        fake_ok.sent.clear()
+        # 这条连接每次发送都抛，扇出不该被它带倒
+        bad = _client(Exploding(), FakeTasks())
+        hub = self._hub_with(bad, ok)
+        await hub._fanout(
+            ServerEvent(seq=1, type="transcript", data={"session_id": "A", "seq": 1})
+        )
+        assert [f["type"] for f in fake_ok.text_frames] == ["transcript"]
+
+    async def test_a_restarted_task_server_triggers_a_full_resync(self):
+        """服务端的全局 seq 是进程内计数，号往回走只可能是它重启过。"""
+        fake = FakeServerConn()
+        client = _client(fake, FakeTasks([_session("s1")], {"s1": [_event(1)]}))
+        await client.bind(_session("s1"))
+        fake.sent.clear()
+        hub = self._hub_with(client)
+        await hub._fanout(ServerEvent(seq=50, type="task", data={}))
+        fake.sent.clear()
+        await hub._fanout(ServerEvent(seq=1, type="session", data={"id": "s1"}))
+        assert fake.text_frames[0]["type"] == "session_list"

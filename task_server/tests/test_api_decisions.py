@@ -90,7 +90,16 @@ def _arm(executor, task_id, request: ToolRequest):
         future = loop.create_future()
     finally:
         loop.close()
-    executor._pending[task_id] = _Pending(request=request, future=future)
+    pending = _Pending(
+        request_id=f"req-{task_id}",
+        task_id=task_id,
+        session_id=None,
+        request=request,
+        future=future,
+    )
+    executor._pending[task_id] = pending
+    # App 的按钮按的是 request_id，电话按的是 task_id，两条路打同一个 Future
+    executor._by_request[pending.request_id] = pending
     return future
 
 

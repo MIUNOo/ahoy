@@ -37,6 +37,13 @@ class CallContext:
     direction: Direction
     # 呼出播报时携带，指向要播报的那个任务
     task_id: str | None = None
+    # 这通电话/这条 WS 连接当前绑在哪个 agent 会话上（task-server 的 Session）。
+    #
+    # 电话入口不带：那条路没有选会话的 UI，派活时留空由 task-server 落到
+    # 「最近活跃」的会话，和 M3 之前的行为一致。App 发过 session_open 之后
+    # 才有值。**注意命名**：这里的 "session" 一律指 agent 会话，网关自己的
+    # CallSession 说的是一通电话，两者不是一回事。
+    agent_session_id: str | None = None
     registered_at: float = field(default_factory=time.monotonic)
 
     @property

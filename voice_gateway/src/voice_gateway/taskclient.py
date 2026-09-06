@@ -1,12 +1,19 @@
 """task-server 的 HTTP 客户端。
 
-网关跑在 WSL，task-server 跑在 Windows 宿主机（``claude`` CLI 在那边）。
-mirrored 网络模式下两者用 127.0.0.1 就能互通。
+网关和 task-server 同机（macOS），走 127.0.0.1。
+
+**命名**：task-server 的 Session 在网关这边一律叫 ``agent_session``。网关自己
+的 ``session.py`` / ``CallSession`` 说的是「一通电话」，两个"session"撞在一起
+会让每一处 ``session_id`` 都要先猜是哪一种。变量名、字段名、日志键都用
+``agent_session``，没有例外。
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import json
+from collections.abc import AsyncIterator
+from dataclasses import dataclass, field
+from typing import Any
 
 import httpx
 import structlog
@@ -18,11 +25,84 @@ class TaskServerError(Exception):
     pass
 
 
+def _json(text: str) -> dict:
+    """SSE 的 data 字段。解析失败不该掀翻整条流——漏一条事件比断线好。"""
+    try:
+        parsed = json.loads(text)
+    except ValueError:
+        log.warning("事件流里有一条不是合法 JSON", raw=text[:120])
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
 @dataclass(frozen=True, slots=True)
 class SpokenReply:
     spoken: str
     task_id: str | None = None
     status: str | None = None
+    # 服务端把这个活落在了哪个 agent 会话里。不指定会话派活时靠它知道答案。
+    agent_session_id: str | None = None
+
+    @classmethod
+    def of(cls, data: dict) -> SpokenReply:
+        return cls(
+            spoken=data.get("spoken") or "",
+            task_id=data.get("task_id"),
+            status=data.get("status"),
+            agent_session_id=data.get("session_id"),
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class AgentSession:
+    """task-server 那边的一条 Claude 对话。
+
+    网关不解释它，只转发给 App —— 会话列表页要的字段就是这些。
+    """
+
+    id: str
+    title: str
+    workdir: str
+    status: str
+    last_active_at: str = ""
+    claude_session_id: str | None = None
+    archived: bool = False
+
+    @classmethod
+    def of(cls, row: dict) -> AgentSession:
+        return cls(
+            id=row["id"],
+            title=row.get("title") or "",
+            workdir=row.get("workdir") or "",
+            status=row.get("status") or "idle",
+            last_active_at=row.get("last_active_at") or "",
+            claude_session_id=row.get("claude_session_id"),
+            archived=bool(row.get("archived")),
+        )
+
+    def as_dict(self) -> dict:
+        return {
+            "id": self.id,
+            "title": self.title,
+            "workdir": self.workdir,
+            "status": self.status,
+            "last_active_at": self.last_active_at,
+            "archived": self.archived,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class ServerEvent:
+    """SSE 上的一条事件。
+
+    ``seq`` 是断线重连的游标：断了带 ``after=seq`` 回来，服务端补齐这之后的。
+    ``type`` 是 transcript / session / permission_request / task / reset —— 最后
+    那个是"你落下的那段补不回来了，重新拉全量"，不是业务事件。
+    """
+
+    seq: int
+    type: str
+    data: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -61,6 +141,9 @@ class PendingAnnouncement:
     status: str
     announcement: str
     instruction: str
+    # 这个任务属于哪条 agent 会话。M3 起每个任务必属一个会话；播报要带着它，
+    # App 收到回拨才知道该打开哪一页（M6 的 report 帧直接用这个字段）。
+    agent_session_id: str | None = None
     # 已经尝试回拨过几次。超过上限就不再打，改在用户主动打进来时告知。
     attempts: int = 0
 
@@ -96,21 +179,150 @@ class TaskClient:
             raise TaskServerError(f"GET {path} 返回 {response.status_code}：{response.text[:200]}")
         return response.json()
 
-    async def dispatch(self, instruction: str, caller_id: str) -> SpokenReply:
-        data = await self._post(
-            "/tasks", json={"instruction": instruction, "caller_id": caller_id}
-        )
-        return SpokenReply(**data)
+    async def _patch(self, path: str, **kwargs) -> dict:
+        try:
+            response = await self._http.patch(path, **kwargs)
+        except httpx.HTTPError as exc:
+            raise TaskServerError(f"PATCH {path} 失败：{exc}") from exc
+        if response.status_code >= 400:
+            raise TaskServerError(
+                f"PATCH {path} 返回 {response.status_code}：{response.text[:200]}"
+            )
+        return response.json()
+
+    async def _delete(self, path: str) -> dict:
+        try:
+            response = await self._http.delete(path)
+        except httpx.HTTPError as exc:
+            raise TaskServerError(f"DELETE {path} 失败：{exc}") from exc
+        if response.status_code >= 400:
+            raise TaskServerError(
+                f"DELETE {path} 返回 {response.status_code}：{response.text[:200]}"
+            )
+        return response.json()
+
+    async def dispatch(
+        self, instruction: str, caller_id: str, agent_session_id: str | None = None
+    ) -> SpokenReply:
+        """派活。
+
+        ``agent_session_id`` 不传就由服务端落到"最近活跃"的会话（没有就新建）
+        —— 电话入口就是这条路，它没有选会话的 UI。App 发过 ``session_open``
+        的连接会带上具体的会话。
+        """
+        payload: dict[str, Any] = {"instruction": instruction, "caller_id": caller_id}
+        if agent_session_id:
+            payload["session_id"] = agent_session_id
+        return SpokenReply.of(await self._post("/tasks", json=payload))
 
     async def status(self) -> SpokenReply:
-        data = await self._get("/status")
-        return SpokenReply(**data)  # type: ignore[arg-type]
+        return SpokenReply.of(await self._get("/status"))  # type: ignore[arg-type]
 
     async def approve(self, task_id: str) -> SpokenReply:
-        return SpokenReply(**await self._post(f"/tasks/{task_id}/approve"))
+        return SpokenReply.of(await self._post(f"/tasks/{task_id}/approve"))
 
     async def deny(self, task_id: str) -> SpokenReply:
-        return SpokenReply(**await self._post(f"/tasks/{task_id}/deny"))
+        return SpokenReply.of(await self._post(f"/tasks/{task_id}/deny"))
+
+    # ── agent 会话 ──────────────────────────────────────
+
+    async def list_agent_sessions(self) -> list[AgentSession]:
+        rows = await self._get("/sessions")
+        return [AgentSession.of(row) for row in rows]  # type: ignore[union-attr]
+
+    async def create_agent_session(
+        self, workdir: str | None = None, title: str = ""
+    ) -> AgentSession:
+        payload: dict[str, Any] = {"title": title}
+        if workdir:
+            payload["workdir"] = workdir
+        return AgentSession.of(await self._post("/sessions", json=payload))
+
+    async def get_agent_session(self, agent_session_id: str) -> AgentSession:
+        return AgentSession.of(await self._get(f"/sessions/{agent_session_id}"))  # type: ignore[arg-type]
+
+    async def rename_agent_session(self, agent_session_id: str, title: str) -> AgentSession:
+        return AgentSession.of(
+            await self._patch(f"/sessions/{agent_session_id}", json={"title": title})
+        )
+
+    async def archive_agent_session(self, agent_session_id: str) -> AgentSession:
+        return AgentSession.of(await self._delete(f"/sessions/{agent_session_id}"))
+
+    async def agent_session_transcript(
+        self, agent_session_id: str, after: int = 0
+    ) -> list[dict]:
+        """按会话聚合的 transcript。断线重连时带 ``after`` 补齐漏掉的那几条。"""
+        data = await self._get(f"/sessions/{agent_session_id}/transcript?after={after}")
+        if not isinstance(data, dict):
+            return []
+        return list(data.get("events") or [])
+
+    # ── 权限：App 按钮的路径 ────────────────────────────
+
+    async def pending_permissions(self) -> list[dict]:
+        data = await self._get("/permissions")
+        if not isinstance(data, dict):
+            return []
+        return list(data.get("requests") or [])
+
+    async def decide_permission(self, request_id: str, decision: str) -> SpokenReply:
+        """按 request_id 答一条权限请求：allow / deny / allow_always。
+
+        和电话的 ``approve``/``deny`` 打的是同一个 Future，谁先答算谁的。
+        """
+        return SpokenReply.of(
+            await self._post(f"/permissions/{request_id}", json={"decision": decision})
+        )
+
+    async def answer_permission(self, request_id: str, choice: int | str) -> SpokenReply:
+        return SpokenReply.of(
+            await self._post(
+                f"/permissions/{request_id}/answer", json={"choice": choice}
+            )
+        )
+
+    # ── 事件流 ──────────────────────────────────────────
+
+    async def events(self, after: int = 0) -> AsyncIterator[ServerEvent]:
+        """订阅 task-server 的 SSE。
+
+        **不轮询**：权限请求阻塞着一个模型进程在等人，transcript 要逐条滚。
+        这条流是故意不结束的，调用方负责在不想要的时候取消它。
+
+        读超时必须关掉（``read=None``）——空闲时这条连接上几分钟没有一个字节
+        是常态，默认那 30 秒超时会把它一次次掐断，表现为"每半分钟重连一次"。
+        """
+        url = f"/events?after={after}"
+        timeout = httpx.Timeout(connect=10.0, read=None, write=10.0, pool=10.0)
+        try:
+            async with self._http.stream("GET", url, timeout=timeout) as response:
+                if response.status_code >= 400:
+                    raise TaskServerError(f"GET {url} 返回 {response.status_code}")
+                seq = after
+                type_ = ""
+                data = ""
+                async for line in response.aiter_lines():
+                    if line.startswith(":"):
+                        continue  # keep-alive 注释
+                    if line == "":
+                        if type_:
+                            yield ServerEvent(seq=seq, type=type_, data=_json(data))
+                        type_ = ""
+                        data = ""
+                        continue
+                    field_name, _, value = line.partition(":")
+                    value = value.lstrip()
+                    if field_name == "id":
+                        with_int = value.strip()
+                        seq = int(with_int) if with_int.isdigit() else seq
+                    elif field_name == "event":
+                        type_ = value
+                    elif field_name == "data":
+                        # 一条事件可以有多行 data，按 SSE 规范用换行拼起来
+                        data = f"{data}\n{value}" if data else value
+        except httpx.HTTPError as exc:
+            raise TaskServerError(f"事件流断了：{exc}") from exc
 
     @staticmethod
     def _to_announcement(row: dict) -> PendingAnnouncement:
@@ -120,6 +332,7 @@ class TaskClient:
             announcement=row.get("announcement") or "",
             instruction=row.get("instruction") or "",
             attempts=row.get("announce_attempts") or 0,
+            agent_session_id=row.get("session_id"),
         )
 
     async def get_task(self, task_id: str) -> PendingAnnouncement:

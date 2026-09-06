@@ -29,6 +29,9 @@ class FakeClient:
         self.auto_toggles = 0
         self.auto_enabled_flag = False
         self.dispatched: list[tuple[str, str]] = []
+        # 派活时带过去的 agent 会话；服务端回说落在了哪个会话里
+        self.dispatched_sessions: list[str | None] = []
+        self.landed_session: str | None = None
         self.approved: list[str] = []
         self.denied: list[str] = []
         self.status_calls = 0
@@ -85,10 +88,16 @@ class FakeClient:
         if self._fail:
             raise TaskServerError("连不上")
 
-    async def dispatch(self, instruction, caller_id):
+    async def dispatch(self, instruction, caller_id, agent_session_id=None):
         self._maybe_fail()
         self.dispatched.append((instruction, caller_id))
-        return SpokenReply(spoken="收到，完成之后回拨给你。", task_id="t-1", status="queued")
+        self.dispatched_sessions.append(agent_session_id)
+        return SpokenReply(
+            spoken="收到，完成之后回拨给你。",
+            task_id="t-1",
+            status="queued",
+            agent_session_id=self.landed_session,
+        )
 
     async def status(self):
         self._maybe_fail()
@@ -413,3 +422,45 @@ class TestHotkeys:
 
     async def test_empty_utterance_stays_silent(self):
         assert await DialogRouter(FakeClient(), "1000")("   ") is None
+
+
+class TestAgentSessionBinding:
+    """派活归哪个 agent 会话。
+
+    命名注意：这里的"会话"是 task-server 的 Session（一条 Claude 对话），
+    不是 CallSession（一通电话）。
+    """
+
+    async def test_dispatch_carries_the_bound_session(self):
+        client = FakeClient()
+        router = DialogRouter(client, "1000", agent_session_id="s1")
+        await router("帮我补全 README")
+        assert client.dispatched_sessions == ["s1"]
+
+    async def test_the_phone_path_sends_none(self):
+        """电话入口没有选会话的 UI，留空让服务端落到「最近活跃」的那个。"""
+        client = FakeClient()
+        router = DialogRouter(client, "1000")
+        await router("帮我补全 README")
+        assert client.dispatched_sessions == [None]
+
+    async def test_the_server_choice_is_remembered_and_announced(self):
+        """服务端替我们选了会话就记下来，并喊一声——App 的终端页要靠它知道
+        该订哪条 transcript。"""
+        client = FakeClient()
+        client.landed_session = "s7"
+        router = DialogRouter(client, "1000")
+        told: list[str] = []
+
+        async def on_agent_session(agent_session_id: str) -> None:
+            told.append(agent_session_id)
+
+        router.on_agent_session = on_agent_session
+        await router("帮我补全 README")
+        assert router.agent_session_id == "s7"
+        assert told == ["s7"]
+
+        # 第二句就带着它派，不再重复通知
+        await router("再改一行")
+        assert client.dispatched_sessions == [None, "s7"]
+        assert told == ["s7"]

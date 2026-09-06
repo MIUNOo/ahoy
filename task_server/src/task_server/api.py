@@ -17,12 +17,24 @@ from typing import Any
 
 import structlog
 from fastapi import FastAPI, HTTPException
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from .config import settings
+from .events import EVENT_SESSION, sse_frame
 from .executor import TaskExecutor
 from .policy import PolicyViolation, resolve_workdir
-from .store import Task, TaskNotFound, TaskStatus, TaskStore, WAITING_STATUSES
+from .store import (
+    Session,
+    SessionNotFound,
+    SessionStatus,
+    Task,
+    TaskNotFound,
+    TaskStatus,
+    TaskStore,
+    WAITING_STATUSES,
+    session_view,
+)
 from .summarize import PLAN_SPEECH_MAX_CHARS, to_speech
 
 log = structlog.get_logger(__name__)
@@ -94,12 +106,56 @@ class CreateTask(BaseModel):
     caller_id: str = "unknown"
     # 不传就用第一个白名单目录
     workdir: str | None = None
+    # 不传就落"最近活跃"的会话，一个都没有就自动新建 —— 这是电话入口
+    # （和还没发过 session_open 的 App）的默认行为，见 resolve_session。
+    session_id: str | None = None
+
+
+class CreateSession(BaseModel):
+    workdir: str | None = None
+    title: str = ""
+
+
+class RenameSession(BaseModel):
+    title: str = Field(min_length=1)
+
+
+class PermissionDecision(BaseModel):
+    """App 按钮对一条权限请求的答复。
+
+    ``allow_always`` 对应"本会话总是允许"，落到 executor 的
+    ``approve(remember=True)`` —— 把 SDK 建议的权限规则回声回去。
+    """
+
+    decision: str = Field(pattern="^(allow|deny|allow_always)$")
+
+
+class PermissionAnswer(BaseModel):
+    # 序号（从 1 起，和电话按键一致）或者选项原文，两种都认
+    choice: int | str
+
+
+class SessionView(BaseModel):
+    id: str
+    title: str
+    workdir: str
+    claude_session_id: str | None = None
+    status: str
+    created_at: str
+    last_active_at: str
+    archived: bool = False
+
+    @classmethod
+    def of(cls, session: Session) -> SessionView:
+        return cls(**session_view(session))
 
 
 class TaskView(BaseModel):
     id: str
     status: str
     instruction: str
+    # 每个任务必属一个会话（M3）。回拨播报要带着它，App 收到才知道该打开哪一页。
+    session_id: str | None = None
     announcement: str | None = None
     pending_action: str | None = None
     error: str | None = None
@@ -124,6 +180,7 @@ class TaskView(BaseModel):
             id=task.id,
             status=str(task.status),
             instruction=task.instruction,
+            session_id=task.session_id,
             announcement=task.announcement,
             pending_action=task.pending_action,
             error=task.error,
@@ -144,6 +201,8 @@ class SpokenReply(BaseModel):
     spoken: str
     task_id: str | None = None
     status: str | None = None
+    # 这个活落在哪个会话里。网关不指定会话时靠它知道服务端替它选了哪个。
+    session_id: str | None = None
 
 
 def default_workdir(active: ActiveProject | None = None) -> str:
@@ -213,6 +272,8 @@ class TranscriptEventView(BaseModel):
     ts: str
     kind: str
     payload: dict[str, Any]
+    # 按会话读时要知道这条是哪个任务的（一个会话有很多轮）
+    task_id: str | None = None
 
 
 # 三种等待类状态到 /pending-decision 的 kind 字段的映射。
@@ -233,6 +294,11 @@ def create_app(
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         # 上次退出时卡在 running 的任务先收尾，否则它们会永远悬着
         store.recover_orphans()
+        # 会话状态同理：进程一死，"在跑"和"等你批准"都不再成立（挂着的
+        # Future 随进程没了），留着只会让 App 列表页上挂一排假的圆点。
+        for session in store.list_sessions(include_archived=True):
+            if session.status is not SessionStatus.IDLE:
+                store.update_session(session.id, status=SessionStatus.IDLE)
         worker = asyncio.create_task(executor.run_forever(), name="task-executor")
         log.info("task-server 已启动", db=str(store.db_path))
         try:
@@ -254,14 +320,106 @@ def create_app(
         except TaskNotFound:
             raise HTTPException(status_code=404, detail=f"没有编号为 {task_id} 的任务")
 
+    def _get_session(session_id: str) -> Session:
+        try:
+            return store.get_session(session_id)
+        except SessionNotFound:
+            raise HTTPException(status_code=404, detail=f"没有编号为 {session_id} 的会话")
+
+    def resolve_session(session_id: str | None, workdir: str | None) -> Session:
+        """派活时决定这个活归哪个会话。
+
+        三条规则，按顺序：指定了就用指定的；没指定就落**最近活跃**的会话；
+        一个会话都没有就新建一个。第二条是电话入口的默认行为——那条路上没有
+        选会话的 UI，"接着刚才那件事聊"是唯一说得通的默认，也让网关现有的
+        调用（不带 session_id）不改也能跑。
+        """
+        if session_id:
+            return _get_session(session_id)
+        latest = store.latest_active_session()
+        if latest is not None:
+            return latest
+        return store.create_session(workdir or default_workdir(active))
+
     @app.get("/health")
     async def health() -> dict[str, Any]:
-        current = executor.current_task
+        # M3 起执行器是按会话并发的，"当前任务"这个单数说法不成立了。
+        # current 保留成列表形状，别让调用方以为还是那个单个 id。
+        running = executor.active_tasks
         return {
             "ok": True,
             "active": len(store.list_active()),
-            "current": current.id if current else None,
+            "current": [t.id for t in running],
+            "sessions": len(store.list_sessions()),
+            "running_sessions": executor.active_sessions,
             "project": str(active.path) if active.path else None,
+        }
+
+    # ── 会话 ────────────────────────────────────────────
+
+    @app.get("/sessions", response_model=list[SessionView])
+    async def list_sessions(include_archived: bool = False) -> list[SessionView]:
+        """会话列表，最近活跃的排前面 —— App 首页那一屏。"""
+        return [
+            SessionView.of(s)
+            for s in store.list_sessions(include_archived=include_archived)
+        ]
+
+    @app.post("/sessions", response_model=SessionView)
+    async def create_session(payload: CreateSession) -> SessionView:
+        """新开一个会话。不传 workdir 就用「当前项目」。
+
+        目录走和执行时同一套校验：新开会话不等于放宽边界。
+        """
+        requested = payload.workdir or default_workdir(active)
+        try:
+            workdir = resolve_workdir(requested, settings.allowed_dir_list)
+        except PolicyViolation as exc:
+            raise HTTPException(status_code=403, detail=str(exc))
+        session = store.create_session(str(workdir), payload.title)
+        executor.bus.publish(EVENT_SESSION, session_view(session))
+        return SessionView.of(session)
+
+    @app.get("/sessions/{session_id}", response_model=SessionView)
+    async def get_session(session_id: str) -> SessionView:
+        return SessionView.of(_get_session(session_id))
+
+    @app.patch("/sessions/{session_id}", response_model=SessionView)
+    async def rename_session(session_id: str, payload: RenameSession) -> SessionView:
+        _get_session(session_id)
+        session = store.update_session(session_id, title=payload.title)
+        executor.bus.publish(EVENT_SESSION, session_view(session))
+        return SessionView.of(session)
+
+    @app.delete("/sessions/{session_id}", response_model=SessionView)
+    async def archive_session(session_id: str) -> SessionView:
+        """归档，**不物理删**。
+
+        transcript 和任务历史都留着：会话是用户在手机上认得的那个对象，
+        "收起来"和"抹掉发生过的事"不是一回事，而后者不可逆。
+        """
+        _get_session(session_id)
+        session = store.archive_session(session_id)
+        executor.bus.publish(EVENT_SESSION, session_view(session))
+        return SessionView.of(session)
+
+    @app.get("/sessions/{session_id}/transcript")
+    async def session_transcript(session_id: str, after: int = 0) -> dict[str, Any]:
+        """按会话聚合的 transcript：这条对话里所有任务的事件，一条流。
+
+        不用重排——``seq`` 本来就是按会话编的（见 store.TranscriptEvent），
+        ``after`` 是客户端已经拿到的最大 seq，断线重连补齐就靠它。
+        """
+        _get_session(session_id)
+        events = store.list_session_events(session_id, after=after)
+        return {
+            "session_id": session_id,
+            "events": [
+                TranscriptEventView(
+                    seq=e.seq, ts=e.ts, kind=e.kind, payload=e.payload, task_id=e.task_id
+                ).model_dump()
+                for e in events
+            ],
         }
 
     @app.get("/project")
@@ -286,16 +444,22 @@ def create_app(
 
     @app.post("/tasks", response_model=SpokenReply)
     async def create_task(payload: CreateTask) -> SpokenReply:
+        session = resolve_session(payload.session_id, payload.workdir)
         task = store.create(
             instruction=payload.instruction,
-            workdir=payload.workdir or default_workdir(active),
+            # 会话固定 workdir，派活时传来的那个只在"这一单要新建会话"时用得上
+            workdir=session.workdir,
             caller_id=payload.caller_id,
+            session_id=session.id,
         )
-        log.info("收到派活", task=task.id, caller=payload.caller_id)
+        log.info("收到派活", task=task.id, session=session.id, caller=payload.caller_id)
+        # 会话可能刚被自动起名，推的是更新后的那份
+        executor.bus.publish(EVENT_SESSION, session_view(store.get_session(session.id)))
         return SpokenReply(
             spoken="收到，我这就去办，完成之后回拨给你。",
             task_id=task.id,
             status=str(task.status),
+            session_id=session.id,
         )
 
     @app.get("/tasks", response_model=list[TaskView])
@@ -479,6 +643,88 @@ def create_app(
             spoken="好的，我继续做，完成之后回拨给你。",
             task_id=task.id,
             status=str(task.status),
+        )
+
+    # ── 权限：App 按钮的路径 ─────────────────────────────
+
+    @app.get("/permissions")
+    async def list_permissions() -> dict[str, Any]:
+        """此刻挂着的所有权限请求。App 一连上来就要看到它们（红点）。"""
+        return {"requests": executor.pending_requests}
+
+    @app.post("/permissions/{request_id}", response_model=SpokenReply)
+    async def decide_permission(
+        request_id: str, payload: PermissionDecision
+    ) -> SpokenReply:
+        """按 ``request_id`` 答一条权限请求。
+
+        和电话路径（``/tasks/{id}/approve|deny``）打的是**同一个** Future，
+        谁先答算谁的：第二个到的会拿到 409，而不是把这个决定悄悄应用到下一个
+        权限点上。这条路的价值在"不用先知道是哪个任务"——App 的按钮就长在
+        那一行请求上。
+        """
+        try:
+            task = await executor.decide_request(request_id, payload.decision)
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc))
+        return SpokenReply(
+            spoken="好的，我继续做，完成之后回拨给你。",
+            task_id=task.id,
+            status=str(task.status),
+            session_id=task.session_id,
+        )
+
+    @app.post("/permissions/{request_id}/answer", response_model=SpokenReply)
+    async def answer_permission(
+        request_id: str, payload: PermissionAnswer
+    ) -> SpokenReply:
+        """回答 agent 的多选提问（AskUserQuestion）。
+
+        ``choice`` 是序号或选项原文——手机上点的是文字，电话上按的是数字。
+        越界是"用户点错了"，所以是 400；请求已经不在等了才是 409。
+        """
+        try:
+            executor.request(request_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc))
+        try:
+            task = await executor.answer_request(request_id, payload.choice)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        return SpokenReply(
+            spoken="好的，我继续做，完成之后回拨给你。",
+            task_id=task.id,
+            status=str(task.status),
+            session_id=task.session_id,
+        )
+
+    # ── 事件流 ──────────────────────────────────────────
+
+    @app.get("/events")
+    async def events(after: int = 0) -> StreamingResponse:
+        """SSE：transcript / session / permission_request / task 四类事件。
+
+        **不用轮询**。权限请求是阻塞着一个进程在等人，多一秒轮询间隔就是模型
+        多停一秒；transcript 要逐条滚，轮询出来的是一卡一卡的。网关订一条，
+        扇给所有 App 连接；断了带 ``after=<global_seq>`` 回来补齐。
+
+        补不齐时（缺的那段已经被挤出缓冲）会先收到一条 ``reset``，那是让客户端
+        重新拉全量，而不是假装补齐了——默默漏事件会让会话页永远停在一个不存在
+        的状态上。
+        """
+
+        async def stream() -> AsyncIterator[bytes]:
+            async with executor.bus.subscribe(after) as feed:
+                # 先给一个当前位置，客户端可以立刻记下断线重连用的游标
+                yield b": connected\n\n"
+                async for event in feed:
+                    yield sse_frame(event)
+
+        return StreamingResponse(
+            stream(),
+            media_type="text/event-stream",
+            # 关掉中间层缓冲，否则事件会被攒着一起发，实时就没了
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
 
     @app.get("/tasks/{task_id}/transcript")

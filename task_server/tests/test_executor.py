@@ -40,19 +40,34 @@ class TestHappyPath:
     async def test_empty_queue(self, executor):
         assert await executor.run_once() is False
 
-    async def test_records_session_id(self, executor, store, workdir):
+    async def test_records_the_claude_session_id(self, executor, store, workdir):
+        """claude 那边的会话 ID 记两处：任务上（这一轮跑在哪条对话上）和
+        会话上（这条对话现在的 ID，下一轮 resume 用它）。"""
         task = _task(store, workdir)
         await executor.run_once()
-        assert store.get(task.id).session_id == "fake-session"
+        done = store.get(task.id)
+        assert done.claude_session_id == "fake-session"
+        assert store.get_session(done.session_id).claude_session_id == "fake-session"
 
     async def test_resumes_the_session_next_round(self, executor, store, workdir, fake_agent):
+        """同一会话的第二个活是这条 claude 对话的下一轮 —— M3 的核心。
+
+        「刚才那个文件再改一下」能对上，全靠这一行 resume。
+        """
         first = _task(store, workdir)
         await executor.run_once()
         second = _task(store, workdir, "接着上一轮改")
         await executor.run_once()
-        assert store.get(first.id).session_id == "fake-session"
-        # 第二个任务是新任务，没有 session_id，所以不 resume；
-        # 会话级续跑是 M3 的事，这里只确认接口把字段传下去了。
+        assert store.get(first.id).session_id == store.get(second.id).session_id
+        assert fake_agent.calls[-1]["resume_session"] == "fake-session"
+
+    async def test_first_round_of_a_fresh_session_does_not_resume(
+        self, executor, store, workdir, fake_agent
+    ):
+        session = store.create_session(workdir)
+        store.create(instruction="头一轮", workdir=workdir, caller_id="1000",
+                     session_id=session.id)
+        await executor.run_once()
         assert fake_agent.calls[-1]["resume_session"] is None
 
     async def test_failure_lands_failed_with_reason(self, executor, store, workdir, fake_agent):

@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from enum import Enum, auto
 
@@ -226,9 +227,24 @@ class DialogRouter:
     作为 :class:`~voice_gateway.session.CallSession` 的 responder 使用。
     """
 
-    def __init__(self, client: TaskClient, caller_id: str) -> None:
+    def __init__(
+        self,
+        client: TaskClient,
+        caller_id: str,
+        agent_session_id: str | None = None,
+    ) -> None:
         self._client = client
         self._caller_id = caller_id
+        # 绑定的 agent 会话变了就喊一声。App 没发过 session_open 就直接派活时，
+        # 会话是服务端替它选的——不回一帧告诉它绑到了哪个，App 的终端页就不知道
+        # 该订哪条 transcript。
+        self.on_agent_session: Callable[[str], Awaitable[None]] | None = None
+        # 派活时带上的 agent 会话（task-server 的 Session）。
+        #
+        # **可变**：App 一条连接可以中途 session_open 切到别的会话，切完之后
+        # 派的活就归新的那个。电话路径永远是 None —— 那条路没有选会话的 UI，
+        # 留空让 task-server 落到「最近活跃」的会话，行为和 M3 之前一致。
+        self.agent_session_id = agent_session_id
         # 当前挂着的决策：口头确认 / 计划待批 / 多选问题，三选一，同时只挂一个
         # （执行器那边也是"一个任务同时只挂一个决策"）。按键表就是照这个
         # 派生的，见 hotkeys_for。
@@ -445,7 +461,15 @@ class DialogRouter:
 
         if not decision.instruction:
             return None
-        reply = await self._client.dispatch(decision.instruction, self._caller_id)
+        reply = await self._client.dispatch(
+            decision.instruction, self._caller_id, self.agent_session_id
+        )
+        # 服务端可能替我们选了会话（不带 session_id 派活时）。记下来，之后
+        # 这条连接的字幕、transcript 都对准同一个会话。
+        if reply.agent_session_id and reply.agent_session_id != self.agent_session_id:
+            self.agent_session_id = reply.agent_session_id
+            if self.on_agent_session is not None:
+                await self.on_agent_session(reply.agent_session_id)
         return reply.spoken
 
     def expect_confirmation(self, task_id: str) -> None:

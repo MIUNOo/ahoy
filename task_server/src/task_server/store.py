@@ -1,4 +1,9 @@
-"""任务存储与状态机。
+"""会话与任务的存储、状态机。
+
+M3 起**会话（Session）是一等公民**：一个 Session = 一条 Claude 对话（一个
+``claude_session_id``、一个固定的 workdir），派下来的每个活都是这条对话的下一轮。
+任务仍然叫 Task，但它不再是孤儿——**每个任务必属一个会话**，不带 ``session_id``
+建任务时这里会替它找一个（同 workdir 的最近一个会话，没有就新建）。
 
 一通电话派下来的活就是一个 Task。它的生命周期是::
 
@@ -21,6 +26,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import threading
 import uuid
@@ -85,6 +91,19 @@ _ALLOWED_TRANSITIONS: dict[TaskStatus, frozenset[TaskStatus]] = {
 }
 
 
+class SessionStatus(StrEnum):
+    """会话此刻在干什么。
+
+    只有三档，对应 App 会话列表页上那个圆点：空闲 / 在跑 / 等你拍板。
+    归档不是状态而是单独的 ``archived_at`` —— 归档的会话仍然可能是 idle，
+    两件事正交，混成一个字段就得在每处判断里排除它。
+    """
+
+    IDLE = "idle"
+    RUNNING = "running"
+    WAITING = "waiting"
+
+
 class InvalidTransition(Exception):
     """试图做状态机不允许的迁移。"""
 
@@ -93,8 +112,92 @@ class TaskNotFound(Exception):
     pass
 
 
+class SessionNotFound(Exception):
+    pass
+
+
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _now_precise() -> str:
+    """带微秒的时间戳，只给会话的活动时间用。
+
+    「最近活跃的会话」是派活时的默认归宿，而秒级精度下同一秒里碰过的两个
+    会话分不出先后——排序会退化成按创建时间，表现为"我刚在 A 里说完话，
+    下一句却落到了 B"。多几位小数就解决了，格式仍然是同一族 ISO 串，
+    字典序比较照旧成立。
+    """
+    return datetime.now(timezone.utc).isoformat(timespec="microseconds")
+
+
+# 自动起名取首条指令的前多少字。再长手机列表页一行也放不下。
+TITLE_MAX_CHARS = 30
+
+# 老库里那些不属于任何会话的任务的兜底会话标题。
+LEGACY_SESSION_TITLE = "历史"
+
+
+def workdir_key(workdir: str) -> str:
+    """把一个工作目录规整成可比较的字符串。
+
+    只用来回答"这两个会话说的是不是同一个目录"（同 workdir 串行）。不碰磁盘
+    ——``Path.resolve()`` 会解符号链接、要求路径存在，而这个判断在任务还没跑
+    起来的时候就要做。真正的越界校验在 policy 那层，不靠它。
+    """
+    return os.path.normpath(os.path.expanduser(workdir))
+
+
+def auto_title(instruction: str) -> str:
+    """把首条指令压成一个会话标题。用户随时可以 PATCH 改掉。"""
+    cleaned = " ".join(instruction.split())
+    return cleaned[:TITLE_MAX_CHARS]
+
+
+@dataclass(slots=True)
+class Session:
+    """一条 Claude 对话。
+
+    ``id`` 是我们自己的 UUID，App 里稳定不变；``claude_session_id`` 是 Claude Code
+    那边的会话 ID，首轮跑完从 ``ResultMessage`` 拿到，之后每轮 ``resume=`` 用它。
+    两个 ID 必须分开：前者是我们的对象标识（会话建出来那一刻就有，还没跑过任何
+    一轮时后者是 None），后者是别人家的实现细节，理论上可能变。
+
+    ``workdir`` 会话固定，不再每通电话切「当前项目」——同一条对话跨目录跑
+    没有意义，上下文里的相对路径会全部错位。
+    """
+
+    id: str
+    title: str
+    workdir: str
+    claude_session_id: str | None = None
+    status: SessionStatus = SessionStatus.IDLE
+    created_at: str = field(default_factory=_now_precise)
+    last_active_at: str = field(default_factory=_now_precise)
+    # 归档时间。归档是软删除：transcript 和任务历史都还在，只是不再出现在列表里。
+    archived_at: str | None = None
+
+    @property
+    def archived(self) -> bool:
+        return self.archived_at is not None
+
+
+def session_view(session: Session) -> dict:
+    """会话的线上表示。
+
+    HTTP 响应和 SSE 推送共用这一份，不各拼各的——两处的字段名一旦漂了，App
+    收到实时更新后渲染出来的行会和它刚拉的列表对不上。
+    """
+    return {
+        "id": session.id,
+        "title": session.title,
+        "workdir": session.workdir,
+        "claude_session_id": session.claude_session_id,
+        "status": str(session.status),
+        "created_at": session.created_at,
+        "last_active_at": session.last_active_at,
+        "archived": session.archived,
+    }
 
 
 @dataclass(slots=True)
@@ -112,10 +215,13 @@ class Task:
     # 压缩成适合朗读的播报稿
     announcement: str | None = None
     error: str | None = None
-    # claude 的会话 id。M2 之前它的用途是"放行之后 --resume 起一个新进程"——
-    # 那条路没了（放行就在原进程里继续）。现在它是"下一轮接着这条对话聊"的
-    # 依据，M3 会把它提升成 Session 的一等字段。
+    # 我们自己的会话 ID。每个任务必属一个会话（M3）。
     session_id: str | None = None
+    # claude 的会话 id。M2 之前这一列就叫 session_id —— 那时"会话"只有 claude
+    # 那一个含义。M3 把它改名让位给上面那个：Session 才是一等公民，claude 的
+    # 会话 ID 是它的一个字段。任务上留一份是为了"这一轮跑在哪条 claude 对话上"
+    # 有据可查（会话中途 fork 或换 ID 时能对上）。
+    claude_session_id: str | None = None
     # 待放行的那次工具调用，一句能念的描述
     pending_action: str | None = None
     announced: bool = False
@@ -138,9 +244,15 @@ class Task:
 class TranscriptEvent:
     """终端式 transcript 里的一行。
 
-    ``seq`` 按任务递增，是断线补齐的唯一依据；``payload`` 的形状随 ``kind``
-    变，不做成强类型 —— 这层就是如实转录 SDK 的事件流，加一层 schema 只会在
-    SDK 多出一种事件时把它吞掉。
+    ``seq`` **按会话递增**（M3 起；M2 时它是按任务的）。改的理由：会话页要把
+    这条对话里所有任务的事件连成一条流，断线重连时客户端只带一个
+    ``after=seq`` 回来。如果 seq 还是按任务编号，同一个会话里就有很多个 1，
+    客户端要么带一堆游标、要么在聚合时重排——重排还得依赖时间戳，而同一秒
+    里落多条事件是常态，排出来的顺序不稳定。直接按会话编号最省事，代价只有
+    老库迁移时重编一次号（见 ``_migrate_transcripts``）。
+
+    ``payload`` 的形状随 ``kind`` 变，不做成强类型 —— 这层就是如实转录 SDK 的
+    事件流，加一层 schema 只会在 SDK 多出一种事件时把它吞掉。
     """
 
     task_id: str
@@ -148,9 +260,22 @@ class TranscriptEvent:
     ts: str
     kind: str
     payload: dict
+    session_id: str | None = None
 
 
 _SCHEMA = """
+CREATE TABLE IF NOT EXISTS sessions (
+    id                TEXT PRIMARY KEY,
+    title             TEXT NOT NULL DEFAULT '',
+    workdir           TEXT NOT NULL,
+    claude_session_id TEXT,
+    status            TEXT NOT NULL DEFAULT 'idle',
+    created_at        TEXT NOT NULL,
+    last_active_at    TEXT NOT NULL,
+    archived_at       TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_sessions_active ON sessions(last_active_at);
+
 CREATE TABLE IF NOT EXISTS tasks (
     id             TEXT PRIMARY KEY,
     instruction    TEXT NOT NULL,
@@ -163,7 +288,8 @@ CREATE TABLE IF NOT EXISTS tasks (
     result_text    TEXT,
     announcement   TEXT,
     error          TEXT,
-    session_id     TEXT,
+    session_id     TEXT REFERENCES sessions(id),
+    claude_session_id TEXT,
     pending_action TEXT,
     announced      INTEGER NOT NULL DEFAULT 0,
     announce_attempts INTEGER NOT NULL DEFAULT 0,
@@ -174,6 +300,7 @@ CREATE INDEX IF NOT EXISTS idx_tasks_created ON tasks(created_at);
 
 CREATE TABLE IF NOT EXISTS transcript_events (
     task_id      TEXT NOT NULL,
+    session_id   TEXT,
     seq          INTEGER NOT NULL,
     ts           TEXT NOT NULL,
     kind         TEXT NOT NULL,
@@ -181,6 +308,18 @@ CREATE TABLE IF NOT EXISTS transcript_events (
     PRIMARY KEY (task_id, seq)
 );
 """
+
+# 建在"迁移之后才一定存在"的列上的索引。
+#
+# **不能放进 _SCHEMA**：``CREATE TABLE IF NOT EXISTS`` 对老库什么都不做，紧跟
+# 其后的 ``CREATE INDEX`` 却会立刻去找那一列 —— 老库的 transcript_events 没有
+# session_id，开库直接抛 ``no such column``（实测拿生产库的副本撞到过）。
+# tasks.session_id 更隐蔽：老库里那个名字底下是 claude 的会话 ID，等下要改名，
+# 在改名前建索引等于给错误的列建了个对的名字。
+_POST_MIGRATION_INDEXES = (
+    "CREATE INDEX IF NOT EXISTS idx_tasks_session ON tasks(session_id)",
+    "CREATE INDEX IF NOT EXISTS idx_events_session ON transcript_events(session_id, seq)",
+)
 
 # 权限请求也走这张表，没有单开一张 permission_requests。
 #
@@ -210,7 +349,24 @@ _ADDED_COLUMNS = {
     "announce_attempts": "announce_attempts INTEGER NOT NULL DEFAULT 0",
     "plan_text": "plan_text TEXT",
     "choice_options": "choice_options TEXT NOT NULL DEFAULT '[]'",
+    # M3：老列 session_id 改名成 claude_session_id 之后，这个名字空出来给
+    # 我们自己的会话 ID。改名与补列的顺序在 _migrate() 里，不能颠倒。
+    "session_id": "session_id TEXT REFERENCES sessions(id)",
+    "claude_session_id": "claude_session_id TEXT",
 }
+
+
+def _row_to_session(row: sqlite3.Row) -> Session:
+    return Session(
+        id=row["id"],
+        title=row["title"] or "",
+        workdir=row["workdir"],
+        claude_session_id=row["claude_session_id"],
+        status=SessionStatus(row["status"]),
+        created_at=row["created_at"],
+        last_active_at=row["last_active_at"],
+        archived_at=row["archived_at"],
+    )
 
 
 def _row_to_task(row: sqlite3.Row) -> Task:
@@ -227,6 +383,7 @@ def _row_to_task(row: sqlite3.Row) -> Task:
         announcement=row["announcement"],
         error=row["error"],
         session_id=row["session_id"],
+        claude_session_id=row["claude_session_id"],
         pending_action=row["pending_action"],
         announced=bool(row["announced"]),
         announce_attempts=row["announce_attempts"],
@@ -257,18 +414,126 @@ class TaskStore:
         self._conn.commit()
 
     def _migrate(self) -> None:
-        """给已存在的表补上后加的列。
+        """给已存在的表补上后加的列，并把老数据搬进会话模型。
 
         ``CREATE TABLE IF NOT EXISTS`` 对已存在的表什么都不做，所以新增字段
         必须单独 ALTER，否则升级后读老库会直接抛 KeyError。
+
+        M3 这一步比补列复杂：老库的 ``tasks.session_id`` 存的是 **claude 的**
+        会话 ID，而这个名字现在归我们自己的 Session 用了。所以顺序是
+        「先改名、再补列、最后回填」，颠倒任何一步都会把老数据认成新语义
+        （表现为：老任务全被当成"已属于某个会话"，而那个 ID 根本不在
+        sessions 表里）。生产库不能一删了之，这条路必须走通。
         """
-        existing = {
-            row["name"] for row in self._conn.execute("PRAGMA table_info(tasks)")
+        columns = lambda table: {  # noqa: E731 - 就近用一次，起个名字反而绕
+            row["name"] for row in self._conn.execute(f"PRAGMA table_info({table})")
         }
+
+        existing = columns("tasks")
+        if "session_id" in existing and "claude_session_id" not in existing:
+            # SQLite 3.25+ 才有 RENAME COLUMN。macOS 自带的和 Python 打包的都
+            # 远高于这个版本，不做兼容分支。
+            self._conn.execute(
+                "ALTER TABLE tasks RENAME COLUMN session_id TO claude_session_id"
+            )
+            log.info("任务表旧列改名", 从="session_id", 到="claude_session_id")
+            existing = columns("tasks")
+
         for column, ddl in _ADDED_COLUMNS.items():
             if column not in existing:
                 self._conn.execute(f"ALTER TABLE tasks ADD COLUMN {ddl}")
                 log.info("已为任务表补列", column=column)
+
+        if "session_id" not in columns("transcript_events"):
+            self._conn.execute("ALTER TABLE transcript_events ADD COLUMN session_id TEXT")
+            log.info("已为 transcript 表补列", column="session_id")
+
+        self._adopt_orphan_tasks()
+        self._migrate_transcripts()
+        for ddl in _POST_MIGRATION_INDEXES:
+            self._conn.execute(ddl)
+
+    def _adopt_orphan_tasks(self) -> None:
+        """老库里那些不属于任何会话的任务，收进一个「历史」会话。
+
+        **每个任务必属一个会话**是 M3 的模型前提，孤儿任务会让按会话聚合的
+        transcript、会话并发、会话页全部出现"这条记录没有归属"的分支。与其在
+        十个地方判 None，不如在开库时就补齐。
+
+        兜底会话的 ``claude_session_id`` 留空：老任务各自跑在不同的 claude 会话
+        上，随便挑一个当"这条对话的上下文"只会让下一轮 resume 到一段风马牛不
+        相及的历史里。宁可这个会话从零开始。
+        """
+        rows = self._conn.execute(
+            "SELECT id, workdir FROM tasks WHERE session_id IS NULL OR session_id = ''"
+        ).fetchall()
+        if not rows:
+            return
+        # workdir 取老任务里最常见的那个：兜底会话总得有一个目录，而"大多数
+        # 老任务在哪干活"是唯一有依据的猜法。
+        workdir = self._conn.execute(
+            "SELECT workdir, COUNT(*) AS n FROM tasks WHERE session_id IS NULL OR"
+            " session_id = '' GROUP BY workdir ORDER BY n DESC LIMIT 1"
+        ).fetchone()["workdir"]
+        session = Session(
+            id=uuid.uuid4().hex[:12],
+            title=LEGACY_SESSION_TITLE,
+            workdir=workdir,
+            status=SessionStatus.IDLE,
+        )
+        self._insert_session(self._conn, session)
+        self._conn.execute(
+            "UPDATE tasks SET session_id = ? WHERE session_id IS NULL OR session_id = ''",
+            (session.id,),
+        )
+        log.info("老任务已收进兜底会话", session=session.id, count=len(rows), workdir=workdir)
+
+    def _migrate_transcripts(self) -> None:
+        """给 transcript 事件补上 session_id，并按会话重新编号 seq。
+
+        seq 从"按任务"改成"按会话"（见 :class:`TranscriptEvent` 的说明），老库里
+        每个任务的 seq 都从 1 开始，直接摆到会话里就是一串重复的 1、2、3，
+        ``after=seq`` 补齐会漏掉一大片。重编号只做一次：之后的新事件由
+        ``append_event`` 直接按会话算号。
+
+        用「删了重插」而不是 UPDATE：主键是 ``(task_id, seq)``，原地改号中途会
+        撞主键（新号可能正好是同一任务里另一条的旧号）。
+        """
+        rows = self._conn.execute(
+            "SELECT e.rowid AS rid, e.task_id, t.session_id AS sid FROM transcript_events e"
+            " LEFT JOIN tasks t ON t.id = e.task_id WHERE e.session_id IS NULL"
+        ).fetchall()
+        if not rows:
+            return
+        for row in rows:
+            self._conn.execute(
+                "UPDATE transcript_events SET session_id = ? WHERE rowid = ?",
+                (row["sid"], row["rid"]),
+            )
+        touched = {row["sid"] for row in rows if row["sid"]}
+        for session_id in touched:
+            events = self._conn.execute(
+                "SELECT * FROM transcript_events WHERE session_id = ?"
+                " ORDER BY ts, task_id, seq",
+                (session_id,),
+            ).fetchall()
+            self._conn.execute(
+                "DELETE FROM transcript_events WHERE session_id = ?", (session_id,)
+            )
+            for seq, event in enumerate(events, 1):
+                self._conn.execute(
+                    "INSERT INTO transcript_events (task_id, session_id, seq, ts, kind,"
+                    " payload_json) VALUES (?, ?, ?, ?, ?, ?)",
+                    (
+                        event["task_id"],
+                        session_id,
+                        seq,
+                        event["ts"],
+                        event["kind"],
+                        event["payload_json"],
+                    ),
+                )
+        log.info("transcript 事件已按会话重新编号", sessions=len(touched), events=len(rows))
 
     def close(self) -> None:
         with self._lock:
@@ -284,19 +549,158 @@ class TaskStore:
                 self._conn.rollback()
                 raise
 
+    # ── 会话 ────────────────────────────────────────────
+
+    @staticmethod
+    def _insert_session(conn: sqlite3.Connection, session: Session) -> None:
+        conn.execute(
+            "INSERT INTO sessions (id, title, workdir, claude_session_id, status,"
+            " created_at, last_active_at, archived_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                session.id,
+                session.title,
+                session.workdir,
+                session.claude_session_id,
+                str(session.status),
+                session.created_at,
+                session.last_active_at,
+                session.archived_at,
+            ),
+        )
+
+    def create_session(self, workdir: str, title: str = "") -> Session:
+        session = Session(id=uuid.uuid4().hex[:12], title=title, workdir=workdir)
+        with self._write() as conn:
+            self._insert_session(conn, session)
+        log.info("新建会话", session=session.id, workdir=workdir, title=title)
+        return session
+
+    def get_session(self, session_id: str) -> Session:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM sessions WHERE id = ?", (session_id,)
+            ).fetchone()
+        if row is None:
+            raise SessionNotFound(session_id)
+        return _row_to_session(row)
+
+    def list_sessions(self, *, include_archived: bool = False) -> list[Session]:
+        """会话列表，最近活跃的排前面 —— App 首页就是这个顺序。"""
+        sql = "SELECT * FROM sessions"
+        if not include_archived:
+            sql += " WHERE archived_at IS NULL"
+        sql += " ORDER BY last_active_at DESC, created_at DESC"
+        with self._lock:
+            rows = self._conn.execute(sql).fetchall()
+        return [_row_to_session(r) for r in rows]
+
+    def latest_active_session(self) -> Session | None:
+        """「最近活跃」的那个会话。
+
+        电话入口（和没发过 ``session_open`` 的 App）派活时默认落它 —— 那条路
+        上没有选会话的 UI，而"接着刚才那件事聊"是唯一说得通的默认。归档的
+        不算：用户把它收起来就是不想再看见它。
+        """
+        sessions = self.list_sessions()
+        return sessions[0] if sessions else None
+
+    def update_session(self, session_id: str, **fields) -> Session:
+        for key in fields:
+            if key not in _MUTABLE_SESSION_FIELDS:
+                raise ValueError(f"不可更新的会话字段：{key}")
+        if not fields:
+            return self.get_session(session_id)
+        payload = {k: (str(v) if isinstance(v, SessionStatus) else v) for k, v in fields.items()}
+        with self._write() as conn:
+            assignments = ", ".join(f"{k} = ?" for k in payload)
+            cur = conn.execute(
+                f"UPDATE sessions SET {assignments} WHERE id = ?",
+                (*payload.values(), session_id),
+            )
+            if cur.rowcount == 0:
+                raise SessionNotFound(session_id)
+            row = conn.execute(
+                "SELECT * FROM sessions WHERE id = ?", (session_id,)
+            ).fetchone()
+        return _row_to_session(row)
+
+    def touch_session(
+        self, session_id: str, *, status: SessionStatus | None = None
+    ) -> Session:
+        """刷新最近活动时间，顺带改状态。
+
+        列表页排序和"未读"角标都吃这个时间戳，所以凡是会话里发生了事（派活、
+        开跑、停下来等人、跑完）都要经这里过一趟。
+        """
+        fields: dict[str, object] = {"last_active_at": _now_precise()}
+        if status is not None:
+            fields["status"] = status
+        return self.update_session(session_id, **fields)
+
+    def archive_session(self, session_id: str) -> Session:
+        """归档（软删除）。transcript 和任务都留着，只是不再出现在列表里。"""
+        return self.update_session(session_id, archived_at=_now())
+
+    def session_for_workdir(self, workdir: str) -> Session:
+        """给一个目录找会话：同目录最近活跃的那个，没有就新建。
+
+        只在**没人指定会话**时用（直接调 store 的老代码、迁移兜底）。HTTP 那
+        一层的默认规则不一样——它落的是"最近活跃的会话"，不看目录，因为电话
+        里说的"接着刚才那个"跟当前项目目录没关系。两条规则不能合并成一条：
+        按目录找是"给这个目录一个家"，按最近活跃找是"接着聊"。
+        """
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM sessions WHERE workdir = ? AND archived_at IS NULL"
+                " ORDER BY last_active_at DESC LIMIT 1",
+                (workdir,),
+            ).fetchone()
+        if row is not None:
+            return _row_to_session(row)
+        return self.create_session(workdir)
+
+    def list_session_tasks(self, session_id: str) -> list[Task]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM tasks WHERE session_id = ? ORDER BY created_at",
+                (session_id,),
+            ).fetchall()
+        return [_row_to_task(r) for r in rows]
+
     # ── 写 ──────────────────────────────────────────────
 
-    def create(self, instruction: str, workdir: str, caller_id: str) -> Task:
+    def create(
+        self,
+        instruction: str,
+        workdir: str,
+        caller_id: str,
+        session_id: str | None = None,
+    ) -> Task:
+        """派一个活。
+
+        ``session_id`` 不传就按 workdir 找一个会话（没有则新建）——**每个任务
+        必属一个会话**，这条不变式在这里兜底，而不是指望每个调用方都记得传。
+        任务的 workdir 一律以会话为准：会话固定一个目录，同一条对话跑到别的
+        目录去，上下文里的相对路径会全部错位。
+
+        会话还没名字时用首条指令起一个（前 30 字），之后 PATCH 可以改。
+        """
+        session = (
+            self.get_session(session_id)
+            if session_id
+            else self.session_for_workdir(workdir)
+        )
         task = Task(
             id=uuid.uuid4().hex[:12],
             instruction=instruction,
-            workdir=workdir,
+            workdir=session.workdir,
             caller_id=caller_id,
+            session_id=session.id,
         )
         with self._write() as conn:
             conn.execute(
                 "INSERT INTO tasks (id, instruction, workdir, caller_id, status, created_at,"
-                " announced, changed_files) VALUES (?, ?, ?, ?, ?, ?, 0, '[]')",
+                " session_id, announced, changed_files) VALUES (?, ?, ?, ?, ?, ?, ?, 0, '[]')",
                 (
                     task.id,
                     task.instruction,
@@ -304,8 +708,12 @@ class TaskStore:
                     task.caller_id,
                     str(task.status),
                     task.created_at,
+                    task.session_id,
                 ),
             )
+        if not session.title:
+            self.update_session(session.id, title=auto_title(instruction))
+        self.touch_session(session.id)
         return task
 
     def transition(self, task_id: str, new_status: TaskStatus, **fields) -> Task:
@@ -373,43 +781,90 @@ class TaskStore:
         return self.update_fields(task_id, announced=True)
 
     def append_event(self, task_id: str, kind: str, payload: dict) -> TranscriptEvent:
-        """往任务的 transcript 尾巴上追一条事件。
+        """往会话的 transcript 尾巴上追一条事件。
 
-        ``seq`` 在写锁里算（``MAX(seq)+1``），所以同一个任务的事件序号连续、
-        可比较——断线重连时客户端就是靠 ``after=seq`` 补齐漏掉的那几条。
+        ``seq`` 在写锁里算（``MAX(seq)+1``），**按会话**递增——同一个会话里的
+        事件序号连续、可比较，断线重连时客户端就是靠 ``after=seq`` 补齐漏掉的
+        那几条。同一会话同时只跑一轮（执行器保证），所以不存在两个任务交错
+        取号的情况。
         """
         ts = _now()
         with self._write() as conn:
             row = conn.execute(
-                "SELECT COALESCE(MAX(seq), 0) AS m FROM transcript_events WHERE task_id = ?",
-                (task_id,),
+                "SELECT session_id FROM tasks WHERE id = ?", (task_id,)
             ).fetchone()
-            seq = int(row["m"]) + 1
+            session_id = row["session_id"] if row is not None else None
+            if session_id:
+                last = conn.execute(
+                    "SELECT COALESCE(MAX(seq), 0) AS m FROM transcript_events"
+                    " WHERE session_id = ?",
+                    (session_id,),
+                ).fetchone()
+            else:
+                # 理论上不该发生（每个任务必属一个会话），但落库这一步不该因为
+                # 数据异常就把整轮执行掀翻——退回按任务编号，至少事件不丢。
+                last = conn.execute(
+                    "SELECT COALESCE(MAX(seq), 0) AS m FROM transcript_events"
+                    " WHERE task_id = ?",
+                    (task_id,),
+                ).fetchone()
+            seq = int(last["m"]) + 1
             conn.execute(
-                "INSERT INTO transcript_events (task_id, seq, ts, kind, payload_json)"
-                " VALUES (?, ?, ?, ?, ?)",
-                (task_id, seq, ts, kind, json.dumps(payload, ensure_ascii=False, default=str)),
+                "INSERT INTO transcript_events (task_id, session_id, seq, ts, kind,"
+                " payload_json) VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    task_id,
+                    session_id,
+                    seq,
+                    ts,
+                    kind,
+                    json.dumps(payload, ensure_ascii=False, default=str),
+                ),
             )
-        return TranscriptEvent(task_id=task_id, seq=seq, ts=ts, kind=kind, payload=payload)
+        return TranscriptEvent(
+            task_id=task_id,
+            seq=seq,
+            ts=ts,
+            kind=kind,
+            payload=payload,
+            session_id=session_id,
+        )
+
+    @staticmethod
+    def _row_to_event(row: sqlite3.Row) -> TranscriptEvent:
+        return TranscriptEvent(
+            task_id=row["task_id"],
+            seq=row["seq"],
+            ts=row["ts"],
+            kind=row["kind"],
+            payload=json.loads(row["payload_json"]),
+            session_id=row["session_id"],
+        )
 
     def list_events(self, task_id: str, *, after: int = 0, limit: int = 500) -> list[TranscriptEvent]:
-        """读 transcript。``after`` 是已经拿到的最大 seq，只回它之后的。"""
+        """读一个任务的 transcript。``after`` 是已经拿到的最大 seq，只回它之后的。"""
         with self._lock:
             rows = self._conn.execute(
                 "SELECT * FROM transcript_events WHERE task_id = ? AND seq > ?"
                 " ORDER BY seq LIMIT ?",
                 (task_id, after, limit),
             ).fetchall()
-        return [
-            TranscriptEvent(
-                task_id=r["task_id"],
-                seq=r["seq"],
-                ts=r["ts"],
-                kind=r["kind"],
-                payload=json.loads(r["payload_json"]),
-            )
-            for r in rows
-        ]
+        return [self._row_to_event(r) for r in rows]
+
+    def list_session_events(
+        self, session_id: str, *, after: int = 0, limit: int = 500
+    ) -> list[TranscriptEvent]:
+        """读一个会话的 transcript：这条对话里所有任务的事件，一条流。
+
+        不用重排——seq 本来就是按会话编的，``ORDER BY seq`` 就是发生顺序。
+        """
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM transcript_events WHERE session_id = ? AND seq > ?"
+                " ORDER BY seq LIMIT ?",
+                (session_id, after, limit),
+            ).fetchall()
+        return [self._row_to_event(r) for r in rows]
 
     def record_announce_attempt(self, task_id: str) -> Task:
         """记一次回拨尝试。达到上限后调度器就不再拨了。"""
@@ -487,13 +942,39 @@ class TaskStore:
             log.warning("回收了中断的任务", count=len(recovered))
         return recovered
 
-    def claim_next_queued(self) -> Task | None:
-        """取一个排队中的任务并原子地置为 running。没有则返回 None。"""
+    def claim_next_queued(
+        self,
+        *,
+        exclude_sessions: set[str] | None = None,
+        exclude_workdirs: set[str] | None = None,
+    ) -> Task | None:
+        """取一个排队中的任务并原子地置为 running。没有则返回 None。
+
+        两份排除名单都来自执行器手上的并发规则：
+
+        - ``exclude_sessions``——**每会话至多一轮**。不跳过的话，会话并发就
+          退化成"队首那个会话堵住所有人"，正是 M2 的痛点换了个粒度。
+        - ``exclude_workdirs``——**同一 workdir 的会话串行**。这里跳过而不是
+          领了再去抢锁：领取会把任务置成 running，而一个卡在锁上、连模型都
+          还没进的任务显示成"正在做"，``/status`` 和 ``/health`` 就在说谎
+          （实测：另一个会话在等授权时，同目录的活报了三分钟"running"）。
+        """
+        skip = exclude_sessions or set()
+        skip_dirs = exclude_workdirs or set()
         with self._write() as conn:
-            row = conn.execute(
-                "SELECT * FROM tasks WHERE status = ? ORDER BY created_at LIMIT 1",
+            rows = conn.execute(
+                "SELECT * FROM tasks WHERE status = ? ORDER BY created_at",
                 (str(TaskStatus.QUEUED),),
-            ).fetchone()
+            ).fetchall()
+            row = next(
+                (
+                    r
+                    for r in rows
+                    if r["session_id"] not in skip
+                    and workdir_key(r["workdir"]) not in skip_dirs
+                ),
+                None,
+            )
             if row is None:
                 return None
             conn.execute(
@@ -515,12 +996,16 @@ class TaskStore:
         return [_row_to_task(r) for r in rows]
 
 
+_MUTABLE_SESSION_FIELDS = frozenset(
+    {"title", "workdir", "claude_session_id", "status", "last_active_at", "archived_at"}
+)
+
 _MUTABLE_FIELDS = frozenset(
     {
         "result_text",
         "announcement",
         "error",
-        "session_id",
+        "claude_session_id",
         "pending_action",
         "announced",
         "announce_attempts",

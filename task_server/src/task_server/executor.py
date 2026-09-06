@@ -9,6 +9,12 @@ M2 之前这一层背着一堆补丁：``escalation_for`` 从中文描述里猜�
 ``can_use_tool`` 回调返回 allow，同一个进程从阻塞点往下走，没有"下一轮该给
 哪些工具"这个问题，也就没有"批了还是执行不了"这个死循环。
 
+M3 又改了一处：**按会话并发**。原来是全局一把锁，一个任务卡在等授权，别的
+会话都得排队——而"卡在等授权"恰恰是常态（那正是 M2 的卖点）。现在是
+「每会话至多一轮在跑，会话之间并发（上限 3），同一 workdir 的会话串行」。
+最后那条是必须的：两个会话改同一个项目目录会互相踩，而它们各自的 claude
+进程谁也不知道对方在。
+
 现在一个任务只跑**一次** :func:`~task_server.runner.run_task`，中途可以停下来
 问用户任意多次：
 
@@ -24,12 +30,20 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
 
 import structlog
 
+from .events import (
+    EVENT_PERMISSION_REQUEST,
+    EVENT_SESSION,
+    EVENT_TASK,
+    EVENT_TRANSCRIPT,
+    EventBus,
+)
 from .policy import (
     ExecutionPolicy,
     PolicyViolation,
@@ -46,13 +60,27 @@ from .runner import (
     run_task,
 )
 from .runtime_state import AutoMode, PlanMode
-from .store import InvalidTransition, Task, TaskStatus, TaskStore, WAITING_STATUSES
+from .store import (
+    InvalidTransition,
+    SessionNotFound,
+    SessionStatus,
+    Task,
+    TaskStatus,
+    TaskStore,
+    WAITING_STATUSES,
+    session_view,
+    workdir_key,
+)
 from .summarize import build_announcement, to_speech
 
 log = structlog.get_logger(__name__)
 
 # 队列空时的轮询间隔。任务由电话触发，频率很低，不值得为它引入消息队列。
 POLL_INTERVAL_SECONDS = 1.0
+
+# 同时最多几个会话在跑。上限的理由是资源（每个会话一个 claude 进程），不是
+# 语义——语义上会话之间本来就互不相干。3 是方案文档定的数。
+MAX_CONCURRENT_SESSIONS = 3
 
 # 一条权限请求最多挂多久。挂着的时候进程活着、模型停在那次工具调用上，
 # 什么都不消耗——所以可以等很久。30 分钟之后判定"人不在"，deny 并掐掉这一轮，
@@ -100,17 +128,32 @@ class _Pending:
     :class:`~task_server.runner.Decision`，阻塞在 ``can_use_tool`` 里的那次工具
     调用立刻醒过来继续跑。**活在进程内存里**，所以进程一死这次调用就丢了——
     会话本身可以 resume，不丢历史，只丢这一次调用（见方案文档「权限」一节）。
+
+    ``request_id`` 是 M3 加的：App 的按钮直接按它答（``POST /permissions/{id}``），
+    不用先知道是哪个任务。电话路径仍然按 task_id 答，两条路打到同一个 Future，
+    谁先答算谁的——``_resolve`` 里那个"已经解析过就抛"就是这条规则。
     """
 
+    request_id: str
+    task_id: str
+    session_id: str | None
     request: ToolRequest
     future: asyncio.Future
 
 
 class TaskExecutor:
-    """串行执行任务队列。
+    """按会话并发地执行任务队列。
 
-    仍然是全局串行：一个任务卡在等授权时，别的任务排队等着。按会话并发是 M3
-    的事（那时才有"会话"这个单位）。
+    三条并发规则，都在这一层：
+
+    1. **每会话至多一轮**——领活时跳过已经在跑的会话（``claim_next_queued``
+       的 ``exclude_sessions``）。
+    2. **会话之间并发，上限 3**——``MAX_CONCURRENT_SESSIONS``。
+    3. **同一 workdir 的会话串行**——按目录加锁。两个会话改同一个项目会互相
+       踩，而各自的 claude 进程谁也不知道对方在。
+
+    一个会话卡在等权限**不阻塞别的会话**：等待期间它占着自己的会话槽和
+    workdir 锁，但不占别人的。这是 M3 存在的直接理由。
     """
 
     def __init__(
@@ -124,6 +167,8 @@ class TaskExecutor:
         auto_mode: AutoMode | None = None,
         plan_mode: PlanMode | None = None,
         permission_timeout: float = PERMISSION_TIMEOUT_SECONDS,
+        bus: EventBus | None = None,
+        max_sessions: int = MAX_CONCURRENT_SESSIONS,
     ) -> None:
         self._auto = auto_mode or AutoMode()
         self._plan = plan_mode or PlanMode()
@@ -133,19 +178,29 @@ class TaskExecutor:
         self._timeout = timeout_seconds
         self._permission_timeout = permission_timeout
         self._announce = announcer
-        self._current: Task | None = None
+        self._bus = bus or EventBus()
+        self._max_sessions = max_sessions
+        # 在跑的会话：session_id → 那一轮的任务。**集合语义**，M2 的单个
+        # _current 字段没了——"当前任务"这个说法在按会话并发之后就不成立。
+        self._active: dict[str, Task] = {}
         self._pending: dict[str, _Pending] = {}
-        # 保证同一时刻只跑一个任务。
-        #
-        # 注意它在等权限的整段时间里都握着——run_forever 因此领不到新任务。
-        # 这是 M2 有意保留的现状（按会话并发是 M3 的事，那时才有"会话"这个
-        # 单位）。不是死锁：approve/deny/choose 不走这把锁，它们只往 Future
-        # 里塞一个结果。
-        self._lock = asyncio.Lock()
+        self._by_request: dict[str, _Pending] = {}
+        # 同一 workdir 串行。键是规整过的目录字符串，见 _workdir_lock。
+        self._workdir_locks: dict[str, asyncio.Lock] = {}
+        self._runners: set[asyncio.Task] = set()
 
     @property
-    def current_task(self) -> Task | None:
-        return self._current
+    def bus(self) -> EventBus:
+        return self._bus
+
+    @property
+    def active_tasks(self) -> list[Task]:
+        """此刻在跑（或在等人）的任务，每个会话至多一个。"""
+        return list(self._active.values())
+
+    @property
+    def active_sessions(self) -> list[str]:
+        return list(self._active)
 
     @property
     def auto_mode(self) -> AutoMode:
@@ -156,11 +211,27 @@ class TaskExecutor:
         return self._plan
 
     async def run_forever(self) -> None:
-        log.info("任务执行器已启动", claude=self._claude_bin)
+        """调度循环：能领就领，领到就**后台**跑，不等它跑完。
+
+        M2 时这里是 ``await run_once()``——一轮跑完（包括停下来等人的那半小时）
+        才看下一个。现在只负责把活分出去，并发由 ``_claim``（每会话至多一轮、
+        总数不超上限）和 workdir 锁把关。
+        """
+        log.info("任务执行器已启动", claude=self._claude_bin, 并发上限=self._max_sessions)
         while True:
             try:
-                if not await self.run_once():
+                started = False
+                while len(self._active) < self._max_sessions:
+                    task = self._claim()
+                    if task is None:
+                        break
+                    self._spawn(task)
+                    started = True
+                if not started:
                     await asyncio.sleep(POLL_INTERVAL_SECONDS)
+                else:
+                    # 让刚 create_task 出来的那几个先跑起来再回来看队列
+                    await asyncio.sleep(0)
             except asyncio.CancelledError:
                 raise
             except Exception:
@@ -168,32 +239,84 @@ class TaskExecutor:
                 await asyncio.sleep(POLL_INTERVAL_SECONDS)
 
     async def run_once(self) -> bool:
-        """领一个任务跑完。队列为空返回 False。"""
-        task = self._store.claim_next_queued()
+        """领一个任务，跑完再返回。队列为空返回 False。
+
+        和 ``run_forever`` 的区别只在"等不等"：这里是同步等它跑完，方便调用方
+        （和测试）线性地驱动一轮。并发规则一样走 ``_claim``。
+        """
+        task = self._claim()
         if task is None:
             return False
         await self._run_guarded(task)
         return True
 
+    def _claim(self) -> Task | None:
+        """领一个队列里的活，顺手把它的会话标成占用。
+
+        标记必须和领取同步发生：``asyncio.create_task`` 不会立刻开始跑，先返回
+        再标记的话，调度循环下一圈会把同一个会话的第二个活也领出来，
+        「每会话至多一轮」就破了。
+        """
+        task = self._store.claim_next_queued(
+            exclude_sessions=set(self._active),
+            exclude_workdirs={workdir_key(t.workdir) for t in self._active.values()},
+        )
+        if task is None:
+            return None
+        if task.session_id:
+            self._active[task.session_id] = task
+        self._publish_task(task)
+        return task
+
+    def _spawn(self, task: Task) -> None:
+        runner = asyncio.create_task(
+            self._run_guarded(task), name=f"task-{task.id}"
+        )
+        self._runners.add(runner)
+        runner.add_done_callback(self._runners.discard)
+
+    def _workdir_lock(self, workdir: str) -> asyncio.Lock:
+        """同一 workdir 一把锁。
+
+        领活时已经跳过了正在被占用的目录（``_claim`` 的 ``exclude_workdirs``），
+        所以正常情况下这把锁不会真的挡住谁。留着是因为它才是那条不变式本身：
+        直接调 ``_run_guarded`` 的路径（测试、将来的手动重派）绕过了领取过滤，
+        而"两个会话同时改一个项目"的后果是互相踩掉对方的改动，不能只靠调度
+        循环的自觉。
+        """
+        key = workdir_key(workdir)
+        lock = self._workdir_locks.get(key)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._workdir_locks[key] = lock
+        return lock
+
     async def _run_guarded(self, task: Task) -> None:
-        async with self._lock:
-            self._current = task
-            try:
+        # 领取时已经占了会话槽（见 _claim）；直接调 _run_guarded 的老测试路径
+        # 也补一次，保证 finally 里清得干净。
+        if task.session_id:
+            self._active.setdefault(task.session_id, task)
+        try:
+            async with self._workdir_lock(task.workdir):
                 await self._execute(task)
-            finally:
-                self._current = None
+        finally:
+            if task.session_id:
+                self._active.pop(task.session_id, None)
 
     # ── 执行 ────────────────────────────────────────────
 
     async def _execute(self, task: Task) -> None:
-        bound = log.bind(task=task.id, instruction=task.instruction[:80])
+        bound = log.bind(
+            task=task.id, session=task.session_id, instruction=task.instruction[:80]
+        )
         bound.info("开始执行")
+        self._touch(task, SessionStatus.RUNNING)
 
         try:
             workdir = resolve_workdir(task.workdir, self._allowed_dirs)
         except PolicyViolation as exc:
             bound.warning("拒绝执行：越过安全边界", error=str(exc))
-            await self._announce_task(self._finish_failed(task, f"工作目录不被允许：{exc}"))
+            await self._fail_and_announce(task, f"工作目录不被允许：{exc}")
             return
 
         policy = ExecutionPolicy(
@@ -209,19 +332,84 @@ class TaskExecutor:
                 policy,
                 decide=self._make_decider(task),
                 timeout=self._timeout,
-                resume_session=task.session_id,
+                # 会话级续跑：同一个会话的第二个活是这条 claude 对话的下一轮，
+                # 上一轮读过的文件、做过的判断都还在上下文里。"刚才那个文件"
+                # 这种指代能对上，靠的就是这一行。
+                resume_session=self._resume_id(task),
                 plan_mode=self._plan.enabled,
                 claude_bin=self._claude_bin,
-                on_event=lambda kind, payload: self._store.append_event(
-                    task.id, kind, payload
-                ),
+                on_event=lambda kind, payload: self._record(task, kind, payload),
             )
         except ClaudeNotFound as exc:
             bound.error("找不到 claude 可执行文件", error=str(exc))
-            await self._announce_task(self._finish_failed(task, str(exc)))
+            await self._fail_and_announce(task, str(exc))
             return
 
         await self._settle(task, result)
+
+    def _resume_id(self, task: Task) -> str | None:
+        """这一轮该 resume 哪条 claude 对话。
+
+        以**会话**上记的那个为准，不是任务上的：任务上那份是"这一轮实际跑在
+        哪条对话上"的存档，会话上那份才是"这条对话现在的 ID"。
+        """
+        if not task.session_id:
+            return task.claude_session_id
+        try:
+            return self._store.get_session(task.session_id).claude_session_id
+        except SessionNotFound:
+            return task.claude_session_id
+
+    # ── 事件推送 ────────────────────────────────────────
+
+    def _record(self, task: Task, kind: str, payload: dict) -> None:
+        """逐条事件：落库 + 推给订阅者。
+
+        两件事必须同一个入口做完。分开写的话，凡是新增一处 append_event 的
+        地方都会漏推——而漏推在 App 上表现为"终端页卡住了"，查起来要从
+        SQLite 里翻记录才能确认事件其实是有的。
+        """
+        event = self._store.append_event(task.id, kind, payload)
+        self._bus.publish(
+            EVENT_TRANSCRIPT,
+            {
+                "session_id": event.session_id,
+                "task_id": task.id,
+                "seq": event.seq,
+                "ts": event.ts,
+                "kind": event.kind,
+                "payload": event.payload,
+            },
+        )
+
+    def _publish_task(self, task: Task) -> None:
+        self._bus.publish(
+            EVENT_TASK,
+            {
+                "id": task.id,
+                "session_id": task.session_id,
+                "status": str(task.status),
+                "instruction": task.instruction,
+                "announcement": task.announcement,
+            },
+        )
+
+    def _publish_session(self, session_id: str | None) -> None:
+        if not session_id:
+            return
+        try:
+            session = self._store.get_session(session_id)
+        except SessionNotFound:
+            return
+        self._bus.publish(EVENT_SESSION, session_view(session))
+
+    def _touch(self, task: Task, status: SessionStatus) -> None:
+        """会话状态跟着任务走，并广播出去。列表页上那个圆点就是它。"""
+        if not task.session_id:
+            return
+        with contextlib.suppress(SessionNotFound):
+            self._store.touch_session(task.session_id, status=status)
+        self._publish_session(task.session_id)
 
     def _make_decider(self, task: Task):
         """造一个绑定到这个任务的权限决策函数，交给 runner 当回调。"""
@@ -258,15 +446,28 @@ class TaskExecutor:
         log.info(
             "任务待决策",
             task=task.id,
+            session=task.session_id,
             kind=request.kind,
             tool=request.tool_name,
             action=request.description[:100],
         )
+        self._touch(task, SessionStatus.WAITING)
+        self._publish_task(paused)
         await self._announce_task(paused)
 
         loop = asyncio.get_running_loop()
-        pending = _Pending(request=request, future=loop.create_future())
+        pending = _Pending(
+            request_id=uuid.uuid4().hex[:12],
+            task_id=task.id,
+            session_id=task.session_id,
+            request=request,
+            future=loop.create_future(),
+        )
         self._pending[task.id] = pending
+        self._by_request[pending.request_id] = pending
+        # 这一条要全量推给所有连接：会话列表页的红点要靠它，而看列表的人
+        # 未必正开着这个会话。
+        self._bus.publish(EVENT_PERMISSION_REQUEST, self._request_view(pending))
         try:
             decision = await asyncio.wait_for(
                 pending.future, timeout=self._permission_timeout
@@ -277,12 +478,40 @@ class TaskExecutor:
         except asyncio.CancelledError:
             raise
         finally:
-            self._pending.pop(task.id, None)
+            self._forget(pending)
 
         # 无论批还是否，这一轮都要回到 running：模型接下来要么继续干活，
         # 要么读着拒绝理由改口，两种都不是"在等人"了。
         self._resume_running(task.id)
+        self._touch(task, SessionStatus.RUNNING)
         return decision
+
+    @staticmethod
+    def _request_view(pending: _Pending) -> dict:
+        request = pending.request
+        return {
+            "request_id": pending.request_id,
+            "task_id": pending.task_id,
+            "session_id": pending.session_id,
+            "kind": request.kind,
+            "tool": request.tool_name,
+            "tool_use_id": request.tool_use_id,
+            "description": request.description,
+            "input": request.input,
+            "question": request.question,
+            "options": list(request.options),
+            "dropped": request.dropped,
+            "plan_text": request.plan_text,
+        }
+
+    @property
+    def pending_requests(self) -> list[dict]:
+        """此刻挂着的权限请求，App 一连上来就要看到它们。"""
+        return [self._request_view(p) for p in self._by_request.values()]
+
+    def _forget(self, pending: _Pending) -> None:
+        self._pending.pop(pending.task_id, None)
+        self._by_request.pop(pending.request_id, None)
 
     def _pause_fields(self, task: Task, request: ToolRequest) -> dict:
         """按停顿类型算出要写进任务的字段和那句播报稿。"""
@@ -330,7 +559,15 @@ class TaskExecutor:
         失败、被用户掐掉三种。
         """
         if result.session_id:
-            self._store.update_fields(task.id, session_id=result.session_id)
+            # 任务上存一份（这一轮跑在哪条 claude 对话上），会话上也存一份
+            # （这条对话现在的 ID，下一轮 resume 用它）。首轮跑完才拿得到，
+            # 所以只能在这里写——这正是"每轮 resume"链条的起点。
+            self._store.update_fields(task.id, claude_session_id=result.session_id)
+            if task.session_id:
+                with contextlib.suppress(SessionNotFound):
+                    self._store.update_session(
+                        task.session_id, claude_session_id=result.session_id
+                    )
 
         # 停在等待态说明是被 deny(interrupt) 或超时掐掉的：先归位再落终态，
         # 状态机不允许从 needs_* 直接跳 done/failed。
@@ -369,6 +606,10 @@ class TaskExecutor:
                 ms=result.duration_ms,
             )
 
+        # 一轮结束，会话回到空闲。注意是 idle 而不是"跟着任务的终态走"——
+        # 会话比任务活得久，这一轮失败了下一轮照样能接着聊。
+        self._touch(task, SessionStatus.IDLE)
+        self._publish_task(updated)
         await self._announce_task(updated)
 
     def _finish_failed(
@@ -389,6 +630,17 @@ class TaskExecutor:
             changed_files=result.changed_files if result else [],
         )
 
+    async def _fail_and_announce(self, task: Task, error: str) -> None:
+        """执行前就判定跑不了的两种情况（越界目录、找不到 claude）。
+
+        走这条路的任务从没进过模型，``_settle`` 那一整套收场逻辑对它没意义，
+        但会话状态和事件推送不能省——否则会话页会永远停在"在跑"。
+        """
+        failed = self._finish_failed(task, error)
+        self._touch(task, SessionStatus.IDLE)
+        self._publish_task(failed)
+        await self._announce_task(failed)
+
     async def _announce_task(self, task: Task) -> None:
         if self._announce is None:
             return
@@ -400,13 +652,54 @@ class TaskExecutor:
     # ── 按钮 ────────────────────────────────────────────
 
     def _resolve(self, task_id: str, decision: Decision) -> _Pending:
-        """把一个决定塞进挂着的 Future。找不到或已解析就抛 ValueError。"""
+        """把一个决定塞进挂着的 Future。找不到或已解析就抛 ValueError。
+
+        「谁先答算谁的」就落在这里：通话页热键、会话页按钮、锁屏来电三条路
+        打的是同一个 Future，第二个到的会看到 ``future.done()`` 然后拿到
+        409——而不是把第二个决定悄悄应用到**下一个**权限点上。
+        """
         pending = self._pending.get(task_id)
         if pending is None or pending.future.done():
             raise ValueError(f"任务 {task_id} 现在没有在等决定")
-        self._pending.pop(task_id, None)
+        self._forget(pending)
         pending.future.set_result(decision)
         return pending
+
+    # ── 按 request_id 答（App 的按钮）─────────────────────
+
+    def request(self, request_id: str) -> _Pending:
+        pending = self._by_request.get(request_id)
+        if pending is None or pending.future.done():
+            raise ValueError(f"权限请求 {request_id} 已经不在等了")
+        return pending
+
+    async def decide_request(self, request_id: str, decision: str) -> Task:
+        """App 按钮：allow / deny / allow_always，直接按 request_id 答。
+
+        不重新推断"这是哪个任务的第几次请求"——``request_id`` 就是那次调用
+        本身。落到 approve/deny 是为了共用状态校验和播报文案，两条路一套逻辑。
+        """
+        pending = self.request(request_id)
+        if decision == "deny":
+            return await self.deny(pending.task_id)
+        if decision in ("allow", "allow_always"):
+            return await self.approve(
+                pending.task_id, remember=decision == "allow_always"
+            )
+        raise ValueError(f"不认识的决定：{decision}")
+
+    async def answer_request(self, request_id: str, choice: int | str) -> Task:
+        """App 按钮：回答 AskUserQuestion。``choice`` 可以是序号（从 1 起）
+        或者选项原文——手机上点的是文字，电话上按的是数字，两种都得认。"""
+        pending = self.request(request_id)
+        options = list(pending.request.options)
+        if isinstance(choice, int) or (isinstance(choice, str) and choice.isdigit()):
+            index = int(choice)
+        else:
+            if choice not in options:
+                raise ValueError(f"没有这个选项：{choice}")
+            index = options.index(choice) + 1
+        return await self.choose(pending.task_id, index)
 
     async def approve(self, task_id: str, *, remember: bool = False) -> Task:
         """用户放行了这次工具调用（或批准了整份计划）。

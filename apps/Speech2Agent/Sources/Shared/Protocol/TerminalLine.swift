@@ -1,0 +1,117 @@
+import Foundation
+
+/// 终端式 transcript 的一行。
+///
+/// 渲染规则一比一照 `scripts/ws-client.py` 的 `Terminal._transcript`：逐条如实
+/// 回放，工具调用一行、工具结果折叠成一行摘要（点开看全文），回合结束带耗时
+/// 费用。方案文档「可视化 = 终端」那一节说的「不删不改不总结」，边界就在这里：
+/// 折叠的是**显示**，`detail` 里全文一直在。
+struct TerminalLine: Identifiable, Equatable {
+    enum Style: Equatable {
+        case userInstruction
+        case assistantText
+        case toolUse
+        case toolResult(isError: Bool)
+        case decision(allow: Bool)
+        case turnResult
+        case error
+    }
+
+    /// seq 就是会话内唯一且递增的号，直接拿来当 id。
+    var id: Int
+    var style: Style
+    /// 折叠后的一行。
+    var text: String
+    /// 展开后的全文；只有工具结果有，空串表示这一行没什么可展开的。
+    var detail: String = ""
+    var toolName: String = ""
+    var ts: String = ""
+
+    var isExpandable: Bool { !detail.isEmpty && detail != text }
+}
+
+/// 把 transcript 事件流翻成 `TerminalLine`。
+///
+/// 有状态（要记 tool_use_id → 工具名，好让结果那行认领得出自己是谁的结果），
+/// 所以是个类而不是纯函数。
+final class TerminalRenderer {
+    /// 一行摘要最多这么长。原样照 ws-client 的 `_short(limit=72)`。
+    static let summaryLimit = 72
+
+    private var toolNames: [String: String] = [:]
+
+    func reset() { toolNames.removeAll() }
+
+    /// 一条事件 → 一行；`nil` 表示这条不显示。
+    ///
+    /// `permission_request` 这个 kind 故意返回 nil：带 `request_id`（也就是
+    /// 按钮能打回去的那个）的是单独的 `permission_request` 帧，transcript 里
+    /// 这条只是「发生过」的存根。两边都画就会出现两行一模一样、只有一行的
+    /// 按钮能按。
+    func line(for event: TranscriptEvent) -> TerminalLine? {
+        let p = event.payload
+        switch event.kind {
+        case "user_instruction":
+            return TerminalLine(id: event.seq, style: .userInstruction,
+                                text: event.text("text"), ts: event.ts)
+        case "assistant_text":
+            let text = event.text("text").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty else { return nil }
+            return TerminalLine(id: event.seq, style: .assistantText, text: text, ts: event.ts)
+        case "tool_use":
+            let name = p["name"]?.stringValue ?? "?"
+            if let useID = p["tool_use_id"]?.stringValue { toolNames[useID] = name }
+            return TerminalLine(id: event.seq, style: .toolUse,
+                                text: Self.toolSummary(p["input"]?.objectValue ?? [:]),
+                                toolName: name, ts: event.ts)
+        case "tool_result":
+            let name = (p["tool_use_id"]?.stringValue).flatMap { toolNames[$0] } ?? ""
+            let full = p["content"]?.stringValue ?? ""
+            return TerminalLine(id: event.seq,
+                                style: .toolResult(isError: p["is_error"]?.boolValue ?? false),
+                                text: Self.short(full), detail: full,
+                                toolName: name, ts: event.ts)
+        case "permission_decision":
+            let allow = p["allow"]?.boolValue ?? false
+            return TerminalLine(id: event.seq, style: .decision(allow: allow),
+                                text: allow ? "已放行" : "已拒绝", ts: event.ts)
+        case "result":
+            let seconds = (p["duration_ms"]?.doubleValue ?? 0) / 1000
+            var text = String(format: "回合结束  %.0fs", seconds)
+            if let cost = p["cost_usd"]?.doubleValue {
+                text += String(format: " · $%.2f", cost)
+            }
+            return TerminalLine(id: event.seq, style: .turnResult, text: text, ts: event.ts)
+        case "error":
+            return TerminalLine(id: event.seq, style: .error,
+                                text: event.text("message"), ts: event.ts)
+        default:
+            return nil
+        }
+    }
+
+    /// 折成一行。工具结果动辄几千行，屏上要的是「它干了什么」。
+    static func short(_ text: String, limit: Int = summaryLimit) -> String {
+        let flat = text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        guard flat.count > limit else { return flat }
+        return String(flat.prefix(limit - 1)) + "…"
+    }
+
+    /// 一次工具调用的一行摘要。
+    ///
+    /// 按工具挑最有信息量的那个入参：Bash 是命令，读写是路径，抓网页是 URL。
+    /// 整个 input 打出来的话，一次 Edit 就能刷满半屏（它带着 old/new 全文）。
+    static func toolSummary(_ input: [String: JSONValue]) -> String {
+        for key in ["command", "file_path", "pattern", "url", "path", "prompt"] {
+            if let value = input[key]?.stringValue,
+               !value.trimmingCharacters(in: .whitespaces).isEmpty {
+                return short(value)
+            }
+        }
+        guard !input.isEmpty else { return "" }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        let data = try? encoder.encode(input)
+        return short(data.flatMap { String(data: $0, encoding: .utf8) } ?? "")
+    }
+}

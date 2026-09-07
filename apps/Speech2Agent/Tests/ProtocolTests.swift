@@ -1,0 +1,312 @@
+import XCTest
+
+/// 协议编解码的测试。
+///
+/// 只测这一层，是因为它是「App 和服务端之间说好的话」——写错一个字段名，
+/// 表现是按钮按了没反应、屏幕不更新，而没有任何报错。UI 和音频那两层
+/// 在 CLI 上验不了（要鼠标、要麦克风），留给真机。
+///
+/// 每条断言的参照物是 `voice_gateway/src/voice_gateway/ws_server.py` 里
+/// 服务端实际读的字段，不是文档表格。
+final class ClientFrameTests: XCTestCase {
+    private func json(_ frame: ClientFrame) throws -> [String: Any] {
+        let text = try frame.jsonString()
+        let data = try XCTUnwrap(text.data(using: .utf8))
+        return try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    }
+
+    func testHelloWithoutTokenOmitsField() throws {
+        // 服务端是 `if expected_token and msg.get("token") != expected_token`：
+        // 不校验时带不带都行，但**配了 token 的服务端**上带一个空串必然失败。
+        let fields = try json(.hello(token: nil, deviceToken: nil))
+        XCTAssertEqual(fields["type"] as? String, "hello")
+        XCTAssertNil(fields["token"])
+        XCTAssertNil(fields["device_token"])
+    }
+
+    func testHelloCarriesTokenAndDeviceToken() throws {
+        let fields = try json(.hello(token: "s3cret", deviceToken: "apns-abc"))
+        XCTAssertEqual(fields["token"] as? String, "s3cret")
+        // 字段名是 device_token（代码），不是文档表格里的 device。
+        XCTAssertEqual(fields["device_token"] as? String, "apns-abc")
+    }
+
+    func testTalkFrames() throws {
+        XCTAssertEqual(try ClientFrame.talkStart.jsonString(), #"{"type":"talk_start"}"#)
+        XCTAssertEqual(try ClientFrame.talkEnd.jsonString(), #"{"type":"talk_end"}"#)
+        XCTAssertEqual(try ClientFrame.bye.jsonString(), #"{"type":"bye"}"#)
+    }
+
+    func testHotkeyFrame() throws {
+        let fields = try json(.hotkey(key: "5"))
+        XCTAssertEqual(fields["type"] as? String, "hotkey")
+        // 服务端 `str(msg.get("key", "")).strip()`，空的会被丢掉并记警告。
+        XCTAssertEqual(fields["key"] as? String, "5")
+    }
+
+    func testSessionOpenCarriesAfterSeqAsNumber() throws {
+        let fields = try json(.sessionOpen(sessionID: "4c3b6d65cec8", afterSeq: 42, workdir: nil))
+        XCTAssertEqual(fields["type"] as? String, "session_open")
+        XCTAssertEqual(fields["session_id"] as? String, "4c3b6d65cec8")
+        XCTAssertEqual(fields["after_seq"] as? Int, 42)
+        XCTAssertNil(fields["workdir"])
+    }
+
+    func testSessionOpenNewWithWorkdir() throws {
+        let fields = try json(.sessionOpen(sessionID: "new", afterSeq: 0, workdir: "/tmp/demo"))
+        XCTAssertEqual(fields["session_id"] as? String, "new")
+        XCTAssertEqual(fields["workdir"] as? String, "/tmp/demo")
+    }
+
+    /// 权限按钮的三个决定。服务端白名单是
+    /// `("allow", "deny", "allow_always")`，不在里面就回一帧 error。
+    func testPermissionDecisionsMatchServerWhitelist() throws {
+        XCTAssertEqual(
+            PermissionDecision.allCases.map(\.rawValue),
+            ["allow", "deny", "allow_always"]
+        )
+        for decision in PermissionDecision.allCases {
+            let fields = try json(.permission(requestID: "abc123", decision: decision))
+            XCTAssertEqual(fields["type"] as? String, "permission")
+            XCTAssertEqual(fields["request_id"] as? String, "abc123")
+            XCTAssertEqual(fields["decision"] as? String, decision.rawValue)
+        }
+    }
+
+    func testPermissionFrameIsExactlyWhatServerReads() throws {
+        // 逐字比一遍。字段名写错的话上面那些断言也会挂，但这条一眼看得出
+        // 帧长什么样，出问题时不用回来读断言。
+        XCTAssertEqual(
+            try ClientFrame.permission(requestID: "9f2", decision: .allowAlways).jsonString(),
+            #"{"decision":"allow_always","request_id":"9f2","type":"permission"}"#
+        )
+    }
+
+    /// 岔路口的答复走 answer 而不是 permission，且 choice 要是整数
+    /// —— 编成 1.0 的话服务端 `int(digit)` 那条路对不上。
+    func testAnswerFrameKeepsIntegerChoice() throws {
+        let text = try ClientFrame.answer(requestID: "9f2", choice: .number(2)).jsonString()
+        XCTAssertEqual(text, #"{"choice":2,"request_id":"9f2","type":"answer"}"#)
+    }
+
+    func testAnswerFrameAllowsStringChoice() throws {
+        let fields = try json(.answer(requestID: "9f2", choice: .string("再想想")))
+        XCTAssertEqual(fields["choice"] as? String, "再想想")
+    }
+
+    func testHotkeyLabelsMatchPhoneMapping() {
+        // dialog.hotkeys_for 的映射，语义一个不改。
+        XCTAssertEqual(Hotkey.allCases.map(\.rawValue), ["1", "2", "3", "5", "0"])
+    }
+}
+
+final class ServerFrameTests: XCTestCase {
+    func testDecodeAsrAndSay() {
+        XCTAssertEqual(ServerFrame.decode(#"{"type":"asr_partial","text":"读一下"}"#),
+                       .asrPartial(text: "读一下"))
+        XCTAssertEqual(ServerFrame.decode(#"{"type":"asr_final","text":"读一下 README"}"#),
+                       .asrFinal(text: "读一下 README"))
+        XCTAssertEqual(ServerFrame.decode(#"{"type":"say_start","text":"好的"}"#),
+                       .sayStart(text: "好的"))
+        XCTAssertEqual(ServerFrame.decode(#"{"type":"say_end"}"#), .sayEnd)
+    }
+
+    func testDecodeSessionList() throws {
+        let text = """
+        {"type":"session_list","sessions":[
+          {"id":"a1","title":"改 README","workdir":"/p/demo","status":"waiting",
+           "last_active_at":"2026-09-07T11:02:03","archived":false}]}
+        """
+        guard case .sessionList(let sessions) = try XCTUnwrap(ServerFrame.decode(text)) else {
+            return XCTFail("不是 session_list")
+        }
+        XCTAssertEqual(sessions.count, 1)
+        XCTAssertEqual(sessions[0].id, "a1")
+        XCTAssertEqual(sessions[0].workdir, "/p/demo")
+        XCTAssertEqual(sessions[0].statusLabel, "等你批准")
+        XCTAssertTrue(sessions[0].needsAttention)
+    }
+
+    /// `bound: true` 是「你现在绑在这个会话上」，和「某个会话状态变了」
+    /// 是两件事 —— 分不清就会绑错页面。
+    func testDecodeSessionEventBoundFlag() throws {
+        let bound = try XCTUnwrap(ServerFrame.decode(
+            #"{"type":"session_event","bound":true,"session":{"id":"a1","status":"idle"}}"#))
+        guard case .sessionEvent(let session, let isBound) = bound else {
+            return XCTFail("不是 session_event")
+        }
+        XCTAssertEqual(session.id, "a1")
+        XCTAssertTrue(isBound)
+
+        let plain = try XCTUnwrap(ServerFrame.decode(
+            #"{"type":"session_event","session":{"id":"a2","status":"running"}}"#))
+        guard case .sessionEvent(_, let notBound) = plain else { return XCTFail("不是 session_event") }
+        XCTAssertFalse(notBound)
+    }
+
+    func testDecodeTranscript() throws {
+        let text = """
+        {"type":"transcript","session_id":"a1","seq":7,
+         "event":{"kind":"tool_use","ts":"2026-09-07T11:02:03","task_id":"t1",
+                  "payload":{"tool_use_id":"tu1","name":"Bash","input":{"command":"pytest -q"}}}}
+        """
+        guard case .transcript(let event) = try XCTUnwrap(ServerFrame.decode(text)) else {
+            return XCTFail("不是 transcript")
+        }
+        XCTAssertEqual(event.seq, 7)
+        XCTAssertEqual(event.kind, "tool_use")
+        XCTAssertEqual(event.taskID, "t1")
+        XCTAssertEqual(event.payload["name"]?.stringValue, "Bash")
+    }
+
+    /// permission_request 是平铺的（`send_text("permission_request", **request)`），
+    /// 没有嵌一层 payload。
+    func testDecodePermissionRequestIsFlat() throws {
+        let text = """
+        {"type":"permission_request","request_id":"9f2","task_id":"t1","session_id":"a1",
+         "kind":"confirm","tool":"Bash","tool_use_id":"tu1","description":"curl 一个接口",
+         "input":{"command":"curl https://example.com"},"options":[],"dropped":false}
+        """
+        guard case .permissionRequest(let request) = try XCTUnwrap(ServerFrame.decode(text)) else {
+            return XCTFail("不是 permission_request")
+        }
+        XCTAssertEqual(request.requestID, "9f2")
+        XCTAssertEqual(request.sessionID, "a1")
+        XCTAssertEqual(request.tool, "Bash")
+        XCTAssertFalse(request.isChoice)
+        XCTAssertEqual(request.prompt, "curl 一个接口")
+    }
+
+    func testDecodeChoiceRequest() throws {
+        let text = """
+        {"type":"permission_request","request_id":"9f3","session_id":"a1","kind":"choice",
+         "question":"用哪个方案？","options":["改配置","改代码"]}
+        """
+        guard case .permissionRequest(let request) = try XCTUnwrap(ServerFrame.decode(text)) else {
+            return XCTFail("不是 permission_request")
+        }
+        XCTAssertTrue(request.isChoice)
+        XCTAssertEqual(request.options, ["改配置", "改代码"])
+        XCTAssertEqual(request.prompt, "用哪个方案？")
+    }
+
+    func testDecodeError() {
+        XCTAssertEqual(ServerFrame.decode(#"{"type":"error","message":"token 不匹配"}"#),
+                       .error(message: "token 不匹配"))
+    }
+
+    /// 认不出的帧不该让解码整个失败：M6 会加 report，那时旧版 App
+    /// 就该是这个表现 —— 忽略它，别断线。
+    func testUnknownFrameDegradesGracefully() {
+        XCTAssertEqual(ServerFrame.decode(#"{"type":"report","text":"跑完了"}"#),
+                       .unknown(type: "report"))
+        XCTAssertNil(ServerFrame.decode("不是 JSON"))
+        XCTAssertNil(ServerFrame.decode(#"{"没有":"type"}"#))
+    }
+
+    /// 服务端将来给某帧加字段，不该把这帧整条丢掉。
+    func testExtraFieldsAreTolerated() throws {
+        let text = #"{"type":"asr_final","text":"好","confidence":0.98,"新字段":{"a":1}}"#
+        XCTAssertEqual(ServerFrame.decode(text), .asrFinal(text: "好"))
+    }
+}
+
+final class TerminalRendererTests: XCTestCase {
+    private func event(_ seq: Int, _ kind: String, _ payload: [String: JSONValue]) -> TranscriptEvent {
+        TranscriptEvent(sessionID: "a1", seq: seq, event: [
+            "kind": .string(kind),
+            "ts": .string("2026-09-07T11:02:03"),
+            "payload": .object(payload),
+        ])
+    }
+
+    func testToolResultClaimsToolNameFromEarlierUse() throws {
+        let renderer = TerminalRenderer()
+        let use = try XCTUnwrap(renderer.line(for: event(1, "tool_use", [
+            "tool_use_id": .string("tu1"), "name": .string("Read"),
+            "input": .object(["file_path": .string("/p/README.md")]),
+        ])))
+        XCTAssertEqual(use.toolName, "Read")
+        XCTAssertEqual(use.text, "/p/README.md")
+
+        let result = try XCTUnwrap(renderer.line(for: event(2, "tool_result", [
+            "tool_use_id": .string("tu1"), "is_error": .bool(false),
+            "content": .string("# speech2agent\n\n语音派活"),
+        ])))
+        // 结果那行要认领得出自己是谁的结果，否则屏上只有一堆无名的 →
+        XCTAssertEqual(result.toolName, "Read")
+        XCTAssertEqual(result.text, "# speech2agent 语音派活")
+        XCTAssertEqual(result.detail, "# speech2agent\n\n语音派活")
+    }
+
+    func testLongToolResultIsFoldedButKeepsFullText() throws {
+        let renderer = TerminalRenderer()
+        let long = String(repeating: "x", count: 500)
+        let line = try XCTUnwrap(renderer.line(for: event(1, "tool_result", [
+            "content": .string(long),
+        ])))
+        XCTAssertEqual(line.text.count, TerminalRenderer.summaryLimit)
+        XCTAssertTrue(line.text.hasSuffix("…"))
+        XCTAssertEqual(line.detail, long)  // 折叠的是显示，全文一直在
+        XCTAssertTrue(line.isExpandable)
+    }
+
+    func testToolSummaryPicksMostInformativeArgument() {
+        // 整个 input 打出来的话，一次 Edit 就能刷满半屏。
+        XCTAssertEqual(
+            TerminalRenderer.toolSummary([
+                "command": .string("pytest -q"), "description": .string("跑测试"),
+            ]),
+            "pytest -q"
+        )
+        XCTAssertEqual(
+            TerminalRenderer.toolSummary([
+                "file_path": .string("/p/a.py"), "old_string": .string("很长很长"),
+            ]),
+            "/p/a.py"
+        )
+        XCTAssertEqual(TerminalRenderer.toolSummary([:]), "")
+    }
+
+    func testResultLineCarriesDurationAndCost() throws {
+        let renderer = TerminalRenderer()
+        let line = try XCTUnwrap(renderer.line(for: event(9, "result", [
+            "duration_ms": .number(47_000), "cost_usd": .number(0.31),
+        ])))
+        XCTAssertEqual(line.style, .turnResult)
+        XCTAssertEqual(line.text, "回合结束  47s · $0.31")
+    }
+
+    func testResultWithoutCostOmitsMoney() throws {
+        let renderer = TerminalRenderer()
+        let line = try XCTUnwrap(renderer.line(for: event(9, "result", [
+            "duration_ms": .number(3_200),
+        ])))
+        XCTAssertEqual(line.text, "回合结束  3s")
+    }
+
+    func testPermissionRequestKindIsNotRenderedAsALine() {
+        // 带 request_id、按钮打得回去的那条是单独的 permission_request 帧；
+        // transcript 里这条只是存根。两边都画就会出现两行一样的、只有一行能按。
+        let renderer = TerminalRenderer()
+        XCTAssertNil(renderer.line(for: event(4, "permission_request", [:])))
+    }
+
+    func testEmptyAssistantTextIsSkipped() {
+        let renderer = TerminalRenderer()
+        XCTAssertNil(renderer.line(for: event(3, "assistant_text", ["text": .string("  \n ")])))
+    }
+
+    func testDecisionAndErrorLines() throws {
+        let renderer = TerminalRenderer()
+        let allow = try XCTUnwrap(renderer.line(for: event(5, "permission_decision", [
+            "allow": .bool(true),
+        ])))
+        XCTAssertEqual(allow.style, .decision(allow: true))
+        let error = try XCTUnwrap(renderer.line(for: event(6, "error", [
+            "message": .string("凭据不对"),
+        ])))
+        XCTAssertEqual(error.style, .error)
+        XCTAssertEqual(error.text, "凭据不对")
+    }
+}

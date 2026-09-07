@@ -1,0 +1,117 @@
+import Foundation
+
+/// C→S 的文本帧。
+///
+/// 事实来源是 `voice_gateway/src/voice_gateway/ws_server.py` 里的
+/// `WsConnection.handshake` / `WsTransport.events` / `AppClient.handle_control`
+/// 三处分支，以及 `scripts/ws-client.py` 里已经跑通的用法 —— 文档表格和代码
+/// 有出入时以代码为准（`hello` 的设备字段代码里叫 `device_token`，文档写的是
+/// `device`）。
+enum ClientFrame: Equatable {
+    /// 握手。必须是连接上的第一帧，5 秒内不到就被踢。
+    /// `token` 为空时干脆不带这个字段：服务端 `expected_token` 为空是「不校验」，
+    /// 带一个空串反而在配了 token 的服务端上必然失败。
+    case hello(token: String?, deviceToken: String?)
+    /// 按住说话按下。服务端据此打断当前播报。
+    case talkStart
+    /// 松开。服务端把攒着的尾巴补一帧再判端点。
+    case talkEnd
+    /// 1/2/3/5/0 热键，等价于电话按键。
+    case hotkey(key: String)
+    /// 绑定这条连接的当前 agent 会话。`sessionID` 可以是具体 id、`"new"`、`"latest"`。
+    case sessionOpen(sessionID: String, afterSeq: Int, workdir: String?)
+    /// 权限按钮：allow / deny / allow_always。
+    case permission(requestID: String, decision: PermissionDecision)
+    /// 回答 agent 的多选提问（AskUserQuestion）。
+    case answer(requestID: String, choice: JSONValue)
+    /// 主动结束会话。服务端的读循环收到就 return。
+    case bye
+
+    /// 编成一行 JSON。键序固定（sortedKeys）纯粹是为了单测好写断言，
+    /// 服务端不关心顺序。
+    func jsonString() throws -> String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        let data = try encoder.encode(payload)
+        guard let text = String(data: data, encoding: .utf8) else {
+            throw EncodingError.invalidValue(self, .init(codingPath: [], debugDescription: "编不出 UTF-8"))
+        }
+        return text
+    }
+
+    var payload: [String: JSONValue] {
+        switch self {
+        case .hello(let token, let deviceToken):
+            var fields: [String: JSONValue] = ["type": .string("hello")]
+            if let token, !token.isEmpty { fields["token"] = .string(token) }
+            if let deviceToken, !deviceToken.isEmpty {
+                fields["device_token"] = .string(deviceToken)
+            }
+            return fields
+        case .talkStart:
+            return ["type": .string("talk_start")]
+        case .talkEnd:
+            return ["type": .string("talk_end")]
+        case .hotkey(let key):
+            return ["type": .string("hotkey"), "key": .string(key)]
+        case .sessionOpen(let sessionID, let afterSeq, let workdir):
+            var fields: [String: JSONValue] = [
+                "type": .string("session_open"),
+                "session_id": .string(sessionID),
+                "after_seq": .number(Double(afterSeq)),
+            ]
+            if let workdir, !workdir.isEmpty { fields["workdir"] = .string(workdir) }
+            return fields
+        case .permission(let requestID, let decision):
+            return [
+                "type": .string("permission"),
+                "request_id": .string(requestID),
+                "decision": .string(decision.rawValue),
+            ]
+        case .answer(let requestID, let choice):
+            return [
+                "type": .string("answer"),
+                "request_id": .string(requestID),
+                "choice": choice,
+            ]
+        case .bye:
+            return ["type": .string("bye")]
+        }
+    }
+}
+
+/// 权限请求的三个答案。字符串必须和 `AppClient._permission` 的白名单一字不差，
+/// 拼错的话服务端回一帧 error 而按钮看着像没反应。
+enum PermissionDecision: String, CaseIterable, Sendable {
+    case allow
+    case deny
+    case allowAlways = "allow_always"
+
+    /// 按钮上的字。顺序照 ws-client 的 y / n / a。
+    var label: String {
+        switch self {
+        case .allow: return "允许"
+        case .deny: return "拒绝"
+        case .allowAlways: return "本会话总是"
+        }
+    }
+}
+
+/// 热键。语义原样搬自 `dialog.py` 的 `hotkeys_for`，一个不改。
+enum Hotkey: String, CaseIterable, Sendable {
+    case approve = "1"
+    case deny = "2"
+    case status = "3"
+    case auto = "5"
+    case repeatLast = "0"
+
+    var label: String {
+        switch self {
+        case .approve: return "批准"
+        case .deny: return "否决"
+        case .status: return "进度"
+        case .auto: return "自动"
+        case .repeatLast: return "重听"
+        }
+    }
+}

@@ -13,3 +13,7 @@ venv/
 dist/
 build/
 .claude/settings.local.json
+
+# Xcode
+xcuserdata/
+DerivedData/

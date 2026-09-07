@@ -1,0 +1,332 @@
+import Combine
+import Foundation
+import SwiftUI
+
+/// 会话页上滚的一行：要么是 transcript 的一条，要么是一条等按钮的权限请求。
+///
+/// 混在一个数组里而不是「终端 + 底下一个权限条」，是因为方案文档里那句
+/// 「权限请求就是终端里的一行，按钮内联」—— 请求发生在哪一步，按钮就该在
+/// 哪一行，脱离上下文的按钮等于让人盲批。
+enum TranscriptItem: Identifiable, Equatable {
+    case line(TerminalLine)
+    case permission(PermissionRequest)
+
+    var id: String {
+        switch self {
+        case .line(let line): return "line-\(line.id)"
+        case .permission(let request): return "req-\(request.requestID)"
+        }
+    }
+}
+
+/// App 的全部状态。一个连接、一个当前会话、一屏终端。
+///
+/// 行为的事实来源是 `scripts/ws-client.py` 的 `Terminal` —— 那个已经跑通过
+/// M3 验收，这里是它的 SwiftUI 版，规则一条不改。
+@MainActor
+final class AppModel: ObservableObject {
+    let settings: AppSettings
+    let client = GatewayClient()
+    let audio = AudioIO()
+
+    // ── 会话列表 ────────────────────────────────────────
+    @Published var sessions: [AgentSessionInfo] = []
+
+    // ── 当前会话 ────────────────────────────────────────
+    @Published var boundSession: AgentSessionInfo?
+    @Published var items: [TranscriptItem] = []
+    @Published var isTalking = false
+    @Published var asrPartial = ""
+    @Published var asrFinal = ""
+    @Published var agentSay = ""
+    @Published var serverError: String?
+    /// `client.status` 的镜像。嵌套的 ObservableObject 变了不会让外层重发
+    /// objectWillChange —— 视图直接读 `model.client.status` 是不会刷新的，
+    /// 这个坑很安静。转发一份出来。
+    @Published var connection: GatewayClient.Status = .idle
+    /// 别的会话在等授权 —— 列表页上那个红点。
+    @Published var attentionSessions: Set<String> = []
+
+    /// 已收到的最大 transcript seq。断线重连时带回去补齐（`session_open.after_seq`）。
+    private(set) var lastSeq = 0
+    /// 收到过的所有权限请求，按 request_id 存着。
+    ///
+    /// 为什么要存：服务端在**握手之后**就把挂着的请求补过来了（`send_pending_permissions`），
+    /// 而那一刻我们还没收到 session_open 的答复，不知道自己绑在哪个会话上 ——
+    /// 于是本会话的请求会被当成「别的会话的」丢掉，屏上一个按钮都没有。
+    /// 存下来，绑定之后再认领一次。
+    private var requests: [String: PermissionRequest] = [:]
+    private var shown: Set<String> = []
+    /// 已经答过的，按钮换成结果文字。
+    @Published private(set) var answered: Set<String> = []
+    private let renderer = TerminalRenderer()
+    /// 想进的会话。`session_open` 发出去到 `bound` 回来之间用它顶着。
+    private var desiredSessionID: String?
+    private var desiredWorkdir: String?
+
+    init(settings: AppSettings) {
+        self.settings = settings
+        client.$status.assign(to: &$connection)
+        client.onFrame = { [weak self] frame in self?.handle(frame) }
+        client.onAudio = { [weak self] data in self?.audio.play(data) }
+        client.onReady = { [weak self] in self?.resumeAfterConnect() }
+        audio.onFrame = { [weak self] frame in
+            // 音频实时线程直接进 WS，不绕 MainActor：20ms 一帧，排一次队
+            // 就是一次抖动。`sendAudio` 是 nonisolated 的就为这个。
+            self?.client.sendAudio(frame)
+        }
+    }
+
+    // ── 连接 ────────────────────────────────────────────
+
+    func start() {
+        // 联调用的后门：`open Speech2Agent.app --args -autoOpenSession <id>`
+        // 一启动就进那个会话。UserDefaults 自己会解析 `-key value` 形式的
+        // 启动参数，不用自己 parse argv。
+        //
+        // 为什么值得留着：没有鼠标的场景（CLI 验收、将来 M6 的回拨冷启动
+        // 直达会话页）都要「不点屏幕也能进会话」这条路。
+        if let target = UserDefaults.standard.string(forKey: "autoOpenSession"), !target.isEmpty {
+            AppLog.info("启动参数指定会话 \(target)")
+            desiredSessionID = target
+        }
+        // 先连网关。音频起不来（没权限、没设备）也该能看会话列表和 transcript，
+        // 而 `audio.start()` 是异步的，不会拖住这一步。
+        connect()
+        audio.start()
+    }
+
+    func connect() {
+        guard let url = settings.url else {
+            AppLog.error("网关地址不合法：\(settings.gatewayURL)")
+            return
+        }
+        client.connect(url: url, token: settings.token)
+    }
+
+    /// 连上（或重连上）之后：如果已经在某个会话里，带 after_seq 重新绑一次。
+    ///
+    /// 不带 after_seq 重绑的话服务端会把整段 transcript 重推一遍 ——
+    /// 一个跑久了的会话有上千行，屏上会看到全部内容重来一次。
+    private func resumeAfterConnect() {
+        guard let sessionID = desiredSessionID else { return }
+        // after_seq 头一次连是 0（整段拉下来），重连时是手上的最大 seq
+        // （只补漏掉的那几条）。
+        AppLog.info("绑定会话 \(sessionID)，after_seq=\(lastSeq)")
+        client.send(.sessionOpen(sessionID: sessionID, afterSeq: lastSeq, workdir: desiredWorkdir))
+    }
+
+    // ── 进出会话 ────────────────────────────────────────
+
+    func open(sessionID: String) {
+        enterSession(id: sessionID, workdir: nil, resetTranscript: true)
+    }
+
+    /// 新建会话。`workdir` 留空 = 服务端自己选（它的当前项目目录）。
+    func openNew(workdir: String) {
+        let dir = workdir.trimmingCharacters(in: .whitespaces)
+        enterSession(id: "new", workdir: dir.isEmpty ? nil : (dir as NSString).expandingTildeInPath,
+                     resetTranscript: true)
+    }
+
+    private func enterSession(id: String, workdir: String?, resetTranscript: Bool) {
+        if resetTranscript {
+            items.removeAll()
+            renderer.reset()
+            lastSeq = 0
+            shown.removeAll()
+            asrPartial = ""; asrFinal = ""; agentSay = ""
+        }
+        desiredSessionID = id
+        desiredWorkdir = workdir
+        client.send(.sessionOpen(sessionID: id, afterSeq: lastSeq, workdir: workdir))
+    }
+
+    /// 退出会话页。**不断连接**：连接是 App 级的，断了就收不到别的会话的
+    /// 状态变化，列表页会停在过期的快照上。
+    func leaveSession() {
+        stopTalking()
+        boundSession = nil
+        desiredSessionID = nil
+        desiredWorkdir = nil
+    }
+
+    // ── 按住说话 ────────────────────────────────────────
+
+    func startTalking() {
+        guard !isTalking else { return }
+        isTalking = true
+        // 顺序要紧：先清本地播放缓冲再发 talk_start。反过来的话，服务端打断
+        // 之后那几百毫秒的余音还会响，听起来像「我开口了它还在说」。
+        audio.flushPlayback()
+        audio.isTalking = true
+        asrPartial = ""
+        client.send(.talkStart)
+        AppLog.info("按住说话")
+    }
+
+    func stopTalking() {
+        guard isTalking else { return }
+        isTalking = false
+        audio.isTalking = false
+        client.send(.talkEnd)
+        AppLog.info("松开")
+    }
+
+    // ── 按钮 ────────────────────────────────────────────
+
+    func answer(_ request: PermissionRequest, _ decision: PermissionDecision) {
+        guard !request.isChoice else { return }
+        answered.insert(request.requestID)
+        client.send(.permission(requestID: request.requestID, decision: decision))
+        AppLog.info("权限按钮 \(decision.rawValue) → \(request.requestID)")
+    }
+
+    func choose(_ request: PermissionRequest, index: Int) {
+        answered.insert(request.requestID)
+        // 选项从 1 开始数，和电话上按 1/2/3 一致（ws-client 的 digit_frame）。
+        client.send(.answer(requestID: request.requestID, choice: .number(Double(index))))
+        AppLog.info("岔路口选 \(index) → \(request.requestID)")
+    }
+
+    /// 数字键：岔路口挂着时是选项，否则还是老热键。
+    ///
+    /// 和电话上的规则一致（`dialog.hotkeys_for`）：choice 挂着的那个窗口里
+    /// 「批准/否决」本来就无事可批，1234 临时变成选项不算抢了什么。
+    func sendDigit(_ digit: String) {
+        if let request = pendingChoice, let index = Int(digit) {
+            choose(request, index: index)
+            return
+        }
+        client.send(.hotkey(key: digit))
+        AppLog.info("热键 \(digit)")
+    }
+
+    var pendingChoice: PermissionRequest? {
+        for case .permission(let request) in items.reversed()
+        where request.isChoice && !answered.contains(request.requestID) {
+            return request
+        }
+        return nil
+    }
+
+    // ── 收帧 ────────────────────────────────────────────
+
+    private func handle(_ frame: ServerFrame) {
+        switch frame {
+        case .asrPartial(let text):
+            asrPartial = text
+        case .asrFinal(let text):
+            asrFinal = text
+            asrPartial = ""
+        case .sayStart(let text):
+            agentSay = text
+        case .sayEnd:
+            break
+        case .sessionList(let list):
+            sessions = list.filter { !$0.archived }
+            refreshAttention()
+            AppLog.info("收到会话列表：\(list.count) 条")
+        case .sessionEvent(let session, let bound):
+            apply(session: session, bound: bound)
+        case .transcript(let event):
+            append(event)
+        case .permissionRequest(let request):
+            receive(request)
+        case .taskEvent:
+            // 状态变化在 transcript 和 session_event 里都看得到，不重复渲染。
+            break
+        case .error(let message):
+            serverError = message
+            AppLog.warn("服务端 error：\(message)")
+        case .unknown:
+            break
+        }
+    }
+
+    private func apply(session: AgentSessionInfo, bound: Bool) {
+        if let index = sessions.firstIndex(where: { $0.id == session.id }) {
+            sessions[index] = session
+        } else if !session.archived {
+            sessions.insert(session, at: 0)
+        }
+        refreshAttention()
+
+        guard bound else { return }
+        // 服务端说「你现在绑在这个会话上」。可能是我们 session_open 的答复，
+        // 也可能是没发 session_open 就派活、由服务端替我们选的那个 —— 后者
+        // 的 id 和 desiredSessionID（"new" / "latest"）对不上，所以这里
+        // 一律以服务端给的为准。
+        if boundSession?.id != session.id {
+            items.removeAll()
+            renderer.reset()
+            lastSeq = 0
+        }
+        boundSession = session
+        desiredSessionID = session.id
+        desiredWorkdir = nil
+        AppLog.info("已绑定会话 \(session.id) \(session.displayTitle) \(session.workdir)")
+        claimPendingRequests()
+    }
+
+    private func append(_ event: TranscriptEvent) {
+        guard event.seq > lastSeq else { return }  // 补齐和实时流会重叠，按 seq 去重
+        lastSeq = event.seq
+        guard let line = renderer.line(for: event) else { return }
+        // 每条都记一行。日志噪不噪是次要的 —— 会话页上滚过去的东西，
+        // 事后只能从这里回看（ws-client 那边是直接打在终端上的）。
+        AppLog.info("transcript #\(event.seq) \(event.kind) \(line.toolName) \(TerminalRenderer.short(line.text, limit: 60))")
+        items.append(.line(line))
+        // 权限那一行的按钮，在决定下来之后就该消失。
+        if case .decision = line.style { markLatestAnswered() }
+    }
+
+    private func markLatestAnswered() {
+        for case .permission(let request) in items.reversed() where !answered.contains(request.requestID) {
+            answered.insert(request.requestID)
+            return
+        }
+    }
+
+    private func receive(_ request: PermissionRequest) {
+        guard !request.requestID.isEmpty, !shown.contains(request.requestID) else { return }
+        requests[request.requestID] = request
+        guard request.sessionID == boundSession?.id else {
+            // 别的会话在等授权：列表页上记个红点，但不往当前终端里塞 ——
+            // 否则用户按的是屏幕上没有上下文的那件事。
+            attentionSessions.insert(request.sessionID)
+            AppLog.info("其它会话 \(request.sessionID) 在等授权")
+            return
+        }
+        show(request)
+    }
+
+    private func show(_ request: PermissionRequest) {
+        shown.insert(request.requestID)
+        items.append(.permission(request))
+        AppLog.info("权限请求 \(request.requestID) kind=\(request.kind) tool=\(request.tool)")
+    }
+
+    /// 绑定之前收到的请求，现在才认得出是不是自己的。
+    private func claimPendingRequests() {
+        guard let sessionID = boundSession?.id else { return }
+        attentionSessions.remove(sessionID)
+        for request in requests.values
+        where request.sessionID == sessionID && !shown.contains(request.requestID) {
+            show(request)
+        }
+    }
+
+    private func refreshAttention() {
+        for session in sessions where session.needsAttention {
+            attentionSessions.insert(session.id)
+        }
+        for session in sessions where !session.needsAttention && session.id != boundSession?.id {
+            if !requests.values.contains(where: {
+                $0.sessionID == session.id && !answered.contains($0.requestID)
+            }) {
+                attentionSessions.remove(session.id)
+            }
+        }
+    }
+}

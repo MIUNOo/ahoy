@@ -1,0 +1,127 @@
+# XcodeGen 工程描述。改完跑 `xcodegen generate`（在本目录）重新生成 .xcodeproj。
+#
+# 为什么用 XcodeGen 而不是手维护 .pbxproj：那个文件是一坨带 UUID 的 plist，
+# 加一个源文件就是一段没法 review 的 diff，两个人碰同一处必冲突。这里
+# 工程的真相是这份 YAML，.xcodeproj 只是生成物（但仍进仓库，方便直接
+# 在 Xcode 里双击打开，不必先装 xcodegen）。
+
+name: Speech2Agent
+options:
+  bundleIdPrefix: com.speech2agent
+  deploymentTarget:
+    macOS: "14.0"
+    iOS: "17.0"
+  createIntermediateGroups: true
+  # 生成的工程不带 scheme 里的 test action 之外的花活，保持最小。
+  generateEmptyDirectories: false
+
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "0.1"
+    CURRENT_PROJECT_VERSION: "1"
+    # 自用 App，警告当错误会让每次 SDK 升级都变成一次修 bug，不开。
+    GCC_TREAT_WARNINGS_AS_ERRORS: NO
+    SWIFT_TREAT_WARNINGS_AS_ERRORS: NO
+
+targets:
+  # ── macOS：本次里程碑真正跑起来的那个 ──────────────────
+  Speech2Agent:
+    type: application
+    platform: macOS
+    # 平台差异全在共享源码里用 #if os(macOS) 分叉，所以这里只有一份
+    # sources；Sources/macOS 目录只装 XcodeGen 生成的 Info.plist。
+    sources:
+      - path: Sources/Shared
+    info:
+      path: Sources/macOS/Info.plist
+      properties:
+        CFBundleDisplayName: Speech2Agent
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        LSMinimumSystemVersion: "$(MACOSX_DEPLOYMENT_TARGET)"
+        # 不给这条，第一次装 tap 时进程直接被系统杀掉（不是拒绝，是 crash）。
+        NSMicrophoneUsageDescription: 按住说话时录音，送到 voice-gateway 做识别。
+        # 本机联调默认走 ws://127.0.0.1，明文。App Transport Security 默认
+        # 拦 http/ws，只放开本地回环这一项，公网仍必须 wss。
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.speech2agent.mac
+        # 「Sign to Run Locally」：ad-hoc 签名，不需要任何 Team ID。
+        # 免费 Apple ID 在 Mac 上本来就不需要开发者身份，只有分发才需要。
+        CODE_SIGN_IDENTITY: "-"
+        CODE_SIGN_STYLE: Manual
+        DEVELOPMENT_TEAM: ""
+        # 不开 App Sandbox。理由：自用 App，不上架、不分发；一开沙盒，
+        # 麦克风、本地网络出站、写 ~/Library/Logs 三样都要各自的
+        # entitlement，而唯一的收益（限制自己写的代码）对自用没有意义。
+        # 将来若要上架，这里改成 YES 并补 com.apple.security.device.audio-input
+        # 与 network.client。
+        ENABLE_APP_SANDBOX: NO
+        ENABLE_HARDENED_RUNTIME: NO
+
+  # ── iOS：本次只保证能编过，真机安装留给用户 ─────────────
+  Speech2Agent-iOS:
+    type: application
+    platform: iOS
+    sources:
+      - path: Sources/Shared
+    info:
+      path: Sources/iOS/Info.plist
+      properties:
+        CFBundleDisplayName: Speech2Agent
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+        NSMicrophoneUsageDescription: 按住说话时录音，送到 voice-gateway 做识别。
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.speech2agent.ios
+        TARGETED_DEVICE_FAMILY: "1"
+        # 故意留空的 DEVELOPMENT_TEAM：免费 Apple ID 的 Team ID 因人而异，
+        # 写死在仓库里换台机器就编不过。Xcode 里选一次即可，见下方说明：
+        #   打开 Speech2Agent.xcodeproj → 选 Speech2Agent-iOS target →
+        #   Signing & Capabilities → 勾 Automatically manage signing →
+        #   Team 下拉里选自己的 "(Personal Team)"。
+        # 模拟器编译不需要签名（CODE_SIGNING_ALLOWED 对模拟器默认为 NO），
+        # 所以 CI/CLI 上 generic/platform=iOS Simulator 照样能过。
+        CODE_SIGN_STYLE: Automatic
+        DEVELOPMENT_TEAM: ""
+
+  # ── 单元测试：只测协议编解码 ───────────────────────────
+  Speech2AgentTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - path: Tests
+      # 直接把协议源码编进测试 bundle，而不是 @testable import 主 App。
+      # 这样测试不需要 TEST_HOST，也就不需要先起一个 App（headless 跑
+      # xcodebuild test 时那一步最容易卡在签名和窗口服务上）。
+      - path: Sources/Shared/Protocol
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.speech2agent.tests
+        # 测试 bundle 也要签名，签名就要 Info.plist。没有可写的内容，
+        # 让 Xcode 自己生成一个空的即可（不给这条：「Cannot code sign
+        # because the target does not have an Info.plist file」）。
+        GENERATE_INFOPLIST_FILE: YES
+        CODE_SIGN_IDENTITY: "-"
+        CODE_SIGN_STYLE: Manual
+        DEVELOPMENT_TEAM: ""
+
+schemes:
+  Speech2Agent:
+    build:
+      targets:
+        Speech2Agent: all
+    test:
+      targets:
+        - Speech2AgentTests
+  Speech2Agent-iOS:
+    build:
+      targets:
+        Speech2Agent-iOS: all

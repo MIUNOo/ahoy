@@ -1,0 +1,65 @@
+import Foundation
+
+/// S→C 的文本帧。
+///
+/// 解码故意宽容：先当成一个 JSON 对象读进来，再按 `type` 挑字段。理由是
+/// 服务端随时可能往某帧上加字段（M6 的 `report` 就在路上），而
+/// `JSONDecoder` 配 struct 的严格解码遇到形状不符会整帧抛错 —— 表现是屏幕
+/// 突然不再更新，日志里只有一句 typeMismatch。认不出的帧走 `.unknown`，
+/// 记一行日志接着跑。
+enum ServerFrame: Equatable {
+    case asrPartial(text: String)
+    case asrFinal(text: String)
+    case sayStart(text: String)
+    case sayEnd
+    case sessionList(sessions: [AgentSessionInfo])
+    /// `bound == true` 表示「你现在绑在这个会话上」（可能是 session_open 的
+    /// 答复，也可能是没发 session_open 就派活、服务端替我们选的那个）；
+    /// 否则只是某个会话状态变了，列表页更新一行。
+    case sessionEvent(session: AgentSessionInfo, bound: Bool)
+    case transcript(TranscriptEvent)
+    case permissionRequest(PermissionRequest)
+    case taskEvent(task: [String: JSONValue])
+    case error(message: String)
+    case unknown(type: String)
+
+    static func decode(_ text: String) -> ServerFrame? {
+        guard let data = text.data(using: .utf8),
+              let root = try? JSONDecoder().decode([String: JSONValue].self, from: data),
+              let type = root["type"]?.stringValue
+        else { return nil }
+        return decode(type: type, root: root)
+    }
+
+    static func decode(type: String, root: [String: JSONValue]) -> ServerFrame {
+        func str(_ key: String) -> String { root[key]?.stringValue ?? "" }
+        switch type {
+        case "asr_partial": return .asrPartial(text: str("text"))
+        case "asr_final": return .asrFinal(text: str("text"))
+        case "say_start": return .sayStart(text: str("text"))
+        case "say_end": return .sayEnd
+        case "session_list":
+            let rows = (root["sessions"]?.arrayValue ?? []).compactMap(\.objectValue)
+            return .sessionList(sessions: rows.map(AgentSessionInfo.init(json:)))
+        case "session_event":
+            let session = AgentSessionInfo(json: root["session"]?.objectValue ?? [:])
+            return .sessionEvent(session: session, bound: root["bound"]?.boolValue ?? false)
+        case "transcript":
+            return .transcript(TranscriptEvent(
+                sessionID: str("session_id"),
+                seq: root["seq"]?.intValue ?? 0,
+                event: root["event"]?.objectValue ?? [:]
+            ))
+        case "permission_request":
+            // 这一帧是平铺的（`send_text("permission_request", **request)`），
+            // 没有嵌一层 payload —— 别照着别的帧的样子去掏 root["request"]。
+            return .permissionRequest(PermissionRequest(json: root))
+        case "task_event":
+            return .taskEvent(task: root["task"]?.objectValue ?? [:])
+        case "error":
+            return .error(message: str("message"))
+        default:
+            return .unknown(type: type)
+        }
+    }
+}

@@ -546,7 +546,11 @@ def _make_session(
         vad=None,
         responder=router,
         dtmf_handler=router.handle_dtmf,
-        greeting=DEFAULT_GREETING,
+        # **不在这里问候**。CallSession 一起来就念的话，那一刻 App 还停在
+        # 会话列表页 —— 二进制帧到了没人放，用户从头到尾没听见「你好，我在」。
+        # 语义上这句话属于「进了会话」，所以挪到第一次 session_open 绑定成功
+        # 之后再说（见 run_session 里的 bound()）。
+        greeting="",
         on_asr=on_asr,
         on_say_start=on_say_start,
         on_say_end=on_say_end,
@@ -593,10 +597,25 @@ async def run_session(conn: WsConnection) -> None:
             ) as tts,
         ):
             router = DialogRouter(tasks, context.caller_number)
+            session = _make_session(
+                conn, asr, tts, router, context, on_control=client.handle_control
+            )
+            # 问候语的任务。留着引用有两个用处：不留的话 asyncio 只持弱引用，
+            # 任务可能在念完前被回收；连接断了也要把它取消掉，否则 run_session
+            # 已经返回了还有人在往一条死连接上推音频。
+            greeting_task: asyncio.Task | None = None
 
             def bound(agent_session_id: str) -> None:
+                nonlocal greeting_task
                 # 之后这条连接派的活都归这个会话
                 router.agent_session_id = agent_session_id
+                # 只问候第一次。换会话（列表页点进另一个）也走这条路，
+                # 每换一次说一遍「你好，我在」就成了复读机。
+                if greeting_task is not None:
+                    return
+                greeting_task = asyncio.create_task(
+                    session.say(DEFAULT_GREETING), name="ws-greeting"
+                )
 
             client.on_bind = bound
 
@@ -615,10 +634,13 @@ async def run_session(conn: WsConnection) -> None:
             # 和电话侧一致：每次会话开始先拉一遍待决策，上通电话没批完的
             # 这通还能接着按。
             await router.arm()
-            session = _make_session(
-                conn, asr, tts, router, context, on_control=client.handle_control
-            )
-            await session.run()
+            try:
+                await session.run()
+            finally:
+                if greeting_task is not None and not greeting_task.done():
+                    greeting_task.cancel()
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await greeting_task
     finally:
         hub.discard(client)
         await tasks.aclose()

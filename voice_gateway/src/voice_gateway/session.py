@@ -28,7 +28,7 @@ from pathlib import Path
 import structlog
 
 from .asr import AsrSession, Transcript
-from .audio import Player, pcm_duration_seconds, silence_pcm, write_wav
+from .audio import _Pacer, Player, pcm_duration_seconds, silence_pcm, write_wav
 from .registry import CallContext
 from .transport import AudioIn, DtmfIn, TalkEnd, TalkStart, Transport
 from .tts import TtsClient
@@ -38,18 +38,30 @@ log = structlog.get_logger(__name__)
 
 MAX_CALL_SECONDS = 600.0
 
-# 「按住说话」松手后，往 ASR 补这么久的静音，逼它的端点检测吐出定稿。
-# 必须大于火山 ASR 的 end_window_size（默认 800ms），否则松手后这一句
-# 永远等不到定稿。ws_server 会按实际配置传入更贴合的值。
-#
-# 这是明知故犯地用「补静音」——重构方案里要退役的是被手机静音抑制逼出来的
-# **非自愿**补帧；这里是松手这个物理事件主动触发的一次、有界的补帧。M2 若给
-# AsrSession 加真正的 flush() 端点接口，这段就能撤掉。
+# 松手到「ASR 该把这句定稿吐出来了」的预估时长，只用来算下面那个兜底超时。
+# 取值要盖过火山 ASR 的 end_window_size（默认 800ms）——保活静音是按实时喂的，
+# 端点检测要攒够那么久的静音才判停。ws_server 按实际配置传入更贴合的值。
 PTT_ENDPOINT_SILENCE_SECONDS = 1.1
 
-# 松手之后再多等这么久，等补的静音让 ASR 把尾巴那句定稿吐出来。过了还没来，
+# 松手之后再多等这么久，等保活静音让 ASR 把尾巴那句定稿吐出来。过了还没来，
 # 就认为按住期间攒下的定稿已经是全部内容，直接行动。
 PTT_FLUSH_GRACE_SECONDS = 0.8
+
+# 「按住说话」空闲期喂给 ASR 的静音片长度。
+#
+# **为什么必须喂**：火山流式 ASR 建立会话后若一段时间收不到音频包，就判这个
+# 会话已经结束（45000081 "waiting next packet timeout, session has ended"）。
+# 电话链路从接通起 Asterisk 就持续送 20ms 帧，静音也送，所以从来撞不到；App
+# 链路则相反 —— App 只在按住按钮期间发帧，而 `_read_inbound` 又把没按住时收到
+# 的音频全丢掉（回声环路那道闸），于是从连上到用户第一次按下，ASR 一个包都
+# 收不到。实测几十秒后会话被服务端掐掉，用户再按住说话是在往一个死会话里灌音频，
+# 日志上只剩一串 45000081 和「松手后没听到内容」。
+#
+# 100ms 与 :data:`voice_gateway.asr.UPLINK_CHUNK_MS` 对齐：一片保活静音正好
+# 凑成一个上行分片，不会在 AsrSession 里留下半片零头。**按实时节奏一片一片喂**，
+# 不能攒成一大块一次灌 —— 那样服务端的音频时间轴会窜到墙钟前面，端点检测跟着
+# 一起错位。
+PTT_KEEPALIVE_CHUNK_MS = 100
 
 Responder = Callable[[str], Awaitable[str | None]]
 DtmfHandler = Callable[[str], Awaitable[str | None]]
@@ -106,6 +118,13 @@ class CallSession:
         self._ptt_pending: list[str] = []
         self._ptt_flush: asyncio.Task | None = None
         self._ptt_dropped = 0
+        # 空闲期往 ASR 喂静音的保活任务，只在按住说话模式下起。见
+        # PTT_KEEPALIVE_CHUNK_MS。
+        self._keepalive: asyncio.Task | None = None
+        # 保活任务和读音频任务是两个写者，都往同一条 ASR 上行流里灌。
+        # AsrSession.feed 内部有 await（攒片、补时间轴、发送），两边交错进去
+        # 会把分片序号写乱，服务端看到的是一条乱序的流。一把锁按住即可。
+        self._asr_feeding = asyncio.Lock()
         # 汇报期间不接受指令：音频通道不能被抢走，否则用户听到的就是
         # "汇报中途结束"。从构造时就置位而不是等播放开始，免得读音频的任务
         # 抢先跑起来时窗口还没打开。
@@ -161,6 +180,11 @@ class CallSession:
             #   2. 用户可能在问候语还没说完时就开口，那时就该能听见并打断。
             reader = asyncio.create_task(self._read_inbound(), name="call-reader")
             consumer = asyncio.create_task(self._consume_transcripts(), name="call-brain")
+            if self._ptt_mode:
+                # 电话路径不需要：Asterisk 从接通起就一直送帧，静音也送。
+                self._keepalive = asyncio.create_task(
+                    self._keep_asr_alive(), name="asr-keepalive"
+                )
 
             await self._warm_up()
             if self._greeting:
@@ -190,7 +214,13 @@ class CallSession:
         except Exception:
             self._log.exception("会话异常")
         finally:
-            for task in (*self._dtmf_tasks, self._ptt_flush, consumer, reader):
+            for task in (
+                *self._dtmf_tasks,
+                self._ptt_flush,
+                self._keepalive,
+                consumer,
+                reader,
+            ):
                 if task and not task.done():
                     task.cancel()
                     with contextlib.suppress(asyncio.CancelledError):
@@ -282,7 +312,7 @@ class CallSession:
                         continue
                     self._captured.extend(event.pcm)
                     self._handle_vad(event.pcm)
-                    await self._asr.feed(event.pcm)
+                    await self._feed_asr(event.pcm)
                 elif isinstance(event, DtmfIn):
                     # SIP 路径实际走不到这里（AudioSocket 不传 DTMF，按键从
                     # ARI 事件直接调 on_dtmf()）；WS 路径的热键按钮从这里进。
@@ -306,14 +336,21 @@ class CallSession:
                     )
                     self.player.interrupt()
                 elif isinstance(event, TalkEnd):
-                    # 松手就是端点。补一段静音喂给 ASR，逼它的端点检测吐定稿——
-                    # 见 PTT_ENDPOINT_SILENCE_SECONDS 的说明。没按过 talk_start
-                    # 的孤立 talk_end 忽略，别平白往 ASR 灌一秒静音。
+                    # 松手就是端点。这里**不再**一次性补一大块静音去逼定稿 ——
+                    # 保活任务本来就在按实时节奏喂静音，松手后它自然接着喂，
+                    # ASR 的端点检测攒够 end_window 就会吐定稿。
+                    #
+                    # 去掉那一大块的两个理由：一是同一条上行流上少一个写者，
+                    # 这次的 45000081 就是"ASR 上行谁在喂"没想清楚惹的；二是
+                    # 一次灌 1.1 秒会让服务端的音频时间轴窜到墙钟前面，而
+                    # AsrSession._catch_up 存在的意义正是把这两者对齐。代价是
+                    # 定稿晚 end_window（800ms）到 —— 和电话路径本来就一样。
+                    #
+                    # 没按过 talk_start 的孤立 talk_end 仍然忽略。
                     if self._ptt_active:
                         self._ptt_active = False
                         self._last_activity = time.monotonic()
-                        self._log.info("松开说话，补静音触发定稿", t=self._t)
-                        await self._asr.feed(silence_pcm(self._ptt_endpoint_seconds))
+                        self._log.info("松开说话，等保活静音触发定稿", t=self._t)
                         if self._ptt_mode:
                             self._ptt_flush = asyncio.create_task(
                                 self._flush_ptt_after(
@@ -328,6 +365,9 @@ class CallSession:
                     self._log.warning("通话超过时长上限，主动挂断")
                     break
         finally:
+            # 收工前先停保活：finish() 会把压着的那片当结束包发出去，此时
+            # 还有人在往里喂静音的话，结束包后面又冒出音频包，服务端直接报错。
+            await self._stop_keepalive()
             # 音频没了说明对端挂断，让 ASR 吐出最后的定稿结果
             await self._asr.finish()
 
@@ -476,6 +516,48 @@ class CallSession:
             self._log.info("播放完毕", t=self._t)
 
     # ── 按住说话 ────────────────────────────────────────
+
+    async def _feed_asr(self, pcm: bytes) -> None:
+        """往 ASR 送一段音频。所有写者都走这里，序号才不会被写乱。"""
+        async with self._asr_feeding:
+            await self._asr.feed(pcm)
+
+    async def _keep_asr_alive(self) -> None:
+        """空闲期按实时节奏往 ASR 喂静音，别让服务端把会话判超时。
+
+        为什么需要，见 :data:`PTT_KEEPALIVE_CHUNK_MS`。三条规矩：
+
+        - **按住期间不喂**：那会儿真实音频接管，两股音频叠在一起就是噪声。
+        - **不进录音**：``_captured`` 只存用户真说过的话，掺进保活静音会让
+          回放出来的录音里每句话之间都拉出长长的空白，对不上时间轴。
+        - **节拍器用绝对时刻推进**（``_Pacer``）：按住期间跳过的那几拍照样在
+          走，松手后接着喂不会突然多补一段，服务端的时间轴始终贴着墙钟。
+        """
+        chunk = silence_pcm(PTT_KEEPALIVE_CHUNK_MS / 1000)
+        pacer = _Pacer(interval=PTT_KEEPALIVE_CHUNK_MS / 1000)
+        pacer.start()
+        fed = 0
+        try:
+            while True:
+                await pacer.wait()
+                if self._ptt_active:
+                    continue
+                await self._feed_asr(chunk)
+                fed += 1
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            # 保活挂了不该拖垮通话，但必须留下痕迹 —— 否则表现又是
+            # "过一会儿就聋了"，和这次一模一样。
+            self._log.exception("ASR 保活任务异常", t=self._t, 已喂片数=fed)
+
+    async def _stop_keepalive(self) -> None:
+        task, self._keepalive = self._keepalive, None
+        if task is None or task.done():
+            return
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
 
     def _take_ptt_pending(self, tail: str = "") -> str:
         parts = [*self._ptt_pending, tail]

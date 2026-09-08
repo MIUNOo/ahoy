@@ -63,12 +63,23 @@ final class AppModel: ObservableObject {
     /// 想进的会话。`session_open` 发出去到 `bound` 回来之间用它顶着。
     private var desiredSessionID: String?
     private var desiredWorkdir: String?
+    /// 记过「第一个下行音频帧」那一行没有。
+    private var loggedFirstAudio = false
 
     init(settings: AppSettings) {
         self.settings = settings
         client.$status.assign(to: &$connection)
         client.onFrame = { [weak self] frame in self?.handle(frame) }
-        client.onAudio = { [weak self] data in self?.audio.play(data) }
+        client.onAudio = { [weak self] data in
+            guard let self else { return }
+            // 只记第一帧。没有这一行的时候，「服务端根本没说」和「说了但我们
+            // 没放」在日志上长得一模一样 —— M4 验收时问候语失踪就卡在这。
+            if !loggedFirstAudio {
+                loggedFirstAudio = true
+                AppLog.info("收到第一个下行音频帧 \(data.count) 字节，播放引擎就绪=\(audio.isReady)")
+            }
+            audio.play(data)
+        }
         client.onReady = { [weak self] in self?.resumeAfterConnect() }
         audio.onFrame = { [weak self] frame in
             // 音频实时线程直接进 WS，不绕 MainActor：20ms 一帧，排一次队
@@ -92,8 +103,16 @@ final class AppModel: ObservableObject {
         }
         // 先连网关。音频起不来（没权限、没设备）也该能看会话列表和 transcript，
         // 而 `audio.start()` 是异步的，不会拖住这一步。
-        connect()
+        //
+        // `audio.start()` 只起**播放**那一半：服务端可能在用户还停在列表页时
+        // 就往下推音频（问候语、以后 M6 的播报），引擎没起来那几帧就没了。
+        // 麦克风那一半等进会话页再装，见 `enterSession`。
+        //
+        // 音频先起：`-autoOpenSession` 会让 connect() 同步走到 session_open，
+        // 那条路上也要 startInput()，而它和这里共用一条串行队列 —— 反过来
+        // 的话装麦克风会排在 attach(player) 前面，动的是一张还没接好的图。
         audio.start()
+        connect()
     }
 
     func connect() {
@@ -113,6 +132,8 @@ final class AppModel: ObservableObject {
         // after_seq 头一次连是 0（整段拉下来），重连时是手上的最大 seq
         // （只补漏掉的那几条）。
         AppLog.info("绑定会话 \(sessionID)，after_seq=\(lastSeq)")
+        // 重连、以及 `-autoOpenSession` 冷启动直达会话，都从这里进会话页。
+        audio.startInput()
         client.send(.sessionOpen(sessionID: sessionID, afterSeq: lastSeq, workdir: desiredWorkdir))
     }
 
@@ -139,6 +160,10 @@ final class AppModel: ObservableObject {
         }
         desiredSessionID = id
         desiredWorkdir = workdir
+        // 装麦克风要停一次引擎，所以放在发 session_open **之前**：服务端要
+        // 等绑定成功才开始合成「你好，我在」，几百毫秒的 TTS 首包足够让这次
+        // 重启落定，问候语不会被拦腰截断。
+        audio.startInput()
         client.send(.sessionOpen(sessionID: id, afterSeq: lastSeq, workdir: workdir))
     }
 

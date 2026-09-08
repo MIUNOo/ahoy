@@ -433,6 +433,7 @@ class FakeTasks:
         self.transcript_calls: list[tuple[str, int]] = []
         # 此刻挂在服务端等人按的权限请求
         self.pending: list[dict] = []
+        self.closed = False
 
     async def list_agent_sessions(self):
         return list(self.sessions)
@@ -466,6 +467,9 @@ class FakeTasks:
 
     async def answer_permission(self, request_id, choice):
         self.answered.append((request_id, choice))
+
+    async def aclose(self):
+        self.closed = True
 
 
 def _session(id_: str, title: str = "甲", status: str = "idle") -> AgentSession:
@@ -818,3 +822,152 @@ class TestEventHub:
         fake.sent.clear()
         await hub._fanout(ServerEvent(seq=1, type="session", data={"id": "s1"}))
         assert fake.text_frames[0]["type"] == "session_list"
+
+
+class TestGreetingWaitsForTheSessionPage:
+    """「你好，我在」必须在用户**进了会话**之后才响。
+
+    M4 验收时撞到的：CallSession 一起来就念，那一刻 App 还停在会话列表页，
+    音频引擎的播放这半边刚起、也没人在听 —— 二进制帧到了直接掉地上，用户
+    从头到尾没听见一声问候。语义上这句话属于「进了会话」，所以挪到第一次
+    session_open 绑定成功之后。
+    """
+
+    @staticmethod
+    def _wire(monkeypatch, tasks: FakeTasks, script: list[dict]):
+        """把 run_session 的外围全换成假件，只留问候语这条线。
+
+        返回 (说过的话, 假会话)。假会话的 run() 就是把 script 里的控制帧
+        依次喂给 AppClient —— 真实链路上它们从 WsTransport 的读循环进来。
+        """
+        spoken: list[str] = []
+
+        class FakeSession:
+            def __init__(self, on_control):
+                self.on_control = on_control
+
+            async def say(self, text: str) -> None:
+                spoken.append(text)
+
+            async def run(self) -> None:
+                for msg in script:
+                    await self.on_control(msg)
+                    await asyncio.sleep(0)
+                await asyncio.sleep(0)
+
+        made: list[FakeSession] = []
+
+        def fake_make_session(conn, asr, tts, router, context, on_control=None):
+            session = FakeSession(on_control)
+            made.append(session)
+            return session
+
+        class FakeCM:
+            def __init__(self, *a, **kw):
+                pass
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *exc):
+                return False
+
+        class FakeRouter:
+            def __init__(self, *a, **kw):
+                self.agent_session_id = None
+                self.on_agent_session = None
+
+            async def arm(self):
+                pass
+
+            async def handle_dtmf(self, digit):
+                return None
+
+        class FakeHub:
+            def __init__(self):
+                self.clients = set()
+
+            def add(self, client):
+                self.clients.add(client)
+
+            def discard(self, client):
+                self.clients.discard(client)
+
+        monkeypatch.setattr(ws_server, "TaskClient", lambda *a, **kw: tasks)
+        monkeypatch.setattr(ws_server, "event_hub", FakeHub)
+        monkeypatch.setattr(ws_server, "AsrSession", FakeCM)
+        monkeypatch.setattr(ws_server, "TtsClient", FakeCM)
+        monkeypatch.setattr(ws_server, "DialogRouter", FakeRouter)
+        monkeypatch.setattr(ws_server, "_make_session", fake_make_session)
+        monkeypatch.setattr(ws_server, "asr_credentials", lambda s: None)
+        monkeypatch.setattr(ws_server, "tts_credentials", lambda s: None)
+        return spoken, made
+
+    async def test_nothing_is_said_before_a_session_is_opened(self, monkeypatch):
+        tasks = FakeTasks([_session("s1")])
+        spoken, _ = self._wire(monkeypatch, tasks, script=[])
+        await ws_server.run_session(WsConnection(FakeServerConn()))
+        assert spoken == [], "用户还在列表页就把问候语念了"
+
+    async def test_greeting_follows_the_first_bind(self, monkeypatch):
+        tasks = FakeTasks([_session("s1")])
+        spoken, _ = self._wire(
+            monkeypatch, tasks, script=[{"type": "session_open", "session_id": "s1"}]
+        )
+        await ws_server.run_session(WsConnection(FakeServerConn()))
+        assert spoken == [ws_server.DEFAULT_GREETING]
+
+    async def test_switching_sessions_does_not_greet_again(self, monkeypatch):
+        """列表页点进另一个会话也走 bind，每次问一遍就成了复读机。"""
+        tasks = FakeTasks([_session("s1"), _session("s2", "乙")])
+        spoken, _ = self._wire(
+            monkeypatch,
+            tasks,
+            script=[
+                {"type": "session_open", "session_id": "s1"},
+                {"type": "session_open", "session_id": "s2"},
+            ],
+        )
+        await ws_server.run_session(WsConnection(FakeServerConn()))
+        assert spoken == [ws_server.DEFAULT_GREETING]
+
+    async def test_a_failed_bind_does_not_burn_the_greeting(self, monkeypatch):
+        """绑不上（会话号不存在）只回一帧 error，问候语该留给下一次。"""
+        tasks = FakeTasks([_session("s1")])
+        spoken, _ = self._wire(
+            monkeypatch,
+            tasks,
+            script=[
+                {"type": "session_open", "session_id": "不存在"},
+                {"type": "session_open", "session_id": "s1"},
+            ],
+        )
+        await ws_server.run_session(WsConnection(FakeServerConn()))
+        assert spoken == [ws_server.DEFAULT_GREETING]
+
+    async def test_the_call_session_itself_no_longer_greets(self):
+        """构造 CallSession 时 greeting 必须是空的，否则又会在起来那一刻念。"""
+        made: dict = {}
+
+        class Spy:
+            def __init__(self, transport, context, **kw):
+                made.update(kw)
+
+        import voice_gateway.ws_server as mod
+
+        original = mod.CallSession
+        mod.CallSession = Spy
+        try:
+            mod._make_session(
+                WsConnection(FakeServerConn()),
+                object(),
+                object(),
+                type("R", (), {"handle_dtmf": None})(),
+                ws_server.CallContext(
+                    call_uuid="u", channel_id="c", caller_number="app",
+                    direction="inbound",
+                ),
+            )
+        finally:
+            mod.CallSession = original
+        assert made["greeting"] == ""

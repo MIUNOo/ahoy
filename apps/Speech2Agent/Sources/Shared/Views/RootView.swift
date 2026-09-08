@@ -14,9 +14,14 @@ struct RootView: View {
         .sheet(isPresented: $showSettings) {
             SettingsView(onSave: {
                 showSettings = false
-                startIfNeeded()
-                // 地址可能改了，重连一次。
-                model.connect()
+                // 首启这一次由 startIfNeeded() 负责连；已经起过了才需要重连
+                // （地址可能改了）。两个都调的话会开出两条 WS，服务端那边就是
+                // 两路会话、两个 ASR 连接，问候语也会说两遍。
+                if started {
+                    model.connect()
+                } else {
+                    startIfNeeded()
+                }
             })
         }
         .onAppear {

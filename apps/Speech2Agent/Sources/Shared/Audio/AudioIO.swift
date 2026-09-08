@@ -39,6 +39,9 @@ final class AudioIO: @unchecked Sendable {
     /// 起停在 `queue`），所以都上锁。
     private let ready = OSAllocatedUnfairLock(initialState: false)
     private let hasInput = OSAllocatedUnfairLock(initialState: false)
+    /// 进过会话页、要采集了。授权弹窗是异步的，用户点「允许」的时候
+    /// `startInput()` 早就返回了 —— 靠这个标记让授权回调把 tap 补上。
+    private let wantsInput = OSAllocatedUnfairLock(initialState: false)
     /// 引擎的起停全在这条队列上。理由见 `start()`。
     private let queue = DispatchQueue(label: "audio-io")
 
@@ -56,7 +59,11 @@ final class AudioIO: @unchecked Sendable {
 
     // ── 起停 ────────────────────────────────────────────
 
-    /// App 启动时调一次。
+    /// App 启动时调一次：**只起播放**，外加把麦克风授权先问掉。
+    ///
+    /// **为什么播放要这么早起**：服务端可能在用户还没进会话页的时候就往下推
+    /// 音频（问候语、以后 M6 的播报）。引擎没起来那几帧就被 `play()` 的
+    /// `guard isReady` 直接吞掉，表现是「它明明说了，我一个字没听见」。
     ///
     /// **整段都在自己的串行队列上跑，绝不占主线程。** 这不是洁癖：
     /// `AVAudioEngine.inputNode` 内部是一次 dispatch_sync 到 CoreAudio 的
@@ -70,8 +77,32 @@ final class AudioIO: @unchecked Sendable {
         queue.async { [self] in
             configureSession()
             startOutput()
-            prepareInput()
+            requestMicrophoneAccess()
         }
+    }
+
+    /// 进会话页时调：装麦克风 tap。
+    ///
+    /// **为什么不和播放一起起**：装 tap 会改音频图，引擎必须停一次再起
+    /// （见 `installInput()`），而那一停会把已经排进播放队列的音频丢掉。
+    /// 放在进会话这一刻，它先于问候语的 TTS 首包发生（合成要几百毫秒），
+    /// 不会把「你好，我在」拦腰截断。
+    ///
+    /// 幂等：进出会话页会反复调，装过就不再动音频图。
+    func startInput() {
+        wantsInput.withLock { $0 = true }
+        queue.async { [self] in installInputIfPossible() }
+    }
+
+    /// 三个条件都满足才动音频图：有人要采集、还没装过、权限拿到了。
+    /// 从 `startInput()` 和授权回调两处进来，所以写成一个判断。
+    private func installInputIfPossible() {
+        guard wantsInput.withLock({ $0 }), !hasInput.withLock({ $0 }) else { return }
+        guard AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else {
+            AppLog.warn("麦克风还没授权，这次进会话只能听不能说")
+            return
+        }
+        installInput()
     }
 
     /// 播放这半边。不碰 inputNode，所以不需要任何权限，先起来。
@@ -89,17 +120,21 @@ final class AudioIO: @unchecked Sendable {
         }
     }
 
-    /// 采集这半边。授权拿到了才装 tap —— 见 `start()` 里那段。
-    private func prepareInput() {
+    /// 只问授权，**不碰音频图**。真正装 tap 是 `startInput()` 的事。
+    ///
+    /// 拆开是因为这两件事的时机不同：授权弹窗越早越好（用户按住说话时才弹，
+    /// 那一句必丢），而改音频图越晚越好（会打断正在播的音频）。
+    private func requestMicrophoneAccess() {
         switch AVCaptureDevice.authorizationStatus(for: .audio) {
         case .authorized:
-            installInput()
+            break
         case .notDetermined:
             AppLog.info("麦克风未授权，弹窗询问中（用户点掉之前采集这半边不启动）")
             AVCaptureDevice.requestAccess(for: .audio) { [weak self] granted in
                 AppLog.info("麦克风权限：\(granted ? "已授权" : "被拒绝")")
                 guard granted, let self else { return }
-                queue.async { self.installInput() }
+                // 用户可能是在会话页里才点的「允许」，那就现在把 tap 补上。
+                queue.async { self.installInputIfPossible() }
             }
         default:
             AppLog.warn("麦克风被拒或受限，只做播放。到「系统设置 → 隐私与安全性 → 麦克风」里打开")

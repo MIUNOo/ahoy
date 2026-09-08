@@ -47,6 +47,15 @@ final class AudioIO: @unchecked Sendable {
 
     var isReady: Bool { ready.withLock { $0 } }
 
+    /// 麦克风的系统授权状态。给 UI 层（会话页顶部横幅、说话按钮置灰）用的
+    /// 一个只读入口 —— 状态查询本身很便宜（读 TCC 缓存，不碰音频图），
+    /// 不需要经过 `queue`，也不用像 `installInputIfPossible()` 那样等音频
+    /// 引擎的事。这里只是不想让 `AVCaptureDevice.authorizationStatus(for:)`
+    /// 这一句在文件内外散着抄好几份。
+    static var microphoneAuthorization: AVAuthorizationStatus {
+        AVCaptureDevice.authorizationStatus(for: .audio)
+    }
+
     /// 按住说话期间为真。为假时 tap 拿到的音频直接扔掉 —— 这是回声环路的
     /// 那道闸，M1 时撞过一次，服务端也按这个前提写的。
     var isTalking: Bool {
@@ -98,7 +107,7 @@ final class AudioIO: @unchecked Sendable {
     /// 从 `startInput()` 和授权回调两处进来，所以写成一个判断。
     private func installInputIfPossible() {
         guard wantsInput.withLock({ $0 }), !hasInput.withLock({ $0 }) else { return }
-        guard AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else {
+        guard Self.microphoneAuthorization == .authorized else {
             AppLog.warn("麦克风还没授权，这次进会话只能听不能说")
             return
         }
@@ -125,7 +134,7 @@ final class AudioIO: @unchecked Sendable {
     /// 拆开是因为这两件事的时机不同：授权弹窗越早越好（用户按住说话时才弹，
     /// 那一句必丢），而改音频图越晚越好（会打断正在播的音频）。
     private func requestMicrophoneAccess() {
-        switch AVCaptureDevice.authorizationStatus(for: .audio) {
+        switch Self.microphoneAuthorization {
         case .authorized:
             break
         case .notDetermined:

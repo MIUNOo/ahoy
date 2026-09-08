@@ -11,20 +11,12 @@ struct SessionListView: View {
     @State private var openedSessionID: String?
 
     var body: some View {
-        List {
-            if model.sessions.isEmpty {
-                Text(model.connection == .connected ? "还没有会话" : model.connection.label)
-                    .foregroundStyle(.secondary)
-            }
-            ForEach(model.sessions) { session in
-                Button {
-                    model.open(sessionID: session.id)
-                    openedSessionID = session.id
-                } label: {
-                    row(session)
-                }
-                .buttonStyle(.plain)
-            }
+        VStack(spacing: 0) {
+            // 网关没连上时列表天然是空的——这条横幅就是把「空」的原因
+            // 从「还没有会话」里摘出来，不然验收时撞到的就是这个坑
+            // （重连了一千多次，屏幕上什么都看不出来）。
+            ConnectionBanner(status: model.connection, gatewayURL: model.settings.gatewayURL)
+            list
         }
         .navigationTitle("会话")
         .navigationDestination(item: $openedSessionID) { _ in
@@ -56,6 +48,26 @@ struct SessionListView: View {
             SettingsView(onSave: { model.connect() })
         }
         .sheet(isPresented: $showNewSession) { newSessionSheet }
+    }
+
+    private var list: some View {
+        List {
+            if model.sessions.isEmpty {
+                // 就两种可能，字面上区分开：「未连接」是网关的问题（横幅已经
+                // 在说细节了，这里不重复），「还没有会话」才是真的没有历史。
+                Text(model.connection == .connected ? "还没有会话" : "未连接")
+                    .foregroundStyle(.secondary)
+            }
+            ForEach(model.sessions) { session in
+                Button {
+                    model.open(sessionID: session.id)
+                    openedSessionID = session.id
+                } label: {
+                    row(session)
+                }
+                .buttonStyle(.plain)
+            }
+        }
     }
 
     private func row(_ session: AgentSessionInfo) -> some View {

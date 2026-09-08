@@ -192,3 +192,26 @@ final class GatewayClient: ObservableObject {
         }
     }
 }
+
+extension GatewayClient.Status {
+    /// 列表页、会话页顶部那条横幅的文案。已连接时是 nil——调用方拿 nil
+    /// 当「不显示」的信号，不用在每个视图里再重复一遍 `== .connected` 的
+    /// 判断。
+    ///
+    /// 和 `label` 分开写：`label` 给状态栏那个小字用，字号小、容易被忽略；
+    /// 这里要把网关地址钉在文案里——M4 验收那次网关没起来，用户看着空空
+    /// 的列表页以为是「没有历史会话」，压根没往「连的是哪个地址、连没连上」
+    /// 那个方向想。
+    func banner(gatewayURL: String) -> String? {
+        switch self {
+        case .connected:
+            return nil
+        case .idle, .connecting:
+            return "未连接网关 \(gatewayURL)"
+        case .waiting(let attempt, _):
+            return "未连接网关 \(gatewayURL)，第 \(attempt) 次重连"
+        case .failed(let message):
+            return "未连接网关 \(gatewayURL)：\(message)"
+        }
+    }
+}

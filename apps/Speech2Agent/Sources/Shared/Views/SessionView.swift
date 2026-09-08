@@ -10,6 +10,10 @@ struct SessionView: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            // 两条横幅都可能同时挂着（网关没连上 + 麦克风也没授权），
+            // 叠着显示，都不打断下面的 transcript 和按钮。
+            ConnectionBanner(status: model.connection, gatewayURL: model.settings.gatewayURL)
+            MicPermissionBanner(status: model.micAuthStatus)
             transcript
             Divider()
             controls
@@ -107,17 +111,27 @@ struct SessionView: View {
         }
     }
 
+    /// 麦克风没有系统授权时按钮就该按不动——不然用户以为按下去就在录，
+    /// 实际上 `AudioIO` 那边一帧都发不出去（`installInputIfPossible()` 的
+    /// 授权判断直接短路返回）。真正的闸在 `AppModel.startTalking()` 里，
+    /// 这里的置灰只是把闸的存在画出来。
+    private var canTalk: Bool { model.micAuthStatus == .authorized }
+
     private var talkButton: some View {
         // DragGesture(minimumDistance: 0) 在两个平台上都等于「按下 / 抬起」：
         // macOS 上是鼠标按下与松开，iOS 上是手指按下与抬起。用 Button 拿不到
         // 「还按着」这个状态，它只在抬起时才触发。
-        Text(model.isTalking ? "松开结束" : "按住说话")
+        Text(model.isTalking ? "松开结束" : (canTalk ? "按住说话" : "麦克风未授权"))
             .font(.title3.weight(.semibold))
             .frame(maxWidth: .infinity, minHeight: 64)
-            .background(model.isTalking ? Color.red : Color.accentColor,
+            .background(model.isTalking ? Color.red : (canTalk ? Color.accentColor : Color.gray),
                         in: RoundedRectangle(cornerRadius: 14))
             .foregroundStyle(.white)
+            .opacity(canTalk ? 1 : 0.6)
             .contentShape(RoundedRectangle(cornerRadius: 14))
+            // `.disabled()` 对着一个手搓手势的纯 Text 未必管用（它主要认
+            // 控件的 isEnabled 环境值），直接掐掉 hit-test 才是真的按不动。
+            .allowsHitTesting(canTalk)
             .gesture(
                 DragGesture(minimumDistance: 0)
                     .onChanged { _ in model.startTalking() }

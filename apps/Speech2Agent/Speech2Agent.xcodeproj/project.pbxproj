@@ -45,6 +45,8 @@
 		EFCCC0571CC3E4303E23D0FB /* ServerFrame.swift in Sources */ = {isa = PBXBuildFile; fileRef = 75FBBC81187142A967B1BDDA /* ServerFrame.swift */; };
 		FDBF9A82C4F1CA99E4EA5DD0 /* AppModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15DEE1D77FE1C15130D90B7E /* AppModel.swift */; };
 		FDFB2129F32ECE35C7BF9483 /* AudioIO.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1BAD3E7E13C084515D4099C8 /* AudioIO.swift */; };
+		13F9DB56360A4FA298084C96 /* StatusBanners.swift in Sources */ = {isa = PBXBuildFile; fileRef = B45390D1CF6E838E28209091 /* StatusBanners.swift */; };
+		183956AA4A85C162D16C09E2 /* StatusBanners.swift in Sources */ = {isa = PBXBuildFile; fileRef = B45390D1CF6E838E28209091 /* StatusBanners.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -68,6 +70,7 @@
 		DBC6F2D5476F5227F3DAC3BF /* TranscriptRowView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TranscriptRowView.swift; sourceTree = "<group>"; };
 		E2CC79BDE81F265D7806D928 /* TerminalLine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalLine.swift; sourceTree = "<group>"; };
 		E451EF7C13F2284AD09A0468 /* Models.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Models.swift; sourceTree = "<group>"; };
+		B45390D1CF6E838E28209091 /* StatusBanners.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StatusBanners.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXGroup section */
@@ -106,6 +109,7 @@
 				D46339EE1DF6EB6DB42EDA15 /* SessionListView.swift */,
 				1ACAE302F88A63E92A0AB420 /* SessionView.swift */,
 				39FC0F568B60D6003BC9DCBD /* SettingsView.swift */,
+				B45390D1CF6E838E28209091 /* StatusBanners.swift */,
 				DBC6F2D5476F5227F3DAC3BF /* TranscriptRowView.swift */,
 			);
 			path = Views;
@@ -286,6 +290,7 @@
 				9FA3A15022B546FC2DB24C70 /* SessionView.swift in Sources */,
 				79DCC7A9F41249DA3EF7A2DF /* SettingsView.swift in Sources */,
 				146F6E4A74DFA0700ABDED3D /* Speech2AgentApp.swift in Sources */,
+				183956AA4A85C162D16C09E2 /* StatusBanners.swift in Sources */,
 				659B5ADD0A4EF44A17EAE131 /* TerminalLine.swift in Sources */,
 				22A2979A21B8901505C85613 /* TranscriptRowView.swift in Sources */,
 			);
@@ -322,6 +327,7 @@
 				67F1961A81C03BD2F89D723D /* SessionView.swift in Sources */,
 				0219F2614F5CDC7C6A460FE6 /* SettingsView.swift in Sources */,
 				D9C726EFED8FC57D33331189 /* Speech2AgentApp.swift in Sources */,
+				13F9DB56360A4FA298084C96 /* StatusBanners.swift in Sources */,
 				4BB6C16B3BABA9A84E17D222 /* TerminalLine.swift in Sources */,
 				75AD0FC93F43E1881414846B /* TranscriptRowView.swift in Sources */,
 			);

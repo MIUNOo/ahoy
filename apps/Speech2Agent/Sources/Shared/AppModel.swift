@@ -1,3 +1,4 @@
+import AVFoundation
 import Combine
 import Foundation
 import SwiftUI
@@ -46,6 +47,14 @@ final class AppModel: ObservableObject {
     @Published var connection: GatewayClient.Status = .idle
     /// 别的会话在等授权 —— 列表页上那个红点。
     @Published var attentionSessions: Set<String> = []
+    /// 麦克风的系统授权状态。会话页顶部的横幅、说话按钮能不能按都看它。
+    ///
+    /// 不在这里问权限（那是 `AudioIO.requestMicrophoneAccess()` 的事），
+    /// 只读状态。刷新时机是「App 回到前台」——用户很可能是去系统设置里把
+    /// 权限改了，这一步才是这条状态真正会变的地方（见 `RootView` 里挂的
+    /// `scenePhase` 回调）。初始值先查一次，不然刚启动那一瞬间是过期的
+    /// `.notDetermined`，哪怕上次已经被拒过。
+    @Published var micAuthStatus: AVAuthorizationStatus = AudioIO.microphoneAuthorization
 
     /// 已收到的最大 transcript seq。断线重连时带回去补齐（`session_open.after_seq`）。
     private(set) var lastSeq = 0
@@ -123,6 +132,12 @@ final class AppModel: ObservableObject {
         client.connect(url: url, token: settings.token)
     }
 
+    /// App 回到前台时调一次。见 `micAuthStatus` 上的注释：这是它唯一会变的
+    /// 时机，用户去系统设置里点了开关之后要回到这个 App 才看得出来。
+    func refreshMicAuthStatus() {
+        micAuthStatus = AudioIO.microphoneAuthorization
+    }
+
     /// 连上（或重连上）之后：如果已经在某个会话里，带 after_seq 重新绑一次。
     ///
     /// 不带 after_seq 重绑的话服务端会把整段 transcript 重推一遍 ——
@@ -179,7 +194,11 @@ final class AppModel: ObservableObject {
     // ── 按住说话 ────────────────────────────────────────
 
     func startTalking() {
-        guard !isTalking else { return }
+        // 光靠视图把按钮置灰不够：macOS 上空格键走的是 `onKeyPress`，直接
+        // 调到这里，不经过按钮的 hit-test。真正的闸得摆在这儿——没有麦克风
+        // 权限就是「一帧都发不出去」，与其让用户按了没反应去猜，不如干脆
+        // 什么也不做（横幅已经在说为什么了）。
+        guard !isTalking, micAuthStatus == .authorized else { return }
         isTalking = true
         // 顺序要紧：先清本地播放缓冲再发 talk_start。反过来的话，服务端打断
         // 之后那几百毫秒的余音还会响，听起来像「我开口了它还在说」。

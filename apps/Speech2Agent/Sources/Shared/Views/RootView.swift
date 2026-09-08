@@ -6,6 +6,11 @@ struct RootView: View {
     @EnvironmentObject private var model: AppModel
     @State private var showSettings = false
     @State private var started = false
+    /// 麦克风授权状态只在「回到前台」这一刻可能变——用户去系统设置里
+    /// 点了开关，然后切回这个 App。两个平台通用（macOS 的窗口切前台也会
+    /// 触发 `.active`），比分别挂 `NSApplication.didBecomeActiveNotification`
+    /// 省一份 `#if os()`。
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         NavigationStack {
@@ -31,6 +36,11 @@ struct RootView: View {
             } else {
                 // 首启：先问地址和 token，不然一上来就是一屏「连接失败」。
                 showSettings = true
+            }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active {
+                model.refreshMicAuthStatus()
             }
         }
     }

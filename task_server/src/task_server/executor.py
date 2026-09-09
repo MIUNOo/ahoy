@@ -31,7 +31,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -62,6 +62,7 @@ from .runner import (
 from .runtime_state import AutoMode, PlanMode
 from .store import (
     InvalidTransition,
+    Session,
     SessionNotFound,
     SessionStatus,
     Task,
@@ -394,6 +395,41 @@ class TaskExecutor:
             },
         )
 
+    def pending_permission_counts(self) -> dict[str, int]:
+        """每个会话此刻挂着几条权限请求。
+
+        住在这里而不是 store 里：挂着的请求是**进程内存**里的一批 Future，
+        数据库根本不知道它们（任务行上只有一个 needs_confirm 状态，而同一
+        会话可能同时挂着好几条）。
+        """
+        counts: dict[str, int] = {}
+        for pending in self._by_request.values():
+            if pending.session_id:
+                counts[pending.session_id] = counts.get(pending.session_id, 0) + 1
+        return counts
+
+    def session_payloads(self, sessions: Iterable[Session]) -> list[dict]:
+        """一批会话的线上表示，带上列表页红点要的两个计数。
+
+        批量算而不是逐个调 :meth:`session_payload`：两个计数各要一次全量
+        统计（一次 SQL group by、一次内存扫描），列表页每刷新一次就重复
+        N 遍没有道理。
+        """
+        permissions = self.pending_permission_counts()
+        unread = self._store.unread_report_counts()
+        return [
+            session_view(
+                s,
+                pending_permissions=permissions.get(s.id, 0),
+                unread_reports=unread.get(s.id, 0),
+            )
+            for s in sessions
+        ]
+
+    def session_payload(self, session: Session) -> dict:
+        """单个会话的线上表示。SSE 推送和 HTTP 单条响应共用。"""
+        return self.session_payloads([session])[0]
+
     def _publish_session(self, session_id: str | None) -> None:
         if not session_id:
             return
@@ -401,7 +437,7 @@ class TaskExecutor:
             session = self._store.get_session(session_id)
         except SessionNotFound:
             return
-        self._bus.publish(EVENT_SESSION, session_view(session))
+        self._bus.publish(EVENT_SESSION, self.session_payload(session))
 
     def _touch(self, task: Task, status: SessionStatus) -> None:
         """会话状态跟着任务走，并广播出去。列表页上那个圆点就是它。"""

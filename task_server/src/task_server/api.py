@@ -33,7 +33,6 @@ from .store import (
     TaskStatus,
     TaskStore,
     WAITING_STATUSES,
-    session_view,
 )
 from .summarize import PLAN_SPEECH_MAX_CHARS, to_speech
 
@@ -144,10 +143,11 @@ class SessionView(BaseModel):
     created_at: str
     last_active_at: str
     archived: bool = False
-
-    @classmethod
-    def of(cls, session: Session) -> SessionView:
-        return cls(**session_view(session))
+    # 列表页那两个红点的原料（M5）。挂着的权限请求活在执行器内存里、未销账的
+    # 播报要跨表数 tasks，所以两个都由 TaskExecutor.session_payload 算好——
+    # 这里只声明形状，别在 SessionView 里自己去查。
+    pending_permissions: int = 0
+    unread_reports: int = 0
 
 
 class TaskView(BaseModel):
@@ -361,8 +361,10 @@ def create_app(
     async def list_sessions(include_archived: bool = False) -> list[SessionView]:
         """会话列表，最近活跃的排前面 —— App 首页那一屏。"""
         return [
-            SessionView.of(s)
-            for s in store.list_sessions(include_archived=include_archived)
+            SessionView(**payload)
+            for payload in executor.session_payloads(
+                store.list_sessions(include_archived=include_archived)
+            )
         ]
 
     @app.post("/sessions", response_model=SessionView)
@@ -377,19 +379,19 @@ def create_app(
         except PolicyViolation as exc:
             raise HTTPException(status_code=403, detail=str(exc))
         session = store.create_session(str(workdir), payload.title)
-        executor.bus.publish(EVENT_SESSION, session_view(session))
-        return SessionView.of(session)
+        executor.bus.publish(EVENT_SESSION, executor.session_payload(session))
+        return SessionView(**executor.session_payload(session))
 
     @app.get("/sessions/{session_id}", response_model=SessionView)
     async def get_session(session_id: str) -> SessionView:
-        return SessionView.of(_get_session(session_id))
+        return SessionView(**executor.session_payload(_get_session(session_id)))
 
     @app.patch("/sessions/{session_id}", response_model=SessionView)
     async def rename_session(session_id: str, payload: RenameSession) -> SessionView:
         _get_session(session_id)
         session = store.update_session(session_id, title=payload.title)
-        executor.bus.publish(EVENT_SESSION, session_view(session))
-        return SessionView.of(session)
+        executor.bus.publish(EVENT_SESSION, executor.session_payload(session))
+        return SessionView(**executor.session_payload(session))
 
     @app.delete("/sessions/{session_id}", response_model=SessionView)
     async def archive_session(session_id: str) -> SessionView:
@@ -400,8 +402,8 @@ def create_app(
         """
         _get_session(session_id)
         session = store.archive_session(session_id)
-        executor.bus.publish(EVENT_SESSION, session_view(session))
-        return SessionView.of(session)
+        executor.bus.publish(EVENT_SESSION, executor.session_payload(session))
+        return SessionView(**executor.session_payload(session))
 
     @app.get("/sessions/{session_id}/transcript")
     async def session_transcript(session_id: str, after: int = 0) -> dict[str, Any]:
@@ -454,7 +456,9 @@ def create_app(
         )
         log.info("收到派活", task=task.id, session=session.id, caller=payload.caller_id)
         # 会话可能刚被自动起名，推的是更新后的那份
-        executor.bus.publish(EVENT_SESSION, session_view(store.get_session(session.id)))
+        executor.bus.publish(
+            EVENT_SESSION, executor.session_payload(store.get_session(session.id))
+        )
         return SpokenReply(
             spoken="收到，我这就去办，完成之后回拨给你。",
             task_id=task.id,

@@ -471,6 +471,28 @@ class TestSessionsApi:
     def test_delete_unknown_is_404(self, client):
         assert client.delete("/sessions/nope").status_code == 404
 
+    def test_the_list_carries_the_two_red_dot_counters(self, client, store, workspace):
+        """列表页红点的原料要跟着 /sessions 一起回来（M5）。
+
+        App 拿到列表就该能画红点，不能再为每个会话各问一次——那是 N+1 次
+        往返，而列表页是 App 打开后看到的第一屏。
+        """
+        created = client.post("/sessions", json={}).json()
+        assert created["pending_permissions"] == 0
+        assert created["unread_reports"] == 0
+
+        task = store.create(
+            instruction="补全 README",
+            workdir=str(workspace),
+            caller_id="1000",
+            session_id=created["id"],
+        )
+        store.transition(task.id, TaskStatus.RUNNING)
+        store.transition(task.id, TaskStatus.DONE, announcement="干完了")
+
+        row = next(s for s in client.get("/sessions").json() if s["id"] == created["id"])
+        assert row["unread_reports"] == 1
+
 
 class TestDispatchLandsInASession:
     """派活必须有归属。电话入口不会说"哪个会话"，服务端得替它决定。"""

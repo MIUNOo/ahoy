@@ -560,6 +560,71 @@ class TestAppClientSessions:
         assert fake.text_frames[0]["type"] == "error"
         assert not fake.closed
 
+    async def test_session_close_stops_the_transcript(self):
+        """退出会话页之后服务端不该再推那个会话的 transcript（M5）。
+
+        之前是照推不误、App 收到再丢掉 —— 一个跑得正欢的会话每秒十几条，
+        全是白花的带宽。
+        """
+        fake = FakeServerConn()
+        client = _client(fake, FakeTasks([_session("s1")]))
+        await client.handle_control({"type": "session_open", "session_id": "s1"})
+        fake.sent.clear()
+
+        await client.handle_control({"type": "session_close"})
+        assert client.agent_session_id is None
+
+        await client.deliver(
+            ServerEvent(
+                seq=1, type="transcript",
+                data={"session_id": "s1", "seq": 7, "kind": "assistant_text",
+                      "payload": {"text": "还在跑"}},
+            )
+        )
+        assert fake.text_frames == []
+
+    async def test_session_close_keeps_the_list_page_alive(self):
+        """解绑的是会话，不是连接：列表页还得继续收状态变化。"""
+        fake = FakeServerConn()
+        client = _client(fake, FakeTasks([_session("s1")]))
+        await client.handle_control({"type": "session_open", "session_id": "s1"})
+        await client.handle_control({"type": "session_close"})
+        fake.sent.clear()
+
+        await client.deliver(
+            ServerEvent(seq=2, type="session", data={"id": "s1", "status": "running"})
+        )
+        assert fake.text_frames[0]["type"] == "session_event"
+        assert not fake.closed
+
+    async def test_closing_resets_the_catch_up_cursor(self):
+        """留着上一个会话的 seq，下一个会话前面的行会被当成"发过了"吞掉。"""
+        fake = FakeServerConn()
+        tasks = FakeTasks(
+            [_session("s1"), _session("s2")],
+            {"s1": [_event(1), _event(2), _event(3)], "s2": [_event(1)]},
+        )
+        client = _client(fake, tasks)
+        await client.handle_control({"type": "session_open", "session_id": "s1"})
+        assert client.last_seq == 3
+        await client.handle_control({"type": "session_close"})
+        assert client.last_seq == 0
+
+        fake.sent.clear()
+        await client.handle_control({"type": "session_open", "session_id": "s2"})
+        assert [f["seq"] for f in fake.text_frames if f["type"] == "transcript"] == [1]
+
+    async def test_the_red_dot_counters_ride_along(self):
+        """列表页红点的原料（M5）。网关不解释，原样转发。"""
+        fake = FakeServerConn()
+        session = AgentSession(
+            id="s1", title="甲", workdir="/proj", status="waiting",
+            pending_permissions=2, unread_reports=3,
+        )
+        await _client(fake, FakeTasks([session])).send_session_list()
+        row = fake.text_frames[0]["sessions"][0]
+        assert (row["pending_permissions"], row["unread_reports"]) == (2, 3)
+
     async def test_binding_tells_the_outside_world(self):
         fake = FakeServerConn()
         client = _client(fake, FakeTasks([_session("s1")]))

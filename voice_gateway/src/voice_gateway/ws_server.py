@@ -15,6 +15,7 @@
   C→S        ``talk_start`` / ``talk_end``           按住说话按钮按下 / 松开
   C→S        ``hotkey {key}``                        1/2/3/5/0 等热键，等价于电话按键
   C→S        ``session_open {session_id, after_seq}`` 绑定这条连接的当前 agent 会话
+  C→S        ``session_close``                       退出会话页，解绑（连接不断）
   C→S        ``permission {request_id, decision}``   权限按钮：allow / deny / allow_always
   C→S        ``answer {request_id, choice}``         回答 agent 的多选提问
   C→S        ``bye``                                 主动结束会话
@@ -79,7 +80,9 @@ EVENT_RECONNECT_SECONDS = 2.0
 
 # 走 AppClient 而不是 Transport 的控制帧。它们不是"通话里发生的事"，
 # 和音频、按键不同路：会话绑定和权限按钮跟有没有在说话完全无关。
-CONTROL_TYPES = frozenset({"session_open", "permission", "answer"})
+CONTROL_TYPES = frozenset(
+    {"session_open", "session_close", "permission", "answer"}
+)
 
 
 class WsProtocolError(Exception):
@@ -373,6 +376,8 @@ class AppClient:
         try:
             if kind == "session_open":
                 await self._open(msg)
+            elif kind == "session_close":
+                self._close()
             elif kind == "permission":
                 await self._permission(msg)
             elif kind == "answer":
@@ -409,6 +414,28 @@ class AppClient:
             after_seq=after_seq,
         )
         await self.bind(agent_session, after_seq)
+
+    def _close(self) -> None:
+        """``session_close``：App 退出了会话页，别再往这条连接上推它的 transcript。
+
+        **只解绑，不断连接**：连接是 App 级的，断了就收不到别的会话的状态
+        变化，列表页会停在过期的快照上（见 ``AppModel.leaveSession``）。
+        在 M5 之前退出会话页只清 App 侧状态，服务端照推不误、App 收到再丢掉 ——
+        一个跑得正欢的会话每秒能推十几条，全是白花的带宽和解码。
+
+        ``last_seq`` 一并归零：下次进哪个会话还不知道，留着上一个会话的号会让
+        新会话的 ``_send_transcript`` 把前面的行当成"已经发过"直接吞掉。App
+        自己在 ``session_open`` 里带 ``after_seq``，那才是权威的补齐游标。
+
+        DialogRouter 的绑定**不动**。它管的是"说出口的话派到哪个会话"，
+        而这一刻用户已经不在会话页上了，没有话可说；真要再说话必然先经过
+        一次 ``session_open``，那时会重新对准。
+        """
+        if self.agent_session_id is None:
+            return
+        log.info("App 退出会话页，停推 transcript", agent_session=self.agent_session_id)
+        self.agent_session_id = None
+        self.last_seq = 0
 
     async def _permission(self, msg: dict) -> None:
         request_id = str(msg.get("request_id") or "")

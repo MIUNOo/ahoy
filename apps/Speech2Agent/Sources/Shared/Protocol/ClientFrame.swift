@@ -20,6 +20,9 @@ enum ClientFrame: Equatable {
     case hotkey(key: String)
     /// 绑定这条连接的当前 agent 会话。`sessionID` 可以是具体 id、`"new"`、`"latest"`。
     case sessionOpen(sessionID: String, afterSeq: Int, workdir: String?)
+    /// 退出会话页：解绑，服务端停推该会话的 transcript。**不断连接** ——
+    /// 列表页还要靠这条连接收别的会话的状态变化。
+    case sessionClose
     /// 权限按钮：allow / deny / allow_always。
     case permission(requestID: String, decision: PermissionDecision)
     /// 回答 agent 的多选提问（AskUserQuestion）。
@@ -62,6 +65,8 @@ enum ClientFrame: Equatable {
             ]
             if let workdir, !workdir.isEmpty { fields["workdir"] = .string(workdir) }
             return fields
+        case .sessionClose:
+            return ["type": .string("session_close")]
         case .permission(let requestID, let decision):
             return [
                 "type": .string("permission"),

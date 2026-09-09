@@ -182,11 +182,22 @@ class Session:
         return self.archived_at is not None
 
 
-def session_view(session: Session) -> dict:
+def session_view(
+    session: Session,
+    *,
+    pending_permissions: int = 0,
+    unread_reports: int = 0,
+) -> dict:
     """会话的线上表示。
 
     HTTP 响应和 SSE 推送共用这一份，不各拼各的——两处的字段名一旦漂了，App
     收到实时更新后渲染出来的行会和它刚拉的列表对不上。
+
+    两个计数（M5）是列表页红点的原料，默认 0：它们不住在 sessions 表里
+    ——挂着的权限请求活在执行器的内存里，未销账的播报要跨表数 tasks——
+    所以由调用方算好传进来（见 ``TaskExecutor.session_payload``）。给默认值
+    是为了让「不关心红点」的调用方（比如新建会话时那一发事件）不必先去
+    问执行器。
     """
     return {
         "id": session.id,
@@ -197,6 +208,10 @@ def session_view(session: Session) -> dict:
         "created_at": session.created_at,
         "last_active_at": session.last_active_at,
         "archived": session.archived,
+        # 这个会话此刻挂着几条权限请求（模型阻塞着等人按按钮）
+        "pending_permissions": pending_permissions,
+        # 有结果但还没念给用户听的任务数
+        "unread_reports": unread_reports,
     }
 
 
@@ -983,6 +998,23 @@ class TaskStore:
             )
             row = conn.execute("SELECT * FROM tasks WHERE id = ?", (row["id"],)).fetchone()
         return _row_to_task(row)
+
+    def unread_report_counts(self) -> dict[str, int]:
+        """每个会话有几条「有结果但还没念给用户听」的任务。
+
+        列表页红点的一半（另一半是挂着的权限请求）。单独走一条 count 查询，
+        而不是把 :meth:`pending_announcements` 整行拉回来在 Python 里分组：
+        列表页每刷新一次就要算一遍，而待播报队列里可能积着几十条完整任务行。
+        """
+        placeholders = ", ".join("?" for _ in ANNOUNCEABLE_STATUSES)
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT session_id, COUNT(*) AS n FROM tasks"
+                " WHERE announced = 0 AND session_id IS NOT NULL"
+                f" AND status IN ({placeholders}) GROUP BY session_id",
+                tuple(str(s) for s in ANNOUNCEABLE_STATUSES),
+            ).fetchall()
+        return {row["session_id"]: row["n"] for row in rows}
 
     def pending_announcements(self) -> list[Task]:
         """已到可播报状态但还没回拨过的任务。"""

@@ -562,3 +562,58 @@ class TestLegacyStore:
             assert session.claude_session_id is None
         finally:
             store.close()
+
+
+# ── 红点：两个计数（M5）────────────────────────────────
+
+
+class TestSessionCounters:
+    """列表页红点的两个原料。
+
+    它们不住在 sessions 表里，所以每一个都有独立的失败方式：挂着的权限请求
+    活在执行器**内存**里（数据库上只看到一个 needs_confirm 状态，而同一个
+    会话可能同时挂着好几条）；未销账的播报要跨表数 tasks。少了任何一个，
+    用户在列表页上就看不出"另一个会话在等你"。
+    """
+
+    def test_a_quiet_session_counts_zero(self, store, executor, workdir):
+        task = store.create("补全 README", workdir, "1000")
+        payload = executor.session_payload(store.get_session(task.session_id))
+        assert payload["pending_permissions"] == 0
+        assert payload["unread_reports"] == 0
+
+    async def test_a_blocked_session_counts_its_requests(
+        self, store, executor, workdir, fake_agent
+    ):
+        fake_agent.requests = [confirm_request()]
+        task = store.create("curl 一下", workdir, "1000")
+        runner = asyncio.create_task(executor.run_once())
+        try:
+            await wait_status(store, task.id, TaskStatus.NEEDS_CONFIRM)
+            payload = executor.session_payload(store.get_session(task.session_id))
+            assert payload["pending_permissions"] == 1
+        finally:
+            await executor.approve(task.id)
+            await runner
+
+    def test_a_finished_task_counts_as_an_unread_report(self, store, executor, workdir):
+        task = store.create("补全 README", workdir, "1000")
+        store.transition(task.id, TaskStatus.RUNNING)
+        store.transition(task.id, TaskStatus.DONE, announcement="干完了")
+        payload = executor.session_payload(store.get_session(task.session_id))
+        assert payload["unread_reports"] == 1
+
+        # 念给用户听过了，红点就该灭
+        store.mark_announced(task.id)
+        payload = executor.session_payload(store.get_session(task.session_id))
+        assert payload["unread_reports"] == 0
+
+    def test_counts_do_not_leak_between_sessions(self, store, executor, workdir):
+        a = store.create("第一件事", workdir, "1000")
+        store.transition(a.id, TaskStatus.RUNNING)
+        store.transition(a.id, TaskStatus.DONE, announcement="干完了")
+        b = store.create_session(workdir, "另一个会话")
+
+        payloads = {p["id"]: p for p in executor.session_payloads(store.list_sessions())}
+        assert payloads[a.session_id]["unread_reports"] == 1
+        assert payloads[b.id]["unread_reports"] == 0

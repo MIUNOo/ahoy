@@ -186,6 +186,11 @@ final class AppModel: ObservableObject {
     /// 状态变化，列表页会停在过期的快照上。
     func leaveSession() {
         stopTalking()
+        // 告诉服务端别再推这个会话的 transcript（M5）。不发这一帧的话，
+        // 它照推不误、我们收到再丢掉 —— 一个跑得正欢的会话每秒十几条。
+        if boundSession != nil {
+            client.send(.sessionClose)
+        }
         boundSession = nil
         desiredSessionID = nil
         desiredWorkdir = nil

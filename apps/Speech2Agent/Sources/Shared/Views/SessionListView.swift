@@ -72,12 +72,16 @@ struct SessionListView: View {
 
     private func row(_ session: AgentSessionInfo) -> some View {
         HStack(alignment: .top, spacing: 10) {
-            // 红点：这个会话在等你批准。列表页上漏掉它，等于模型阻塞着而
-            // 屏幕上什么都没有。
-            Circle()
-                .fill(model.attentionSessions.contains(session.id) ? Color.orange : .clear)
-                .frame(width: 8, height: 8)
-                .padding(.top, 6)
+            // 红点：这个会话有事等你 —— 挂着的权限请求，或者还没念给你听的
+            // 播报（M5 的两个计数）。列表页上漏掉它，等于模型阻塞着而屏幕上
+            // 什么都没有。
+            //
+            // 数字来自服务端的计数，`attentionSessions` 只是本地兜底：
+            // 权限请求可能在 session_list 之前就推过来了（`send_pending_permissions`），
+            // 那一刻服务端算的计数还没重新推。两者取并集，宁可多亮不可漏。
+            dot(session)
+                .frame(width: 14, height: 14)
+                .padding(.top, 4)
             VStack(alignment: .leading, spacing: 3) {
                 Text(session.displayTitle).font(.body)
                 Text(session.workdir).font(.caption).foregroundStyle(.secondary)
@@ -91,6 +95,24 @@ struct SessionListView: View {
         }
         .contentShape(Rectangle())
         .padding(.vertical, 4)
+    }
+
+    @ViewBuilder
+    private func dot(_ session: AgentSessionInfo) -> some View {
+        let count = session.attentionCount
+        if count > 1 {
+            // 攒了好几件事：直接把数字写出来。一个点画不出"三条在等你"，
+            // 而那正是最该点进去的那一行。
+            Text("\(count)")
+                .font(.system(size: 9, weight: .bold))
+                .foregroundStyle(.white)
+                .frame(width: 14, height: 14)
+                .background(Circle().fill(Color.orange))
+        } else if count == 1 || model.attentionSessions.contains(session.id) {
+            Circle().fill(Color.orange).frame(width: 8, height: 8)
+        } else {
+            Color.clear
+        }
     }
 
     private func statusColor(_ session: AgentSessionInfo) -> Color {

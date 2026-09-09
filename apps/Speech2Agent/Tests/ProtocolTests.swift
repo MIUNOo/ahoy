@@ -94,6 +94,12 @@ final class ClientFrameTests: XCTestCase {
         XCTAssertEqual(fields["choice"] as? String, "再想想")
     }
 
+    func testSessionCloseFrame() throws {
+        // 服务端 CONTROL_TYPES 里的字面量，拼错就是"退出会话页之后
+        // transcript 还在推"，而屏幕上完全看不出来。
+        XCTAssertEqual(try ClientFrame.sessionClose.jsonString(), #"{"type":"session_close"}"#)
+    }
+
     func testHotkeyLabelsMatchPhoneMapping() {
         // dialog.hotkeys_for 的映射，语义一个不改。
         XCTAssertEqual(Hotkey.allCases.map(\.rawValue), ["1", "2", "3", "5", "0"])
@@ -125,6 +131,30 @@ final class ServerFrameTests: XCTestCase {
         XCTAssertEqual(sessions[0].workdir, "/p/demo")
         XCTAssertEqual(sessions[0].statusLabel, "等你批准")
         XCTAssertTrue(sessions[0].needsAttention)
+    }
+
+    /// 列表页红点的两个计数（M5）。缺字段要退化成 0，不能让整帧解不出来 ——
+    /// 旧网关不带这两个字段，那时列表页该照常显示，只是不亮红点。
+    func testSessionCountersAndTheirAbsence() throws {
+        let withCounts = """
+        {"type":"session_list","sessions":[
+          {"id":"a1","status":"idle","pending_permissions":2,"unread_reports":1}]}
+        """
+        guard case .sessionList(let sessions) = try XCTUnwrap(ServerFrame.decode(withCounts)) else {
+            return XCTFail("不是 session_list")
+        }
+        XCTAssertEqual(sessions[0].pendingPermissions, 2)
+        XCTAssertEqual(sessions[0].unreadReports, 1)
+        XCTAssertEqual(sessions[0].attentionCount, 3)
+        // 状态是 idle，但有三件事等着 —— 红点照样得亮
+        XCTAssertTrue(sessions[0].needsAttention)
+
+        let old = #"{"type":"session_list","sessions":[{"id":"a2","status":"idle"}]}"#
+        guard case .sessionList(let plain) = try XCTUnwrap(ServerFrame.decode(old)) else {
+            return XCTFail("不是 session_list")
+        }
+        XCTAssertEqual(plain[0].attentionCount, 0)
+        XCTAssertFalse(plain[0].needsAttention)
     }
 
     /// `bound: true` 是「你现在绑在这个会话上」，和「某个会话状态变了」

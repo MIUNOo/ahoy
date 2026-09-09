@@ -67,6 +67,10 @@ class AgentSession:
     last_active_at: str = ""
     claude_session_id: str | None = None
     archived: bool = False
+    # 列表页红点的两个原料（M5）。网关一样不解释它们，原样转发给 App ——
+    # 少转一个，App 就得为每个会话再问一次服务端，而列表页是打开就要看的第一屏。
+    pending_permissions: int = 0
+    unread_reports: int = 0
 
     @classmethod
     def of(cls, row: dict) -> AgentSession:
@@ -78,6 +82,8 @@ class AgentSession:
             last_active_at=row.get("last_active_at") or "",
             claude_session_id=row.get("claude_session_id"),
             archived=bool(row.get("archived")),
+            pending_permissions=int(row.get("pending_permissions") or 0),
+            unread_reports=int(row.get("unread_reports") or 0),
         )
 
     def as_dict(self) -> dict:
@@ -88,6 +94,8 @@ class AgentSession:
             "status": self.status,
             "last_active_at": self.last_active_at,
             "archived": self.archived,
+            "pending_permissions": self.pending_permissions,
+            "unread_reports": self.unread_reports,
         }
 
 

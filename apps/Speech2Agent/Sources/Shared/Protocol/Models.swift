@@ -11,6 +11,10 @@ struct AgentSessionInfo: Identifiable, Equatable, Sendable {
     var status: String
     var lastActiveAt: String
     var archived: Bool
+    /// 这个会话此刻挂着几条权限请求（模型阻塞着等人按按钮）。
+    var pendingPermissions: Int
+    /// 有结果但还没念给用户听的任务数。
+    var unreadReports: Int
 
     init(json: [String: JSONValue]) {
         id = json["id"]?.stringValue ?? ""
@@ -19,6 +23,8 @@ struct AgentSessionInfo: Identifiable, Equatable, Sendable {
         status = json["status"]?.stringValue ?? "idle"
         lastActiveAt = json["last_active_at"]?.stringValue ?? ""
         archived = json["archived"]?.boolValue ?? false
+        pendingPermissions = json["pending_permissions"]?.intValue ?? 0
+        unreadReports = json["unread_reports"]?.intValue ?? 0
     }
 
     var displayTitle: String { title.isEmpty ? "（未命名）" : title }
@@ -34,7 +40,17 @@ struct AgentSessionInfo: Identifiable, Equatable, Sendable {
     }
 
     /// `waiting` 要在列表上一眼看得见 —— 它意味着模型正阻塞着等人按按钮。
-    var needsAttention: Bool { status == "waiting" }
+    ///
+    /// 计数（M5）优先于状态字段：一个会话可能同时挂着好几条请求，而
+    /// `status` 只有一个值；反过来，任务已经跑完但播报还没念，状态是
+    /// idle，红点也该亮着 —— 那正是"有结果在等你听"。
+    var needsAttention: Bool {
+        status == "waiting" || pendingPermissions > 0 || unreadReports > 0
+    }
+
+    /// 红点旁边那个数字。两个计数加一起 —— 用户要的是"这个会话有几件事
+    /// 等我"，不是"其中几件是权限、几件是播报"（点进去自然看得见）。
+    var attentionCount: Int { pendingPermissions + unreadReports }
 }
 
 /// transcript 里的一条事件。`payload` 每种 kind 一套字段，不解释，取用时现拿。

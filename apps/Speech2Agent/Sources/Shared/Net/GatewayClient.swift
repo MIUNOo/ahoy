@@ -31,6 +31,14 @@ final class GatewayClient: ObservableObject {
 
     @Published private(set) var status: Status = .idle
 
+    /// 有没有一条已经开出去的 socket。
+    ///
+    /// 判据不是「连上了」而是「hello 发出去了没」—— `openSocket()` 一建好
+    /// task 就同步发 hello，所以 socket 非空就意味着这条连接的 hello 已经
+    /// 在路上了，冷启动那个 `open_report` 字段再改也来不及（M6 验收时踩到：
+    /// URL 到得比 hello 晚 28 毫秒，播报就此石沉大海）。
+    var isOpen: Bool { socket != nil }
+
     /// 收到一帧文本。
     var onFrame: ((ServerFrame) -> Void)?
     /// 收到一帧下行 PCM（8k/16bit/mono，长度不保证是 320 的整数倍）。

@@ -84,6 +84,8 @@ final class AppModel: ObservableObject {
     private var desiredWorkdir: String?
     /// 记过「第一个下行音频帧」那一行没有。
     private var loggedFirstAudio = false
+    /// `start()` 跑过没有。见那里的注释。
+    private var hasStarted = false
 
     init(settings: AppSettings) {
         self.settings = settings
@@ -119,6 +121,15 @@ final class AppModel: ObservableObject {
     // ── 连接 ────────────────────────────────────────────
 
     func start() {
+        // 幂等。macOS 上开第二个窗口（`open speech2agent://…` 就会）会让
+        // RootView 再 onAppear 一次，而那个 @State 的 started 是**每个窗口
+        // 一份**的 —— 不挡在这儿就会开出第二条 WS，服务端那边是两路会话、
+        // 两个 ASR 连接。
+        guard !hasStarted else {
+            AppLog.info("已经起过了，这次 start() 跳过")
+            return
+        }
+        hasStarted = true
         // 联调用的后门：`open Speech2Agent.app --args -autoOpenSession <id>`
         // 一启动就进那个会话。UserDefaults 自己会解析 `-key value` 形式的
         // 启动参数，不用自己 parse argv。
@@ -348,10 +359,16 @@ final class AppModel: ObservableObject {
             return
         }
         AppLog.info("URL scheme 唤起：task=\(taskID) session=\(sessionID)")
-        if connection == .connected {
+        if client.isOpen {
+            // 连接已经开出去了（哪怕还在握手）：直接发一帧。URLSession 会把
+            // 它排在 hello 之后，服务端照常收得到。
+            //
+            // 判据是「socket 在不在」而不是「连上了没」：hello 在 openSocket()
+            // 里同步就发了，这时候再往 openReportTask 里塞值已经晚了——验收时
+            // 就是这么丢掉一条播报的（URL 比 hello 晚了 28 毫秒）。
             acceptReport(taskID: taskID)
         } else {
-            // 还没连上（冷启动最常见）。交给 hello 带上去，一次往返就闭环。
+            // 还没连（真冷启动）。交给下一发 hello 带上去，一次往返就闭环。
             client.openReportTask = taskID
             if !sessionID.isEmpty { desiredSessionID = sessionID }
         }

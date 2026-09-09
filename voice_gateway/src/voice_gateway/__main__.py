@@ -32,15 +32,18 @@ from .audiosocket import (
 from .config import settings
 from .dialog import (
     REPORT_DONE,
+    WAITING_KIND,
     DialogRouter,
     decision_announcement,
     finish_report,
+    render_announcement,
+    resolve_decision,
     waiting_notice,
 )
 from .notifier import SipNotifier
 from .registry import CallContext, CallRegistry
 from .session import CallSession
-from .taskclient import PendingAnnouncement, PendingDecision, TaskClient, TaskServerError
+from .taskclient import PendingAnnouncement, TaskClient, TaskServerError
 from .tts import TtsClient, credentials_from_settings as tts_credentials
 from .vad import VoiceActivityDetector
 
@@ -68,15 +71,8 @@ MAX_FOLDED_ANNOUNCEMENTS = 2
 
 log = structlog.get_logger(__name__)
 
-# task-server 里三种"等用户拍板"的状态到 decision_announcement 用的 kind
-# 的映射，和 task_server/api.py 的 _DECISION_KIND 是同一套值。用字典而不是
-# if/elif 链，理由也一样：漏映射一种新状态时 ``.get()`` 返回 ``None``，
-# 播报就会落到终态兜底分支，不会悄悄把新的停顿类型糊弄成老文案。
-_WAITING_KIND = {
-    "needs_confirm": "confirm",
-    "needs_plan": "plan",
-    "needs_choice": "choice",
-}
+# WAITING_KIND 现在住在 dialog.py：render_announcement 也要用它，两处各写
+# 一份就是等着它们哪天对不上。
 
 
 def configure_logging(level: str) -> None:
@@ -198,22 +194,10 @@ class Gateway:
 
         等待类状态不能只念 ``announcement``（那只是摘要）：用户听完这条就得
         按键，而按键含义随决策类型变。挂着的若是 choice，念完摘要却不报选项，
-        用户按下的 1 就是一次没听过内容的不可逆选择。
+        用户按下的 1 就是一次没听过内容的不可逆选择。这段"该怎么拼"的规则
+        住在 ``dialog.render_announcement``——App 回拨念播报稿也是同一份。
         """
-        kind = _WAITING_KIND.get(item.status)
-        if kind is None:
-            return item.announcement
-        # 优先用 arm() 拉到的那份（带着完整 options），前提是它确实指向这一条；
-        # 对不上就退化成只有 prompt 的空壳，decision_announcement 会明说
-        # "选项暂时报不全"，而不是摆出选一个的架势却报不出选项。
-        if router.pending is not None and router.pending.task_id == item.task_id:
-            decision = router.pending
-        else:
-            decision = PendingDecision(
-                kind=kind, task_id=item.task_id, prompt=item.announcement,
-                options=(), count=1,
-            )
-        return decision_announcement(decision, sign_off=False)
+        return render_announcement(item, pending=router.pending, sign_off=False)
 
     async def _foldable_announcements(self, task_id: str) -> list[PendingAnnouncement]:
         """这次回拨可以顺带念掉的其它结果。
@@ -237,7 +221,7 @@ class Gateway:
             for item in pending
             if item.task_id != task_id
             and item.announcement
-            and _WAITING_KIND.get(item.status) is None
+            and WAITING_KIND.get(item.status) is None
         ]
 
     async def _inbound_opening(self, router: DialogRouter, waiting: int):
@@ -344,36 +328,21 @@ class Gateway:
         def wrap_up(parts: list[str]) -> str:
             return finish_report(" ".join(p for p in parts if p))
 
-        kind = _WAITING_KIND.get(task.status)
-        if kind is not None:
-            # 三种停顿（confirm/plan/choice）共用这一条路径，播报结构一样，
-            # 只是措辞不同 —— 不为它们各开一条平行分支。
-            #
-            # 优先用 arm() 从 /pending-decision 拉到的 PendingDecision（带着
-            # 完整的 options），前提是它确实指向这条正在播报的任务——服务端
-            # 那个接口只报"最早的那一个"，如果这次播报的不是队首（比如队首
-            # 那个正在冷却重试），这里退化成只用 task.announcement 当 prompt，
-            # 选项念不全也好过完全不提示。
-            if router.pending is not None and router.pending.task_id == task_id:
-                decision = router.pending
-            else:
-                decision = PendingDecision(
-                    kind=kind, task_id=task_id, prompt=task.announcement,
-                    options=(), count=1,
-                )
-                # 把 router 对准这条正在播报的决策：回拨接通后用户按键，
-                # 按键表（hotkeys_for）要看的就是 router.pending.kind。arm()
-                # 拉到的那份（上面 if 分支）已经是同一个对象，不用重新赋值。
-                router.pending = decision
+        # 三种停顿（confirm/plan/choice）共用这一条路径，播报结构一样，只是
+        # 措辞不同 —— 不为它们各开一条平行分支。「该拼哪份决策、拼不上时怎么
+        # 退化」这段规则住在 dialog.resolve_decision，App 回拨走 report_accept
+        # 时没有 router.pending 可传，同一份规则会自动退化成只用
+        # task.announcement 当 prompt 的空壳。
+        decision = resolve_decision(task, router.pending)
+        if decision is not None:
+            # 把 router 对准这条正在播报的决策：回拨接通后用户按键，按键表
+            # （hotkeys_for）要看的就是 router.pending.kind。resolve_decision
+            # 命中 router.pending 时这是原地赋值，不构成额外的状态变化。
+            router.pending = decision
             # 决策放最后念：按键表是听完立刻要用的，后面再接一段完工汇报，
             # 用户听到末尾已经忘了刚才该按几。
-            return (
-                wrap_up(
-                    [*others, more, decision_announcement(decision, sign_off=False)]
-                ),
-                mark_done,
-                True,
-            )
+            decision_text = render_announcement(task, pending=decision, sign_off=False)
+            return wrap_up([*others, more, decision_text]), mark_done, True
 
         return wrap_up([task.announcement, *others, more]), mark_done, True
 

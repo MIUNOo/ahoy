@@ -18,7 +18,7 @@ from enum import Enum, auto
 
 import structlog
 
-from .taskclient import PendingDecision, TaskClient, TaskServerError
+from .taskclient import PendingAnnouncement, PendingDecision, TaskClient, TaskServerError
 
 log = structlog.get_logger(__name__)
 
@@ -105,6 +105,20 @@ def finish_report(text: str) -> str:
     return f"{text} {REPORT_DONE}"
 
 
+# task-server 里三种"等用户拍板"的状态到 PendingDecision.kind 的映射，和
+# task_server/api.py 的 _DECISION_KIND 是同一套值。用字典而不是 if/elif
+# 链，理由也一样：漏映射一种新状态时 .get() 返回 None，播报就会落到终态
+# 兜底分支，不会悄悄把新的停顿类型糊弄成老文案。
+#
+# 曾经只在 __main__.py 里放一份，render_announcement 挪过来之后也要用它，
+# 两处各写一份就是等着它们哪天对不上。
+WAITING_KIND = {
+    "needs_confirm": "confirm",
+    "needs_plan": "plan",
+    "needs_choice": "choice",
+}
+
+
 def _decision_text(decision: PendingDecision) -> str:
     if decision.kind == "choice":
         if not decision.options:
@@ -141,6 +155,54 @@ def decision_announcement(decision: PendingDecision, *, sign_off: bool = True) -
     """
     text = _decision_text(decision)
     return finish_report(text) if sign_off else text
+
+
+def resolve_decision(
+    item: PendingAnnouncement, pending: PendingDecision | None = None
+) -> PendingDecision | None:
+    """这条播报要不要拼决策提示，拼哪一份。
+
+    终态播报（done/failed）不需要决策提示，返回 ``None``。等待类
+    （confirm/plan/choice）优先用调用方手上那份完整的 ``PendingDecision``——
+    通常是 ``DialogRouter.arm()`` 从 ``/pending-decision`` 拉到的那份，带着
+    choice 的具体选项——前提是它确实指向这条播报（服务端那个接口只报队首
+    那一个，可能对不上正在念的这条）。对不上就退化成只有
+    ``item.announcement`` 当 prompt 的空壳：``decision_announcement`` 会在
+    choice 报不出选项时明说，而不是摆出选一个的架势却什么都报不出来。
+    """
+    kind = WAITING_KIND.get(item.status)
+    if kind is None:
+        return None
+    if pending is not None and pending.task_id == item.task_id:
+        return pending
+    return PendingDecision(
+        kind=kind, task_id=item.task_id, prompt=item.announcement,
+        options=(), count=1,
+    )
+
+
+def render_announcement(
+    item: PendingAnnouncement,
+    *,
+    pending: PendingDecision | None = None,
+    sign_off: bool = True,
+) -> str:
+    """一条待播报项该念的完整稿子——电话回拨和 App 回拨共用这一份规则。
+
+    M6 验收暴露的坑就在这里：WS 回拨（``ws_server.AppClient.play_report``）
+    原来直接把 ``item.announcement`` 原文念出去，电话那边
+    （``__main__._opening`` / ``_backlog_line``）走的却是这一套——没有
+    「汇报完毕」结束语，等待类也没拼按键提示。稿子该长什么样的规则只能有
+    一份，写两遍迟早会在某个 kind 上分叉。
+
+    ``sign_off=False`` 给还要在外层拼别的内容的调用方用（折叠了别的结果的
+    电话回拨、呼入开场白里的 backlog 行）——它们各自统一收一次尾，这里不
+    重复加。
+    """
+    decision = resolve_decision(item, pending)
+    if decision is None:
+        return finish_report(item.announcement) if sign_off else item.announcement
+    return decision_announcement(decision, sign_off=sign_off)
 
 
 def waiting_notice(

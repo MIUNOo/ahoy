@@ -74,7 +74,7 @@ from .announcer import AnnouncementDispatcher
 from .asr import AsrSession, Transcript, credentials_from_settings as asr_credentials
 from .config import settings
 from .constants import BYTES_PER_FRAME
-from .dialog import DialogRouter
+from .dialog import DialogRouter, render_announcement
 from .notifier import BarkNotifier, ReportBroker, WsNotifier
 from .registry import CallContext
 from .session import CallSession
@@ -321,7 +321,22 @@ class AppClient:
         # 绑定变化时通知外面（run_session 用它把 DialogRouter 也对准同一个
         # 会话）。控制面和对话路由是两个对象，不接这根线的话，App 明明
         # session_open 到了 A，说出口的话却派到了别的会话里。
+        #
+        # **只在用户自己 session_open 进来时触发**——这是"问候语该不该念"
+        # 那根线（见 run_session 的 bound()）。report_accept / open_report
+        # 顶起来的绑定走 on_report_bind，不动这一个：接了一条播报却先被问候
+        # 语抢走音频通道，用户听到的第一句话会是「你好，我在」而不是播报稿，
+        # 两句抢着念也可能叠在一起谁都听不清。
         self.on_bind: Callable[[str], None] | None = None
+        # 播报接听触发的绑定：只用来把 DialogRouter 对准这条播报所属的会话，
+        # 不该牵动问候语（理由见 on_bind 的注释）。
+        self.on_report_bind: Callable[[str], None] | None = None
+        # session_close 触发——问候「你好，我在」是"进了一个会话"该有的
+        # 反馈，不是"这条连接还活着"的证明。用户退出会话页再进下一个，还是
+        # 该听到这句话；不解绑的话 bound() 只会在这条连接的生命周期里问候
+        # 一次，App 反复进出同一条 WS 连接的不同会话就成了"只有第一次有人
+        # 应声"。
+        self.on_unbind: Callable[[], None] | None = None
         # 已经发给 App 的最大 transcript seq。断线重连、事件流 reset 之后
         # 都从它往下补。
         self.last_seq = 0
@@ -355,16 +370,23 @@ class AppClient:
         for request in requests:
             await self._conn.send_text("permission_request", **request)
 
-    async def bind(self, agent_session: AgentSession, after_seq: int = 0) -> None:
+    async def bind(
+        self, agent_session: AgentSession, after_seq: int = 0, *, announce: bool = True
+    ) -> None:
         """把这条连接绑到一个 agent 会话上，并补齐它的 transcript。
 
         ``after_seq`` 是 App 手上已有的最大 seq —— 重连时带回来，只补漏掉的
         那几条，不用整段重传（一个会话的 transcript 可能上千行）。
+
+        ``announce=False`` 给 :meth:`play_report` 用：接一条播报顺带把连接
+        绑到它所属的会话，这不是用户"进了会话页"，问候语不该被这次绑定
+        触发（见 on_bind / on_report_bind 的注释）。
         """
         self.agent_session_id = agent_session.id
         self.last_seq = after_seq
-        if self.on_bind is not None:
-            self.on_bind(agent_session.id)
+        callback = self.on_bind if announce else self.on_report_bind
+        if callback is not None:
+            callback(agent_session.id)
         # bound=True 把"这是你刚绑上的那个"和"某个会话状态变了"区分开。
         # 不标的话客户端只能猜（比如"session_open 之后的第一条"），而列表页上
         # 别的会话随时可能在这中间变状态，猜错就绑错了页面。
@@ -465,7 +487,10 @@ class AppClient:
             return False
         if item.agent_session_id and self.agent_session_id != item.agent_session_id:
             try:
-                await self.bind(await self._tasks.get_agent_session(item.agent_session_id))
+                await self.bind(
+                    await self._tasks.get_agent_session(item.agent_session_id),
+                    announce=False,
+                )
             except TaskServerError as exc:
                 log.warning(
                     "播报绑定会话失败，仍照念",
@@ -481,8 +506,14 @@ class AppClient:
             await self._tasks.mark_announced(item.task_id)
             marked = True
 
-        log.info("开始合成播报稿", task=item.task_id, 稿子=item.announcement[:60])
-        await self.on_report(item.announcement, mark)
+        # 用和电话回拨（__main__._opening）同一份规则拼稿子：结尾要有「汇报
+        # 完毕」，等待类（needs_confirm/needs_plan/needs_choice）还要拼上按键
+        # 提示——App 的热键排是同一套数字，念法不必分家。这里没有
+        # DialogRouter.pending 可传，退化成只用 item.announcement 当 prompt
+        # 的空壳（同一份退化规则，见 dialog.resolve_decision）。
+        script = render_announcement(item)
+        log.info("开始合成播报稿", task=item.task_id, 稿子=script[:60])
+        await self.on_report(script, mark)
         if not marked:
             # 销账失败不是"没念"——用户已经听见了。如实记一行：这条会在下一轮
             # 被再念一次，而那时用户会觉得"它怎么又说一遍"。
@@ -576,12 +607,18 @@ class AppClient:
         DialogRouter 的绑定**不动**。它管的是"说出口的话派到哪个会话"，
         而这一刻用户已经不在会话页上了，没有话可说；真要再说话必然先经过
         一次 ``session_open``，那时会重新对准。
+
+        ``on_unbind`` 把"已经问候过"这件事也清掉：退出会话页再进下一个，
+        还是该听到「你好，我在」——那是"进了会话"的反馈，不是这条 WS 连接
+        活着的证明。
         """
         if self.agent_session_id is None:
             return
         log.info("App 退出会话页，停推 transcript", agent_session=self.agent_session_id)
         self.agent_session_id = None
         self.last_seq = 0
+        if self.on_unbind is not None:
+            self.on_unbind()
 
     async def _permission(self, msg: dict) -> None:
         request_id = str(msg.get("request_id") or "")
@@ -815,20 +852,58 @@ async def run_session(conn: WsConnection) -> None:
             # 任务可能在念完前被回收；连接断了也要把它取消掉，否则 run_session
             # 已经返回了还有人在往一条死连接上推音频。
             greeting_task: asyncio.Task | None = None
+            # 「这次进会话已经问候过了」——不是"这条 WS 连接活过没有"。
+            # session_close 会把它重置（见 unbound）：用户退出会话页再进
+            # 下一个，还是该听到「你好，我在」，这是 M6 验收报的坑——之前
+            # 一条连接只在第一次绑定时问候，退出重进就哑了。同一次进入里
+            # A→B 直接切会话不重置：换一次会话说一遍会成复读机。
+            greeted = False
 
-            def bound(agent_session_id: str) -> None:
+            def start_greeting() -> None:
                 nonlocal greeting_task
-                # 之后这条连接派的活都归这个会话
-                router.agent_session_id = agent_session_id
-                # 只问候第一次。换会话（列表页点进另一个）也走这条路，
-                # 每换一次说一遍「你好，我在」就成了复读机。
-                if greeting_task is not None:
-                    return
+                # 上一句问候还没念完就被打断（close 又立刻 open）：那半句
+                # 已经没有意义了，掐掉它，别让新旧两句「你好，我在」叠着念。
+                if greeting_task is not None and not greeting_task.done():
+                    greeting_task.cancel()
                 greeting_task = asyncio.create_task(
                     session.say(DEFAULT_GREETING), name="ws-greeting"
                 )
 
+            def bound(agent_session_id: str) -> None:
+                nonlocal greeted
+                # 之后这条连接派的活都归这个会话
+                router.agent_session_id = agent_session_id
+                # 只问候「这次进来」的第一次。换会话（列表页点进另一个）也走
+                # 这条路，每换一次说一遍「你好，我在」就成了复读机。
+                if greeted:
+                    return
+                greeted = True
+                start_greeting()
+
+            def report_bound(agent_session_id: str) -> None:
+                """接听一条播报顺带把连接绑到它的会话——只对准会话，不问候。
+
+                问候语和播报稿抢的是同一条音频通道：接了一条播报，用户第一句
+                该听到的是播报内容，不该被一句「你好，我在」抢了先。
+                """
+                router.agent_session_id = agent_session_id
+
+            def unbound() -> None:
+                """``session_close``：退出会话页。
+
+                「已经问候过」说的是"这次进的这个会话"，不是"这条 WS 连接
+                活着"——退出去再进下一个会话，还是该听到「你好，我在」。
+                问候还没念完就被这一下打断的话，没念完的那半句没有意义，
+                直接掐掉，省得它跟下一次的问候撞在一起变成两句叠着念。
+                """
+                nonlocal greeted
+                greeted = False
+                if greeting_task is not None and not greeting_task.done():
+                    greeting_task.cancel()
+
             client.on_bind = bound
+            client.on_report_bind = report_bound
+            client.on_unbind = unbound
             # 念播报稿走 CallSession.report —— 和电话回拨「把播报稿当开场白
             # 念完再销账」是同一套语义、同一份实现，不另写一份。
             client.on_report = session.report

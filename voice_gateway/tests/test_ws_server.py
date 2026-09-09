@@ -1019,6 +1019,140 @@ class TestGreetingWaitsForTheSessionPage:
         await ws_server.run_session(WsConnection(FakeServerConn()))
         assert spoken == [ws_server.DEFAULT_GREETING]
 
+    async def test_closing_the_session_page_then_reopening_greets_again(self, monkeypatch):
+        """M6 验收报的坑：进会话页 → 退出 → 再新建会话，第二次绑定没了问候语。
+
+        「已经问候过」说的是"这一次进的会话"，不是"这条 WS 连接活过没有"。
+        session_close 要把这个状态清掉，下次 session_open 才会重新问候。
+        """
+        tasks = FakeTasks([_session("s1")])
+        spoken, _ = self._wire(
+            monkeypatch,
+            tasks,
+            script=[
+                {"type": "session_open", "session_id": "s1"},
+                {"type": "session_close"},
+                {"type": "session_open", "session_id": "s1"},
+            ],
+        )
+        await ws_server.run_session(WsConnection(FakeServerConn()))
+        assert spoken == [ws_server.DEFAULT_GREETING, ws_server.DEFAULT_GREETING], (
+            "退出会话页再进去，应该像第一次进来一样重新听到问候"
+        )
+
+    async def test_closing_mid_greeting_cancels_it_and_a_reopen_still_greets(
+        self, monkeypatch
+    ):
+        """问候还没念完用户就退出了会话页——没念完的那半句没有意义，直接
+        掐掉；重新进来还是该听到一句完整的「你好，我在」，而不是因为
+        "已经问候过"被吞掉，也不该和新的问候叠在一起变成两句话。
+
+        需要比 ``_wire`` 默认脚本更细的时序（"等第一句问候真的开始念了才去
+        关会话页"），所以这里不走 ``_wire``，自己接一套能卡住 say() 的假件。
+        """
+        tasks = FakeTasks([_session("s1")])
+        started = asyncio.Event()
+        release = asyncio.Event()
+        cancelled = asyncio.Event()
+        spoken: list[str] = []
+
+        class SlowSession:
+            def __init__(self, on_control):
+                self.on_control = on_control
+
+            async def say(self, text: str) -> None:
+                # 只有第一句（那句会被取消的）等门；重开之后的第二句直接过，
+                # 不然测试自己会卡死。
+                if not started.is_set():
+                    started.set()
+                    try:
+                        await release.wait()
+                    except asyncio.CancelledError:
+                        cancelled.set()
+                        raise
+                spoken.append(text)
+
+            async def report(self, text: str, after=None) -> None:
+                spoken.append(text)
+                if after is not None:
+                    await after()
+
+            async def run(self) -> None:
+                await self.on_control({"type": "session_open", "session_id": "s1"})
+                await started.wait()  # 第一句问候确实已经开口了，再关会话页
+                await self.on_control({"type": "session_close"})
+                await asyncio.sleep(0)  # 让取消真正落地
+                await self.on_control({"type": "session_open", "session_id": "s1"})
+                await asyncio.sleep(0)
+                await asyncio.sleep(0)
+
+        def fake_make_session(conn, asr, tts, router, context, on_control=None):
+            return SlowSession(on_control)
+
+        class FakeCM:
+            def __init__(self, *a, **kw):
+                pass
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *exc):
+                return False
+
+        class FakeRouter:
+            def __init__(self, *a, **kw):
+                self.agent_session_id = None
+                self.on_agent_session = None
+
+            async def arm(self):
+                pass
+
+            async def handle_dtmf(self, digit):
+                return None
+
+        class FakeHub:
+            def __init__(self):
+                self.clients = set()
+
+            def add(self, client):
+                self.clients.add(client)
+
+            def discard(self, client):
+                self.clients.discard(client)
+
+        monkeypatch.setattr(ws_server, "TaskClient", lambda *a, **kw: tasks)
+        monkeypatch.setattr(ws_server, "event_hub", FakeHub)
+        monkeypatch.setattr(ws_server, "AsrSession", FakeCM)
+        monkeypatch.setattr(ws_server, "TtsClient", FakeCM)
+        monkeypatch.setattr(ws_server, "DialogRouter", FakeRouter)
+        monkeypatch.setattr(ws_server, "_make_session", fake_make_session)
+        monkeypatch.setattr(ws_server, "asr_credentials", lambda s: None)
+        monkeypatch.setattr(ws_server, "tts_credentials", lambda s: None)
+
+        await ws_server.run_session(WsConnection(FakeServerConn()))
+
+        assert cancelled.is_set(), "旧的问候任务应该被取消，而不是继续念到底"
+        assert spoken == [ws_server.DEFAULT_GREETING], (
+            "被取消的那句不算数，只有重开之后这句真的念完了"
+        )
+
+    async def test_a_report_accept_bind_does_not_speak_the_greeting(self, monkeypatch):
+        """接一条播报顺带绑定的会话——不该被问候语抢了音频通道。
+
+        问候语和播报稿念的是同一条音频通道，叠在一起谁都听不清；用户接的
+        是一条播报，第一句该听到的是播报内容而不是「你好，我在」。
+        """
+        tasks = FakeTasks([_session("s1")])
+        tasks.announcements = [_announcement("t-1", text="装好了。", session="s1")]
+        spoken, _ = self._wire(
+            monkeypatch,
+            tasks,
+            script=[{"type": "report_accept", "task_id": "t-1"}],
+        )
+        await ws_server.run_session(WsConnection(FakeServerConn()))
+        assert ws_server.DEFAULT_GREETING not in spoken
+        assert spoken == ["装好了。 汇报完毕。"]
+
     async def test_a_failed_bind_does_not_burn_the_greeting(self, monkeypatch):
         """绑不上（会话号不存在）只回一帧 error，问候语该留给下一次。"""
         tasks = FakeTasks([_session("s1")])
@@ -1110,7 +1244,7 @@ class TestReportRinging:
         tasks = FakeTasks([_session("s1")])
         client, spoken = _report_client(fake, tasks)
         await client.play_report(_announcement())
-        assert spoken == ["改完了三个文件。"]
+        assert spoken == ["改完了三个文件。 汇报完毕。"]
         assert tasks.marked == ["t-1"]
 
     async def test_playing_binds_to_the_reports_own_session(self):
@@ -1132,7 +1266,7 @@ class TestReportRinging:
         tasks = FakeTasks()
         client, spoken = _report_client(fake, tasks)
         assert await client.play_report(_announcement(session="没有这个会话")) is True
-        assert spoken == ["改完了三个文件。"]
+        assert spoken == ["改完了三个文件。 汇报完毕。"]
 
     async def test_report_accept_wins_the_race_through_the_broker(self):
         broker = ReportBroker()
@@ -1144,7 +1278,7 @@ class TestReportRinging:
         await asyncio.sleep(0)
         await client.handle_control({"type": "report_accept", "task_id": "t-1"})
         assert await ring is True
-        assert spoken == ["改完了三个文件。"]
+        assert spoken == ["改完了三个文件。 汇报完毕。"]
 
     async def test_report_decline_ends_the_ring(self):
         broker = ReportBroker()
@@ -1173,8 +1307,38 @@ class TestReportRinging:
 
         taken = [f for f in mac_conn.text_frames if f["type"] == "report_taken"]
         assert taken == [{"type": "report_taken", "task_id": "t-1", "reason": "taken"}]
-        assert phone_spoken == ["改完了三个文件。"]
+        assert phone_spoken == ["改完了三个文件。 汇报完毕。"]
         assert [f for f in phone_conn.text_frames if f["type"] == "report_taken"] == []
+
+
+class TestPlayedReportsAreFullScripts:
+    """WS 回拨念的稿子要和电话回拨是同一份规则（M6 验收报的坑）。
+
+    之前 ``play_report`` 直接把 ``item.announcement`` 原文念出去：没有
+    「汇报完毕」结束语，用户听完一段完工汇报分不清是念完了还是断线了；
+    等待类（needs_confirm/needs_plan/needs_choice）也没有拼按键提示，用户
+    压根不知道该按哪个数字。这两件事电话回拨（``__main__._opening``）一直
+    都做，现在通过 ``dialog.render_announcement`` 两边共用同一份实现。
+    """
+
+    async def test_a_terminal_report_ends_with_the_sign_off(self):
+        fake = FakeServerConn()
+        tasks = FakeTasks([_session("s1")])
+        client, spoken = _report_client(fake, tasks)
+        await client.play_report(_announcement(text="改完了三个文件。"))
+        assert spoken == ["改完了三个文件。 汇报完毕。"]
+
+    async def test_a_pending_confirm_includes_the_hotkey_prompt(self):
+        fake = FakeServerConn()
+        tasks = FakeTasks([_session("s1")])
+        client, spoken = _report_client(fake, tasks)
+        await client.play_report(
+            _announcement(status="needs_confirm", text="要我 curl 一下吗？")
+        )
+        assert "要我 curl 一下吗？" in spoken[0]
+        assert "按 1" in spoken[0] and "批准" in spoken[0]
+        assert "否决" in spoken[0]
+        assert spoken[0].endswith("汇报完毕。")
 
 
 class TestColdStartReport:
@@ -1206,7 +1370,7 @@ class TestColdStartReport:
         client, spoken = _report_client(fake, tasks)
 
         await client.accept_report("t-7")
-        assert spoken == ["装好了。"]
+        assert spoken == ["装好了。 汇报完毕。"]
         assert tasks.marked == ["t-7"]
 
     async def test_a_task_without_a_script_says_nothing(self):

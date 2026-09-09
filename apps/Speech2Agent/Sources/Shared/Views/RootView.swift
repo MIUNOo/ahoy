@@ -66,6 +66,14 @@ struct RootView: View {
                 break
             }
         }
+        // 设置页里改值班开关要立即生效，不能等下一次前后台切换。前台时
+        // 本来就不保活（上面 `.active` 分支已经强制关），所以这里只在
+        // 「已经在后台」这一种情况下把新值现补上去。
+        .onChange(of: settings.onDuty) { _, newValue in
+            if scenePhase == .background {
+                model.setOnDuty(newValue)
+            }
+        }
     }
 
     private func startIfNeeded() {

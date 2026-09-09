@@ -11,14 +11,19 @@ struct SettingsView: View {
             Text("连接设置").font(.title2).bold()
             VStack(alignment: .leading, spacing: 6) {
                 Text("网关地址").font(.caption).foregroundStyle(.secondary)
-                TextField(AppSettings.defaultGatewayURL, text: $settings.gatewayURL)
+                TextField(AppSettings.gatewayURLPlaceholder, text: $settings.gatewayURL)
                     .textFieldStyle(.roundedBorder)
                     #if os(iOS)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     #endif
+                #if os(iOS)
+                Text("填 Mac 的地址，如 ws://192.168.x.x:8092 或 Tailscale 的 ws://100.x.x.x:8092。")
+                    .font(.caption2).foregroundStyle(.secondary)
+                #else
                 Text("本机联调用 ws://127.0.0.1:8092；手机走 Tailscale 时换成这台 Mac 的地址。")
                     .font(.caption2).foregroundStyle(.secondary)
+                #endif
             }
             VStack(alignment: .leading, spacing: 6) {
                 Text("Token").font(.caption).foregroundStyle(.secondary)
@@ -31,6 +36,13 @@ struct SettingsView: View {
                     .autocorrectionDisabled()
                     #endif
             }
+            #if os(iOS)
+            VStack(alignment: .leading, spacing: 6) {
+                Toggle("值班：退到后台也保持连接，能接回拨", isOn: $settings.onDuty)
+                Text("开着的话锁屏、切到别的 App 也能响铃接回拨，代价是更耗电；关掉之后退后台不久 App 就会被系统冻住，只能靠 Bark 通知兜底。")
+                    .font(.caption2).foregroundStyle(.secondary)
+            }
+            #endif
             if let path = AppLog.fileURL?.path {
                 Text("日志：\(path)").font(.caption2).foregroundStyle(.secondary)
                     .textSelection(.enabled)

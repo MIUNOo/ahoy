@@ -16,7 +16,26 @@ final class AppSettings: ObservableObject {
     }
 
     /// 默认值和 `.env.example` 的 `WS_PORT=8092` 对齐。
+    ///
+    /// **iOS 上默认给空**：手机和跑网关的 Mac 不是同一台机器，`127.0.0.1`
+    /// 在手机上指向的是手机自己，填着这个默认值上路只会连出一个「连接失败」，
+    /// 用户还看不出哪里错。宁可留空逼着填一次真地址（见 `gatewayURLPlaceholder`
+    /// 给的例子），也不要一个看着对、实际必错的默认值。
+    #if os(iOS)
+    static let defaultGatewayURL = ""
+    #else
     static let defaultGatewayURL = "ws://127.0.0.1:8092"
+    #endif
+
+    /// 设置页输入框的占位文字。跟 `defaultGatewayURL` 分开是因为 iOS 上
+    /// 默认值是空的，但占位提示还是得给个能抄的例子。
+    static var gatewayURLPlaceholder: String {
+        #if os(iOS)
+        "ws://192.168.x.x:8092 或 Tailscale 的 ws://100.x.x.x:8092"
+        #else
+        defaultGatewayURL
+        #endif
+    }
 
     private let defaults: UserDefaults
 

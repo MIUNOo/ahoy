@@ -84,6 +84,10 @@ targets:
         NSMicrophoneUsageDescription: 按住说话时录音，送到 voice-gateway 做识别。
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
+        # iOS 14+ 的本地网络隐私：连的是同一个局域网里那台跑网关的 Mac，
+        # 系统会为此弹一次「本地网络」授权。不给这条键，系统不弹权限框，
+        # 直接静默不让连——症状跟网关没启动、地址填错一模一样，极难排查。
+        NSLocalNetworkUsageDescription: 连接同一局域网（或 Tailscale 内网）里跑 voice-gateway 的 Mac。
         CFBundleURLTypes:
           - CFBundleURLName: com.speech2agent.report
             CFBundleURLSchemes:

@@ -18,6 +18,8 @@
   C→S        ``session_close``                       退出会话页，解绑（连接不断）
   C→S        ``permission {request_id, decision}``   权限按钮：allow / deny / allow_always
   C→S        ``answer {request_id, choice}``         回答 agent 的多选提问
+  C→S        ``report_accept {task_id}``             接听一条播报，在这条连接上念
+  C→S        ``report_decline {task_id}``            「稍后」，这次响铃算没接
   C→S        ``bye``                                 主动结束会话
   S→C        ``asr_partial {text}`` / ``asr_final``  实时字幕
   S→C        ``say_start {text}`` / ``say_end``      agent 回复的文字版，随 TTS 音频同步
@@ -26,10 +28,19 @@
   S→C        ``transcript {session_id, seq, event}`` 终端式逐条事件（只推当前会话）
   S→C        ``permission_request {...}``            agent 卡在一次要授权的调用上（全量推）
   S→C        ``task_event {task}``                   任务状态变化
+  S→C        ``report {session_id, task_id, text, kind}`` 有播报要念，响铃
+  S→C        ``report_taken {task_id, reason}``      别人接走了 / 超时 / 被拒，收铃
   S→C        ``error {message}``                     鉴权失败等，紧接着关连接
   =========  =====================================  ===================================
 
-``report``（M6）尚未接入，播报仍走 announcer 的轮询回拨。
+``hello`` 还可以带 ``open_report {task_id, session_id?}``：Bark 通知点开、
+URL scheme 冷启动那条路，等同于连上之后立刻 ``report_accept``。
+
+**回拨（M6）**：任务有结果时，本进程的
+:class:`~voice_gateway.announcer.AnnouncementDispatcher` 把 ``report`` 推给
+所有能出声的连接（响铃），谁先 ``report_accept`` 谁播 —— 服务端在**那条
+连接**上绑好会话、念完播报稿、再 ``POST /tasks/{id}/announced`` 销账。
+"念完才销账"这套语义和电话回拨共用一份实现（``CallSession.report``）。
 
 **命名**：task-server 的 Session 在这里一律叫 ``agent_session``。本模块里的
 "session"（:class:`~voice_gateway.session.CallSession`）说的是一通电话，两者
@@ -52,20 +63,28 @@ import contextlib
 import json
 import signal
 import uuid
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 
 import structlog
 import websockets
 from websockets.asyncio.server import ServerConnection, serve
 
 from .__main__ import DEFAULT_GREETING, configure_logging
+from .announcer import AnnouncementDispatcher
 from .asr import AsrSession, Transcript, credentials_from_settings as asr_credentials
 from .config import settings
 from .constants import BYTES_PER_FRAME
 from .dialog import DialogRouter
+from .notifier import BarkNotifier, ReportBroker, WsNotifier
 from .registry import CallContext
 from .session import CallSession
-from .taskclient import AgentSession, ServerEvent, TaskClient, TaskServerError
+from .taskclient import (
+    AgentSession,
+    PendingAnnouncement,
+    ServerEvent,
+    TaskClient,
+    TaskServerError,
+)
 from .transport import AudioIn, DtmfIn, TalkEnd, TalkStart, TransportEvent
 from .tts import TtsClient, credentials_from_settings as tts_credentials
 
@@ -81,7 +100,14 @@ EVENT_RECONNECT_SECONDS = 2.0
 # 走 AppClient 而不是 Transport 的控制帧。它们不是"通话里发生的事"，
 # 和音频、按键不同路：会话绑定和权限按钮跟有没有在说话完全无关。
 CONTROL_TYPES = frozenset(
-    {"session_open", "session_close", "permission", "answer"}
+    {
+        "session_open",
+        "session_close",
+        "permission",
+        "answer",
+        "report_accept",
+        "report_decline",
+    }
 )
 
 
@@ -91,6 +117,22 @@ class WsProtocolError(Exception):
 
 def _text_frame(type_: str, **fields: object) -> str:
     return json.dumps({"type": type_, **fields}, ensure_ascii=False)
+
+
+def _open_report_task(raw: object) -> str | None:
+    """``hello.open_report`` 里的 task_id。
+
+    两种形状都认：``{"task_id": "t-1"}``（协议里写的那个）和裸字符串
+    ``"t-1"``（手搓一个 hello 联调时最顺手的写法）。宽容的代价是几行，
+    严格的代价是"冷启动进去了却什么都没念"，而那一刻用户在手机上，
+    看不到任何日志。
+    """
+    if isinstance(raw, str):
+        return raw.strip() or None
+    if isinstance(raw, dict):
+        task_id = raw.get("task_id")
+        return task_id.strip() or None if isinstance(task_id, str) else None
+    return None
 
 
 class WsConnection:
@@ -103,8 +145,12 @@ class WsConnection:
     def __init__(self, ws: ServerConnection) -> None:
         self._ws = ws
         self._closed = False
-        # hello 帧带上来的 APNs 设备令牌，M4 回拨要用；M1 只是存着。
+        # hello 帧带上来的 APNs 设备令牌，进阶方案（ApnsNotifier）要用；
+        # M6 的免费账号方案不碰它，只是存着。
         self.device_token: str | None = None
+        # 冷启动直达：Bark 通知或 URL scheme 唤起 App 时，hello 会带上
+        # 「我是来听这条播报的」。等同一次 report_accept，见 run_session。
+        self.open_report: str | None = None
 
     @property
     def peer(self) -> str:
@@ -140,6 +186,7 @@ class WsConnection:
 
         token = msg.get("device_token")
         self.device_token = token if isinstance(token, str) and token else None
+        self.open_report = _open_report_task(msg.get("open_report"))
 
     async def messages(self) -> AsyncIterator[str | bytes]:
         """迭代握手之后的所有帧，直到对端关闭连接。"""
@@ -257,9 +304,19 @@ class AppClient:
     状态和红点，漏推等于用户在列表上看不到"另一个会话在等你批准"。
     """
 
-    def __init__(self, conn: WsConnection, tasks: TaskClient) -> None:
+    def __init__(
+        self,
+        conn: WsConnection,
+        tasks: TaskClient,
+        broker: ReportBroker | None = None,
+    ) -> None:
         self._conn = conn
         self._tasks = tasks
+        # 响铃与接听的会合点。默认拿进程内那一个 —— 分发器推的就是它。
+        self._broker = broker if broker is not None else report_broker()
+        # 念播报稿的入口，run_session 起好语音链路之后接上（CallSession.report）。
+        # 没接上之前这条连接不参与响铃：用户接了却听不到声音，比没响还糟。
+        self.on_report: Callable[[str, Callable], Awaitable[None]] | None = None
         self.agent_session_id: str | None = None
         # 绑定变化时通知外面（run_session 用它把 DialogRouter 也对准同一个
         # 会话）。控制面和对话路由是两个对象，不接这根线的话，App 明明
@@ -369,6 +426,89 @@ class AppClient:
         await self._catch_up()
         await self.send_pending_permissions()
 
+    # ── 回拨播报（M6）──────────────────────────────────
+
+    @property
+    def can_report(self) -> bool:
+        """这条连接能不能把一段播报稿念出来。"""
+        return self.on_report is not None
+
+    async def send_report(self, item: PendingAnnouncement) -> None:
+        """响铃：告诉 App「有一条播报等着念给你听」。
+
+        ``kind`` 直接用任务状态（done / failed / needs_confirm / needs_plan /
+        needs_choice）—— 权限请求和回合结束走同一套通知，App 那边只是标题
+        换个说法。分成两条帧会让 App 要维护两套响铃逻辑，而它们的交互
+        （响铃、接听、在会话页里念）一模一样。
+        """
+        await self._conn.send_text(
+            "report",
+            session_id=item.agent_session_id,
+            task_id=item.task_id,
+            text=item.announcement,
+            kind=item.status,
+        )
+
+    async def send_report_taken(self, task_id: str, reason: str) -> None:
+        """收铃。``reason``：taken（别人接走了）/ timeout / declined。"""
+        await self._conn.send_text("report_taken", task_id=task_id, reason=reason)
+
+    async def play_report(self, item: PendingAnnouncement) -> bool:
+        """在这条连接上念完这条播报，念完才销账。
+
+        先把连接绑到播报所属的会话上：用户接听之后看到的应该是那件事的
+        终端页，而不是他上次停留的那一页。绑不上（会话被删了？）也照念 ——
+        听见结果比看对页面重要。
+        """
+        if self.on_report is None:
+            log.warning("这条连接还不能出声，播报没念", task=item.task_id)
+            return False
+        if item.agent_session_id and self.agent_session_id != item.agent_session_id:
+            try:
+                await self.bind(await self._tasks.get_agent_session(item.agent_session_id))
+            except TaskServerError as exc:
+                log.warning(
+                    "播报绑定会话失败，仍照念",
+                    task=item.task_id,
+                    agent_session=item.agent_session_id,
+                    error=str(exc),
+                )
+
+        marked = False
+
+        async def mark() -> None:
+            nonlocal marked
+            await self._tasks.mark_announced(item.task_id)
+            marked = True
+
+        log.info("开始合成播报稿", task=item.task_id, 稿子=item.announcement[:60])
+        await self.on_report(item.announcement, mark)
+        if not marked:
+            # 销账失败不是"没念"——用户已经听见了。如实记一行：这条会在下一轮
+            # 被再念一次，而那时用户会觉得"它怎么又说一遍"。
+            log.warning("播报念完了但销账失败，这条会再念一次", task=item.task_id)
+        return marked
+
+    async def accept_report(self, task_id: str) -> None:
+        """接听。抢到就由响铃那一侧去播；没有响铃在等就自己去取来念。
+
+        后一半是冷启动直达那条路（Bark 通知点开、URL scheme）：那时分发器
+        早就把这一轮结束了，没有 Future 可解，但播报稿还在队列里等着 ——
+        用户点开 App 就是为了听它。
+        """
+        if not task_id:
+            await self._conn.send_text("error", message="report_accept 帧缺 task_id")
+            return
+        if self._broker.accept(task_id, self):
+            log.info("App 接听播报", task=task_id)
+            return
+        log.info("App 直接取播报（冷启动或响铃已过期）", task=task_id)
+        item = await self._tasks.get_task(task_id)
+        if not item.announcement:
+            log.warning("这条播报没有稿子", task=task_id)
+            return
+        await self.play_report(item)
+
     # ── 上行：控制帧 ────────────────────────────────────
 
     async def handle_control(self, msg: dict) -> None:
@@ -382,6 +522,12 @@ class AppClient:
                 await self._permission(msg)
             elif kind == "answer":
                 await self._answer(msg)
+            elif kind == "report_accept":
+                await self.accept_report(str(msg.get("task_id") or ""))
+            elif kind == "report_decline":
+                task_id = str(msg.get("task_id") or "")
+                log.info("App 拒接播报", task=task_id)
+                self._broker.decline(task_id, self)
         except TaskServerError as exc:
             log.warning("控制帧处理失败", type=kind, error=str(exc))
             # 不关连接：这不是握手失败，是一次操作没成功。关掉的话用户会
@@ -539,6 +685,44 @@ def event_hub() -> EventHub:
     return _hub
 
 
+# 进程内唯一的响铃会合点。和 _hub 同理：它对应"这个进程里正在响的那些铃"，
+# 天然单例；挂在每条连接上的话，A 连接推的铃 B 连接就接不了。
+_broker: ReportBroker | None = None
+
+
+def report_broker() -> ReportBroker:
+    global _broker
+    if _broker is None:
+        _broker = ReportBroker()
+    return _broker
+
+
+def app_dispatcher(hub: EventHub, tasks: TaskClient) -> AnnouncementDispatcher:
+    """这个进程里的播报分发器：WS 直推 → Bark 兜底。
+
+    **没有 SipNotifier**：拨电话要 ARI，那是 launchd 那个网关进程的事
+    （:mod:`voice_gateway.__main__`）。两个进程各挂各的通道、各跑一个分发器，
+    靠 task-server 的认领接口保证同一条播报只有一个进程去通知 ——
+    ``owner="app"`` 就是认领时报的名。
+
+    这样分而不是"一个进程挂三条通道"，是因为两个进程本来就得同时活着：
+    电话入口在 Zoiper 退役前不能停，而 App 的 WS 服务端联调时要能随手重启。
+    """
+    return AnnouncementDispatcher(
+        tasks,
+        [
+            WsNotifier(tasks, lambda: hub.clients, report_broker()),
+            BarkNotifier(
+                settings.bark_url,
+                settings.bark_key,
+                sound=settings.bark_sound,
+                level=settings.bark_level,
+            ),
+        ],
+        owner="app",
+    )
+
+
 def _notifiers(conn: WsConnection):
     """session 的三个字幕钩子 → S→C 文本帧。抽出来单独可测，不必拖上 VAD。"""
 
@@ -645,6 +829,9 @@ async def run_session(conn: WsConnection) -> None:
                 )
 
             client.on_bind = bound
+            # 念播报稿走 CallSession.report —— 和电话回拨「把播报稿当开场白
+            # 念完再销账」是同一套语义、同一份实现，不另写一份。
+            client.on_report = session.report
 
             async def on_agent_session(agent_session_id: str) -> None:
                 """App 没发 session_open 就派活时，服务端替它选了一个会话。
@@ -661,9 +848,25 @@ async def run_session(conn: WsConnection) -> None:
             # 和电话侧一致：每次会话开始先拉一遍待决策，上通电话没批完的
             # 这通还能接着按。
             await router.arm()
+            # 冷启动直达：Bark 通知点开、URL scheme 唤起，hello 里带着
+            # 「我是来听这条的」。等同一次 report_accept，但要等语音链路起来
+            # 之后再念——所以在这儿，不在握手那一步。
+            #
+            # 不 await：念一条播报要好几秒，堵在这里 session.run() 还没开始，
+            # 用户按住说话的帧全丢了；而 say() 内部有播放锁，和问候语不会打架。
+            report_task: asyncio.Task | None = None
+            if conn.open_report:
+                clog.info("冷启动直达播报", task=conn.open_report)
+                report_task = asyncio.create_task(
+                    client.accept_report(conn.open_report), name="ws-open-report"
+                )
             try:
                 await session.run()
             finally:
+                if report_task is not None and not report_task.done():
+                    report_task.cancel()
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await report_task
                 if greeting_task is not None and not greeting_task.done():
                     greeting_task.cancel()
                     with contextlib.suppress(asyncio.CancelledError):
@@ -705,14 +908,23 @@ async def serve_forever(host: str, port: int) -> None:
         log.error("未配置火山引擎凭据，语音功能不可用")
         raise SystemExit(1)
 
-    async with serve(_handle, host, port):
-        log.info(
-            "WS 已监听",
-            host=host,
-            port=port,
-            鉴权="on" if settings.ws_auth_token else "off",
-        )
-        await asyncio.Future()  # 一直跑到进程被取消
+    hub = event_hub()
+    dispatcher = app_dispatcher(hub, TaskClient(settings.task_server_url))
+    announcer = asyncio.create_task(dispatcher.run_forever(), name="app-announcer")
+    try:
+        async with serve(_handle, host, port):
+            log.info(
+                "WS 已监听",
+                host=host,
+                port=port,
+                鉴权="on" if settings.ws_auth_token else "off",
+                Bark="on" if settings.bark_key else "off",
+            )
+            await asyncio.Future()  # 一直跑到进程被取消
+    finally:
+        announcer.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await announcer
 
 
 async def _run(host: str, port: int) -> None:

@@ -21,7 +21,13 @@ from voice_gateway import ws_server
 from voice_gateway.asr import Transcript
 from voice_gateway.constants import BYTES_PER_FRAME
 from voice_gateway.transport import AudioIn, DtmfIn, TalkEnd, TalkStart
-from voice_gateway.taskclient import AgentSession, ServerEvent, TaskServerError
+from voice_gateway.notifier import ReportBroker
+from voice_gateway.taskclient import (
+    AgentSession,
+    PendingAnnouncement,
+    ServerEvent,
+    TaskServerError,
+)
 from voice_gateway.ws_server import (
     AppClient,
     EventHub,
@@ -433,6 +439,9 @@ class FakeTasks:
         self.transcript_calls: list[tuple[str, int]] = []
         # 此刻挂在服务端等人按的权限请求
         self.pending: list[dict] = []
+        # 待播报队列（M6：report_accept 冷启动那条路要按 task_id 取回来）
+        self.announcements: list[PendingAnnouncement] = []
+        self.marked: list[str] = []
         self.closed = False
 
     async def list_agent_sessions(self):
@@ -461,6 +470,15 @@ class FakeTasks:
 
     async def pending_permissions(self):
         return list(self.pending)
+
+    async def get_task(self, task_id):
+        for item in self.announcements:
+            if item.task_id == task_id:
+                return item
+        raise TaskServerError(f"没有任务 {task_id}")
+
+    async def mark_announced(self, task_id):
+        self.marked.append(task_id)
 
     async def decide_permission(self, request_id, decision):
         self.decided.append((request_id, decision))
@@ -914,6 +932,11 @@ class TestGreetingWaitsForTheSessionPage:
             async def say(self, text: str) -> None:
                 spoken.append(text)
 
+            async def report(self, text: str, after=None) -> None:
+                spoken.append(text)
+                if after is not None:
+                    await after()
+
             async def run(self) -> None:
                 for msg in script:
                     await self.on_control(msg)
@@ -1036,3 +1059,166 @@ class TestGreetingWaitsForTheSessionPage:
         finally:
             mod.CallSession = original
         assert made["greeting"] == ""
+
+
+# ── 回拨播报（M6）────────────────────────────────────────
+
+
+def _announcement(task_id="t-1", *, status="done", text="改完了三个文件。", session="s1"):
+    return PendingAnnouncement(
+        task_id=task_id, status=status, announcement=text,
+        instruction="干活", agent_session_id=session,
+    )
+
+
+def _report_client(fake, tasks, broker=None):
+    """接好了「能出声」那根线的 AppClient —— 真实链路上是 CallSession.report。"""
+    client = AppClient(WsConnection(fake), tasks, broker or ReportBroker())
+    spoken: list[str] = []
+
+    async def report(text, after=None):
+        spoken.append(text)
+        if after is not None:
+            await after()
+
+    client.on_report = report
+    return client, spoken
+
+
+class TestReportRinging:
+    async def test_a_report_frame_carries_everything_the_app_needs(self):
+        fake = FakeServerConn()
+        client, _ = _report_client(fake, FakeTasks())
+        await client.send_report(_announcement(status="needs_confirm", text="要我 curl 吗？"))
+        assert fake.text_frames[0] == {
+            "type": "report",
+            "session_id": "s1",
+            "task_id": "t-1",
+            "text": "要我 curl 吗？",
+            # 权限请求和回合结束走同一套通知，kind 就是任务状态
+            "kind": "needs_confirm",
+        }
+
+    async def test_a_connection_without_audio_cannot_report(self):
+        client = AppClient(WsConnection(FakeServerConn()), FakeTasks())
+        assert client.can_report is False
+        assert await client.play_report(_announcement()) is False
+
+    async def test_accepting_speaks_the_script_and_marks_it_announced(self):
+        """销账挂在「念完」上：没念出来就不许销账，否则用户永远听不到它。"""
+        fake = FakeServerConn()
+        tasks = FakeTasks([_session("s1")])
+        client, spoken = _report_client(fake, tasks)
+        await client.play_report(_announcement())
+        assert spoken == ["改完了三个文件。"]
+        assert tasks.marked == ["t-1"]
+
+    async def test_playing_binds_to_the_reports_own_session(self):
+        """接听之后看到的该是那件事的终端页，而不是上次停留的那一页。"""
+        fake = FakeServerConn()
+        tasks = FakeTasks([_session("s1"), _session("s2")], {"s2": [_event(1)]})
+        client, _ = _report_client(fake, tasks)
+        await client.handle_control({"type": "session_open", "session_id": "s1"})
+        fake.sent.clear()
+
+        await client.play_report(_announcement(session="s2"))
+        assert client.agent_session_id == "s2"
+        assert fake.text_frames[0]["type"] == "session_event"
+        assert fake.text_frames[0]["bound"] is True
+
+    async def test_a_missing_session_still_speaks(self):
+        """听见结果比看对页面重要。"""
+        fake = FakeServerConn()
+        tasks = FakeTasks()
+        client, spoken = _report_client(fake, tasks)
+        assert await client.play_report(_announcement(session="没有这个会话")) is True
+        assert spoken == ["改完了三个文件。"]
+
+    async def test_report_accept_wins_the_race_through_the_broker(self):
+        broker = ReportBroker()
+        fake = FakeServerConn()
+        client, spoken = _report_client(fake, FakeTasks(), broker)
+
+        item = _announcement()
+        ring = asyncio.create_task(broker.ring(item, [client], timeout=1.0))
+        await asyncio.sleep(0)
+        await client.handle_control({"type": "report_accept", "task_id": "t-1"})
+        assert await ring is True
+        assert spoken == ["改完了三个文件。"]
+
+    async def test_report_decline_ends_the_ring(self):
+        broker = ReportBroker()
+        fake = FakeServerConn()
+        client, spoken = _report_client(fake, FakeTasks(), broker)
+
+        ring = asyncio.create_task(broker.ring(_announcement(), [client], timeout=5.0))
+        await asyncio.sleep(0)
+        await client.handle_control({"type": "report_decline", "task_id": "t-1"})
+        assert await ring is False
+        assert spoken == []
+        assert [f["type"] for f in fake.text_frames][-1] == "report_taken"
+
+    async def test_report_taken_tells_the_other_connections_why(self):
+        broker = ReportBroker()
+        mac_conn, phone_conn = FakeServerConn(), FakeServerConn()
+        mac, _ = _report_client(mac_conn, FakeTasks(), broker)
+        phone, phone_spoken = _report_client(phone_conn, FakeTasks(), broker)
+
+        ring = asyncio.create_task(
+            broker.ring(_announcement(), [mac, phone], timeout=1.0)
+        )
+        await asyncio.sleep(0)
+        await phone.handle_control({"type": "report_accept", "task_id": "t-1"})
+        assert await ring is True
+
+        taken = [f for f in mac_conn.text_frames if f["type"] == "report_taken"]
+        assert taken == [{"type": "report_taken", "task_id": "t-1", "reason": "taken"}]
+        assert phone_spoken == ["改完了三个文件。"]
+        assert [f for f in phone_conn.text_frames if f["type"] == "report_taken"] == []
+
+
+class TestColdStartReport:
+    """Bark 通知点开、URL scheme 唤起：那时响铃早过期了，播报稿还在队列里。"""
+
+    async def test_hello_can_carry_an_open_report(self):
+        conn = WsConnection(FakeServerConn([
+            json.dumps({"type": "hello", "open_report": {"task_id": "t-7"}})
+        ]))
+        await conn.handshake("")
+        assert conn.open_report == "t-7"
+
+    async def test_a_bare_string_also_works(self):
+        conn = WsConnection(FakeServerConn([
+            json.dumps({"type": "hello", "open_report": "t-8"})
+        ]))
+        await conn.handshake("")
+        assert conn.open_report == "t-8"
+
+    async def test_no_open_report_is_none(self):
+        conn = WsConnection(FakeServerConn([_hello()]))
+        await conn.handshake("")
+        assert conn.open_report is None
+
+    async def test_accepting_without_a_live_ring_fetches_and_speaks(self):
+        fake = FakeServerConn()
+        tasks = FakeTasks([_session("s1")])
+        tasks.announcements = [_announcement("t-7", text="装好了。")]
+        client, spoken = _report_client(fake, tasks)
+
+        await client.accept_report("t-7")
+        assert spoken == ["装好了。"]
+        assert tasks.marked == ["t-7"]
+
+    async def test_a_task_without_a_script_says_nothing(self):
+        fake = FakeServerConn()
+        tasks = FakeTasks()
+        tasks.announcements = [_announcement("t-7", text="")]
+        client, spoken = _report_client(fake, tasks)
+        await client.accept_report("t-7")
+        assert spoken == []
+
+    async def test_an_empty_task_id_is_an_error_not_a_crash(self):
+        fake = FakeServerConn()
+        client, _ = _report_client(fake, FakeTasks())
+        await client.handle_control({"type": "report_accept", "task_id": ""})
+        assert fake.text_frames[0]["type"] == "error"

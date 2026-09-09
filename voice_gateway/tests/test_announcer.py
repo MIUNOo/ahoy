@@ -1,11 +1,28 @@
-"""回电播报调度测试。"""
+"""播报分发测试。
+
+分两层：
+
+- **电话那条通道**（``TestDispatch`` 及其后）—— M6 把 ``_place_call`` 搬进了
+  :class:`~voice_gateway.notifier.SipNotifier`，行为一行没改，所以这些用例
+  连断言都没动，只换了构造方式。它们是"搬家没搬坏"的证据。
+- **分发顺序与新通道**（``TestOrdering`` 之后）—— WS → Bark → SIP 的优先级、
+  响铃与接听、认领。
+"""
 
 from __future__ import annotations
+
+import asyncio
 
 import pytest
 
 from voice_gateway.announcer import AnnouncementDispatcher
 from voice_gateway.ari import AriError
+from voice_gateway.notifier import (
+    BarkNotifier,
+    ReportBroker,
+    SipNotifier,
+    WsNotifier,
+)
 from voice_gateway.taskclient import PendingAnnouncement, TaskServerError
 
 
@@ -14,8 +31,20 @@ class FakeTasks:
         self.pending = pending or []
         self.marked: list[str] = []
         self.attempts: list[str] = []
+        self.claims: list[tuple[str, str]] = []
+        # 认领接口的答复。None = 一律准；否则按 task_id 查表。
+        self.claim_answers: dict[str, bool] | None = None
+        self.claim_fails = False
         self._fail = fail
         self._attempt_fail = attempt_fail
+
+    async def claim_announcement(self, task_id, *, owner, ttl=90.0):
+        if self.claim_fails:
+            raise TaskServerError("认领不了")
+        self.claims.append((task_id, owner))
+        if self.claim_answers is None:
+            return True
+        return self.claim_answers.get(task_id, True)
 
     async def pending_announcements(self):
         if self._fail:
@@ -60,10 +89,12 @@ def _item(task_id="t-1", *, status="done", announcement="干完了。", attempts
     )
 
 
-def _dispatcher(tasks, ari, **kw):
-    params = dict(extension="1000", cooldown=120.0)
+def _dispatcher(tasks, ari, *, max_attempts=3, extension="1000", **kw):
+    """只挂 SIP 一条通道的分发器 —— M6 之前那个的等价物。"""
+    params = dict(cooldown=120.0)
     params.update(kw)
-    return AnnouncementDispatcher(tasks, ari, **params)
+    sip = SipNotifier(tasks, ari, extension=extension, max_attempts=max_attempts)
+    return AnnouncementDispatcher(tasks, [sip], **params)
 
 
 class TestDispatch:
@@ -232,3 +263,358 @@ class TestResilience:
     async def test_handles_any_queue_depth(self, count):
         tasks = FakeTasks([_item(f"t-{i}") for i in range(count)])
         assert await _dispatcher(tasks, FakeAri()).run_once() == 1
+
+
+# ── M6：分发顺序与新通道 ────────────────────────────────
+
+
+class FakeTarget:
+    """一条 App 连接的替身，够 WsNotifier / ReportBroker 用。"""
+
+    def __init__(self, *, ready: bool = True, play_ok: bool = True) -> None:
+        self.can_report = ready
+        self.reports: list[str] = []
+        self.taken: list[tuple[str, str]] = []
+        self.played: list[str] = []
+        self._play_ok = play_ok
+
+    async def send_report(self, item):
+        self.reports.append(item.task_id)
+
+    async def send_report_taken(self, task_id, reason):
+        self.taken.append((task_id, reason))
+
+    async def play_report(self, item):
+        self.played.append(item.task_id)
+        return self._play_ok
+
+
+class FakeBark:
+    """记下 POST 了什么的假 httpx 客户端。"""
+
+    def __init__(self, *, fail: bool = False) -> None:
+        self.posts: list[tuple[str, dict]] = []
+        self._fail = fail
+
+    async def post(self, url, *, json=None, timeout=None):
+        if self._fail:
+            raise RuntimeError("推不出去")
+        self.posts.append((url, json or {}))
+
+        class _Response:
+            def raise_for_status(self):
+                return None
+
+        return _Response()
+
+
+def _ws(tasks, targets, broker=None, **kw):
+    return WsNotifier(tasks, lambda: targets, broker or ReportBroker(), **kw)
+
+
+class TestOrdering:
+    """WS（有连接）→ Bark（已配置）→ SIP。每一条的落点都不一样，
+    错一个顺位的表现分别是：该响铃的时候打电话、App 在线却发推送、
+    以及最糟的——三样一起来。"""
+
+    async def test_ws_wins_when_an_app_is_connected(self):
+        tasks = FakeTasks([_item()])
+        target, ari = FakeTarget(), FakeAri()
+        bark = FakeBark()
+        broker = ReportBroker()
+        dispatcher = AnnouncementDispatcher(
+            tasks,
+            [
+                _ws(tasks, [target], broker),
+                BarkNotifier("http://bark.local", "k1", client=bark),
+                SipNotifier(tasks, ari, extension="1000"),
+            ],
+        )
+        ring = asyncio.create_task(dispatcher.run_once())
+        await _until(lambda: target.reports == ["t-1"])
+        assert broker.accept("t-1", target)
+        assert await ring == 1
+
+        assert target.played == ["t-1"]
+        assert bark.posts == [], "App 在线时不该发推送"
+        assert ari.calls == [], "App 在线时不该打电话"
+
+    async def test_bark_takes_over_when_no_app_is_connected(self):
+        tasks = FakeTasks([_item()])
+        bark, ari = FakeBark(), FakeAri()
+        dispatcher = AnnouncementDispatcher(
+            tasks,
+            [
+                _ws(tasks, []),
+                BarkNotifier("http://bark.local", "k1", client=bark),
+                SipNotifier(tasks, ari, extension="1000"),
+            ],
+        )
+        assert await dispatcher.run_once() == 1
+        assert len(bark.posts) == 1
+        assert ari.calls == []
+
+    async def test_sip_is_the_last_resort(self):
+        """WS 没连接、Bark 没配置，才轮到电话。"""
+        tasks = FakeTasks([_item()])
+        ari = FakeAri()
+        dispatcher = AnnouncementDispatcher(
+            tasks,
+            [_ws(tasks, []), BarkNotifier("", ""), SipNotifier(tasks, ari, extension="1000")],
+        )
+        assert await dispatcher.run_once() == 1
+        assert ari.calls[0][1] == ("announce", "t-1")
+
+    async def test_ws_hands_over_to_bark_after_three_misses(self):
+        """响了三次没人接就别再响了，改推一条通知。"""
+        tasks = FakeTasks([_item(attempts=3)])
+        target, bark = FakeTarget(), FakeBark()
+        dispatcher = AnnouncementDispatcher(
+            tasks,
+            [
+                _ws(tasks, [target]),
+                BarkNotifier("http://bark.local", "k1", client=bark),
+            ],
+        )
+        assert await dispatcher.run_once() == 1
+        assert target.reports == [], "试满次数之后不该再响铃"
+        assert len(bark.posts) == 1
+
+    async def test_a_dead_channel_does_not_block_the_next_one(self):
+        """一条通道抛异常，后面那条还得照试 —— 那正是分层兜底的意义。"""
+
+        class Exploding:
+            name = "boom"
+
+            async def ready(self):
+                return True
+
+            def wants(self, item):
+                return True
+
+            async def notify(self, item):
+                raise RuntimeError("炸了")
+
+        tasks = FakeTasks([_item()])
+        ari = FakeAri()
+        dispatcher = AnnouncementDispatcher(
+            tasks, [Exploding(), SipNotifier(tasks, ari, extension="1000")]
+        )
+        assert await dispatcher.run_once() == 1
+        assert len(ari.calls) == 1
+
+    async def test_an_exhausted_head_does_not_block_the_queue(self):
+        """队首那条谁都不要了，后面的还得播 —— 否则一条卡死的播报会把
+        整个队列堵住，而它自己永远不会消失（没销账）。"""
+        tasks = FakeTasks([_item("t-old", attempts=9), _item("t-new")])
+        ari = FakeAri()
+        assert await _dispatcher(tasks, ari, max_attempts=3).run_once() == 1
+        assert ari.calls[0][1] == ("announce", "t-new")
+
+
+class TestWsRinging:
+    """响铃 → 接听 → 念完销账。销账挂在"念完"上，不挂在"推出去"上：
+    推一帧 report 什么都不证明，App 可能锁着屏、可能已经被系统冻住。"""
+
+    async def test_accepting_plays_and_marks_it_announced(self):
+        tasks = FakeTasks([_item()])
+        target, broker = FakeTarget(), ReportBroker()
+        notifier = _ws(tasks, [target], broker)
+
+        ring = asyncio.create_task(notifier.notify(_item()))
+        await _until(lambda: target.reports == ["t-1"])
+        assert broker.accept("t-1", target)
+        assert await ring is True
+        assert target.played == ["t-1"]
+        # 响铃本身要记一次尝试，否则"三次之后转 Bark"永远不会发生
+        assert tasks.attempts == ["t-1"]
+
+    async def test_nobody_answers_within_the_timeout(self):
+        """60 秒没人接算这次失败，走原有的重试计数。"""
+        tasks = FakeTasks([_item()])
+        target = FakeTarget()
+        notifier = _ws(tasks, [target], timeout=0.05)
+
+        assert await notifier.notify(_item()) is False
+        assert target.played == []
+        assert tasks.attempts == ["t-1"], "没人接也要记上这一次"
+        assert tasks.marked == [], "没念出来就不许销账"
+        # 铃要收起来，否则 App 上会一直挂着一通打不通的"来电"
+        assert target.taken == [("t-1", "timeout")]
+
+    async def test_declining_fails_fast(self):
+        """按了「稍后」就不必再等满 60 秒。"""
+        tasks = FakeTasks([_item()])
+        target, broker = FakeTarget(), ReportBroker()
+        notifier = _ws(tasks, [target], broker, timeout=30.0)
+
+        ring = asyncio.create_task(notifier.notify(_item()))
+        await _until(lambda: target.reports == ["t-1"])
+        broker.decline("t-1", target)
+        assert await ring is False
+        assert target.taken == [("t-1", "declined")]
+
+    async def test_every_connection_rings_and_the_loser_gets_report_taken(self):
+        """Mac 和手机可能都开着：全推，谁先接谁播，其余的收起铃。"""
+        tasks = FakeTasks([_item()])
+        mac, phone = FakeTarget(), FakeTarget()
+        broker = ReportBroker()
+        notifier = _ws(tasks, [mac, phone], broker)
+
+        ring = asyncio.create_task(notifier.notify(_item()))
+        await _until(lambda: mac.reports and phone.reports)
+        assert broker.accept("t-1", phone)
+        assert await ring is True
+
+        assert phone.played == ["t-1"] and mac.played == []
+        assert mac.taken == [("t-1", "taken")]
+        assert phone.taken == [], "接的那个不该收到 report_taken"
+
+    async def test_a_second_accept_loses_the_race(self):
+        tasks = FakeTasks([_item()])
+        mac, phone = FakeTarget(), FakeTarget()
+        broker = ReportBroker()
+        ring = asyncio.create_task(_ws(tasks, [mac, phone], broker).notify(_item()))
+        await _until(lambda: mac.reports and phone.reports)
+
+        assert broker.accept("t-1", mac) is True
+        assert broker.accept("t-1", phone) is False
+        await ring
+
+    async def test_one_declining_connection_does_not_silence_the_others(self):
+        """Mac 上顺手点掉「稍后」不该让手机那边的铃也停掉。"""
+        tasks = FakeTasks([_item()])
+        mac, phone = FakeTarget(), FakeTarget()
+        broker = ReportBroker()
+        ring = asyncio.create_task(
+            _ws(tasks, [mac, phone], broker, timeout=1.0).notify(_item())
+        )
+        await _until(lambda: mac.reports and phone.reports)
+
+        broker.decline("t-1", mac)
+        await asyncio.sleep(0)
+        assert not ring.done()
+        assert broker.accept("t-1", phone) is True
+        assert await ring is True
+
+    async def test_a_connection_without_audio_is_not_rung(self):
+        """语音链路还没起来的连接不算数：用户接了却听不到声音，比没响还糟。"""
+        tasks = FakeTasks([_item()])
+        cold = FakeTarget(ready=False)
+        notifier = _ws(tasks, [cold])
+        assert await notifier.ready() is False
+        assert await notifier.notify(_item()) is False
+        assert cold.reports == []
+
+    async def test_playback_failure_is_not_a_delivery(self):
+        """念不出来（TTS 挂了、连接断了）就不算送达，任务留在队列里。"""
+        tasks = FakeTasks([_item()])
+        target, broker = FakeTarget(play_ok=False), ReportBroker()
+        ring = asyncio.create_task(_ws(tasks, [target], broker).notify(_item()))
+        await _until(lambda: target.reports == ["t-1"])
+        broker.accept("t-1", target)
+        assert await ring is False
+
+
+class TestBarkPayload:
+    """发错了的表现是手机上弹出一条点不开的通知 —— 而那时人不在电脑前，
+    查不了。所以请求体逐字段断言。"""
+
+    def _payload(self, item, **kw):
+        return BarkNotifier("http://bark.local", "key1", **kw).payload(item)
+
+    def test_the_deep_link_carries_both_ids(self):
+        item = PendingAnnouncement(
+            task_id="t-9", status="done", announcement="干完了。",
+            instruction="干活", agent_session_id="s-3",
+        )
+        url = self._payload(item)["url"]
+        assert url.startswith("speech2agent://report?")
+        assert "task=t-9" in url and "session=s-3" in url
+
+    def test_a_task_without_a_session_still_links(self):
+        assert self._payload(_item())["url"] == "speech2agent://report?task=t-1"
+
+    def test_waiting_states_say_they_need_you(self):
+        assert self._payload(_item(status="needs_confirm"))["title"] == "需要你批准"
+        assert self._payload(_item(status="needs_plan"))["title"] == "需要你批准"
+        assert self._payload(_item(status="done"))["title"] == "任务完成"
+
+    def test_the_body_carries_the_script_and_the_call_to_action(self):
+        body = self._payload(_item(announcement="改完了三个文件。"))["body"]
+        assert "改完了三个文件。" in body
+        assert "点开听播报" in body
+
+    def test_sound_and_level_are_optional(self):
+        plain = self._payload(_item())
+        assert "sound" not in plain and "level" not in plain
+        loud = self._payload(_item(), sound="alarm", level="timeSensitive")
+        assert loud["sound"] == "alarm" and loud["level"] == "timeSensitive"
+
+    async def test_it_posts_to_url_slash_key(self):
+        client = FakeBark()
+        notifier = BarkNotifier("http://bark.local/", "key1/", client=client)
+        assert await notifier.notify(_item()) is True
+        assert client.posts[0][0] == "http://bark.local/key1"
+
+    async def test_an_unconfigured_bark_is_never_ready(self):
+        assert await BarkNotifier("", "").ready() is False
+        assert await BarkNotifier("http://bark.local", "").ready() is False
+
+    async def test_a_push_failure_does_not_raise(self):
+        notifier = BarkNotifier("http://bark.local", "k", client=FakeBark(fail=True))
+        assert await notifier.notify(_item()) is False
+
+    async def test_a_task_is_only_pushed_once(self):
+        """推送已经躺在通知中心里了，每两分钟再推一条只是刷屏。"""
+        client = FakeBark()
+        notifier = BarkNotifier("http://bark.local", "k", client=client)
+        item = _item()
+        assert await notifier.notify(item) is True
+        assert notifier.wants(item) is False
+
+    async def test_a_failed_push_may_be_retried(self):
+        notifier = BarkNotifier("http://bark.local", "k", client=FakeBark(fail=True))
+        await notifier.notify(_item())
+        assert notifier.wants(_item()) is True
+
+
+class TestClaiming:
+    """两个网关进程轮询同一个队列，同一条播报只该有一个进程去通知。"""
+
+    async def test_a_claimed_task_is_skipped_by_the_other_process(self):
+        tasks = FakeTasks([_item("t-1"), _item("t-2")])
+        tasks.claim_answers = {"t-1": False}
+        ari = FakeAri()
+        dispatcher = _dispatcher(tasks, ari, owner="sip")
+        assert await dispatcher.run_once() == 1
+        # t-1 归别人了，本轮改播 t-2 —— 而不是整轮罢工
+        assert ari.calls[0][1] == ("announce", "t-2")
+
+    async def test_the_owner_is_sent_along(self):
+        tasks = FakeTasks([_item()])
+        await _dispatcher(tasks, FakeAri(), owner="app").run_once()
+        assert tasks.claims == [("t-1", "app")]
+
+    async def test_no_owner_means_no_claiming(self):
+        """单进程部署（M6 之前的形态）行为一字不变。"""
+        tasks = FakeTasks([_item()])
+        await _dispatcher(tasks, FakeAri()).run_once()
+        assert tasks.claims == []
+
+    async def test_a_broken_claim_endpoint_still_announces(self):
+        """重复播报是烦人，认领挂了就整条链路不播报是致命的。"""
+        tasks = FakeTasks([_item()])
+        tasks.claim_fails = True
+        ari = FakeAri()
+        assert await _dispatcher(tasks, ari, owner="sip").run_once() == 1
+
+
+async def _until(predicate, timeout=1.0):
+    """等一个条件成立。响铃发生在另一个任务里，直接断言会撞上时序。"""
+    deadline = asyncio.get_running_loop().time() + timeout
+    while asyncio.get_running_loop().time() < deadline:
+        if predicate():
+            return
+        await asyncio.sleep(0.005)
+    raise AssertionError("等超时了")

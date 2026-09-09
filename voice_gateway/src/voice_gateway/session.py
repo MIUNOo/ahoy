@@ -188,16 +188,7 @@ class CallSession:
 
             await self._warm_up()
             if self._greeting:
-                try:
-                    await self.say(self._greeting)
-                finally:
-                    self._report_in_progress = False
-                if self._after_greeting:
-                    try:
-                        await self._after_greeting()
-                    except Exception:
-                        self._log.exception("开场白回调失败")
-                await self._flush_deferred_digit()
+                await self._speak_opening(self._greeting, self._after_greeting)
             else:
                 self._report_in_progress = False
 
@@ -229,6 +220,43 @@ class CallSession:
             self._log.info("通话结束", seconds=round(time.monotonic() - started, 1))
 
     # ── 出向 ────────────────────────────────────────────
+
+    async def _speak_opening(self, text: str, after) -> None:
+        """念一段话，念完了才做善后。
+
+        「善后」对回电播报来说就是销账：呼叫没接通、播放中途失败都走不到这里，
+        任务留在队列里等下一次。三步的顺序是有讲究的：
+
+        1. 念（期间 ``_report_in_progress`` 挡着指令，音频通道不能被抢走，
+           否则用户听到的就是"汇报中途结束"）；
+        2. 无论念成没念成都把窗口关掉 —— 留着的话这通电话后面全程不收指令；
+        3. 押后的那个按键补处理。丢了就回到"按 1 批准了，它却说没有要批准的
+           任务"那个坑里。
+        """
+        try:
+            await self.say(text)
+        finally:
+            self._report_in_progress = False
+        if after is not None:
+            try:
+                await after()
+            except Exception:
+                self._log.exception("开场白回调失败")
+        await self._flush_deferred_digit()
+
+    async def report(self, text: str, after=None) -> None:
+        """会话中途插播一段播报稿（M6 的 WS 回拨）。
+
+        和电话回拨「把播报稿当开场白念」是**同一套语义**，只是入口不同：那边
+        是接通即念，这边是 App 接听之后在一条已经跑着的会话里念。共用
+        :meth:`_speak_opening` 而不是各写一份，是因为那三步的顺序（封锁指令 →
+        念完才销账 → 补按键）每一条都是踩出来的，两份必然会漂。
+
+        念完还能接着追问：会话没有结束，麦克风还在，这正是「回拨不是单向
+        通知」那句话在 App 链路上的落地。
+        """
+        self._report_in_progress = True
+        await self._speak_opening(text, after)
 
     async def say(self, text: str) -> None:
         """合成并播放一段话，边合成边播，全程可被打断。"""

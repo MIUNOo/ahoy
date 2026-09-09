@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import time
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
@@ -132,6 +133,45 @@ class PermissionDecision(BaseModel):
 class PermissionAnswer(BaseModel):
     # 序号（从 1 起，和电话按键一致）或者选项原文，两种都认
     choice: int | str
+
+
+class AnnounceClaim(BaseModel):
+    """谁要认领，租多久。"""
+
+    owner: str = Field(min_length=1, max_length=64)
+    ttl: float = Field(default=90.0, gt=0, le=600)
+
+
+class AnnounceClaimResult(BaseModel):
+    granted: bool
+    owner: str
+
+
+class AnnounceClaims:
+    """「这一轮谁负责通知用户」的租约表。
+
+    小到不值得单开一个模块，也不该进 store —— 它不是需要跨重启活着的状态
+    （见 ``claim_announcement`` 的注释）。单调时钟，不受系统改时间影响。
+    """
+
+    def __init__(self, clock=time.monotonic) -> None:
+        self._clock = clock
+        self._held: dict[str, tuple[str, float]] = {}
+
+    def owner(self, task_id: str) -> str | None:
+        held = self._held.get(task_id)
+        if held is None or held[1] <= self._clock():
+            return None
+        return held[0]
+
+    def claim(self, task_id: str, owner: str, ttl: float) -> bool:
+        current = self.owner(task_id)
+        if current is not None and current != owner:
+            return False
+        # 同一个 owner 再来是续租：它还在负责这一条（比如正等着 App 接听），
+        # 不该在租约到期的那一刻被自己的下一轮判为"抢不到"。
+        self._held[task_id] = (owner, self._clock() + ttl)
+        return True
 
 
 class SessionView(BaseModel):
@@ -290,6 +330,7 @@ def create_app(
     store: TaskStore, executor: TaskExecutor, active: ActiveProject | None = None
 ) -> FastAPI:
     active = active or ActiveProject()
+    claims = AnnounceClaims()
     @contextlib.asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         # 上次退出时卡在 running 的任务先收尾，否则它们会永远悬着
@@ -766,5 +807,30 @@ def create_app(
         """记一次回拨尝试。次数持久化，网关重启也不会重新开始拨号。"""
         _get(task_id)
         return TaskView.of(store.record_announce_attempt(task_id))
+
+    @app.post("/announcements/{task_id}/claim", response_model=AnnounceClaimResult)
+    async def claim_announcement(
+        task_id: str, payload: AnnounceClaim
+    ) -> AnnounceClaimResult:
+        """认领一条播报：这一轮由我负责通知用户，别人别插手（M6）。
+
+        **为什么需要它**：双入口期有两个网关进程在轮询同一个队列（launchd 的
+        SIP 网关和 ws_server），它们会在同一轮里各自拉到完整队列，然后同时
+        通知——手机响两次，或者一边响铃一边打电话。``announce-attempted``
+        挡不住：那是"事后记账"，两边都会记，都会继续。
+
+        **租约而不是锁**：持有者崩了就没人来解锁，那条播报会被永久锁死。
+        默认 90 秒到期自动释放，比网关侧 120 秒的冷却短一档，所以放弃的那个
+        进程下一轮自然把机会让出来。同一个 owner 再来是续租，不是抢占。
+
+        只活在内存里，不落库：进程一重启，"谁在负责哪条"这件事本来就不成立
+        了（正在等接听的那个 Future 也没了），留着过期的持有者只会挡住新
+        进程。
+        """
+        _get(task_id)
+        granted = claims.claim(task_id, payload.owner, payload.ttl)
+        return AnnounceClaimResult(
+            granted=granted, owner=claims.owner(task_id) or payload.owner
+        )
 
     return app

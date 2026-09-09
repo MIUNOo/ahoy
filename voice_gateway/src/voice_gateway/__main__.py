@@ -37,6 +37,7 @@ from .dialog import (
     finish_report,
     waiting_notice,
 )
+from .notifier import SipNotifier
 from .registry import CallContext, CallRegistry
 from .session import CallSession
 from .taskclient import PendingAnnouncement, PendingDecision, TaskClient, TaskServerError
@@ -108,8 +109,13 @@ class Gateway:
             app_name="speech2agent",
         )
         self.tasks = TaskClient(settings.task_server_url)
+        # 电话网关只挂 SIP 这一条通道。WS 直推和 Bark 归 ws_server 那个进程
+        # （见 ws_server.app_dispatcher）—— 两边各跑一个分发器，靠 task-server
+        # 的认领接口保证同一条播报只有一个进程通知。owner 是认领时的身份。
         self.announcer = AnnouncementDispatcher(
-            self.tasks, self.ari, extension=settings.sip_user_ext
+            self.tasks,
+            [SipNotifier(self.tasks, self.ari, extension=settings.sip_user_ext)],
+            owner="sip",
         )
         # 按键从 ARI 事件流来（AudioSocket 不传 DTMF），需要按通道找到对应会话
         self._dtmf_handlers: dict[str, Callable[[str], Awaitable[str | None]]] = {}

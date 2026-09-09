@@ -66,6 +66,18 @@ class Settings(BaseSettings):
     volc_asr_end_window_ms: int = 800
     volc_asr_force_to_speech_ms: int = 1000
 
+    # Bark 推送（App 不在线时的兜底回拨，M6）。
+    #
+    # 留空 = 未启用，分发器直接跳过这条通道。自建服务器填自己那个地址，
+    # 官方服务填 https://api.day.app。key 是 Bark App 首页那串。
+    bark_url: str = ""
+    bark_key: str = ""
+    # 铃声与优先级。默认留空 = 用 Bark 自己的默认值。想穿透静音/勿扰时
+    # 填 level=critical（需要 Bark 里先给这个 key 开权限），
+    # 或者退一步 level=timeSensitive。
+    bark_sound: str = ""
+    bark_level: str = ""
+
     # 下游 task-server
     task_server_url: str = "http://127.0.0.1:8091"
 

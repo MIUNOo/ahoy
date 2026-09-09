@@ -432,3 +432,16 @@ class TaskClient:
 
     async def record_announce_attempt(self, task_id: str) -> None:
         await self._post(f"/tasks/{task_id}/announce-attempted")
+
+    async def claim_announcement(
+        self, task_id: str, *, owner: str, ttl: float = 90.0
+    ) -> bool:
+        """认领这一条播报：本轮由本进程负责通知用户。
+
+        双入口期有两个网关进程在轮询同一个队列，没有这一步它们会同时通知
+        （手机响两次）。返回 False 表示别人正拿着，本轮跳过这一条。
+        """
+        data = await self._post(
+            f"/announcements/{task_id}/claim", json={"owner": owner, "ttl": ttl}
+        )
+        return bool(data.get("granted"))

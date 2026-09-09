@@ -45,6 +45,12 @@ targets:
         # 拦 http/ws，只放开本地回环这一项，公网仍必须 wss。
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
+        # 回拨的冷启动直达：Bark 通知 / 命令行 `open speech2agent://report?...`
+        # 都靠这个 scheme 把 App 叫起来并直达那一条播报（M6）。
+        CFBundleURLTypes:
+          - CFBundleURLName: com.speech2agent.report
+            CFBundleURLSchemes:
+              - speech2agent
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.speech2agent.mac
@@ -78,6 +84,16 @@ targets:
         NSMicrophoneUsageDescription: 按住说话时录音，送到 voice-gateway 做识别。
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
+        CFBundleURLTypes:
+          - CFBundleURLName: com.speech2agent.report
+            CFBundleURLSchemes:
+              - speech2agent
+        # 后台保活（M6）。免费账号没有 PushKit，App 进程一死就再也叫不醒；
+        # `audio` 后台模式 + 一个活着的音频会话 = 进程不死、WS 不断，锁屏
+        # 那声铃才响得出来。上不了 App Store 审核的 hack，自装 App 无审核。
+        # 耗电挂在「值班开关」后面，见 AppSettings.onDuty。
+        UIBackgroundModes:
+          - audio
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.speech2agent.ios

@@ -16,6 +16,17 @@ struct RootView: View {
         NavigationStack {
             SessionListView()
         }
+        // 「有一条播报要念给你听」。挂在最外层而不是列表页里：不管此刻在
+        // 列表页还是会话页，这条铃都得看得见。
+        .safeAreaInset(edge: .top) {
+            if let report = model.incomingReport {
+                IncomingReportBar(
+                    report: report,
+                    onAccept: { model.acceptReport(taskID: report.taskID) },
+                    onDecline: { model.declineReport(taskID: report.taskID) }
+                )
+            }
+        }
         .sheet(isPresented: $showSettings) {
             SettingsView(onSave: {
                 showSettings = false
@@ -38,9 +49,21 @@ struct RootView: View {
                 showSettings = true
             }
         }
+        // Bark 通知点开、以及 macOS 上 `open speech2agent://report?...`。
+        // 冷启动和热启动都走这里 —— SwiftUI 会把启动时那条 URL 也送进来。
+        .onOpenURL { url in model.handleOpenURL(url) }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active {
+            switch phase {
+            case .active:
                 model.refreshMicAuthStatus()
+                model.alerts.refreshAuthorization()
+                // 回到前台就不用保活了：真正在用的时候系统本来也不会杀它。
+                model.setOnDuty(false)
+            case .background:
+                // 退后台：值班开关开着才挂静音会话。见 AppSettings.onDuty。
+                model.setOnDuty(settings.onDuty)
+            default:
+                break
             }
         }
     }

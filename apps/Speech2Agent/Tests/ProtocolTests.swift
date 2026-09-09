@@ -94,6 +94,28 @@ final class ClientFrameTests: XCTestCase {
         XCTAssertEqual(fields["choice"] as? String, "再想想")
     }
 
+    func testReportAcceptAndDecline() throws {
+        XCTAssertEqual(
+            try ClientFrame.reportAccept(taskID: "t-7").jsonString(),
+            #"{"task_id":"t-7","type":"report_accept"}"#
+        )
+        XCTAssertEqual(
+            try ClientFrame.reportDecline(taskID: "t-7").jsonString(),
+            #"{"task_id":"t-7","type":"report_decline"}"#
+        )
+    }
+
+    /// 冷启动直达：Bark 通知点开 / URL scheme 唤起时 hello 要带上它，
+    /// 服务端 `_open_report_task` 读的是 `open_report.task_id`。
+    func testHelloCarriesOpenReport() throws {
+        let fields = try json(.hello(token: nil, deviceToken: nil, openReport: "t-9"))
+        let open = try XCTUnwrap(fields["open_report"] as? [String: Any])
+        XCTAssertEqual(open["task_id"] as? String, "t-9")
+
+        // 平时不带这个字段：带一个空的会让服务端每次连上都去队列里空捞一次
+        XCTAssertNil(try json(.hello(token: nil, deviceToken: nil))["open_report"])
+    }
+
     func testSessionCloseFrame() throws {
         // 服务端 CONTROL_TYPES 里的字面量，拼错就是"退出会话页之后
         // transcript 还在推"，而屏幕上完全看不出来。
@@ -220,16 +242,60 @@ final class ServerFrameTests: XCTestCase {
         XCTAssertEqual(request.prompt, "用哪个方案？")
     }
 
+    func testDecodeReportIsFlatLikePermissionRequest() throws {
+        let text = """
+        {"type":"report","session_id":"a1","task_id":"t-3",
+         "text":"改完了三个文件，都过了测试。","kind":"done"}
+        """
+        guard case .report(let report) = try XCTUnwrap(ServerFrame.decode(text)) else {
+            return XCTFail("不是 report")
+        }
+        XCTAssertEqual(report.taskID, "t-3")
+        XCTAssertEqual(report.sessionID, "a1")
+        XCTAssertEqual(report.title, "任务完成")
+        XCTAssertFalse(report.needsDecision)
+    }
+
+    /// 权限请求和回合结束走同一套通知，只是标题换个说法。
+    func testWaitingReportsAskForApproval() throws {
+        for kind in ["needs_confirm", "needs_plan", "needs_choice"] {
+            let text = #"{"type":"report","task_id":"t","kind":"\#(kind)","text":"要我继续吗"}"#
+            guard case .report(let report) = try XCTUnwrap(ServerFrame.decode(text)) else {
+                return XCTFail("不是 report")
+            }
+            XCTAssertTrue(report.needsDecision, kind)
+            XCTAssertEqual(report.title, "需要你批准")
+        }
+    }
+
+    func testReportPreviewIsTrimmedTo60() throws {
+        let long = String(repeating: "改", count: 200)
+        let report = IncomingReport(sessionID: "a", taskID: "t", text: long, kind: "done")
+        XCTAssertEqual(report.preview.count, 61)  // 60 字 + 省略号
+        XCTAssertTrue(report.preview.hasSuffix("…"))
+    }
+
+    func testDecodeReportTaken() throws {
+        let frame = try XCTUnwrap(ServerFrame.decode(
+            #"{"type":"report_taken","task_id":"t-3","reason":"taken"}"#))
+        guard case .reportTaken(let taskID, let reason) = frame else {
+            return XCTFail("不是 report_taken")
+        }
+        XCTAssertEqual(taskID, "t-3")
+        XCTAssertEqual(reason, "taken")
+    }
+
     func testDecodeError() {
         XCTAssertEqual(ServerFrame.decode(#"{"type":"error","message":"token 不匹配"}"#),
                        .error(message: "token 不匹配"))
     }
 
-    /// 认不出的帧不该让解码整个失败：M6 会加 report，那时旧版 App
-    /// 就该是这个表现 —— 忽略它，别断线。
+    /// 认不出的帧不该让解码整个失败：服务端随时可能加新帧（M6 的 report
+    /// 就是这么加进来的，这条断言原本用的就是它），旧版 App 该忽略它、
+    /// 别断线。
     func testUnknownFrameDegradesGracefully() {
-        XCTAssertEqual(ServerFrame.decode(#"{"type":"report","text":"跑完了"}"#),
-                       .unknown(type: "report"))
+        XCTAssertEqual(ServerFrame.decode(#"{"type":"某种新帧","text":"跑完了"}"#),
+                       .unknown(type: "某种新帧"))
         XCTAssertNil(ServerFrame.decode("不是 JSON"))
         XCTAssertNil(ServerFrame.decode(#"{"没有":"type"}"#))
     }

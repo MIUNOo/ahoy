@@ -41,6 +41,11 @@ final class GatewayClient: ObservableObject {
 
     private var url: URL?
     private var token: String = ""
+    /// 冷启动直达：Bark 通知点开或 URL scheme 唤起时，下一发 `hello` 要带上
+    /// 「我是来听这条播报的」。发出去就清掉——重连时再带一次，服务端会去
+    /// 队列里重新取，那条早已销账的播报会被当成"没有稿子"，日志里一句
+    /// 莫名其妙的警告。
+    var openReportTask: String?
     private var socket: URLSessionWebSocketTask?
     private var receiveTask: Task<Void, Never>?
     private var reconnectTask: Task<Void, Never>?
@@ -104,7 +109,15 @@ final class GatewayClient: ObservableObject {
 
         // 握手帧必须是第一帧，服务端 5 秒不见就踢（HANDSHAKE_TIMEOUT）。
         // 不等任何「连上了」的回调：URLSession 会把发送排在握手完成之后。
-        send(.hello(token: token.isEmpty ? nil : token, deviceToken: nil))
+        send(.hello(
+            token: token.isEmpty ? nil : token,
+            deviceToken: nil,
+            openReport: openReportTask
+        ))
+        if let task = openReportTask {
+            AppLog.info("hello 带上 open_report \(task)")
+            openReportTask = nil
+        }
         onReady?()
         // 这里**不**置 .connected、**不**清 attempt。webSocketTask.resume()
         // 只是「开始尝试」，服务端没起来时它照样成功返回，于是每次重连都被

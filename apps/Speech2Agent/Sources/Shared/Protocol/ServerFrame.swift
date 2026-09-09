@@ -3,7 +3,7 @@ import Foundation
 /// S→C 的文本帧。
 ///
 /// 解码故意宽容：先当成一个 JSON 对象读进来，再按 `type` 挑字段。理由是
-/// 服务端随时可能往某帧上加字段（M6 的 `report` 就在路上），而
+/// 服务端随时可能往某帧上加字段（M6 的 `report` 就是这么加进来的），而
 /// `JSONDecoder` 配 struct 的严格解码遇到形状不符会整帧抛错 —— 表现是屏幕
 /// 突然不再更新，日志里只有一句 typeMismatch。认不出的帧走 `.unknown`，
 /// 记一行日志接着跑。
@@ -20,6 +20,10 @@ enum ServerFrame: Equatable {
     case transcript(TranscriptEvent)
     case permissionRequest(PermissionRequest)
     case taskEvent(task: [String: JSONValue])
+    /// 有一条播报要念给你听 —— 响铃（M6）。
+    case report(IncomingReport)
+    /// 铃收起来：别人接走了 / 超时 / 被拒。
+    case reportTaken(taskID: String, reason: String)
     case error(message: String)
     case unknown(type: String)
 
@@ -56,6 +60,11 @@ enum ServerFrame: Equatable {
             return .permissionRequest(PermissionRequest(json: root))
         case "task_event":
             return .taskEvent(task: root["task"]?.objectValue ?? [:])
+        case "report":
+            // 和 permission_request 一样是平铺的（`send_text("report", ...)`）。
+            return .report(IncomingReport(json: root))
+        case "report_taken":
+            return .reportTaken(taskID: str("task_id"), reason: str("reason"))
         case "error":
             return .error(message: str("message"))
         default:

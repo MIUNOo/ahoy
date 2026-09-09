@@ -122,3 +122,44 @@ struct PermissionRequest: Identifiable, Equatable, Sendable {
         return description
     }
 }
+
+/// 一条等着念给你听的播报（M6 的回拨）。
+///
+/// 字段照服务端 `AppClient.send_report`。`kind` 就是任务状态，不另分一套：
+/// 权限请求和回合结束走同一套通知——它们的交互（响铃、接听、在会话页里
+/// 听）一模一样，分成两条帧只会让 App 维护两份响铃逻辑。
+struct IncomingReport: Identifiable, Equatable, Sendable {
+    var sessionID: String
+    var taskID: String
+    var text: String
+    var kind: String
+
+    var id: String { taskID }
+
+    init(json: [String: JSONValue]) {
+        sessionID = json["session_id"]?.stringValue ?? ""
+        taskID = json["task_id"]?.stringValue ?? ""
+        text = json["text"]?.stringValue ?? ""
+        kind = json["kind"]?.stringValue ?? "done"
+    }
+
+    init(sessionID: String, taskID: String, text: String, kind: String) {
+        self.sessionID = sessionID
+        self.taskID = taskID
+        self.text = text
+        self.kind = kind
+    }
+
+    /// 在等你拍板，而不是干完了。标题、CallKit 来电名都看它。
+    var needsDecision: Bool {
+        kind == "needs_confirm" || kind == "needs_plan" || kind == "needs_choice"
+    }
+
+    var title: String { needsDecision ? "需要你批准" : "任务完成" }
+
+    /// 通知正文：播报稿前 60 字。通知栏本来也放不下更多，而全文接听后会念。
+    var preview: String {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.count > 60 ? String(trimmed.prefix(60)) + "…" : trimmed
+    }
+}

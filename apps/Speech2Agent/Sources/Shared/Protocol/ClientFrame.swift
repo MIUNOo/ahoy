@@ -11,7 +11,9 @@ enum ClientFrame: Equatable {
     /// 握手。必须是连接上的第一帧，5 秒内不到就被踢。
     /// `token` 为空时干脆不带这个字段：服务端 `expected_token` 为空是「不校验」，
     /// 带一个空串反而在配了 token 的服务端上必然失败。
-    case hello(token: String?, deviceToken: String?)
+    /// `openReport` 是冷启动直达：Bark 通知点开、URL scheme 唤起时带上
+    /// 「我是来听这条播报的」，服务端等同一次 `report_accept`。
+    case hello(token: String?, deviceToken: String?, openReport: String? = nil)
     /// 按住说话按下。服务端据此打断当前播报。
     case talkStart
     /// 松开。服务端把攒着的尾巴补一帧再判端点。
@@ -27,6 +29,10 @@ enum ClientFrame: Equatable {
     case permission(requestID: String, decision: PermissionDecision)
     /// 回答 agent 的多选提问（AskUserQuestion）。
     case answer(requestID: String, choice: JSONValue)
+    /// 接听一条播报：服务端在这条连接上绑好会话、念出来、念完销账。
+    case reportAccept(taskID: String)
+    /// 「稍后」。所有在线连接都拒了这次响铃才算失败。
+    case reportDecline(taskID: String)
     /// 主动结束会话。服务端的读循环收到就 return。
     case bye
 
@@ -44,11 +50,14 @@ enum ClientFrame: Equatable {
 
     var payload: [String: JSONValue] {
         switch self {
-        case .hello(let token, let deviceToken):
+        case .hello(let token, let deviceToken, let openReport):
             var fields: [String: JSONValue] = ["type": .string("hello")]
             if let token, !token.isEmpty { fields["token"] = .string(token) }
             if let deviceToken, !deviceToken.isEmpty {
                 fields["device_token"] = .string(deviceToken)
+            }
+            if let openReport, !openReport.isEmpty {
+                fields["open_report"] = .object(["task_id": .string(openReport)])
             }
             return fields
         case .talkStart:
@@ -79,6 +88,10 @@ enum ClientFrame: Equatable {
                 "request_id": .string(requestID),
                 "choice": choice,
             ]
+        case .reportAccept(let taskID):
+            return ["type": .string("report_accept"), "task_id": .string(taskID)]
+        case .reportDecline(let taskID):
+            return ["type": .string("report_decline"), "task_id": .string(taskID)]
         case .bye:
             return ["type": .string("bye")]
         }

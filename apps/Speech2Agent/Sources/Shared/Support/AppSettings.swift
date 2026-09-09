@@ -12,6 +12,7 @@ final class AppSettings: ObservableObject {
         static let gatewayURL = "gatewayURL"
         static let token = "authToken"
         static let configured = "configured"
+        static let onDuty = "onDuty"
     }
 
     /// 默认值和 `.env.example` 的 `WS_PORT=8092` 对齐。
@@ -33,11 +34,25 @@ final class AppSettings: ObservableObject {
         didSet { defaults.set(configured, forKey: Key.configured) }
     }
 
+    /// 值班开关（M6）：iOS 上退到后台时是否保持音频会话，好让进程别死、
+    /// WS 别断，回拨那声铃才响得出来。
+    ///
+    /// **默认开**：不开的话 M6 的核心场景（锁屏响铃）根本不成立，而
+    /// 「为什么不响」对用户来说是不可诊断的。愿意省电就自己关，代价是
+    /// App 被系统回收后只剩 Bark 通知那条路。
+    ///
+    /// macOS 上这个开关没有意义（那边没有后台限制），设置页里也不显示。
+    @Published var onDuty: Bool {
+        didSet { defaults.set(onDuty, forKey: Key.onDuty) }
+    }
+
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         gatewayURL = defaults.string(forKey: Key.gatewayURL) ?? Self.defaultGatewayURL
         token = defaults.string(forKey: Key.token) ?? ""
         configured = defaults.bool(forKey: Key.configured)
+        // `bool(forKey:)` 对没写过的键返回 false，而这个开关要默认开。
+        onDuty = defaults.object(forKey: Key.onDuty) as? Bool ?? true
     }
 
     var url: URL? { URL(string: gatewayURL) }

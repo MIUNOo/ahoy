@@ -91,3 +91,67 @@ struct MicPermissionBanner: View {
         #endif
     }
 }
+
+/// 通知没授权时的提醒。M4 那套横幅的第三条。
+///
+/// 为什么值得单独一条：回拨的整条链路都指望那声铃。通知被拒时 App 一切
+/// 正常、日志一切正常，只是**永远不响**——而用户的结论会是「回拨坏了」。
+struct NotificationPermissionBanner: View {
+    let authorized: Bool
+
+    var body: some View {
+        if !authorized {
+            HStack(spacing: 8) {
+                Image(systemName: "bell.slash.fill")
+                Text("通知未授权，任务完成时不会响铃").font(.caption)
+                Spacer()
+                Button("去系统设置开启") { openNotificationSettings() }
+                    .font(.caption.weight(.semibold))
+                    .buttonStyle(.plain)
+                    .underline()
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(Color.orange.opacity(0.9))
+            .foregroundStyle(.white)
+        }
+    }
+
+    private func openNotificationSettings() {
+        #if os(macOS)
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.notifications") {
+            NSWorkspace.shared.open(url)
+        }
+        #else
+        if let url = URL(string: UIApplication.openSettingsURLString) {
+            UIApplication.shared.open(url)
+        }
+        #endif
+    }
+}
+
+/// 「有一条播报等着念给你听」——App 内那条接听条（M6）。
+///
+/// 和系统通知并存，不是二选一：通知负责把人叫过来（窗口关着、在别的空间），
+/// 这条负责人已经在看着屏幕时那一路——那时再让他去点通知中心就太绕了。
+struct IncomingReportBar: View {
+    let report: IncomingReport
+    let onAccept: () -> Void
+    let onDecline: () -> Void
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: report.needsDecision ? "hand.raised.fill" : "checkmark.circle.fill")
+            VStack(alignment: .leading, spacing: 2) {
+                Text(report.title).font(.callout.weight(.semibold))
+                Text(report.preview).font(.caption).lineLimit(2)
+            }
+            Spacer()
+            Button("稍后", action: onDecline).buttonStyle(.bordered)
+            Button("接听", action: onAccept).buttonStyle(.borderedProminent)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(.thinMaterial)
+    }
+}

@@ -23,6 +23,19 @@ final class AudioIO: @unchecked Sendable {
 
     private let engine = AVAudioEngine()
     private let player = AVAudioPlayerNode()
+    #if os(iOS)
+    /// 后台保活专用的第二个播放节点，一直循环播一段静音（M6）。
+    ///
+    /// **为什么要第二个节点**：保活的静音和真正的播报共用一个节点的话，
+    /// 静音块会插在播报的音频块中间，听起来一卡一卡的。各占一个节点，
+    /// 混音器把它们叠在一起，互不干扰。
+    ///
+    /// **为什么要保活**：免费账号没有 PushKit，App 进程一死就再也叫不醒。
+    /// `audio` 后台模式 + 一个活着的音频会话 = 进程不死、WS 不断，那声铃
+    /// 才响得出来。代价是耗电，所以挂在「值班开关」后面（见 AppSettings）。
+    private let keepAlivePlayer = AVAudioPlayerNode()
+    private let keepingAlive = OSAllocatedUnfairLock(initialState: false)
+    #endif
     /// 播放端的格式：8k 单声道 float。播放节点只吃 float，而引擎会替我们把
     /// 8k 升到输出设备的原生采样率，不用自己写升采样。
     private let playFormat = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 1)!
@@ -119,6 +132,10 @@ final class AudioIO: @unchecked Sendable {
         do {
             engine.attach(player)
             engine.connect(player, to: engine.mainMixerNode, format: playFormat)
+            #if os(iOS)
+            engine.attach(keepAlivePlayer)
+            engine.connect(keepAlivePlayer, to: engine.mainMixerNode, format: playFormat)
+            #endif
             engine.prepare()
             try engine.start()
             player.play()
@@ -192,6 +209,41 @@ final class AudioIO: @unchecked Sendable {
             engine.stop()
             ready.withLock { $0 = false }
         }
+    }
+
+    /// 值班保活：退到后台时保持音频会话活着，进程不死、WS 不断（M6）。
+    ///
+    /// macOS 上是空操作——那边没有后台限制，App 挂着就一直活着，这正是
+    /// 「Mac 常驻是保证送达的那条通道」的由来。
+    func setKeepAlive(_ on: Bool) {
+        #if os(iOS)
+        queue.async { [self] in
+            guard isReady else { return }
+            let already = keepingAlive.withLock { $0 }
+            guard already != on else { return }
+            keepingAlive.withLock { $0 = on }
+            if on {
+                // 一秒静音，循环播。缓冲区本身全是 0，混进去听不见，
+                // 但对系统来说这个 App「正在播放音频」，于是不被挂起。
+                let frames = AVAudioFrameCount(Self.sampleRate)
+                guard let buffer = AVAudioPCMBuffer(
+                    pcmFormat: playFormat, frameCapacity: frames
+                ) else { return }
+                buffer.frameLength = frames
+                if let channel = buffer.floatChannelData?[0] {
+                    channel.update(repeating: 0, count: Int(frames))
+                }
+                keepAlivePlayer.scheduleBuffer(buffer, at: nil, options: .loops)
+                keepAlivePlayer.play()
+                AppLog.info("值班保活已开启（静音音频会话挂着）")
+            } else {
+                keepAlivePlayer.stop()
+                AppLog.info("值班保活已关闭")
+            }
+        }
+        #else
+        _ = on
+        #endif
     }
 
     private func configureSession() {

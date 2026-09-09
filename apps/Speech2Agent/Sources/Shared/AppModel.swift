@@ -56,6 +56,16 @@ final class AppModel: ObservableObject {
     /// `.notDetermined`，哪怕上次已经被拒过。
     @Published var micAuthStatus: AVAuthorizationStatus = AudioIO.microphoneAuthorization
 
+    // ── 回拨播报（M6）──────────────────────────────────
+    /// 正响着的那条播报。App 内那条「接听 / 稍后」横幅看它。
+    @Published var incomingReport: IncomingReport?
+    /// 系统通知：Mac 上回拨的主力（窗口多半关着，App 内横幅没人看得见）。
+    let alerts = ReportAlerts()
+    #if os(iOS)
+    /// iOS 走 CallKit 报来电：锁屏全屏 UI、可穿透静音。
+    let calls = CallProvider()
+    #endif
+
     /// 已收到的最大 transcript seq。断线重连时带回去补齐（`session_open.after_seq`）。
     private(set) var lastSeq = 0
     /// 收到过的所有权限请求，按 request_id 存着。
@@ -95,6 +105,15 @@ final class AppModel: ObservableObject {
             // 就是一次抖动。`sendAudio` 是 nonisolated 的就为这个。
             self?.client.sendAudio(frame)
         }
+        // 系统通知和 CallKit 是同一件事的两个外壳：接听 = report_accept，
+        // 拒接 = report_decline。两条路打到同一对方法，行为不许分叉。
+        alerts.onAccept = { [weak self] taskID in self?.acceptReport(taskID: taskID) }
+        alerts.onDecline = { [weak self] taskID in self?.declineReport(taskID: taskID) }
+        #if os(iOS)
+        calls.onAccept = { [weak self] taskID in self?.acceptReport(taskID: taskID) }
+        calls.onDecline = { [weak self] taskID in self?.declineReport(taskID: taskID) }
+        calls.onAudioSessionActivated = { [weak self] in self?.audio.start() }
+        #endif
     }
 
     // ── 连接 ────────────────────────────────────────────
@@ -121,6 +140,10 @@ final class AppModel: ObservableObject {
         // 那条路上也要 startInput()，而它和这里共用一条串行队列 —— 反过来
         // 的话装麦克风会排在 attach(player) 前面，动的是一张还没接好的图。
         audio.start()
+        // 通知权限首启问一次。回拨的整条链路都指望那声铃，被拒时会话列表
+        // 顶上会挂一条横幅说明（NotificationPermissionBanner）——沉默地
+        // 不响是最坏的结果。
+        alerts.requestAuthorization()
         connect()
     }
 
@@ -259,6 +282,91 @@ final class AppModel: ObservableObject {
         return nil
     }
 
+    // ── 回拨播报（M6）──────────────────────────────────
+
+    /// 服务端说有一条播报要念。响铃：系统通知 +（iOS）CallKit 来电 +
+    /// App 内那条横幅，三个外壳同一件事。
+    private func ring(_ report: IncomingReport) {
+        AppLog.info("收到 report \(report.taskID) kind=\(report.kind) session=\(report.sessionID)")
+        incomingReport = report
+        alerts.post(report)
+        #if os(iOS)
+        calls.report(report, title: title(of: report.sessionID))
+        #endif
+    }
+
+    /// 接听。**不切页面**——服务端在 `play_report` 里会把这条连接绑到那条
+    /// 会话上并回一帧 bound 的 session_event，页面跟着那一帧走（见
+    /// `SessionListView` 上挂的 onChange）。自己抢先切的话，两边同时改
+    /// 导航状态，会看到页面闪一下又跳回去。
+    func acceptReport(taskID: String) {
+        guard !taskID.isEmpty else { return }
+        AppLog.info("接听播报 \(taskID)")
+        clearRing(taskID: taskID)
+        // 播报音频照常从 WS 二进制帧进播放引擎，所以引擎得先起来。
+        // 冷启动那条路上 `start()` 已经调过，这里是幂等的。
+        audio.start()
+        client.send(.reportAccept(taskID: taskID))
+    }
+
+    func declineReport(taskID: String) {
+        guard !taskID.isEmpty else { return }
+        AppLog.info("稍后 \(taskID)")
+        clearRing(taskID: taskID)
+        client.send(.reportDecline(taskID: taskID))
+    }
+
+    /// 别人接走了 / 超时 / 被拒 —— 服务端让收铃。
+    private func dismissRing(taskID: String, reason: String) {
+        AppLog.info("report_taken \(taskID) reason=\(reason)")
+        clearRing(taskID: taskID)
+    }
+
+    private func clearRing(taskID: String) {
+        if incomingReport?.taskID == taskID { incomingReport = nil }
+        alerts.dismiss(taskID: taskID)
+        #if os(iOS)
+        calls.end(taskID: taskID)
+        #endif
+    }
+
+    /// URL scheme 唤起：`speech2agent://report?session=&task=`。
+    ///
+    /// 冷启动（App 没在跑）和热启动（在后台）走同一条路：把 task_id 交给
+    /// 下一发 `hello` 带上去，服务端等同一次 report_accept。已经连着的话
+    /// 直接发一帧 —— 那时 hello 早发过了，等重连才念就太晚了。
+    func handleOpenURL(_ url: URL) {
+        guard url.scheme == "speech2agent", url.host == "report" else {
+            AppLog.warn("不认识的 URL：\(url.absoluteString)")
+            return
+        }
+        let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        let taskID = items.first { $0.name == "task" }?.value ?? ""
+        let sessionID = items.first { $0.name == "session" }?.value ?? ""
+        guard !taskID.isEmpty else {
+            AppLog.warn("URL 里没有 task：\(url.absoluteString)")
+            return
+        }
+        AppLog.info("URL scheme 唤起：task=\(taskID) session=\(sessionID)")
+        if connection == .connected {
+            acceptReport(taskID: taskID)
+        } else {
+            // 还没连上（冷启动最常见）。交给 hello 带上去，一次往返就闭环。
+            client.openReportTask = taskID
+            if !sessionID.isEmpty { desiredSessionID = sessionID }
+        }
+    }
+
+    /// 值班：退后台时保持音频会话，进程不死、WS 不断（iOS）。
+    /// macOS 上是空操作——那边没有后台限制。
+    func setOnDuty(_ on: Bool) {
+        audio.setKeepAlive(on)
+    }
+
+    private func title(of sessionID: String) -> String {
+        sessions.first { $0.id == sessionID }?.displayTitle ?? "会话"
+    }
+
     // ── 收帧 ────────────────────────────────────────────
 
     private func handle(_ frame: ServerFrame) {
@@ -285,6 +393,10 @@ final class AppModel: ObservableObject {
         case .taskEvent:
             // 状态变化在 transcript 和 session_event 里都看得到，不重复渲染。
             break
+        case .report(let report):
+            ring(report)
+        case .reportTaken(let taskID, let reason):
+            dismissRing(taskID: taskID, reason: reason)
         case .error(let message):
             serverError = message
             AppLog.warn("服务端 error：\(message)")

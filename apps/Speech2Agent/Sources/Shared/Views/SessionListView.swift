@@ -16,6 +16,7 @@ struct SessionListView: View {
             // 从「还没有会话」里摘出来，不然验收时撞到的就是这个坑
             // （重连了一千多次，屏幕上什么都看不出来）。
             ConnectionBanner(status: model.connection, gatewayURL: model.settings.gatewayURL)
+            NotificationPermissionBanner(authorized: model.alerts.authorized)
             list
         }
         .navigationTitle("会话")

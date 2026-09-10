@@ -55,6 +55,17 @@ final class AppModel: ObservableObject {
     /// `scenePhase` 回调）。初始值先查一次，不然刚启动那一瞬间是过期的
     /// `.notDetermined`，哪怕上次已经被拒过。
     @Published var micAuthStatus: AVAuthorizationStatus = AudioIO.microphoneAuthorization
+    /// 麦克风采集**此刻是不是真的活着**（`AudioIO.hasInput` 的镜像）。
+    ///
+    /// **和 `micAuthStatus` 是两回事，缺了它就是静默失败**：授权是用户点的，
+    /// 这个是音频图的实况。iPhone 15 上翻车的形状正是「授权好好的、tap 没
+    /// 装上」——旧代码只看授权，于是按钮照亮、`talk_start` 照发、音频一帧
+    /// 没有，界面上零迹象，只有控制台里一闪而过的一行警告。现在它驱动
+    /// 会话页顶部那条横幅和说话按钮的置灰。
+    ///
+    /// 初值是 false：App 刚起来时 tap 确实还没装（`audio.start()` 只起播放），
+    /// 进会话页 `startInput()` 装上之后回调会把它翻成 true。
+    @Published var captureAlive = false
 
     // ── 回拨播报（M6）──────────────────────────────────
     /// 正响着的那条播报。App 内那条「接听 / 稍后」横幅看它。
@@ -84,6 +95,9 @@ final class AppModel: ObservableObject {
     private var desiredWorkdir: String?
     /// 记过「第一个下行音频帧」那一行没有。
     private var loggedFirstAudio = false
+    /// 这一次按住说话是什么时候按下的。松开时用它算出「按了多少毫秒」，
+    /// 和 `audio.talkTally` 一起打成一行可核对的账（见 `stopTalking()`）。
+    private var talkStartedAt: Date?
     /// `start()` 跑过没有。见那里的注释。
     private var hasStarted = false
     #if DEBUG
@@ -109,6 +123,12 @@ final class AppModel: ObservableObject {
             audio.play(data)
         }
         client.onReady = { [weak self] in self?.resumeAfterConnect() }
+        // 采集活没活着要一路捅到界面上。回调在 AudioIO 自己的队列上来，
+        // 跳回 MainActor 再改 @Published —— 不跳的话 SwiftUI 会在后台线程
+        // 上收到 objectWillChange，运行时紫色警告起步、偶发崩溃收尾。
+        audio.onCaptureAliveChanged = { [weak self] alive in
+            Task { @MainActor in self?.captureAlive = alive }
+        }
         audio.onFrame = { [weak self] frame in
             // 音频实时线程直接进 WS，不绕 MainActor：20ms 一帧，排一次队
             // 就是一次抖动。`sendAudio` 是 nonisolated 的就为这个。
@@ -190,6 +210,9 @@ final class AppModel: ObservableObject {
     /// 操作，多调不亏。
     func enterForeground() {
         refreshMicAuthStatus()
+        // 采集状态也对一次表。回调只在「变化时」响，而 App 待在后台期间
+        // 音频图可能被系统收拾过又自己恢复了，回前台这一刻直接读真值最稳。
+        captureAlive = audio.isCapturing
         alerts.refreshAuthorization()
         audio.resumeForeground()
     }
@@ -256,10 +279,26 @@ final class AppModel: ObservableObject {
 
     func startTalking() {
         // 光靠视图把按钮置灰不够：macOS 上空格键走的是 `onKeyPress`，直接
-        // 调到这里，不经过按钮的 hit-test。真正的闸得摆在这儿——没有麦克风
-        // 权限就是「一帧都发不出去」，与其让用户按了没反应去猜，不如干脆
-        // 什么也不做（横幅已经在说为什么了）。
-        guard !isTalking, micAuthStatus == .authorized else { return }
+        // 调到这里，不经过按钮的 hit-test。真正的闸得摆在这儿。
+        //
+        // **闸有两半，M7 补上了第二半**：授权拿到了不等于 tap 装上了。
+        // 只看授权的话，tap 没装上时按钮照按、日志照打「按住说话」、
+        // `talk_start` 照发到服务端，音频一帧没有——服务端等一段永远不来的
+        // 音频，用户看到的是「派活收不到输入」，两边日志都「正常」。
+        guard !isTalking else { return }
+        guard TalkGate.canTalk(authorized: micAuthStatus == .authorized, captureAlive: captureAlive) else {
+            // 没授权那半边不吭声：横幅和置灰的按钮已经在说为什么了，
+            // 每按一次刷一行日志只是噪音。
+            guard micAuthStatus == .authorized else { return }
+            // 采集没活这半边必须响，并且**顺手再给它一轮机会**——用户按下
+            // 按钮就是最强的「我现在就要说话」信号，值得把 5 秒的重试窗口
+            // 整个再花一遍。上一轮的坑正是「烧完就永久放弃，再按一百次都
+            // 没人再试」。
+            AppLog.warn("按住说话被挡下：麦克风采集没活着（tap 没装上），不发 talk_start；重开一轮装 tap")
+            retryCapture()
+            return
+        }
+        talkStartedAt = Date()
         isTalking = true
         // 顺序要紧：先清本地播放缓冲再发 talk_start。反过来的话，服务端打断
         // 之后那几百毫秒的余音还会响，听起来像「我开口了它还在说」。
@@ -275,7 +314,22 @@ final class AppModel: ObservableObject {
         isTalking = false
         audio.isTalking = false
         client.send(.talkEnd)
-        AppLog.info("松开")
+        // **这一行是为了下一次排查**：以前松开只打「松开」两个字，于是
+        // 「一帧都没发出去」和「发了但服务端没识别」在日志上完全一样，
+        // 只能猜。现在按下清零、松开报数，N=0 就是采集断了的铁证。
+        let ms = talkStartedAt.map { Int(Date().timeIntervalSince($0) * 1000) } ?? 0
+        talkStartedAt = nil
+        AppLog.info(audio.talkTally.summary(milliseconds: ms))
+    }
+
+    /// 重新给麦克风采集一轮机会。横幅上那个「重试」按钮，以及
+    /// 「按住说话时发现采集没活着」都走这里。
+    ///
+    /// `startInput()` 是幂等的，并且每调一次就把上一轮的「放弃」清掉重开
+    /// 5 秒窗口（见那边的注释）——所以这里不需要任何自己的状态。
+    func retryCapture() {
+        AppLog.info("重试装麦克风 tap（已授权=\(micAuthStatus == .authorized)，采集当前=\(captureAlive)）")
+        audio.startInput()
     }
 
     // ── 按钮 ────────────────────────────────────────────

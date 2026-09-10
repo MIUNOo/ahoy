@@ -24,8 +24,15 @@ import os
 ///   「没有麦克风」一次放弃，tap 永远装不上。
 ///
 /// 现在的规矩是：**只加不减**。任何要用引擎的地方先过 `ensureEngineRunning()`，
-/// 出问题就 `repair()`；除了装 tap 那一次必须的重启，代码里不再有
-/// `engine.stop()`，也不再有 `setActive(false)`。
+/// 出问题就 `repair()`；全文件只有两处 `engine.stop()`，也不再有
+/// `setActive(false)`：
+///
+/// 1. `installInput()` 里装 tap 之后那一次——改了音频图，引擎必须重启才认；
+/// 2. `currentInputFormat(rebuildIfZero:)` 里读到 0Hz 那一次——I/O 单元把
+///    输入格式钉住了，不拆掉重建就永远读回同一个 0Hz（M7 第二次真机翻车，
+///    「按住说话一帧都没发出去」的根子）。
+///
+/// 这两处停完都立刻拉起来、补播 stash、重挂值班静音，别再加第三处。
 final class AudioIO: @unchecked Sendable {
     static let sampleRate: Double = 8000
     static let frameSamples = 160
@@ -33,6 +40,14 @@ final class AudioIO: @unchecked Sendable {
 
     /// 攒够一帧就调一次。**在音频实时线程上调**，里面别做重活。
     var onFrame: ((Data) -> Void)?
+
+    /// 采集这半边活没活过来/死掉了。**在 `queue` 上调**，不是主线程。
+    ///
+    /// **为什么必须有这条回调**：M7 之前 UI 只知道「系统授权给了没有」，
+    /// 不知道 tap 到底装上没有。授权给了但 tap 没装上时（真机上 0Hz 那条路），
+    /// 按钮照亮、`talk_start` 照发、音频一帧没有，界面上零迹象——这条回调
+    /// 就是把那个真值捅到界面上去，让失败是响的。
+    var onCaptureAliveChanged: ((Bool) -> Void)?
 
     private let engine = AVAudioEngine()
     private let player = AVAudioPlayerNode()
@@ -63,6 +78,8 @@ final class AudioIO: @unchecked Sendable {
     private let talking = OSAllocatedUnfairLock(initialState: false)
     /// 装上麦克风了没。跨线程读（播放在 MainActor，起停在 `queue`），上锁。
     private let hasInput = OSAllocatedUnfairLock(initialState: false)
+    /// 这一次按住说话发了多少帧。按下清零、松开报数，见 `TalkTally`。
+    private let tally = OSAllocatedUnfairLock(initialState: TalkTally())
     /// 进过会话页、要采集了。授权弹窗是异步的，用户点「允许」的时候
     /// `startInput()` 早就返回了 —— 靠这个标记让授权回调把 tap 补上。
     private let wantsInput = OSAllocatedUnfairLock(initialState: false)
@@ -102,6 +119,16 @@ final class AudioIO: @unchecked Sendable {
     /// 问引擎。
     var isEngineRunning: Bool { engine.isRunning }
 
+    /// 麦克风采集**此刻是不是真的活着**（tap 装上了、转换器建好了）。
+    ///
+    /// 给 UI 和 `AppModel.startTalking()` 那道闸用。和「系统授权给了没有」
+    /// 是两回事：授权是用户点的，这个是音频图的实况——真机上后者塌了而前者
+    /// 好好的，正是「按住说话一帧都没发出去」的形状。
+    var isCapturing: Bool { hasInput.withLock { $0 } }
+
+    /// 这一次按住说话到目前为止的账（发了多少帧）。松开时读一次打进日志。
+    var talkTally: TalkTally { tally.withLock { $0 } }
+
     /// 麦克风的系统授权状态。给 UI 层（会话页顶部横幅、说话按钮置灰）用的
     /// 一个只读入口 —— 状态查询本身很便宜（读 TCC 缓存，不碰音频图），
     /// 不需要经过 `queue`，也不用像 `installInputIfPossible()` 那样等音频
@@ -117,7 +144,12 @@ final class AudioIO: @unchecked Sendable {
         get { talking.withLock { $0 } }
         set {
             talking.withLock { $0 = newValue }
-            if newValue { pending.withLock { $0.removeAll(keepingCapacity: true) } }
+            if newValue {
+                pending.withLock { $0.removeAll(keepingCapacity: true) }
+                // 按下就清零。不清的话「本次发出 N 帧」会把上一次的也算进来，
+                // 而这行日志存在的全部意义就是 N=0 时那个铁证。
+                tally.withLock { $0.reset() }
+            }
         }
     }
 
@@ -175,6 +207,12 @@ final class AudioIO: @unchecked Sendable {
     /// 不会把「你好，我在」拦腰截断。
     ///
     /// 幂等：进出会话页会反复调，装过就不再动音频图。
+    ///
+    /// **每调一次就重开一轮重试**（`resetInputRetry()` 把上一轮的放弃清掉）。
+    /// 所以 `AppModel` 在两个地方调它：进会话页，以及**每一次按住说话时发现
+    /// 采集没活着**。用户按下按钮就是最强的「我现在就要说话」信号，那一刻
+    /// 值得把 5 秒的重试窗口整个再花一遍——上一轮的坑正是「烧完 3 秒就永久
+    /// 放弃，之后再按一百次都没人再试」。
     func startInput() {
         wantsInput.withLock { $0 = true }
         queue.async { [self] in
@@ -495,7 +533,11 @@ final class AudioIO: @unchecked Sendable {
         }
         // 取格式之前必须先确保会话活着：不活着时它给的是 0Hz。
         activateSession()
-        let format = currentInputFormat()
+        // 第 3 次、第 7 次读之前把引擎停一次逼 I/O 单元重建。理由长得放不下，
+        // 见 `InputFormatPolicy.shouldRebuildEngine` —— 一句话：0Hz 是被钉住的
+        // 缓存，原地重读一百次也还是 0Hz。
+        let rebuild = InputFormatPolicy.shouldRebuildEngine(beforeAttempt: inputAttempt)
+        let format = currentInputFormat(rebuildIfZero: rebuild)
         switch InputFormatPolicy.check(
             sampleRate: format.sampleRate, channelCount: format.channelCount, attempt: inputAttempt
         ) {
@@ -505,8 +547,12 @@ final class AudioIO: @unchecked Sendable {
         case .retry(let attempt):
             inputAttempt = attempt
             inputRetryScheduled = true
+            // **每一轮都把三个诊断值打出来**：没有它们，「格式 0Hz」这四个字
+            // 在真机日志里说明不了任何事，上一轮就是这么卡住的。看法见
+            // `inputDiagnostics()` 上的注释。
             AppLog.warn(
-                "输入格式还是 \(format)（会话多半还没落定），0.5 秒后第 \(attempt) 次重试"
+                "输入格式还是 \(format)，0.5 秒后第 \(attempt)/\(InputFormatPolicy.maxAttempts) 次重试；"
+                + inputDiagnostics()
             )
             queue.asyncAfter(deadline: .now() + 0.5) { [self] in
                 // 不重置 `sessionActive`：`activateSession()` 本来每次都会
@@ -518,7 +564,11 @@ final class AudioIO: @unchecked Sendable {
         case .giveUp:
             inputAttempt = 0
             inputGaveUp = true
-            AppLog.warn("没有可用的音频输入设备（格式 \(format)），只做播放；回前台或换路由时会再试")
+            AppLog.warn(
+                "这一轮没能装上麦克风（格式 \(format)），只做播放；"
+                + "再按一次「按住说话」或点横幅上的「重试」会重开一轮。"
+                + inputDiagnostics()
+            )
         }
     }
 
@@ -526,23 +576,92 @@ final class AudioIO: @unchecked Sendable {
     ///
     /// **不能随便碰 `engine.inputNode`**：会话还不允许录音的时候，光是读这个
     /// 属性就会重配音频图，把刚起来的引擎又弄停（模拟器上实测，日志里是一串
-    /// 「音频引擎已启动」刷屏）。所以先问会话答不答应。
-    private func currentInputFormat() -> AVAudioFormat {
+    /// 「音频引擎已启动」刷屏）。所以先问会话的 category 答不答应。
+    ///
+    /// **这里刻意不再拿 `session.isInputAvailable` 当闸**：它为假时我们直接
+    /// 返回一个自己造的 0Hz，连 `inputNode` 都不碰——于是日志里的「0Hz」到底
+    /// 是引擎给的还是我们自己编的，事后分不出来，而这正是上一轮排查绕远路的
+    /// 原因。现在它只作为诊断值打进日志（见 `inputDiagnostics()`）。
+    ///
+    /// `rebuildIfZero` 为真时，读到 0Hz 会把引擎停掉重建一次再读——那是唯一
+    /// 能让被钉住的输入格式松开的办法。代价是排队中的下行音频会丢，所以只在
+    /// `InputFormatPolicy.shouldRebuildEngine` 说该动手的那两次才传真。
+    private func currentInputFormat(rebuildIfZero: Bool = false) -> AVAudioFormat {
         #if os(iOS)
         let session = AVAudioSession.sharedInstance()
-        guard session.category == .playAndRecord || session.category == .record,
-              session.isInputAvailable
-        else {
-            return AVAudioFormat(
-                commonFormat: .pcmFormatFloat32, sampleRate: 0, channels: 2, interleaved: false
-            ) ?? wireFormat
+        guard session.category == .playAndRecord || session.category == .record else {
+            AppLog.warn("音频会话的 category 是 \(session.category.rawValue)，不允许录音，先不碰 inputNode")
+            return zeroFormat
         }
         #endif
-        return engine.inputNode.inputFormat(forBus: 0)
+        var format = engine.inputNode.inputFormat(forBus: 0)
+        guard format.sampleRate == 0 || format.channelCount == 0, rebuildIfZero else { return format }
+
+        AppLog.warn("输入格式仍是 0Hz，停一次引擎把 I/O 单元拆了重建再读；" + inputDiagnostics())
+        // stop() + reset()：只有把 I/O 单元真的拆掉，下一次读 inputNode 才会
+        // 重新向系统要格式。`reset()` 会清掉播放节点上排队的缓冲，所以下面
+        // 立刻 `ensureEngineRunning()` 把引擎和 player 拉回来，再 `flushStash()`
+        // 把攒着的下行音频补出去 —— 走到这一步说明采集本来就是坏的，
+        // 丢掉正在播的那几百毫秒换回一条能说话的链路，这笔账划得来。
+        engine.stop()
+        engine.reset()
+        activateSession()
+        format = engine.inputNode.inputFormat(forBus: 0)
+        ensureEngineRunning(reason: "重建 I/O 单元")
+        flushStash()
+        restoreKeepAlive()
+        AppLog.info("重建后再读输入格式：\(format)")
+        return format
     }
 
-    /// 重新给输入一轮机会。回前台、换路由、重新授权、引擎重配时调。
+    /// 一个 0Hz 的空格式，代表「这次没读到」。
+    private var zeroFormat: AVAudioFormat {
+        AVAudioFormat(
+            commonFormat: .pcmFormatFloat32, sampleRate: 0, channels: 2, interleaved: false
+        ) ?? wireFormat
+    }
+
+    /// 输入侧的三个系统真值，每一轮重试和放弃时都打出来。
+    ///
+    /// **为什么是这三个**：0Hz 有三种完全不同的病因，而它们在日志上长得一样：
+    ///
+    /// - `isInputAvailable=false` → 系统层面此刻就没有输入（会话没激活、
+    ///   或者 category 不让录）。
+    /// - `availableInputs` 里有麦克风但 `currentRoute.inputs` 是空的 →
+    ///   路由没选到输入。`.allowBluetooth` 连上一个不提供输入的蓝牙设备
+    ///   （蓝牙音箱、部分车机）时就是这个形状。
+    /// - 三个值都正常、格式却还是 0Hz → 那就是 I/O 单元被钉住了，
+    ///   `shouldRebuildEngine` 那条路才是解药。
+    ///
+    /// 正常的 iPhone 应该是：`isInputAvailable=true`、`availableInputs` 里有
+    /// `MicrophoneBuiltIn`、`currentRoute.inputs` 里也有一个（内建或耳机/AirPods）。
+    private func inputDiagnostics() -> String {
+        #if os(iOS)
+        let session = AVAudioSession.sharedInstance()
+        func describe(_ ports: [AVAudioSessionPortDescription]) -> String {
+            ports.isEmpty ? "空" : ports.map { "\($0.portType.rawValue):\($0.portName)" }.joined(separator: "+")
+        }
+        return "isInputAvailable=\(session.isInputAvailable)"
+            + " availableInputs=[\(describe(session.availableInputs ?? []))]"
+            + " currentRoute.inputs=[\(describe(session.currentRoute.inputs))]"
+            + " 输入通道=\(session.inputNumberOfChannels)"
+            + " 会话采样率=\(Int(session.sampleRate))Hz"
+            + " 引擎在跑=\(engine.isRunning)"
+        #else
+        return "引擎在跑=\(engine.isRunning)"
+        #endif
+    }
+
+    /// 重新给输入一轮机会。回前台、换路由、重新授权、引擎重配、以及每次
+    /// `startInput()`（进会话页 / 按住说话 / 点横幅上的「重试」）时调。
+    ///
+    /// **一轮正在跑就别去打断它**：`currentInputFormat(rebuildIfZero:)` 停
+    /// 引擎重建 I/O 单元时会发一条 `AVAudioEngineConfigurationChange`，而那条
+    /// 通知的处理里也会调到这儿。不挡住的话 `inputAttempt` 每轮都被自己清零，
+    /// 这一轮永远走不到 `giveUp`，引擎就每一秒多停一次——一个真的没有输入
+    /// 设备的机器上会无限循环下去，还顺手把播放一起搅黄。
     private func resetInputRetry() {
+        guard !inputRetryScheduled else { return }
         inputAttempt = 0
         inputGaveUp = false
     }
@@ -570,7 +689,7 @@ final class AudioIO: @unchecked Sendable {
             return
         }
         player.play()
-        hasInput.withLock { $0 = true }
+        setCaptureAlive(true)
         installedInputFormat = format
         restoreKeepAlive()
         flushStash()
@@ -583,11 +702,25 @@ final class AudioIO: @unchecked Sendable {
     private func dropInput() {
         if hasInput.withLock({ $0 }) {
             engine.inputNode.removeTap(onBus: 0)
-            hasInput.withLock { $0 = false }
+            setCaptureAlive(false)
         }
         converter = nil
         installedInputFormat = nil
         resetInputRetry()
+    }
+
+    /// 改采集状态的唯一入口：只在真的变了时通知一次。
+    ///
+    /// 只通知变化而不是每次都喊，是因为 `repair()` 从播放、路由、打断恢复
+    /// 好几条路进来，无差别通知会让 UI 每秒收十几次同一个值。
+    private func setCaptureAlive(_ alive: Bool) {
+        let changed = hasInput.withLock { current -> Bool in
+            guard current != alive else { return false }
+            current = alive
+            return true
+        }
+        guard changed else { return }
+        onCaptureAliveChanged?(alive)
     }
 
     // ── 上行 ────────────────────────────────────────────
@@ -633,6 +766,7 @@ final class AudioIO: @unchecked Sendable {
             }
             return out
         }
+        if !frames.isEmpty { tally.withLock { $0.add(frames.count) } }
         for frame in frames { onFrame?(frame) }
     }
 

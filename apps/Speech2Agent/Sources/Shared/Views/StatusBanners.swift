@@ -92,6 +92,41 @@ struct MicPermissionBanner: View {
     }
 }
 
+/// 授权给了、但麦克风采集根本没起来时的提醒。M7 补的第四条。
+///
+/// **为什么非要有这一条**：iPhone 15 上「派活收不到输入」的真实形状是
+/// ——系统授权好好的（所以 `MicPermissionBanner` 不出现）、按钮是亮的、
+/// 日志上「按住说话」照打、`talk_start` 照发到服务端，而 tap 根本没装上，
+/// 音频一帧没有。用户在界面上看不到任何线索，只能猜是网络还是服务端。
+/// 这条横幅就是把那个真值摆到脸上：**失败必须是响的**。
+///
+/// 「重试」而不是「去系统设置」：权限没问题，问题在音频图（0Hz 的输入格式、
+/// 被别的 App 抢走的会话、插了个不提供输入的蓝牙设备）——这些都是重装一次
+/// tap 就可能好的，让用户按一下比让他去设置里瞎找强。
+struct CaptureDeadBanner: View {
+    let authorized: Bool
+    let captureAlive: Bool
+    let onRetry: () -> Void
+
+    var body: some View {
+        if TalkGate.showsCaptureDeadBanner(authorized: authorized, captureAlive: captureAlive) {
+            HStack(spacing: 8) {
+                Image(systemName: "waveform.badge.exclamationmark")
+                Text("麦克风没能启动，只能听不能说").font(.caption)
+                Spacer()
+                Button("重试", action: onRetry)
+                    .font(.caption.weight(.semibold))
+                    .buttonStyle(.plain)
+                    .underline()
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(Color.orange.opacity(0.9))
+            .foregroundStyle(.white)
+        }
+    }
+}
+
 /// 通知没授权时的提醒。M4 那套横幅的第三条。
 ///
 /// 为什么值得单独一条：回拨的整条链路都指望那声铃。通知被拒时 App 一切

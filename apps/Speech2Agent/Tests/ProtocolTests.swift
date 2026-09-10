@@ -519,4 +519,85 @@ final class AudioPolicyTests: XCTestCase {
             InputFormatPolicy.check(sampleRate: 48_000, channelCount: 1, attempt: 3), .usable
         )
     }
+
+    func testRetryWindowIsWideEnoughToOutlastAPermissionPrompt() {
+        // 6 次 × 0.5 秒 = 3 秒，真机上不够：停引擎重建 I/O 单元本身要占掉
+        // 一两次机会，蓝牙切换、TCC 弹窗又各占几次。窗口不到 5 秒就会在
+        // 「还有救」的时候放弃。这条钉住的是那个下限，不是具体数字。
+        XCTAssertGreaterThanOrEqual(Double(InputFormatPolicy.maxAttempts) * 0.5, 5.0)
+        // 第 9 次（attempt=8，还没到 maxAttempts-1）还得继续试。
+        XCTAssertEqual(
+            InputFormatPolicy.check(sampleRate: 0, channelCount: 2, attempt: 8), .retry(attempt: 9)
+        )
+    }
+
+    func testEngineIsRebuiltMidRoundNotOnEveryAttempt() {
+        // 0Hz 是被钉住的缓存：原地重读一百次也还是 0Hz，只有停引擎把 I/O
+        // 单元拆了才可能松开。但停引擎会丢掉排队的下行音频，所以不能每次
+        // 都停——前两次先便宜地重读（「会话刚激活还没落定」那种等一下就好），
+        // 第 3 次和第 7 次才动刀。
+        XCTAssertFalse(InputFormatPolicy.shouldRebuildEngine(beforeAttempt: 0))
+        XCTAssertFalse(InputFormatPolicy.shouldRebuildEngine(beforeAttempt: 1))
+        XCTAssertTrue(InputFormatPolicy.shouldRebuildEngine(beforeAttempt: 2))
+        XCTAssertFalse(InputFormatPolicy.shouldRebuildEngine(beforeAttempt: 3))
+        XCTAssertTrue(InputFormatPolicy.shouldRebuildEngine(beforeAttempt: 6))
+        // 一轮里最多动两次刀：再多就是拿播放换一个已经没戏的采集。
+        let rebuilds = (0..<InputFormatPolicy.maxAttempts)
+            .filter { InputFormatPolicy.shouldRebuildEngine(beforeAttempt: $0) }
+        XCTAssertEqual(rebuilds.count, 2)
+    }
+
+    // ── 能不能说话 ──────────────────────────────────
+
+    func testAuthorizedButDeadCaptureCannotTalk() {
+        // 这条就是 iPhone 15 上「派活收不到输入」的形状：授权好好的、
+        // tap 没装上。旧代码只看左边那半，于是 talk_start 照发、音频一帧
+        // 没有。`AppModel.startTalking()` 走的就是这个判断。
+        XCTAssertFalse(TalkGate.canTalk(authorized: true, captureAlive: false))
+        XCTAssertTrue(TalkGate.canTalk(authorized: true, captureAlive: true))
+        XCTAssertFalse(TalkGate.canTalk(authorized: false, captureAlive: true))
+    }
+
+    func testCaptureDeadBannerOnlyShowsWhenPermissionIsNotTheProblem() {
+        // 采集没活 + 授权给了 → 挂「麦克风没能启动」那条（带重试按钮）。
+        XCTAssertTrue(TalkGate.showsCaptureDeadBanner(authorized: true, captureAlive: false))
+        // 没授权的时候归 MicPermissionBanner 管。两条一起挂着是在同一个
+        // 问题上说两遍，还互相矛盾（一条让去系统设置、一条让点重试）。
+        XCTAssertFalse(TalkGate.showsCaptureDeadBanner(authorized: false, captureAlive: false))
+        XCTAssertFalse(TalkGate.showsCaptureDeadBanner(authorized: true, captureAlive: true))
+    }
+
+    // ── 按住说话的账 ────────────────────────────────
+
+    func testTallyStartsAtZeroAndCountsFrames() {
+        var tally = TalkTally()
+        XCTAssertEqual(tally.frames, 0)
+        tally.add(3)
+        tally.add(2)
+        XCTAssertEqual(tally.frames, 5)
+    }
+
+    func testTallyIsClearedOnEveryPress() {
+        // 按下不清零的话，「本次发出 N 帧」会把上一次的也算进来——而这行
+        // 日志存在的全部意义就是 N=0 时那个铁证，混进旧数据就作废了。
+        var tally = TalkTally()
+        tally.add(120)
+        tally.reset()
+        XCTAssertEqual(tally.frames, 0)
+    }
+
+    func testTallySummaryCallsOutTheZeroFrameCase() {
+        var tally = TalkTally()
+        tally.add(50)
+        let ok = tally.summary(milliseconds: 1_000)
+        XCTAssertTrue(ok.contains("50 帧"))
+        // 一帧 20ms，按住一秒该有 50 帧——把预期值也打出来，读日志的人
+        // 不用心算就能看出「发了但少得多」这种丢帧。
+        XCTAssertTrue(ok.contains("该有约 50 帧"))
+        XCTAssertFalse(ok.contains("一帧都没发出去"))
+
+        let dead = TalkTally().summary(milliseconds: 1_400)
+        XCTAssertTrue(dead.contains("0 帧"))
+        XCTAssertTrue(dead.contains("一帧都没发出去"))
+    }
 }

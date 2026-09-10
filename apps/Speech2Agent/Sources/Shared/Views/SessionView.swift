@@ -10,10 +10,17 @@ struct SessionView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            // 两条横幅都可能同时挂着（网关没连上 + 麦克风也没授权），
+            // 几条横幅都可能同时挂着（网关没连上 + 麦克风也没授权），
             // 叠着显示，都不打断下面的 transcript 和按钮。
+            // 「没授权」和「授权了但采集没起来」互斥（见 `TalkGate`），
+            // 同一时刻最多只出现其中一条。
             ConnectionBanner(status: model.connection, gatewayURL: model.settings.gatewayURL)
             MicPermissionBanner(status: model.micAuthStatus)
+            CaptureDeadBanner(
+                authorized: model.micAuthStatus == .authorized,
+                captureAlive: model.captureAlive,
+                onRetry: { model.retryCapture() }
+            )
             transcript
             Divider()
             controls
@@ -111,17 +118,34 @@ struct SessionView: View {
         }
     }
 
-    /// 麦克风没有系统授权时按钮就该按不动——不然用户以为按下去就在录，
-    /// 实际上 `AudioIO` 那边一帧都发不出去（`installInputIfPossible()` 的
-    /// 授权判断直接短路返回）。真正的闸在 `AppModel.startTalking()` 里，
-    /// 这里的置灰只是把闸的存在画出来。
-    private var canTalk: Bool { model.micAuthStatus == .authorized }
+    /// 麦克风没有系统授权、**或者采集根本没起来**时按钮就该按不动——不然
+    /// 用户以为按下去就在录，实际上 `AudioIO` 那边一帧都发不出去。
+    /// 真正的闸在 `AppModel.startTalking()` 里（macOS 的空格键不经过按钮的
+    /// hit-test），这里的置灰只是把闸的存在画出来。
+    ///
+    /// M7 补上 `captureAlive` 这一半：只看授权的话，tap 装不上时按钮是亮的、
+    /// 按得动、什么也不发生——iPhone 15 上「派活收不到输入」就是这个形状。
+    private var canTalk: Bool {
+        TalkGate.canTalk(authorized: model.micAuthStatus == .authorized, captureAlive: model.captureAlive)
+    }
+
+    /// 按钮上写什么。三种不能说话的原因要分得开，写同一句话等于没写。
+    private var talkLabel: String {
+        if model.isTalking { return "松开结束" }
+        if canTalk { return "按住说话" }
+        return model.micAuthStatus == .authorized ? "麦克风未启动" : "麦克风未授权"
+    }
 
     private var talkButton: some View {
         // DragGesture(minimumDistance: 0) 在两个平台上都等于「按下 / 抬起」：
         // macOS 上是鼠标按下与松开，iOS 上是手指按下与抬起。用 Button 拿不到
         // 「还按着」这个状态，它只在抬起时才触发。
-        Text(model.isTalking ? "松开结束" : (canTalk ? "按住说话" : "麦克风未授权"))
+        // 顺带记一笔真机日志里那行 `Gesture: System gesture gate timed out.`：
+        // 无害。它是 SwiftUI 的手势和系统边缘手势（底部 Home 条、控制中心
+        // 下拉）抢同一次触摸时，系统等对方让路等超时打的一行，按下/抬起
+        // 两相照常触发（日志里「按住说话」「松开」成对出现就是证据）。
+        // 不为它改任何逻辑——真要躲开只能把按钮从屏幕边缘挪走，不值当。
+        Text(talkLabel)
             .font(.title3.weight(.semibold))
             .frame(maxWidth: .infinity, minHeight: 64)
             .background(model.isTalking ? Color.red : (canTalk ? Color.accentColor : Color.gray),

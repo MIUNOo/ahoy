@@ -122,6 +122,11 @@ targets:
       # 这样测试不需要 TEST_HOST，也就不需要先起一个 App（headless 跑
       # xcodebuild test 时那一步最容易卡在签名和窗口服务上）。
       - path: Sources/Shared/Protocol
+      # 音频层的纯判断（不 import AVFoundation，见文件头）。**这条以前只在
+      # 手改的 .pbxproj 里有、这份 YAML 里漏了**——照着跑一次
+      # `xcodegen generate` 就会把 AudioPolicyTests 编不过的那 8 个测试
+      # 悄悄从工程里删掉。补上，让 YAML 重新成为工程的真相。
+      - path: Sources/Shared/Audio/AudioPolicy.swift
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.speech2agent.tests

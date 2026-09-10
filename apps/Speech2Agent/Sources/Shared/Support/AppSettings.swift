@@ -6,6 +6,20 @@ import SwiftUI
 /// 不上 Keychain：token 是本机联调用的共享密钥（`.env` 里的 `WS_AUTH_TOKEN`，
 /// 默认还是空的），跟 Tailscale 内网绑在一起；为它引 Keychain 的样板代码
 /// 不划算。真要暴露到公网时连同 wss 证书一起重做。
+///
+/// **启动参数是白送的**：`UserDefaults` 自己会把 `-key value` 形式的启动参数
+/// 解析进 NSArgumentDomain，而那个域的优先级最高。所以下面这三个键**不用写
+/// 任何解析代码**就能被命令行盖掉，模拟器验收全靠它：
+///
+/// ```
+/// xcrun simctl launch booted com.speech2agent.ios \
+///     -gatewayURL ws://127.0.0.1:8092 -configured YES \
+///     -autoOpenSession <会话 id> -autoTalk 3
+/// ```
+///
+/// （`-autoOpenSession` 见 `AppModel.start()`，`-autoTalk` 见
+/// `AppModel.scheduleAutoTalkIfNeeded()`。模拟器和 Mac 共享网络栈，
+/// 所以模拟器上 `127.0.0.1` 指的就是跑网关的这台 Mac。）
 @MainActor
 final class AppSettings: ObservableObject {
     private enum Key {

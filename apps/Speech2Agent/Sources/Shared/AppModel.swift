@@ -86,6 +86,10 @@ final class AppModel: ObservableObject {
     private var loggedFirstAudio = false
     /// `start()` 跑过没有。见那里的注释。
     private var hasStarted = false
+    #if DEBUG
+    /// `-autoTalk` 已经跑过没有（见 `scheduleAutoTalkIfNeeded()`）。
+    private var autoTalkFired = false
+    #endif
 
     init(settings: AppSettings) {
         self.settings = settings
@@ -97,7 +101,10 @@ final class AppModel: ObservableObject {
             // 没放」在日志上长得一模一样 —— M4 验收时问候语失踪就卡在这。
             if !loggedFirstAudio {
                 loggedFirstAudio = true
-                AppLog.info("收到第一个下行音频帧 \(data.count) 字节，播放引擎就绪=\(audio.isReady)")
+                // 打的是 `AVAudioEngine.isRunning` 的真值。以前这里打的是
+                // 我们自己维护的一个 Bool，它说「就绪=true」的同时控制台在刷
+                // `Engine is not running` —— 日志骗了人，排查绕了一大圈。
+                AppLog.info("收到第一个下行音频帧 \(data.count) 字节，引擎在跑=\(audio.isEngineRunning)")
             }
             audio.play(data)
         }
@@ -114,7 +121,10 @@ final class AppModel: ObservableObject {
         #if os(iOS)
         calls.onAccept = { [weak self] taskID in self?.acceptReport(taskID: taskID) }
         calls.onDecline = { [weak self] taskID in self?.declineReport(taskID: taskID) }
-        calls.onAudioSessionActivated = { [weak self] in self?.audio.start() }
+        // CallKit 换过路由，复查一遍引擎——**不是**在这里才第一次起引擎。
+        // 引擎在 App 启动时就跑着了，不然不在通话里的普通使用永远等不到
+        // 这个回调（首次真机验收怀疑过就是卡在这条 gate 上）。
+        calls.onAudioSessionActivated = { [weak self] in self?.audio.handleCallKitActivation() }
         #endif
     }
 
@@ -170,6 +180,18 @@ final class AppModel: ObservableObject {
     /// 时机，用户去系统设置里点了开关之后要回到这个 App 才看得出来。
     func refreshMicAuthStatus() {
         micAuthStatus = AudioIO.microphoneAuthorization
+    }
+
+    /// 回到前台：把权限状态和整条音频链路一起复查。
+    ///
+    /// **为什么音频也要在这里捅一下**：后台待过之后会话可能被系统收走、引擎
+    /// 可能被停掉，而 iOS 不保证一定给你一条 interruption 通知。回前台是唯一
+    /// 一个「用户马上要用它了」的确定时机，`resumeForeground()` 里全是幂等
+    /// 操作，多调不亏。
+    func enterForeground() {
+        refreshMicAuthStatus()
+        alerts.refreshAuthorization()
+        audio.resumeForeground()
     }
 
     /// 连上（或重连上）之后：如果已经在某个会话里，带 after_seq 重新绑一次。
@@ -380,6 +402,34 @@ final class AppModel: ObservableObject {
         audio.setKeepAlive(on)
     }
 
+    #if DEBUG
+    /// 联调后门（仅 DEBUG）：`-autoTalk <秒>` = 进会话后自动按住说话若干秒
+    /// 再松开。
+    ///
+    /// **为什么需要它**：模拟器上没法用脚本点屏幕，而「按住说话」是唯一
+    /// 一条验不了的路 —— iPhone 15 首次验收就栽在「一帧都没发出去」上，
+    /// 而这个坑在 CLI 上完全看不见。配上 `-autoOpenSession`，一条
+    /// `simctl launch` 就能把「进会话 → 采集 → 发帧 → ASR」整条链路走完，
+    /// 从网关日志里看结果。
+    ///
+    /// 只在 DEBUG 里编进去：Release 包里不该有一个能自己开麦克风的开关。
+    private func scheduleAutoTalkIfNeeded() {
+        guard !autoTalkFired else { return }
+        let seconds = UserDefaults.standard.double(forKey: "autoTalk")
+        guard seconds > 0 else { return }
+        autoTalkFired = true
+        AppLog.info("启动参数 -autoTalk \(seconds)：等问候语说完就自动按住说话 \(seconds) 秒")
+        Task { @MainActor [weak self] in
+            // 先让问候语说完，也给装麦克风 tap（要重启一次引擎）留出时间。
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            guard let self else { return }
+            self.startTalking()
+            try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+            self.stopTalking()
+        }
+    }
+    #endif
+
     private func title(of sessionID: String) -> String {
         sessions.first { $0.id == sessionID }?.displayTitle ?? "会话"
     }
@@ -445,6 +495,9 @@ final class AppModel: ObservableObject {
         desiredWorkdir = nil
         AppLog.info("已绑定会话 \(session.id) \(session.displayTitle) \(session.workdir)")
         claimPendingRequests()
+        #if DEBUG
+        scheduleAutoTalkIfNeeded()
+        #endif
     }
 
     private func append(_ event: TranscriptEvent) {

@@ -52,19 +52,17 @@ struct RootView: View {
         // Bark 通知点开、以及 macOS 上 `open speech2agent://report?...`。
         // 冷启动和热启动都走这里 —— SwiftUI 会把启动时那条 URL 也送进来。
         .onOpenURL { url in model.handleOpenURL(url) }
+        // 只认 `.background` 和 `.active`，`.inactive` 一律不动
+        // （规则和理由都在 `ScenePhasePolicy` 里，那边有单测钉着）。
         .onChange(of: scenePhase) { _, phase in
-            switch phase {
-            case .active:
-                model.refreshMicAuthStatus()
-                model.alerts.refreshAuthorization()
-                // 回到前台就不用保活了：真正在用的时候系统本来也不会杀它。
-                model.setOnDuty(false)
-            case .background:
-                // 退后台：值班开关开着才挂静音会话。见 AppSettings.onDuty。
-                model.setOnDuty(settings.onDuty)
-            default:
-                break
+            switch ScenePhasePolicy.dutyIntent(for: phase, onDutyEnabled: settings.onDuty) {
+            case .hold: model.setOnDuty(true)
+            case .release: model.setOnDuty(false)
+            case .ignore: break
             }
+            // 权限状态和整条音频链路一起复查。放在 duty 之后：保活要挂静音
+            // 节点，得先有个在跑的引擎。
+            if phase == .active { model.enterForeground() }
         }
         // 设置页里改值班开关要立即生效，不能等下一次前后台切换。前台时
         // 本来就不保活（上面 `.active` 分支已经强制关），所以这里只在

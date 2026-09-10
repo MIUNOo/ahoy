@@ -1,3 +1,4 @@
+import SwiftUI
 import XCTest
 
 /// 协议编解码的测试。
@@ -404,5 +405,118 @@ final class TerminalRendererTests: XCTestCase {
         ])))
         XCTAssertEqual(error.style, .error)
         XCTAssertEqual(error.text, "凭据不对")
+    }
+}
+
+// ── 音频层的三条判断（M7）──────────────────────────────
+
+/// 钉住 `AudioPolicy.swift` 里那三条。
+///
+/// **为什么这三条值得单测**：iPhone 15 首次验收「音频整个不工作」就是它们
+/// 同时错的结果，而三个现象在 CLI 上一个都复现不了 —— 引擎被系统停掉、
+/// 输入格式给 0Hz、scenePhase 抖一下。真机上只能事后看日志猜，摆成纯函数
+/// 就能在这里钉死，以后谁再动这几行会当场红。
+final class AudioPolicyTests: XCTestCase {
+    // ── scenePhase ──────────────────────────────────
+
+    func testInactiveNeverTouchesDuty() {
+        // 权限弹窗、来电横幅、下拉通知中心、多任务切换器都会抖到 .inactive。
+        // 当成前后台切换的话，App 启动那几秒会反复开关保活 —— 真机日志里
+        // 那串「值班保活已开启/已关闭」就是它。
+        XCTAssertEqual(ScenePhasePolicy.dutyIntent(for: .inactive, onDutyEnabled: true), .ignore)
+        XCTAssertEqual(ScenePhasePolicy.dutyIntent(for: .inactive, onDutyEnabled: false), .ignore)
+    }
+
+    func testBackgroundHoldsOnlyWhenOnDuty() {
+        XCTAssertEqual(ScenePhasePolicy.dutyIntent(for: .background, onDutyEnabled: true), .hold)
+        XCTAssertEqual(ScenePhasePolicy.dutyIntent(for: .background, onDutyEnabled: false), .release)
+    }
+
+    func testActiveAlwaysReleases() {
+        // 前台不保活：真正在用的时候系统本来也不会杀它。
+        XCTAssertEqual(ScenePhasePolicy.dutyIntent(for: .active, onDutyEnabled: true), .release)
+    }
+
+    // ── 引擎自愈 ────────────────────────────────────
+
+    /// 假引擎：可以被「外部」停掉，就像 iOS 上被打断/换路由时那样。
+    private final class FakeEngine: RestartableAudioEngine {
+        var isRunning = false
+        var startCount = 0
+        var prepareCount = 0
+        /// 起不来时抛的错。会话没激活时 `AVAudioEngine.start()` 就是这样。
+        var failure: Error?
+        /// start() 不抛错但也没跑起来的那种（真机上出现过）。
+        var startsSilentlyFails = false
+
+        func prepareToStart() { prepareCount += 1 }
+        func startEngine() throws {
+            startCount += 1
+            if let failure { throw failure }
+            if !startsSilentlyFails { isRunning = true }
+        }
+    }
+
+    func testEngineRestartsAfterBeingStoppedFromOutside() {
+        let engine = FakeEngine()
+        engine.isRunning = true
+        // 在跑就别多事：来电接听时 CallKit 的 didActivate 会再进来一次，
+        // 重复 start 会把已经排队的音频丢掉。
+        XCTAssertEqual(EngineGuard.ensureRunning(engine), .alreadyRunning)
+        XCTAssertEqual(engine.startCount, 0)
+
+        // 系统把它停了（打断、换路由、媒体服务复位），没人通知我们。
+        engine.isRunning = false
+        XCTAssertEqual(EngineGuard.ensureRunning(engine), .restarted)
+        XCTAssertTrue(engine.isRunning)
+        XCTAssertEqual(engine.startCount, 1)
+        XCTAssertEqual(engine.prepareCount, 1)
+    }
+
+    func testEngineStartFailureIsReportedNotSwallowed() {
+        let engine = FakeEngine()
+        engine.failure = NSError(
+            domain: NSOSStatusErrorDomain, code: -10_875,
+            userInfo: [NSLocalizedDescriptionKey: "会话没激活"]
+        )
+        guard case .failed(let message) = EngineGuard.ensureRunning(engine) else {
+            return XCTFail("起不来就该报出来，不能当成成功")
+        }
+        XCTAssertTrue(message.contains("会话没激活"))
+    }
+
+    func testEngineThatStartsWithoutRunningCountsAsFailure() {
+        // start() 不抛不等于跑起来了。以前我们据此把自己的 ready 标记设成
+        // true，于是日志说「就绪=true」而控制台在刷 Engine is not running。
+        let engine = FakeEngine()
+        engine.startsSilentlyFails = true
+        guard case .failed = EngineGuard.ensureRunning(engine) else {
+            return XCTFail("引擎没跑起来就不算就绪")
+        }
+    }
+
+    // ── 输入格式 ────────────────────────────────────
+
+    func testZeroHertzInputIsRetriedNotGivenUpOn() {
+        // `2 ch, 0 Hz, Float32` 不是「这台机器没麦克风」，是音频会话此刻
+        // 没激活。一次就放弃 = 麦克风 tap 永远装不上（真机首次验收）。
+        var check = InputFormatPolicy.check(sampleRate: 0, channelCount: 2, attempt: 0)
+        XCTAssertEqual(check, .retry(attempt: 1))
+        check = InputFormatPolicy.check(sampleRate: 0, channelCount: 2, attempt: 4)
+        XCTAssertEqual(check, .retry(attempt: 5))
+    }
+
+    func testZeroHertzGivesUpEventually() {
+        // 真的没有输入设备（Mac 上拔了麦克风）时得停下来，不能永远刷日志。
+        let check = InputFormatPolicy.check(
+            sampleRate: 0, channelCount: 0, attempt: InputFormatPolicy.maxAttempts - 1
+        )
+        XCTAssertEqual(check, .giveUp)
+    }
+
+    func testUsableInputFormatPassesImmediately() {
+        XCTAssertEqual(
+            InputFormatPolicy.check(sampleRate: 48_000, channelCount: 1, attempt: 3), .usable
+        )
     }
 }

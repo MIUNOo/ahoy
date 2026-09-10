@@ -21,8 +21,12 @@ final class CallProvider: NSObject, ObservableObject {
     var onAccept: ((String) -> Void)?
     /// 挂断 / 拒接。
     var onDecline: ((String) -> Void)?
-    /// CallKit 把音频会话交给我们了。**播放引擎要等这一刻再起**：
-    /// 在此之前系统还没把音频路由切给这通"电话"，先起的话第一句是哑的。
+    /// CallKit 把音频会话交给我们了。
+    ///
+    /// **不要把引擎的启动 gate 在这条回调上**（M6 的报告里写反了）：不在
+    /// 来电里的普通使用永远等不到它，那样问候语和按住说话就全是哑的。引擎
+    /// 在 App 启动时就该跑着，这里只是「CallKit 刚换过路由，复查一遍」——
+    /// 已经在跑就什么都不做，见 `AudioIO.handleCallKitActivation()`。
     var onAudioSessionActivated: (() -> Void)?
 
     private let provider: CXProvider
@@ -115,12 +119,11 @@ extension CallProvider: CXProviderDelegate {
         }
     }
 
-    /// 系统把音频会话激活了，这时候才轮到我们起播放引擎。
+    /// 系统把音频会话激活了 —— 路由此刻才切到这通"电话"上，复查一遍引擎。
     nonisolated func provider(
         _ provider: CXProvider, didActivate audioSession: AVAudioSession
     ) {
         Task { @MainActor in
-            AppLog.info("CallKit 交出音频会话，起播放引擎")
             self.onAudioSessionActivated?()
         }
     }

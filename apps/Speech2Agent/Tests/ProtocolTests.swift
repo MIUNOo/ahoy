@@ -531,20 +531,156 @@ final class AudioPolicyTests: XCTestCase {
         )
     }
 
-    func testEngineIsRebuiltMidRoundNotOnEveryAttempt() {
-        // 0Hz 是被钉住的缓存：原地重读一百次也还是 0Hz，只有停引擎把 I/O
-        // 单元拆了才可能松开。但停引擎会丢掉排队的下行音频，所以不能每次
-        // 都停——前两次先便宜地重读（「会话刚激活还没落定」那种等一下就好），
-        // 第 3 次和第 7 次才动刀。
-        XCTAssertFalse(InputFormatPolicy.shouldRebuildEngine(beforeAttempt: 0))
-        XCTAssertFalse(InputFormatPolicy.shouldRebuildEngine(beforeAttempt: 1))
-        XCTAssertTrue(InputFormatPolicy.shouldRebuildEngine(beforeAttempt: 2))
-        XCTAssertFalse(InputFormatPolicy.shouldRebuildEngine(beforeAttempt: 3))
-        XCTAssertTrue(InputFormatPolicy.shouldRebuildEngine(beforeAttempt: 6))
+    func testEngineInstanceIsReplacedMidRoundNotOnEveryAttempt() {
+        // 0Hz 是钉在 AVAudioEngine 实例上的缓存：原地重读一百次也还是 0Hz，
+        // stop() + reset() 也不行（第三轮真机日志：十次读回来的都是同一个
+        // 对象地址 0x10db78370）。唯一的解药是换一个新实例。但换实例会丢掉
+        // 排队的下行音频，所以不能每次都换——前两次先便宜地重读（「会话刚
+        // 激活还没落定」那种等一下就好），第 3 次和第 7 次才动刀。
+        XCTAssertFalse(InputFormatPolicy.shouldRebuildEngineInstance(beforeAttempt: 0))
+        XCTAssertFalse(InputFormatPolicy.shouldRebuildEngineInstance(beforeAttempt: 1))
+        XCTAssertTrue(InputFormatPolicy.shouldRebuildEngineInstance(beforeAttempt: 2))
+        XCTAssertFalse(InputFormatPolicy.shouldRebuildEngineInstance(beforeAttempt: 3))
+        XCTAssertTrue(InputFormatPolicy.shouldRebuildEngineInstance(beforeAttempt: 6))
         // 一轮里最多动两次刀：再多就是拿播放换一个已经没戏的采集。
         let rebuilds = (0..<InputFormatPolicy.maxAttempts)
-            .filter { InputFormatPolicy.shouldRebuildEngine(beforeAttempt: $0) }
+            .filter { InputFormatPolicy.shouldRebuildEngineInstance(beforeAttempt: $0) }
         XCTAssertEqual(rebuilds.count, 2)
+        // 换实例的次数必须正好够触发兜底：少一次兜底永远走不到，多一次就是
+        // 让用户白等。两个常数是绑在一起的，改一个必须改另一个。
+        XCTAssertEqual(rebuilds.count, CaptureRoutePolicy.rebuildsBeforeFallback)
+    }
+
+    // ── 兜底采集：什么时候放弃 AVAudioEngine ────────────
+
+    func testFallbackOnlyAfterBothInstanceRebuildsFailed() {
+        // 换实例是便宜话，兜底是真花钱（多一个采集会话、多一次格式转换）。
+        // 一次都没换过、或只换过一次时不许提前认输——那两次真的能救回来
+        // 一部分机器（「会话刚激活还没落定」「重建正好撞上路由切换」）。
+        XCTAssertFalse(CaptureRoutePolicy.shouldFallBack(rebuildsDone: 0, formatUsable: false))
+        XCTAssertFalse(CaptureRoutePolicy.shouldFallBack(rebuildsDone: 1, formatUsable: false))
+        // 两次都换过了还是 0Hz：这台机器的 inputNode 就是拿不到格式，
+        // iPhone 15 上的形状。再重试只是让用户多等 1.5 秒听同一个坏消息。
+        XCTAssertTrue(CaptureRoutePolicy.shouldFallBack(rebuildsDone: 2, formatUsable: false))
+        XCTAssertTrue(CaptureRoutePolicy.shouldFallBack(rebuildsDone: 5, formatUsable: false))
+    }
+
+    func testUsableFormatNeverFallsBackNoMatterHowManyRebuilds() {
+        // 格式拿到了就走正路，哪怕前面换过八次实例。兜底比正路贵，
+        // 「已经换了这么多次不如干脆用兜底」是错的省事。
+        XCTAssertEqual(
+            CaptureRoutePolicy.route(rebuildsDone: 0, formatUsable: true), .audioEngine
+        )
+        XCTAssertEqual(
+            CaptureRoutePolicy.route(rebuildsDone: 8, formatUsable: true), .audioEngine
+        )
+        XCTAssertEqual(
+            CaptureRoutePolicy.route(rebuildsDone: 2, formatUsable: false), .captureSession
+        )
+    }
+
+    // ── 引擎实例的出生时机 ──────────────────────────
+
+    func testEngineIsNotBornBeforeSessionIsReady() {
+        // 会话都没就绪就建引擎 = 把 I/O 单元建在一个不允许录音的会话上，
+        // 输入格式当场被钉成 0Hz。这是首装那次翻车的第一半。
+        XCTAssertEqual(
+            EngineLifecyclePolicy.birth(
+                sessionActive: false, recordGranted: true, playbackWanted: true
+            ),
+            .wait
+        )
+    }
+
+    func testEngineIsNotBornBeforeRecordPermissionUnlessAudioIsWaiting() {
+        // 首装那次翻车的第二半：旧 start() 的顺序是「激活会话 → 起引擎 →
+        // 申请麦克风权限」，引擎必然早于权限存在。现在没人等着播就老实等。
+        XCTAssertEqual(
+            EngineLifecyclePolicy.birth(
+                sessionActive: true, recordGranted: false, playbackWanted: false
+            ),
+            .wait
+        )
+        // 但下行音频已经在等（问候语、M6 的播报）时不能干等——那几秒的声音
+        // 丢了，用户看到的是「它明明说了，我一个字没听见」。先建个只播放的。
+        XCTAssertEqual(
+            EngineLifecyclePolicy.birth(
+                sessionActive: true, recordGranted: false, playbackWanted: true
+            ),
+            .createPlaybackOnly
+        )
+        // 权限到手了就建完整的，这才是那条能拿到真实输入格式的路。
+        XCTAssertEqual(
+            EngineLifecyclePolicy.birth(
+                sessionActive: true, recordGranted: true, playbackWanted: false
+            ),
+            .createFull
+        )
+    }
+
+    func testPlaybackOnlyEngineIsReplacedTheMomentPermissionArrives() {
+        // 只播放那个引擎的输入侧已经被钉死了，权限到手后原地重读一百次
+        // 也还是 0Hz——必须整个换掉。这条是「播放不因惰性变慢」这个妥协
+        // 的代价，漏了它就等于把首装翻车原样搬了个家。
+        XCTAssertEqual(
+            EngineLifecyclePolicy.onRecordPermissionGranted(
+                engineExists: true, bornWithoutRecordPermission: true
+            ),
+            .rebuild
+        )
+        // 还没建过就现在建：I/O 单元第一次就长在允许录音的会话上。
+        XCTAssertEqual(
+            EngineLifecyclePolicy.onRecordPermissionGranted(
+                engineExists: false, bornWithoutRecordPermission: false
+            ),
+            .create
+        )
+        // 本来就带权限建的，别多事——换实例会丢掉排队的下行音频。
+        XCTAssertEqual(
+            EngineLifecyclePolicy.onRecordPermissionGranted(
+                engineExists: true, bornWithoutRecordPermission: false
+            ),
+            .keep
+        )
+    }
+
+    // ── 观察者别泄漏、别重复注册 ────────────────────
+
+    func testSessionObserversAreInstalledExactlyOnce() {
+        // 会话级那三条（打断、路由、媒体服务复位）是 object: nil 注册的，
+        // 跟哪个引擎实例无关。重复注册的表现是一条通知触发好几次 repair，
+        // 日志刷屏、引擎被反复停起。
+        var ledger = AudioObserverLedger()
+        XCTAssertTrue(ledger.claimSessionObservers())
+        XCTAssertFalse(ledger.claimSessionObservers())
+        XCTAssertFalse(ledger.claimSessionObservers())
+        XCTAssertTrue(ledger.sessionObserversInstalled)
+    }
+
+    func testEngineObserverFollowsTheInstanceInsteadOfABoolean() {
+        // AVAudioEngineConfigurationChange 是按 object 注册的。以前一个
+        // `observing` 布尔管两类通知：换实例之后布尔还是 true，于是新实例的
+        // 重配通知一条都收不到——而那是重装 tap 的唯一时机。
+        var ledger = AudioObserverLedger()
+        XCTAssertEqual(ledger.claimEngineObservers(generation: 1), .install)
+        // 同一代重复调是幂等的（repair 会从好几条路进来）。
+        XCTAssertEqual(ledger.claimEngineObservers(generation: 1), .alreadyInstalled)
+        // 换代必须先摘旧的：不摘就是观察者泄漏，还会让一条通知处理两次。
+        XCTAssertEqual(ledger.claimEngineObservers(generation: 2), .replace(previous: 1))
+        XCTAssertEqual(ledger.engineGeneration, 2)
+        XCTAssertEqual(ledger.claimEngineObservers(generation: 2), .alreadyInstalled)
+    }
+
+    func testForgettingEngineObserversMakesTheNextInstallFresh() {
+        // 丢掉实例（rebuildEngine 里那一下）之后账要清空，否则下一次
+        // claim 会返回 .replace，去摘一个已经摘过的 token。
+        var ledger = AudioObserverLedger()
+        _ = ledger.claimEngineObservers(generation: 1)
+        ledger.forgetEngineObservers()
+        XCTAssertNil(ledger.engineGeneration)
+        XCTAssertEqual(ledger.claimEngineObservers(generation: 2), .install)
+        // 引擎换代不该把会话级那笔账也带走——那三条通知本来就跟实例无关。
+        XCTAssertFalse(ledger.sessionObserversInstalled)
     }
 
     // ── 能不能说话 ──────────────────────────────────

@@ -6,7 +6,9 @@ import SwiftUI
 /// 逻辑——iPhone 15 首次验收翻车（整个音频不工作）就是它们同时错：引擎被系统
 /// 停了没人拉、输入格式 0Hz 一次就放弃、scenePhase 抖一下就当前后台切换；
 /// 第二次翻车（按住说话一帧都没发出去）又添了两条：0Hz 靠原地重试永远读的是
-/// 同一个缓存、以及采集没活着时那道闸压根没拦。
+/// 同一个缓存、以及采集没活着时那道闸压根没拦；第三次翻车（0Hz 一个字都没变）
+/// 再添三条：引擎实例本身就是那个缓存、引擎在拿到录音权限之前就被建了出来、
+/// 以及这条路走死之后没有任何兜底。
 /// 摆在 AVAudioEngine 里没法在 CI 上验，抽成不碰任何硬件的函数就能被单测钉住
 /// （见 `ProtocolTests.swift` 里的 AudioPolicyTests）。
 ///
@@ -97,27 +99,30 @@ enum InputFormatPolicy {
     /// 重试 10 次 × 0.5 秒 = 5 秒。
     ///
     /// **为什么从 6 次放宽到 10 次**：真机上 0Hz 不只来自「会话刚激活还没落定」
-    /// 这一种。停引擎重建 I/O 单元（见 `shouldRebuildEngine`）本身要占掉一两次
+    /// 这一种。换引擎实例（见 `shouldRebuildEngineInstance`）本身要占掉一两次
     /// 机会，蓝牙设备切换、TCC 弹窗挡着又各占几次——3 秒的窗口烧完就永久放弃，
     /// iPhone 15 上的表现就是「按住说话一帧都没发出去」。放弃本身也不再是永久的：
     /// 每次按住说话、每次进会话页都重开一轮（见 `AudioIO.startInput()`）。
     static let maxAttempts = 10
 
-    /// 这一次读格式之前，要不要先把引擎停掉逼它重建 I/O 单元。
+    /// 这一次读格式之前，要不要**整个换一个新的 `AVAudioEngine` 实例**。
     ///
-    /// **这才是 0Hz 真正的钉子**：`AVAudioEngine` 的 I/O 单元（iOS 上是
-    /// VPIO）在图第一次搭起来那一刻就把输入格式钉住了。App 启动时
-    /// `start()` 里的顺序是「激活会话 → 起引擎 → 才问麦克风权限」，于是
-    /// 引擎极可能是在「还没录音权限 / 弹窗正挡着会话」的时候建的图，输入
-    /// 侧被钉成 `2 ch, 0 Hz`。之后再怎么 `setActive(true)` 重读都还是 0Hz ——
-    /// 光靠原地重试是**读同一个缓存**，试一百次也一样。要让它松开，必须
-    /// `engine.stop()`（连带 `reset()`）把 I/O 单元拆掉再读。
+    /// **第三轮真机日志把上一版的假设证伪了**：上一版在这两次做的是
+    /// `engine.stop()` + `engine.reset()`，指望把 I/O 单元拆掉重建。iPhone 15
+    /// 上打出来的是——十次重试、两次「重建」，每一次读回的
+    /// `AVAudioFormat` 都是**同一个对象地址** `0x10db78370`，`2 ch, 0 Hz`。
+    /// 同一个地址意味着连对象都没有重新造过：`reset()` 只是把图上的节点复位，
+    /// 并不拆 I/O 单元，输入格式在这个 `AVAudioEngine` 实例里是被永久钉死的。
     ///
-    /// **为什么不是每次都停**：停引擎会把已经排进播放队列的下行音频丢掉
-    /// （问候语被拦腰截断就是这么来的）。所以前两次先便宜地重读——「会话
-    /// 刚激活还没落定」那种确实等一下就好；等到第 3 次还是 0Hz，才认定是
-    /// 被钉住了，动刀。第 7 次再来一遍，覆盖「重建那一下正好撞上路由切换」。
-    static func shouldRebuildEngine(beforeAttempt attempt: Int) -> Bool {
+    /// 所以现在这两次做的是「丢掉整个实例，`AVAudioEngine()` 重新 new 一个」。
+    /// 换实例是唯一能让 `inputNode` 重新向系统要格式的办法。
+    ///
+    /// **为什么不是每次都换**：换实例比停引擎更贵——排队的下行音频全丢、
+    /// 观察者要重新注册、播放要重新挂。所以前两次先便宜地重读（「会话刚激活
+    /// 还没落定」那种确实等一下就好），第 3 次才动刀，第 7 次再来一遍，覆盖
+    /// 「换实例那一下正好撞上路由切换」。两次之后还不行，就不是重试能救的了，
+    /// 走 `CaptureRoutePolicy` 那条兜底。
+    static func shouldRebuildEngineInstance(beforeAttempt attempt: Int) -> Bool {
         attempt == 2 || attempt == 6
     }
 
@@ -132,6 +137,153 @@ enum InputFormatPolicy {
         let next = attempt + 1
         return next >= maxAttempts ? .giveUp : .retry(attempt: next)
     }
+}
+
+// ── 采集走哪条路 ────────────────────────────────────────
+
+/// 麦克风的音频到底从哪来。
+enum CaptureRoute: Equatable {
+    /// 正路：`AVAudioEngine.inputNode` 上装 tap。
+    case audioEngine
+    /// 兜底：`AVCaptureSession` + `AVCaptureAudioDataOutput`，完全不碰
+    /// `inputNode`。只有 iOS 有。
+    case captureSession
+}
+
+/// 什么时候放弃 `AVAudioEngine`、改用 `AVCaptureSession` 采集。
+///
+/// **为什么需要这条兜底**：iPhone 15 上 `inputNode` 的输入格式被钉死在
+/// `2 ch, 0 Hz`，而会话侧一切正常（内建麦克风在路由里、1 通道、48kHz）。
+/// 换整个引擎实例是治这个的标准招，但它不保证一定管用——真机往返一次要几十
+/// 分钟，所以第二条路和第一条路同一轮一起做，别等下一次验收。
+///
+/// `AVCaptureSession` 走的是相机/麦克风那套采集栈，跟 `AVAudioEngine` 的 I/O
+/// 单元完全无关，是这类顽固 0Hz 公认的绕法。播放仍旧走 `AVAudioEngine`，
+/// 两者共存在同一个 `AVAudioSession` 上（记得关掉
+/// `automaticallyConfiguresApplicationAudioSession`，否则采集栈会去改我们的
+/// category —— 这个 App 里 `AudioIO` 是会话的唯一 owner）。
+enum CaptureRoutePolicy {
+    /// 换过几次引擎实例还不行就认输。两次：`shouldRebuildEngineInstance` 安排
+    /// 在第 3 次和第 7 次，所以第二刀落下之后就该有答案了；再往后拖只是让
+    /// 用户多等 1.5 秒听同一个坏消息。
+    static let rebuildsBeforeFallback = 2
+
+    /// 这一刻该走哪条路。
+    ///
+    /// `formatUsable` 为真时永远是 `.audioEngine`——兜底比正路贵（多一个采集
+    /// 会话、多一次格式转换），能走正路就走正路。
+    static func route(rebuildsDone: Int, formatUsable: Bool) -> CaptureRoute {
+        if formatUsable { return .audioEngine }
+        return rebuildsDone >= rebuildsBeforeFallback ? .captureSession : .audioEngine
+    }
+
+    /// `route(...) == .captureSession` 的说法，读起来顺一点。
+    static func shouldFallBack(rebuildsDone: Int, formatUsable: Bool) -> Bool {
+        route(rebuildsDone: rebuildsDone, formatUsable: formatUsable) == .captureSession
+    }
+}
+
+// ── 引擎实例的生死 ──────────────────────────────────────
+
+/// 此刻该不该造引擎，造出来的是哪一种。
+enum EngineBirth: Equatable {
+    /// 造一个完整的：会话就绪、录音权限也到手了，I/O 单元这才有机会拿到
+    /// 真实的输入格式。
+    case createFull
+    /// 只为播放造一个：录音权限还没下来，但下行音频已经在等了。
+    /// **它一定是坏的采集**（输入侧会被钉成 0Hz），所以要挂个标记，
+    /// 权限一到手第一件事就是整个换掉。
+    case createPlaybackOnly
+    /// 现在别造。
+    case wait
+}
+
+/// 录音权限刚到手的那一刻，对现有引擎该做什么。
+enum EngineAction: Equatable {
+    case create
+    case rebuild
+    case keep
+}
+
+/// 引擎实例的出生时机。
+///
+/// **这是第三轮真机日志推出来的第二条结论**：`start()` 以前的顺序是
+/// 「激活会话 → 起引擎 → 申请麦克风权限」。首次安装那一次，引擎必然是在
+/// 「录音权限还没拿到」时把 I/O 单元建出来的，输入侧当场被钉成 `2 ch, 0 Hz`，
+/// 而这个钉子在实例内是拆不掉的（`reset()` 无效，见
+/// `InputFormatPolicy.shouldRebuildEngineInstance`）。
+///
+/// 所以改成惰性：会话激活 **且** 录音权限已授予之后，才第一次创建引擎。
+///
+/// **播放不能因此变慢**：服务端可能在用户还没点过任何权限弹窗时就推下行音频
+/// （问候语、M6 的播报），那几秒的声音不能丢。所以播放请求先到时允许先造一个
+/// 「只播放」的引擎——但要记住它是在无录音权限下造的（`createPlaybackOnly`），
+/// 等权限到手立刻 `rebuild`。
+enum EngineLifecyclePolicy {
+    /// 现在要不要造引擎。`playbackWanted` 是「此刻有下行音频等着播」。
+    static func birth(
+        sessionActive: Bool, recordGranted: Bool, playbackWanted: Bool
+    ) -> EngineBirth {
+        // 会话都没就绪就造引擎，等于把 I/O 单元建在一个不允许录音的会话上，
+        // 钉死是必然的。macOS 上没有 AVAudioSession，那边这个值恒为真。
+        guard sessionActive else { return .wait }
+        if recordGranted { return .createFull }
+        return playbackWanted ? .createPlaybackOnly : .wait
+    }
+
+    /// 录音权限刚被用户点「允许」。
+    static func onRecordPermissionGranted(
+        engineExists: Bool, bornWithoutRecordPermission: Bool
+    ) -> EngineAction {
+        guard engineExists else { return .create }
+        // 在没有权限时造出来的那个，输入格式已经被钉死了，重读一百次也没用。
+        return bornWithoutRecordPermission ? .rebuild : .keep
+    }
+}
+
+// ── 通知观察者的账本 ────────────────────────────────────
+
+/// 引擎级观察者这次该怎么装。
+enum EngineObserverIntent: Equatable {
+    /// 头一回，直接装。
+    case install
+    /// 换实例了：先把上一代的摘掉再装新的。
+    case replace(previous: Int)
+    /// 同一代，别重复装。
+    case alreadyInstalled
+}
+
+/// 谁注册过什么通知的账本。
+///
+/// **为什么不能再用一个 `observing` 布尔挡着**：`AVAudioEngineConfigurationChange`
+/// 是**按 object 注册**的（`object: engine`）。引擎实例一换，旧那条订阅就指着
+/// 一个没人用的对象，新实例的重配通知则一条都收不到——而那条通知正是重装 tap
+/// 的唯一时机。一个布尔管两类通知的话，要么会话级的被重复注册（每条通知触发
+/// 好几次 `repair`），要么引擎级的换实例后彻底失联。
+///
+/// 所以拆成两笔账：会话级（打断、路由、媒体服务复位，`object: nil`）只记一次，
+/// 引擎级按「第几代实例」记。
+struct AudioObserverLedger: Equatable {
+    private(set) var sessionObserversInstalled = false
+    /// 当前装着的是第几代引擎的观察者。`nil` = 一个都没装。
+    private(set) var engineGeneration: Int?
+
+    /// 会话级通知该不该装。只有第一次返回真。
+    mutating func claimSessionObservers() -> Bool {
+        if sessionObserversInstalled { return false }
+        sessionObserversInstalled = true
+        return true
+    }
+
+    /// 第 `generation` 代引擎的通知该怎么装。
+    mutating func claimEngineObservers(generation: Int) -> EngineObserverIntent {
+        defer { engineGeneration = generation }
+        guard let current = engineGeneration else { return .install }
+        return current == generation ? .alreadyInstalled : .replace(previous: current)
+    }
+
+    /// 实例被丢掉了（还没有新的顶上）。
+    mutating func forgetEngineObservers() { engineGeneration = nil }
 }
 
 // ── 能不能说话 ──────────────────────────────────────────

@@ -48,9 +48,12 @@ final class ReportAlerts: NSObject, ObservableObject {
     }
 
     /// 首启请求一次。被拒不再反复问——系统本来也只弹一次，之后只能去设置里开。
+    ///
+    /// 回调在系统自己的线程上来，`authorized` 是 `@Published`（会话列表顶上那条
+    /// 横幅盯着它）——不跳主线程就是在后台线程上发 objectWillChange。
     func requestAuthorization() {
         center.requestAuthorization(options: [.alert, .sound, .badge]) { granted, error in
-            Task { @MainActor in
+            MainThread.run {
                 self.authorized = granted
                 if let error {
                     AppLog.warn("通知授权请求出错：\(error.localizedDescription)")
@@ -63,9 +66,8 @@ final class ReportAlerts: NSObject, ObservableObject {
 
     func refreshAuthorization() {
         center.getNotificationSettings { settings in
-            Task { @MainActor in
-                self.authorized = settings.authorizationStatus != .denied
-            }
+            let denied = settings.authorizationStatus == .denied
+            MainThread.run { self.authorized = !denied }
         }
     }
 
@@ -99,33 +101,65 @@ final class ReportAlerts: NSObject, ObservableObject {
     }
 }
 
+extension ReportAlerts {
+    /// 通知被点开之后真正要干的事。**必须在主线程上调**（见下面 delegate 里的
+    /// 那段注释）——它会一路走到 `AppModel.acceptReport`，碰 `@Published`、碰
+    /// 导航栈。
+    fileprivate func route(taskID: String, action: String) {
+        guard !taskID.isEmpty else { return }
+        if action == Self.declineAction {
+            AppLog.info("通知里点了稍后 \(taskID)")
+            onDecline?(taskID)
+        } else {
+            // 点通知本体（`UNNotificationDefaultActionIdentifier`）和点
+            // 「接听」是一件事：用户的意思都是"现在就听"。
+            AppLog.info("通知被点开 \(taskID) action=\(action)")
+            onAccept?(taskID)
+        }
+    }
+}
+
 extension ReportAlerts: UNUserNotificationCenterDelegate {
+    // ──────────────────────────────────────────────────────────────
+    // 这两个方法**故意写成带 completionHandler 的老形式，而不是 `async`**。
+    //
+    // 写成 `nonisolated func … async` 时，方法体里 `await MainActor.run { … }`
+    // 只保证我们自己那几行在主线程上；await 回来之后函数落在并发池的线程上，
+    // Swift 生成的 @objc 桥接就在**那条后台线程**上回调 UIKit 给的 completion
+    // block，UIKit 接着在同一条线程上收尾「通知被点开」，走到 SwiftUI 的导航
+    // push，最后死在 `-[UIApplication _performBlockAfterCATransactionCommits:]`
+    // 的 `pthread_main_np()` 断言上（iPhone 15 上那次崩溃，完整推导和实测探针
+    // 都记在 `MainThread` 的文件头里）。
+    //
+    // 所以：整段——**连同 completionHandler 那一句**——都放进 `MainThread.run`。
+    // 别改回 `async` 形式，除非你确认 Swift 已经保证 @objc 桥接在主线程上回调。
+    // ──────────────────────────────────────────────────────────────
+
     /// App 在前台时也要显示。默认行为是不显示——而"人在电脑前但窗口在别的
     /// 空间/被挡着"恰恰是最常见的场景。
     nonisolated func userNotificationCenter(
         _ center: UNUserNotificationCenter,
-        willPresent notification: UNNotification
-    ) async -> UNNotificationPresentationOptions {
-        [.banner, .sound]
+        willPresent notification: UNNotification,
+        withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
+    ) {
+        MainThread.run { completionHandler([.banner, .sound]) }
     }
 
     nonisolated func userNotificationCenter(
         _ center: UNUserNotificationCenter,
-        didReceive response: UNNotificationResponse
-    ) async {
-        let info = response.notification.request.content.userInfo
-        guard let taskID = info["task_id"] as? String, !taskID.isEmpty else { return }
+        didReceive response: UNNotificationResponse,
+        withCompletionHandler completionHandler: @escaping () -> Void
+    ) {
+        // 取值放在跳线程之前：`UNNotificationResponse` 不是 Sendable，跨线程
+        // 传的只有两个 String。
+        let taskID = response.notification.request.content.userInfo["task_id"] as? String ?? ""
         let action = response.actionIdentifier
-        await MainActor.run {
-            if action == Self.declineAction {
-                AppLog.info("通知里点了稍后 \(taskID)")
-                self.onDecline?(taskID)
-            } else {
-                // 点通知本体（`UNNotificationDefaultActionIdentifier`）和点
-                // 「接听」是一件事：用户的意思都是"现在就听"。
-                AppLog.info("通知被点开 \(taskID) action=\(action)")
-                self.onAccept?(taskID)
-            }
+        MainThread.run { [weak self] in
+            self?.route(taskID: taskID, action: action)
+            // 不管认不认得这条通知都要回一句，不然系统会一直等着我们
+            //（旧版在 task_id 为空时直接 return，那条路上 completion 是被
+            // `async` 形式隐式补上的，改成显式之后必须自己记得调）。
+            completionHandler()
         }
     }
 }

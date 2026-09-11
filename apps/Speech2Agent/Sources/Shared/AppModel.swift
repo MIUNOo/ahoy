@@ -47,6 +47,16 @@ final class AppModel: ObservableObject {
     @Published var connection: GatewayClient.Status = .idle
     /// 别的会话在等授权 —— 列表页上那个红点。
     @Published var attentionSessions: Set<String> = []
+    /// 「终端该滚到底了」的节拍。会话页盯着它滚，不再盯 `items.count`。
+    ///
+    /// **为什么要多这么一个值**：补齐历史时十几条 transcript 是在**同一轮
+    /// runloop 里**一条条 append 进去的，`items.count` 于是在同一帧里变十几次。
+    /// 直接 `onChange(of: items.count)` 的话 SwiftUI 会刷一行
+    /// `onChange(of: Int) action tried to update multiple times per frame`
+    /// ——注意它骂的是「被观察的值一帧里变了好几次」，不是「action 里干了什么」，
+    /// 所以在视图那头怎么去抖都没用（试过：把 scrollTo 挪进 Task 去抖，警告照旧）。
+    /// 只能在源头合并：这个计数**每轮 runloop 最多加一次**，一波补齐只滚一次。
+    @Published private(set) var scrollTick = 0
     /// 麦克风的系统授权状态。会话页顶部的横幅、说话按钮能不能按都看它。
     ///
     /// 不在这里问权限（那是 `AudioIO.requestMicrophoneAccess()` 的事），
@@ -104,6 +114,27 @@ final class AppModel: ObservableObject {
     /// `-autoTalk` 已经跑过没有（见 `scheduleAutoTalkIfNeeded()`）。
     private var autoTalkFired = false
     #endif
+    /// 见 `scrollTick`。
+    private var scrollTickScheduled = false
+
+    /// 请求「滚到底」。一个窗口期里调多少次都只出一个节拍。
+    ///
+    /// **50 毫秒不是拍脑袋**：只 `Task { @MainActor }` 排到下一轮 runloop 是
+    /// **不够**的——实测补齐 15 条时警告照旧。因为每条 transcript 是 WS 读循环
+    /// 上一次独立的 await 续体，我们排的那个 Task 会**插在它们中间**跑掉，一帧
+    /// （约 16ms）里还是加了好几次节拍。所以要按真实时间去抖：50ms ≈ 三帧，
+    /// 一波补齐稳稳落进同一个窗口，只出一个节拍；持续刷屏时也就是每 50ms
+    /// 滚一次，人眼看不出来。
+    private func requestScrollToBottom() {
+        guard !scrollTickScheduled else { return }
+        scrollTickScheduled = true
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 50_000_000)
+            guard let self else { return }
+            self.scrollTickScheduled = false
+            self.scrollTick &+= 1
+        }
+    }
 
     init(settings: AppSettings) {
         self.settings = settings
@@ -127,7 +158,7 @@ final class AppModel: ObservableObject {
         // 跳回 MainActor 再改 @Published —— 不跳的话 SwiftUI 会在后台线程
         // 上收到 objectWillChange，运行时紫色警告起步、偶发崩溃收尾。
         audio.onCaptureAliveChanged = { [weak self] alive in
-            Task { @MainActor in self?.captureAlive = alive }
+            MainThread.run { self?.captureAlive = alive }
         }
         audio.onFrame = { [weak self] frame in
             // 音频实时线程直接进 WS，不绕 MainActor：20ms 一帧，排一次队
@@ -374,6 +405,7 @@ final class AppModel: ObservableObject {
     /// 服务端说有一条播报要念。响铃：系统通知 +（iOS）CallKit 来电 +
     /// App 内那条横幅，三个外壳同一件事。
     private func ring(_ report: IncomingReport) {
+        MainThread.assertOnMain("ring(report)")
         AppLog.info("收到 report \(report.taskID) kind=\(report.kind) session=\(report.sessionID)")
         incomingReport = report
         alerts.post(report)
@@ -387,6 +419,12 @@ final class AppModel: ObservableObject {
     /// `SessionListView` 上挂的 onChange）。自己抢先切的话，两边同时改
     /// 导航状态，会看到页面闪一下又跳回去。
     func acceptReport(taskID: String) {
+        // 这四个入口是「外面的世界」踩进 SwiftUI 状态的唯一几个口子：通知点开、
+        // 通知里的两个 action、CallKit 的接听/挂断、URL scheme 唤起、以及服务端
+        // 的 report / report_taken 帧。DEBUG 下在**源头**自检一次，下次谁把它们
+        // 从后台线程调进来，炸的是这一行，而不是几十帧之后 SwiftUI 抛出的那句
+        // 看不出因果的 `_performBlockAfterCATransactionCommit`（见 `MainThread`）。
+        MainThread.assertOnMain("acceptReport")
         guard !taskID.isEmpty else { return }
         AppLog.info("接听播报 \(taskID)")
         clearRing(taskID: taskID)
@@ -397,6 +435,7 @@ final class AppModel: ObservableObject {
     }
 
     func declineReport(taskID: String) {
+        MainThread.assertOnMain("declineReport")
         guard !taskID.isEmpty else { return }
         AppLog.info("稍后 \(taskID)")
         clearRing(taskID: taskID)
@@ -405,6 +444,7 @@ final class AppModel: ObservableObject {
 
     /// 别人接走了 / 超时 / 被拒 —— 服务端让收铃。
     private func dismissRing(taskID: String, reason: String) {
+        MainThread.assertOnMain("dismissRing")
         AppLog.info("report_taken \(taskID) reason=\(reason)")
         clearRing(taskID: taskID)
     }
@@ -423,6 +463,7 @@ final class AppModel: ObservableObject {
     /// 下一发 `hello` 带上去，服务端等同一次 report_accept。已经连着的话
     /// 直接发一帧 —— 那时 hello 早发过了，等重连才念就太晚了。
     func handleOpenURL(_ url: URL) {
+        MainThread.assertOnMain("handleOpenURL")
         guard url.scheme == "speech2agent", url.host == "report" else {
             AppLog.warn("不认识的 URL：\(url.absoluteString)")
             return
@@ -562,6 +603,7 @@ final class AppModel: ObservableObject {
         // 事后只能从这里回看（ws-client 那边是直接打在终端上的）。
         AppLog.info("transcript #\(event.seq) \(event.kind) \(line.toolName) \(TerminalRenderer.short(line.text, limit: 60))")
         items.append(.line(line))
+        requestScrollToBottom()
         // 权限那一行的按钮，在决定下来之后就该消失。
         if case .decision = line.style { markLatestAnswered() }
     }
@@ -589,6 +631,7 @@ final class AppModel: ObservableObject {
     private func show(_ request: PermissionRequest) {
         shown.insert(request.requestID)
         items.append(.permission(request))
+        requestScrollToBottom()
         AppLog.info("权限请求 \(request.requestID) kind=\(request.kind) tool=\(request.tool)")
     }
 

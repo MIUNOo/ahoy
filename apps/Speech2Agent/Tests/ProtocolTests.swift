@@ -737,3 +737,58 @@ final class AudioPolicyTests: XCTestCase {
         XCTAssertTrue(dead.contains("一帧都没发出去"))
     }
 }
+
+/// 主线程约定（M7）。
+///
+/// **为什么这几条值得钉住**：iPhone 15 上「锁屏点开播报通知 → 接听」整个 App
+/// 崩掉，死在 `-[UIApplication _performBlockAfterCATransactionCommits:]` 的
+/// `pthread_main_np()` 断言上。当时的代码**看起来是对的**——
+/// `UNUserNotificationCenterDelegate` 写成 `nonisolated func … async`，体内
+/// `await MainActor.run` 老老实实跳了主线程——错在跳的只是我们自己那几行，
+/// await 回来之后函数落在并发池上，Swift 的 @objc 桥接就在那条后台线程上回调了
+/// UIKit 的 completion，UIKit 接着在同一条线程上把 SwiftUI 的导航 push 走完。
+///
+/// 那种错误没有任何编译期信号（strict concurrency 全开也一条警告都不给），所以
+/// 只能靠一个**能在 CI 上跑**的约定钉住：凡是系统回调进来的活儿，一律经
+/// `MainThread.run`，而它必须（a）真的落在主线程上，（b）已经在主线程时当场
+/// 同步跑完——CallKit 的 `CXAction` 要求在系统给的那一轮里 `fulfill()`。
+final class MainThreadTests: XCTestCase {
+    func testRunHopsToMainFromABackgroundThread() {
+        let done = expectation(description: "跑到主线程上了")
+        DispatchQueue.global(qos: .userInitiated).async {
+            XCTAssertFalse(Thread.isMainThread, "前提：这一步本来就不在主线程")
+            MainThread.run {
+                XCTAssertTrue(Thread.isMainThread, "MainThread.run 必须落在主线程上")
+                done.fulfill()
+            }
+        }
+        wait(for: [done], timeout: 2)
+    }
+
+    @MainActor
+    func testRunIsSynchronousWhenAlreadyOnMain() {
+        // 已经在主线程还往主队列上排一发的话，CallKit 的 action 就跨了一轮
+        // runloop 才 fulfill（超时=系统当你没处理），通知的 completion 也白等
+        // 一轮。这条断言就是「别退回 DispatchQueue.main.async」。
+        var ran = false
+        MainThread.run { ran = true }
+        XCTAssertTrue(ran, "已经在主线程时 MainThread.run 必须当场同步跑完")
+    }
+
+    func testRunKeepsOrderOfTwoHopsFromTheSameBackgroundThread() {
+        // 「通知点开 → 接听」那条路上会连着跳两次（route 一次、completion 一次
+        // 在同一个 block 里；CallKit 那边是 fulfill 再回调）。顺序乱了的话，
+        // 「接听」会排在「收铃」后面——铃收了又响一次。
+        let done = expectation(description: "顺序没乱")
+        var order: [Int] = []
+        DispatchQueue.global().async {
+            MainThread.run { order.append(1) }
+            MainThread.run { order.append(2) }
+            MainThread.run {
+                XCTAssertEqual(order, [1, 2])
+                done.fulfill()
+            }
+        }
+        wait(for: [done], timeout: 2)
+    }
+}

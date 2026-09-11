@@ -64,7 +64,12 @@ struct SessionView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(12)
             }
-            .onChange(of: model.items.count) {
+            // 盯的是 `scrollTick` 不是 `items.count`：后者在补齐历史时一帧里
+            // 要变十几次，SwiftUI 会刷一行 `onChange(of: Int) action tried to
+            // update multiple times per frame`，滚动也被打断成一跳一跳的。
+            // 合并在源头做（见 `AppModel.scrollTick`）——视图这头去抖是没用的，
+            // 警告骂的是「被观察的值一帧里变了好几次」，不是 action 干了什么。
+            .onChange(of: model.scrollTick) {
                 withAnimation { proxy.scrollTo("bottom", anchor: .bottom) }
             }
         }

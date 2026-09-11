@@ -96,8 +96,35 @@ targets:
         # `audio` 后台模式 + 一个活着的音频会话 = 进程不死、WS 不断，锁屏
         # 那声铃才响得出来。上不了 App Store 审核的 hack，自装 App 无审核。
         # 耗电挂在「值班开关」后面，见 AppSettings.onDuty。
+        #
+        # `voip` 是 M7 补的，**不是可有可无的一条**：少了它 CallKit 整条路
+        # 从头到尾一次都没响过。真机和模拟器上打出来的都是同一句——
+        #
+        #   callservicesd: Denying creation of CXXPCCallSource with identifier:
+        #     …com.speech2agent.ios … hasVoIPBackgroundMode: 0 capabilities: {()}
+        #   [WARN] Not accepting connection … because a CXXPCCallSource couldn't be created
+        #   Connection … interrupted for XPC provider <CXXPCProvider>
+        #
+        # 于是每调一次 `reportNewIncomingCall`，XPC 连接就被 callservicesd 掐掉
+        # 一次，App 侧看到的是一条 `providerDidReset`（日志里那句「CallKit 复位」），
+        # 而 `reportNewIncomingCall` 的 completion 压根不回调——既不成功也不报错，
+        # 安静得像没这回事。锁屏全屏来电因此从来没出现过，一直是系统通知在顶着。
+        #
+        # 只加 Info.plist 这一条键就够，不需要任何 entitlement/付费账号；我们也
+        # 没注册 PushKit，所以不受 iOS 13 那条「收了 VoIP 推送就必须报来电」的
+        # 约束。补上之后同一台模拟器打出来的是 `Created CXXPCCallSource …
+        # hasVoIPBackgroundMode: 1`，三次响铃三次「CallKit 已报来电」，一次复位
+        # 都没有。
+        #
+        # **留一个坑在这儿**：模拟器上来电报成功之后约 1.3 秒就被 SpringBoard
+        # 自己发了一个 CXEndCallAction 掐掉（它那套来电全屏 UI 在模拟器上起不来），
+        # 于是走到我们的「挂断 = report_decline」，顺手把系统通知也撤了。真机上
+        # 应该不会——那边来电 UI 是真的。万一真机上也表现成「响一声就自动变成
+        # 稍后、通知也没了」，把上面这条 `voip` 去掉就退回 M6 的样子（CallKit 全程
+        # 哑火、只剩通知），再想别的办法。
         UIBackgroundModes:
           - audio
+          - voip
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.speech2agent.ios
@@ -127,6 +154,9 @@ targets:
       # `xcodegen generate` 就会把 AudioPolicyTests 编不过的那 8 个测试
       # 悄悄从工程里删掉。补上，让 YAML 重新成为工程的真相。
       - path: Sources/Shared/Audio/AudioPolicy.swift
+      # 主线程约定（只 import Foundation，同样见文件头）。它守着「通知点开 →
+      # 接听」那条路，M7 的崩溃就出在那儿——把它编进单测，线程约定才钉得住。
+      - path: Sources/Shared/Support/MainThread.swift
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.speech2agent.tests

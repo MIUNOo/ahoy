@@ -49,10 +49,16 @@ final class GatewayClient: ObservableObject {
 
     private var url: URL?
     private var token: String = ""
-    /// 冷启动直达：Bark 通知点开或 URL scheme 唤起时，下一发 `hello` 要带上
-    /// 「我是来听这条播报的」。发出去就清掉——重连时再带一次，服务端会去
-    /// 队列里重新取，那条早已销账的播报会被当成"没有稿子"，日志里一句
-    /// 莫名其妙的警告。
+    /// 冷启动直达 / 接听时连接是断的：下一发 `hello` 要带上「我是来听这条
+    /// 播报的」。
+    ///
+    /// **清掉的时机是「连接真的建起来了」，不是「hello 发出去了」**（M7 改）。
+    /// `URLSessionWebSocketTask.resume()` 对一个还没起来的服务端照样"成功"，
+    /// hello 的 send 几毫秒之后才回一句 `Could not connect to the server`——
+    /// 原来在发完就清的话，那一发 hello 连同它捎带的播报一起石沉大海，后面
+    /// 重连成功的那一发不带 open_report，服务端永远不知道用户按过接听。
+    /// 模拟器上复现过：网关晚 5 秒起来，接听就此丢失。
+    /// 现在留到 `receiveLoop` 收到第一帧（= 服务端确实答话了）才清。
     var openReportTask: String?
     private var socket: URLSessionWebSocketTask?
     private var receiveTask: Task<Void, Never>?
@@ -123,8 +129,8 @@ final class GatewayClient: ObservableObject {
             openReport: openReportTask
         ))
         if let task = openReportTask {
+            // **不在这里清**，理由见 `openReportTask` 的注释。
             AppLog.info("hello 带上 open_report \(task)")
-            openReportTask = nil
         }
         onReady?()
         // 这里**不**置 .connected、**不**清 attempt。webSocketTask.resume()
@@ -143,6 +149,13 @@ final class GatewayClient: ObservableObject {
                     status = .connected
                     attempt = 0
                     AppLog.info("WS 已连接")
+                    if let delivered = openReportTask {
+                        // 这一刻才敢说"捎带的播报确实送到了"。不清的话每次
+                        // 重连都会再带一次，服务端会去队列里取一条早已销账的
+                        // 播报，日志里留一句莫名其妙的「这条播报没有稿子」。
+                        AppLog.info("open_report \(delivered) 已随 hello 送达，不再重带")
+                        openReportTask = nil
+                    }
                 }
                 switch message {
                 case .data(let data):
@@ -191,8 +204,20 @@ final class GatewayClient: ObservableObject {
 
     // ── 发送 ────────────────────────────────────────────
 
-    func send(_ frame: ClientFrame) {
-        guard let socket else { return }
+    /// 发一帧。**返回它到底有没有交给 socket**。
+    ///
+    /// **为什么要返回值**：以前这里是 `guard let socket else { return }` ——
+    /// 一句静默的丢弃。锁屏/后台待久了连接断掉时，用户按下"接听"，这一帧
+    /// `report_accept` 就这么没了，服务端那边零日志，App 这边零日志，表现是
+    /// 「接了电话什么也没说」。M7 真机报的那条 bug 有一半在这。现在丢弃必须
+    /// 是响的，而且调用方拿得到这个真值去补救（见 `AppModel.acceptReport`
+    /// 的重连重发）。
+    @discardableResult
+    func send(_ frame: ClientFrame) -> Bool {
+        guard let socket else {
+            AppLog.warn("WS 没有连接，这一帧发不出去：\(frame.kindForLog)（状态 \(status.label)）")
+            return false
+        }
         do {
             let text = try frame.jsonString()
             socket.send(.string(text)) { error in
@@ -200,9 +225,32 @@ final class GatewayClient: ObservableObject {
                     AppLog.warn("WS 发帧失败：\(error.localizedDescription)")
                 }
             }
+            return true
         } catch {
             AppLog.error("WS 帧编码失败：\(error)")
+            return false
         }
+    }
+
+    /// 立刻重连，不等退避。
+    ///
+    /// **为什么要这个口子**：退避最长 30 秒，而"用户刚按了接听"是这条链路上
+    /// 最不能等的一刻——等 30 秒的话他早就把手机放下了。接听那条路发现连接
+    /// 断了就催一次，`openReportTask` 会让下一发 hello 把这条播报带上去
+    /// （服务端把 hello 里的 `open_report` 当成一次 `report_accept`）。
+    func reconnectNow(reason: String) {
+        guard !stopped else {
+            AppLog.info("已主动断开，不重连（\(reason)）")
+            return
+        }
+        guard socket == nil else {
+            AppLog.info("连接还在，不用重连（\(reason)）")
+            return
+        }
+        AppLog.info("立刻重连（\(reason)），不等退避")
+        reconnectTask?.cancel()
+        reconnectTask = nil
+        openSocket()
     }
 
     /// 上行 PCM。可以从任何线程调（音频回调直接调这条）。

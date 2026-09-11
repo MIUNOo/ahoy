@@ -106,8 +106,13 @@ struct SessionView: View {
                 Text("你说：\(model.asrFinal)").font(.callout).foregroundStyle(.primary)
             }
             if !model.agentSay.isEmpty {
-                Text("agent：\(model.agentSay)").font(.callout).foregroundStyle(.blue)
-                    .lineLimit(3)
+                // 播报稿/回复的那一行也挂一个喇叭：这正是「刚才那句没听清」
+                // 最常发生的地方（M7 用户反馈「只有文字没有声音」时的救生索）。
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text("agent：\(model.agentSay)").font(.callout).foregroundStyle(.blue)
+                        .lineLimit(3)
+                    SpeakButton(id: "say", text: model.agentSay)
+                }
             }
         }
         .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)

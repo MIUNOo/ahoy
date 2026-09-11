@@ -1386,3 +1386,89 @@ class TestColdStartReport:
         client, _ = _report_client(fake, FakeTasks())
         await client.handle_control({"type": "report_accept", "task_id": ""})
         assert fake.text_frames[0]["type"] == "error"
+
+
+class TestReportPathIsTraceable:
+    """「接了电话一声不吭」的三种病因，日志上得分得开（M7）。
+
+    用户在 iPhone 上接听之后一句都没听到。这条路上每一步都可能是断点：
+    report_accept 没到服务端、连接的语音链路还没起来、稿子是空的。
+    以前只有最后一步留了一行日志，前两步是静默的 —— 一次真机往返换不到
+    任何结论。
+    """
+
+    async def test_arrival_of_report_accept_is_always_logged(self):
+        """第一个锚点：帧到底有没有到服务端。
+
+        没有这一行的话，「App 没发出去」和「服务端收了但没念」在网关日志上
+        都是一片空白。
+        """
+        from structlog.testing import capture_logs
+
+        fake = FakeServerConn()
+        tasks = FakeTasks([_session("s1")])
+        tasks.announcements = [_announcement("t-9", text="装好了。")]
+        client, _ = _report_client(fake, tasks)
+
+        with capture_logs() as logs:
+            await client.handle_control({"type": "report_accept", "task_id": "t-9"})
+
+        arrival = [e for e in logs if e["event"] == "收到 report_accept"]
+        assert len(arrival) == 1
+        assert arrival[0]["task"] == "t-9"
+        assert arrival[0]["能出声"] is True
+        assert arrival[0]["有响铃在等"] is False
+
+    async def test_a_connection_that_cannot_speak_yet_says_so_on_accept(self):
+        """语音链路还没起来时，接听当场就该有一行 warning。
+
+        以前要一路走到 play_report 才发现，而那时 broker 可能已经把这条
+        播报交给别人了 —— 日志上只剩一句没头没尾的「这条连接还不能出声」。
+        """
+        from structlog.testing import capture_logs
+
+        fake = FakeServerConn()
+        tasks = FakeTasks()
+        tasks.announcements = [_announcement("t-9", text="装好了。")]
+        # on_report 没接：语音链路还在握手
+        client = AppClient(WsConnection(fake), tasks, ReportBroker())
+
+        with capture_logs() as logs:
+            await client.accept_report("t-9")
+
+        assert "这条连接的语音链路还没起来，播报念不了" in [e["event"] for e in logs]
+
+    async def test_an_empty_script_is_called_out_before_it_becomes_silence(self):
+        """稿子是空的 → 接听之后一声不吭。这和「TTS 挂了」表现完全一样，
+        所以要在合成之前就点破。"""
+        from structlog.testing import capture_logs
+
+        fake = FakeServerConn()
+        tasks = FakeTasks([_session("s1")])
+        client, spoken = _report_client(fake, tasks)
+
+        with capture_logs() as logs:
+            await client.play_report(_announcement(text="   "))
+
+        warn = [e for e in logs if e["event"].startswith("播报稿是空的")]
+        assert warn, "空稿子必须自己喊出来"
+        assert warn[0]["log_level"] == "warning"
+        assert warn[0]["task"] == "t-1"
+        assert warn[0]["原文长度"] == 0
+        # 成稿不空（done 类会被补上「汇报完毕」）——用户听到的是一句没头没尾
+        # 的「汇报完毕」，同样是 bug，所以这一行照样要打。
+        assert spoken == ["汇报完毕。"]
+
+    async def test_a_real_script_logs_its_length(self):
+        """正常那一路也要留字数：和 App 那头收到的字节数一对，就知道断在哪。"""
+        from structlog.testing import capture_logs
+
+        fake = FakeServerConn()
+        tasks = FakeTasks([_session("s1")])
+        client, _ = _report_client(fake, tasks)
+
+        with capture_logs() as logs:
+            await client.play_report(_announcement(text="改完了三个文件。"))
+
+        start = [e for e in logs if e["event"] == "开始合成播报稿"][0]
+        assert start["字数"] > 0

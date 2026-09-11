@@ -137,6 +137,13 @@ final class AudioIO: @unchecked Sendable {
     /// 一次只排一个修复任务。下行音频是 20ms 一帧，不去重的话引擎一停就往
     /// 队列里灌几百个 repair。
     private let repairPending = OSAllocatedUnfairLock(initialState: false)
+    /// 这一句下行播报的账：收到多少、排进队列多少、丢了多少（M7）。
+    ///
+    /// **为什么非有不可**：用户反馈「经常只有文字、没有声音」。没有这本账的话，
+    /// 「服务端没发」和「发了但我们没播」在 App 日志里长得一模一样——上一轮
+    /// 只有一行「收到第一个下行音频帧」，而且只打一次，第二句起就全是黑的。
+    /// 规则和读法见 `PlaybackTally`。
+    private let playbackTally = OSAllocatedUnfairLock(initialState: PlaybackTally())
     /// 引擎的起停全在这条队列上。理由见 `start()`。
     private let queue = DispatchQueue(label: "audio-io")
 
@@ -150,6 +157,23 @@ final class AudioIO: @unchecked Sendable {
     /// 换实例时拿它把上一代摘掉——不摘就是观察者泄漏。
     private var engineObserverToken: NSObjectProtocol?
     private var sessionActive = false
+    /// **CallKit 通话期间，`AVAudioSession` 归系统管，不归我们管**（M7）。
+    ///
+    /// 这是「接听后一声不吭」那条路上的第二颗钉子。苹果的规矩是：报来电**之前**
+    /// 把 category 配好，接听之后**等 `provider(_:didActivate:)`** 再动音频；
+    /// 通话期间自己 `setActive(true)` 是在和 `callservicesd` 抢同一个会话，
+    /// 失败时抛的是 `AVAudioSessionErrorCodeCannotStartPlaying` 一类，
+    /// 而我们这边 `activateSession()` 只会记一行 error 就继续往下走——
+    /// 表现就是"接听了、引擎好像也起来了、就是没声音"。
+    ///
+    /// 两个标记分开：`callKitPending` = 已经报了来电、还没接（会话随时会被
+    /// 系统接管）；`callKitActive` = 系统已经把会话交给我们了。任一为真就
+    /// 不许自己 `setActive`。**必须有人负责清掉它们**，不然通话结束后
+    /// 会话再也激活不了——清的地方是 `endCallKitCall()`，由 `AppModel`
+    /// 在收铃（接听完/拒接/被别人接走/挂断）时一定会调到。
+    private var callKitPending = false
+    private var callKitActive = false
+    private var callKitOwnsSession: Bool { callKitPending || callKitActive }
     private var inputAttempt = 0
     /// 这一轮为了拿输入格式换过几次引擎实例。到 2 还不行就走兜底采集，
     /// 见 `CaptureRoutePolicy`。
@@ -293,16 +317,77 @@ final class AudioIO: @unchecked Sendable {
         }
     }
 
-    /// CallKit 把音频会话交给我们了（iOS，M6）。
+    /// 马上要报一通来电了（iOS，M7）。**在 `reportNewIncomingCall` 之前调。**
     ///
-    /// **不在这里 start()**：引擎在 App 启动时就该跑着了（不在通话里的普通
-    /// 使用根本等不到这个回调——首次真机验收怀疑过是这条 gate 卡住的）。
-    /// 这里只做一件事：CallKit 刚换过路由，复查一遍。已经在跑就什么都不做。
+    /// 苹果对 CallKit 的要求是「报来电前把 category 配好，接听后等
+    /// `didActivate` 再动音频」。这里做前半句：把 `.playAndRecord/.voiceChat`
+    /// 配上，但**不再自己 `setActive(true)`** —— 从这一刻起会话的归属交给
+    /// 系统，理由见 `callKitPending` 上的注释。
+    func prepareForCallKitCall() {
+        #if os(iOS)
+        queue.async { [self] in
+            callKitPending = true
+            AppLog.info("要报来电了：先配好音频 category，会话激活交给 CallKit")
+            activateSession()
+        }
+        #endif
+    }
+
+    /// CallKit 把音频会话交给我们了（iOS，M6/M7）。
+    ///
+    /// **这是接听之后唯一可靠的「现在可以出声了」时机**。引擎在 App 启动时
+    /// 就该跑着了（不在通话里的普通使用根本等不到这个回调——首次真机验收
+    /// 怀疑过是这条 gate 卡住的），所以这里不是"第一次启动"，而是：
+    /// 系统刚换过路由、刚把会话激活，复查引擎并把停摆期间攒下的音频补播出去。
     func handleCallKitActivation() {
         queue.async { [self] in
-            AppLog.info("CallKit 交出音频会话，复查引擎（在跑=\(isEngineRunning)）")
+            callKitActive = true
+            callKitPending = false
+            // 系统已经激活了，我们的"就绪"标记要跟上——否则
+            // `EngineLifecyclePolicy.birth` 那道 `sessionActive` 闸会一直
+            // 拦着不让建引擎，接听之后引擎压根不存在。
+            sessionActive = true
+            AppLog.info(
+                "CallKit 交出音频会话（引擎在跑=\(isEngineRunning)，"
+                + "stash 里压着 \(stash.withLock { $0.count }) 段），复查并补播"
+            )
             repair(reason: "CallKit 交出会话")
         }
+    }
+
+    /// CallKit 收回音频会话（通话结束、或被别的通话抢走）。
+    ///
+    /// **绝不 `setActive(false)`**（全文件的铁律，见文件头）：那一下会连带停掉
+    /// 引擎，而没人负责再把它拉起来。这里只把"会话就绪"的账改回去，让下一次
+    /// `activateSession()` 真的去激活一次。
+    func handleCallKitDeactivation() {
+        #if os(iOS)
+        queue.async { [self] in
+            callKitActive = false
+            sessionActive = false
+            AppLog.info("CallKit 收回音频会话（引擎在跑=\(isEngineRunning)），等下一次激活")
+        }
+        #endif
+    }
+
+    /// 这通"电话"整个结束了（念完收线、拒接、被别人接走、用户挂断）。
+    ///
+    /// **一定要有人调它**：不调的话 `callKitPending` 永远挂着，
+    /// `activateSession()` 就再也不会 `setActive(true)`，整个 App 的音频从此
+    /// 静默失效。唯一的调用点是 `AppModel.clearRing()` —— 那是收铃的独木桥。
+    func endCallKitCall(reason: String) {
+        #if os(iOS)
+        queue.async { [self] in
+            guard callKitOwnsSession else { return }
+            callKitPending = false
+            callKitActive = false
+            AppLog.info("CallKit 通话结束（\(reason)），音频会话的归属交回给我们")
+            // 通话期间会话是系统激活的，收回之后要自己激活一次，否则值班保活
+            // 的静音会停在那儿，进程随时被回收。
+            sessionActive = false
+            repair(reason: "CallKit 通话结束")
+        }
+        #endif
     }
 
     /// 值班保活：退到后台时保持音频会话活着，进程不死、WS 不断（M6）。
@@ -362,6 +447,12 @@ final class AudioIO: @unchecked Sendable {
             return false
         }
         if !rig.player.isPlaying { rig.player.play() }
+        // **引擎一活过来就立刻补播**（M7）。以前补播只挂在 `repair()` /
+        // `installInput()` / `rebuildEngine()` 三条路上，而 `start()`、
+        // 值班保活、装 tap 前复查这几条也会把引擎拉起来——从那几条进来的话，
+        // stash 里压着的问候语/播报稿要一直等到下一次 `repair()` 才出得来，
+        // 等不到就是「它明明说了，我一个字没听见」。放在这儿是唯一的收口。
+        flushStash()
         return true
     }
 
@@ -535,6 +626,17 @@ final class AudioIO: @unchecked Sendable {
                     .playAndRecord, mode: .voiceChat,
                     options: [.defaultToSpeaker, .allowBluetooth]
                 )
+            }
+            // **CallKit 通话期间不许自己激活**：那一刻会话归 `callservicesd` 管，
+            // 我们再 setActive 一次就是在抢，抢输了只留下一行 error，而表现是
+            // 「接听了却没声音」——M7 真机上那条路的第二颗钉子。系统会在接听时
+            // 替我们激活并回调 `didActivate`（→ `handleCallKitActivation`）。
+            if callKitOwnsSession {
+                AppLog.info(
+                    "会话归 CallKit 管（待接听=\(callKitPending) 通话中=\(callKitActive)），"
+                    + "只配 category 不自己激活；就绪=\(sessionActive)"
+                )
+                return
             }
             // setActive(true) 重复调是幂等的；**任何地方都不许 setActive(false)**，
             // 那一下会连带停掉引擎，而没人负责再把它拉起来。
@@ -1312,10 +1414,19 @@ final class AudioIO: @unchecked Sendable {
     /// 引擎——录音权限还没下来也建，只是标记成「只播放」，权限一到手再整个换。
     func play(_ pcm: Data) {
         guard pcm.count >= 2 else { return }
+        playbackTally.withLock { $0.addReceived(pcm.count) }
         guard let rig, rig.engine.isRunning, rig.player.isPlaying else {
-            stash.withLock { buf in
-                if buf.count >= Self.stashLimit { buf.removeFirst() }
+            // 挤掉的那一段**要单独记一笔**：它是永久丢失的声音，和"还压着"
+            // 完全是两回事。以前这一下是静默的 `removeFirst()`。
+            let dropped = stash.withLock { buf -> Int in
+                var dropped = 0
+                if buf.count >= Self.stashLimit { dropped = buf.removeFirst().count }
                 buf.append(pcm)
+                return dropped
+            }
+            playbackTally.withLock { tally in
+                tally.addStashed(pcm.count)
+                if dropped > 0 { tally.addDropped(dropped) }
             }
             requestRepair(reason: "要播音频但引擎没在跑")
             return
@@ -1323,7 +1434,21 @@ final class AudioIO: @unchecked Sendable {
         schedule(pcm, on: rig)
     }
 
-    private func schedule(_ pcm: Data, on rig: Rig) {
+    /// 一句下行播报开始了（收到 `say_start`）。账清零。
+    func beginUtterance(text: String) {
+        playbackTally.withLock { $0.begin(text: text) }
+    }
+
+    /// 一句念完了（收到 `say_end`）。返回那一行账，由 `AppModel` 打进日志。
+    ///
+    /// **返回字符串而不是自己打**：这一行要和「服务端那句的 `这句念完`」
+    /// 并排读，打在 `AppModel` 里才和 transcript 那几行挨着，翻日志的人
+    /// 不用在两个子系统之间来回跳。
+    func utteranceSummary() -> String {
+        playbackTally.withLock { $0.summary() }
+    }
+
+    private func schedule(_ pcm: Data, on rig: Rig, fromStash: Bool = false) {
         let samples = pcm.count / 2
         guard samples > 0,
               let buffer = AVAudioPCMBuffer(pcmFormat: playFormat, frameCapacity: AVAudioFrameCount(samples)),
@@ -1340,6 +1465,13 @@ final class AudioIO: @unchecked Sendable {
             }
         }
         rig.player.scheduleBuffer(buffer, completionHandler: nil)
+        playbackTally.withLock { tally in
+            if fromStash {
+                tally.flushed(pcm.count)
+            } else {
+                tally.addScheduled(pcm.count)
+            }
+        }
     }
 
     /// 引擎修好之后，把停摆期间攒下的补播出去。
@@ -1351,14 +1483,24 @@ final class AudioIO: @unchecked Sendable {
             return all
         }
         guard !chunks.isEmpty else { return }
-        AppLog.info("补播引擎停摆期间攒下的 \(chunks.count) 段音频")
-        for chunk in chunks { schedule(chunk, on: rig) }
+        let bytes = chunks.reduce(0) { $0 + $1.count }
+        AppLog.info("补播引擎停摆期间攒下的 \(chunks.count) 段音频，共 \(bytes) 字节")
+        for chunk in chunks { schedule(chunk, on: rig, fromStash: true) }
     }
 
     /// 本地立刻停播。按下说话按钮时调 —— 服务端那边会打断 TTS，但已经在路上
     /// 和已经排进播放队列的那几百毫秒还会响，不清就是「我都开口了它还在说」。
     func flushPlayback() {
-        stash.withLock { $0.removeAll(keepingCapacity: true) }
+        let dropped = stash.withLock { buf -> Int in
+            let bytes = buf.reduce(0) { $0 + $1.count }
+            buf.removeAll(keepingCapacity: true)
+            return bytes
+        }
+        // 用户主动打断时扔掉的不算"丢失"——是他自己要的。但还是记一笔，
+        // 免得日志上「排进队列的字节数对不上收到的」看起来像个 bug。
+        if dropped > 0 {
+            AppLog.info("打断播放：扔掉 stash 里还没播的 \(dropped) 字节（用户开口了）")
+        }
         guard let rig, rig.engine.isRunning else {
             requestRepair(reason: "要打断播放但引擎停着")
             return

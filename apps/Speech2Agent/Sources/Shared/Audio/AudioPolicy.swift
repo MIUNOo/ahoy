@@ -338,3 +338,144 @@ struct TalkTally: Equatable {
         return frames == 0 ? line + "——一帧都没发出去，采集这条路是断的" : line
     }
 }
+
+// ── 一句话播出去多少 ────────────────────────────────────
+
+/// 一句下行播报的账本：收到多少字节、排进播放队列多少、丢了多少。
+///
+/// **为什么要它**：用户反馈「经常只有文字、没有声音」——`say_start` 的文字
+/// 到了、终端上有那一行，但耳朵里什么都没有。这个症状有三种完全不同的病因，
+/// 而在它之前三种在日志上长得一模一样：
+///
+/// 1. 服务端压根没合成（火山 TTS 超时/报错）→ **这边收到 0 字节**；
+/// 2. 合成了但没传过来（连接断了、帧被吞了）→ 同样 0 字节，但服务端那边
+///    的 `这句念完` 会写着「发出帧 > 0」——两份账一对就分家了；
+/// 3. 传过来了但没播出去（引擎停着、被 stash 吞了、补播没触发）→
+///    **收到 > 0 而排进队列 = 0**，或者「丢弃 > 0」。
+///
+/// 所以这一行必须包含四个数，缺一个就又要靠猜。服务端那半份账在
+/// `CallSession._log_say_tally`。
+///
+/// 摆在这个文件里（而不是 `AudioIO` 里几个裸 Int）是为了能被单测钉住：
+/// 音频那半边在 CI 上跑不起来。
+struct PlaybackTally: Equatable {
+    /// 8k / 16bit / mono：一毫秒 16 字节。把字节数翻成毫秒，读日志的人
+    /// 不用心算「这到底是半秒还是十秒」。
+    static let bytesPerMillisecond = 16
+
+    private(set) var text = ""
+    /// 这一句一共收到多少下行字节（`AudioIO.play` 的入口）。
+    private(set) var received = 0
+    /// 真的排进 `AVAudioPlayerNode` 的队列了多少。
+    private(set) var scheduled = 0
+    /// 此刻还压在 stash 里没播出去的。补播成功会从这里挪到 `scheduled`。
+    private(set) var stashed = 0
+    /// 被 stash 上限挤掉的。**这部分是永久丢失的声音**，必须单独记一笔。
+    private(set) var dropped = 0
+
+    /// 收到 `say_start`：新的一句，账清零。
+    mutating func begin(text: String) {
+        self = PlaybackTally()
+        self.text = text
+    }
+
+    mutating func addReceived(_ bytes: Int) { received += bytes }
+    mutating func addScheduled(_ bytes: Int) { scheduled += bytes }
+    mutating func addStashed(_ bytes: Int) { stashed += bytes }
+    mutating func addDropped(_ bytes: Int) {
+        dropped += bytes
+        stashed = max(0, stashed - bytes)
+    }
+
+    /// 补播：压着的挪进播放队列。
+    mutating func flushed(_ bytes: Int) {
+        let moved = min(bytes, stashed)
+        stashed -= moved
+        scheduled += bytes
+    }
+
+    private static func ms(_ bytes: Int) -> Int { bytes / bytesPerMillisecond }
+
+    /// `say_end` 时打的那一行。
+    ///
+    /// **诊断是累加的，不是三选一**：既没排进队列、又被挤掉了几段，是完全
+    /// 可能同时发生的（引擎停着 → 全进 stash → stash 满了往外挤）。写成
+    /// `if/else` 的话后面那条永远打不出来，而它正是"声音永久丢了"的那一条。
+    func summary() -> String {
+        let head = "这句「\(TextPreview.short(text, limit: 20))」："
+            + "收到 \(received) 字节（≈\(Self.ms(received)) 毫秒），"
+            + "排进播放队列 \(scheduled)，还压着 \(stashed)，丢弃 \(dropped)"
+        if received == 0 {
+            return head + "——一个下行音频帧都没收到，声音断在服务端或连接上"
+                + "（去网关日志看那一句的「这句念完 合成字节/发出帧」）"
+        }
+        var notes: [String] = []
+        if scheduled == 0 {
+            notes.append("收到了却一帧都没排进播放队列，播放引擎这半边是断的")
+        }
+        if dropped > 0 {
+            notes.append("有 \(dropped) 字节被 stash 挤掉了，这段声音永久丢失")
+        }
+        guard !notes.isEmpty else { return head }
+        return head + "——" + notes.joined(separator: "；")
+    }
+}
+
+/// 日志里截一小段文字用的。`TerminalRenderer.short` 在 Protocol 那边，
+/// 音频这半边不该为一行日志去依赖它（也编不进同一个测试目标的同一组文件）。
+enum TextPreview {
+    static func short(_ text: String, limit: Int) -> String {
+        let flat = text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        guard flat.count > limit else { return flat }
+        return String(flat.prefix(limit)) + "…"
+    }
+}
+
+// ── 本地「出声」按钮 ────────────────────────────────────
+
+/// 点一下本地合成该干什么。
+enum LocalSpeechIntent: Equatable {
+    /// 开念这一条（如果之前有别的在念，调用方要先把它停掉）。
+    case speak(id: String)
+    /// 停。
+    case stop
+    /// 什么也别做（本来就没在念）。
+    case nothing
+}
+
+/// 终端里每条文字右边那个小喇叭的状态机（M7，用户明确要的功能）。
+///
+/// **为什么是「一次只有一条在念」**：两条一起念出来是灾难——两个声音叠在
+/// 同一个扬声器上，两句都听不清。所以点第二条 = 停掉第一条再念第二条，
+/// 点正在念的那条 = 停。
+///
+/// **为什么 `didFinish` 要认 id**：合成器的回调是异步的。用户点 A、立刻点 B，
+/// A 的 `didFinish` 会在 B 已经开念之后才回来——不认 id 的话它会把 B 的
+/// 高亮状态顺手清掉，界面上那条正在念的就没了标记。
+struct LocalSpeechState: Equatable {
+    private(set) var speakingID: String?
+
+    func isSpeaking(_ id: String) -> Bool { speakingID == id }
+
+    mutating func toggle(id: String) -> LocalSpeechIntent {
+        if speakingID == id {
+            speakingID = nil
+            return .stop
+        }
+        speakingID = id
+        return .speak(id: id)
+    }
+
+    /// 外部要求闭嘴：服务端开始播报、用户按住说话，都得先让本地合成让路。
+    mutating func stop() -> LocalSpeechIntent {
+        guard speakingID != nil else { return .nothing }
+        speakingID = nil
+        return .stop
+    }
+
+    /// 合成器说这一条念完了。**不是当前这条就不动**，理由见类型注释。
+    mutating func didFinish(id: String) {
+        guard speakingID == id else { return }
+        speakingID = nil
+    }
+}

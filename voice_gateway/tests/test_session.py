@@ -843,3 +843,82 @@ class TestSilenceIsAlwaysExplained:
             await session.say("汇报")
 
         assert "合成或播放失败" in [entry["event"] for entry in logs]
+
+
+class TestSayTally:
+    """每念一句都要留下一行可核对的账（M7）。
+
+    用户反馈「经常只有文字、没有声音」。这个症状有三种完全不同的病因，
+    而在改这一版之前它们在日志上长得一模一样：
+
+    1. TTS 一个字节都没合成出来（火山那边超时/报错）；
+    2. 合成了，但一帧都没推下去（传输断了）；
+    3. 推下去了，App 那头没播（引擎停着、被 stash 吞了）。
+
+    服务端这头数「合成字节 / 发出帧」，App 那头数收到多少字节
+    （`PlaybackTally`），两个数一对，三种病因当场分家。
+    """
+
+    async def test_normal_utterance_logs_bytes_and_frames(self):
+        conn = FakeTransport()
+        session = _session(conn, tts=FakeTts(frames_per_call=3))
+
+        with capture_logs() as logs:
+            await session.say("汇报一下")
+
+        tally = [e for e in logs if e["event"] == "这句念完"]
+        assert len(tally) == 1, "一句只该有一行账"
+        assert tally[0]["合成字节"] == 3 * BYTES_PER_FRAME
+        assert tally[0]["发出帧"] == 3
+        assert tally[0]["结果"] == "COMPLETED"
+        assert tally[0]["字数"] == len("汇报一下")
+
+    async def test_tts_that_yields_nothing_is_a_warning_not_an_info(self):
+        """N=0 那一行必须是 warning —— 它是「服务端压根没出声」的铁证，
+        混在一堆 info 里就等于没有。"""
+
+        class SilentTts:
+            async def synthesize(self, text):
+                return
+                yield b""  # pragma: no cover
+
+        conn = FakeTransport()
+        session = _session(conn, tts=SilentTts())
+
+        with capture_logs() as logs:
+            await session.say("本该念出来的一句")
+
+        hit = [e for e in logs if e["event"].startswith("念完了但一个字节")]
+        assert hit, "TTS 空转必须自己喊出来"
+        assert hit[0]["log_level"] == "warning"
+        assert hit[0]["合成字节"] == 0
+        assert hit[0]["发出帧"] == 0
+        assert conn.sent == []
+
+    async def test_frames_sent_is_per_utterance_not_cumulative(self):
+        """两句话各算各的账。累计的话第二句永远看不出自己有没有出声。"""
+        conn = FakeTransport()
+        session = _session(conn, tts=FakeTts(frames_per_call=2))
+
+        with capture_logs() as logs:
+            await session.say("第一句")
+            await session.say("第二句")
+
+        tallies = [e for e in logs if e["event"] == "这句念完"]
+        assert [t["发出帧"] for t in tallies] == [2, 2]
+
+    async def test_interrupted_utterance_says_so(self):
+        """被打断和念完要分得开：用户听到半句和听到整句是两回事。"""
+        conn = FakeTransport()
+        session = _session(conn, tts=FakeTts(frames_per_call=40))
+
+        async def interrupt_soon():
+            await asyncio.sleep(0)
+            session.player.interrupt()
+
+        with capture_logs() as logs:
+            await asyncio.gather(session.say("很长的一段"), interrupt_soon())
+
+        tally = [e for e in logs if e["event"] == "这句念完"][0]
+        assert tally["结果"] == "INTERRUPTED"
+        assert tally["发出帧"] < 40

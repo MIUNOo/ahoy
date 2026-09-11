@@ -37,6 +37,12 @@ final class CallProvider: NSObject, ObservableObject {
     /// 在 App 启动时就该跑着，这里只是「CallKit 刚换过路由，复查一遍」——
     /// 已经在跑就什么都不做，见 `AudioIO.handleCallKitActivation()`。
     var onAudioSessionActivated: (() -> Void)?
+    /// CallKit 收回音频会话（通话结束、被别的通话抢走）。
+    ///
+    /// **收到它绝不能 `setActive(false)`**——那一下会连带停掉引擎，而没人
+    /// 负责再把它拉起来。这条线只是让 `AudioIO` 把"会话就绪"的账改回去，
+    /// 下一次 `activateSession()` 才会真的去激活一次。
+    var onAudioSessionDeactivated: (() -> Void)?
 
     private let provider: CXProvider
     /// task_id ↔ CallKit 的 UUID。CallKit 只认 UUID，我们只认 task_id。
@@ -90,12 +96,26 @@ final class CallProvider: NSObject, ObservableObject {
         }
     }
 
-    /// 别人接走了 / 超时 / 自己接完了 —— 把这通"电话"结束掉。
-    func end(taskID: String, reason: CXCallEndedReason = .remoteEnded) {
+    /// 别人接走了 / 超时 / 念完了 —— 把这通"电话"结束掉。
+    ///
+    /// **`why` 不是装饰**（M7）：用户反馈「接听之后什么也没说就挂了」，而
+    /// 「是我们自己挂的」和「是系统挂的」在日志上原来完全一样。现在自己挂的
+    /// 每一次都写明为什么；系统挂的走 `CXEndCallAction`，那边另打一行。
+    /// 两条日志并排，下一次真机往返就能一眼定案。
+    ///
+    /// **这个方法绝不能在"接听"那条路上被调到**。M7 之前 `acceptReport` 一
+    /// 进来就 `clearRing()`，而收铃里顺手调了这里——于是"接听"的第一个动作
+    /// 是把刚接起来的电话挂掉，播报稿那时候才刚开始合成。收铃（撤通知、收
+    /// App 内横幅）和结束通话必须分开，见 `AppModel.clearRing`。
+    func end(taskID: String, why: String, reason: CXCallEndedReason = .remoteEnded) {
         guard let uuid = callsByTask[taskID] else { return }
+        AppLog.info("主动结束来电 \(taskID)：\(why)")
         provider.reportCall(with: uuid, endedAt: nil, reason: reason)
         forget(taskID: taskID)
     }
+
+    /// 这条播报此刻还挂着一通 CallKit 通话吗。
+    func hasCall(taskID: String) -> Bool { callsByTask[taskID] != nil }
 
     private func forget(taskID: String) {
         if let uuid = callsByTask.removeValue(forKey: taskID) {
@@ -130,7 +150,11 @@ extension CallProvider: CXProviderDelegate {
                 action.fail()
                 return
             }
-            AppLog.info("来电被接听 \(taskID)")
+            // **接听之后这通电话要一直挂着，直到播报念完**。它是音频会话的
+            // 凭据：CallKit 通话在，系统才把 `AVAudioSession` 交给我们
+            // （`didActivate`），锁屏状态下才出得了声。谁在这儿顺手 `end` 一下，
+            // 用户听到的就是 M7 报的那句「什么也没说就挂了」。
+            AppLog.info("来电被接听 \(taskID)，通话保持到播报念完")
             action.fulfill()
             self.onAccept?(taskID)
         }
@@ -141,7 +165,10 @@ extension CallProvider: CXProviderDelegate {
             let taskID = self.tasksByCall[action.callUUID]
             action.fulfill()
             guard let taskID else { return }
-            AppLog.info("来电被挂断 \(taskID)")
+            // **「谁挂的电话」在这一行和 `end(taskID:why:)` 那一行之间分家**：
+            // 这里是系统/用户挂的（锁屏上按了红键、SpringBoard 自己掐的、
+            // 别的来电抢走了），那里是我们自己收的线。
+            AppLog.info("来电被挂断 \(taskID)（系统或用户发起的 CXEndCallAction）")
             self.forget(taskID: taskID)
             self.onDecline?(taskID)
         }
@@ -159,7 +186,10 @@ extension CallProvider: CXProviderDelegate {
     nonisolated func provider(
         _ provider: CXProvider, didDeactivate audioSession: AVAudioSession
     ) {
-        MainThread.run { AppLog.info("CallKit 收回音频会话") }
+        MainThread.run {
+            AppLog.info("CallKit 收回音频会话")
+            self.onAudioSessionDeactivated?()
+        }
     }
 }
 #endif

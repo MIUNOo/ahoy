@@ -16,14 +16,23 @@ struct TranscriptRowView: View {
     var body: some View {
         switch line.style {
         case .userInstruction:
-            Text("▶ 你：\(line.text)")
-                .font(.body.weight(.semibold))
-                .padding(.top, 8)
+            // 文字类的行右边挂一个小喇叭：点一下把这句读出来（M7，用户明确
+            // 要的）。只给文字类——工具调用那几行是给眼睛看的摘要，读出来是
+            // 一串路径和参数，没有人想听。
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text("▶ 你：\(line.text)")
+                    .font(.body.weight(.semibold))
+                SpeakButton(id: "line-\(line.id)", text: line.text)
+            }
+            .padding(.top, 8)
         case .assistantText:
-            Text(line.text)
-                .font(.body)
-                .textSelection(.enabled)
-                .padding(.leading, 12)
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(line.text)
+                    .font(.body)
+                    .textSelection(.enabled)
+                SpeakButton(id: "line-\(line.id)", text: line.text)
+            }
+            .padding(.leading, 12)
         case .toolUse:
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Text("·").foregroundStyle(.secondary)
@@ -130,5 +139,41 @@ struct PermissionRowView: View {
                     in: RoundedRectangle(cornerRadius: 8))
         .padding(.leading, 12)
         .padding(.vertical, 4)
+    }
+}
+
+
+/// 一条文字右边那个小喇叭：点一下读出来，再点一下停（M7，用户明确要的）。
+///
+/// **为什么是设备本地合成**：这是个「刚才那句没听清，补听一遍」的便利功能，
+/// 要的是即点即出。走服务端 TTS 的话要加一条 WS 协议、等一次网络往返、
+/// 断网失效、每点一次都在花钱。取舍（音色和火山 TTS 不一样）写在
+/// `LocalSpeech` 的文件头里。
+///
+/// **视图这一层刻意很薄**：状态全在 `LocalSpeech`（以及它背后被单测钉住的
+/// `LocalSpeechState`）里。"同一时刻只有一条在念"这条规则必须只有一个实现，
+/// 散在视图里就会变成"每行各念各的"。
+struct SpeakButton: View {
+    let id: String
+    let text: String
+    @EnvironmentObject private var speech: LocalSpeech
+
+    private var speaking: Bool { speech.speakingID == id }
+
+    var body: some View {
+        Button {
+            speech.toggle(id: id, text: text)
+        } label: {
+            Image(systemName: speaking ? "speaker.wave.2.fill" : "speaker.wave.2")
+                .font(.caption)
+                .foregroundStyle(speaking ? Color.accentColor : Color.secondary)
+                // 命中区域比图标大一圈：一个 12pt 的喇叭在手机上点不中。
+                .frame(width: 28, height: 24)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        // 无障碍：VoiceOver 念出来的必须是动作，不是"喇叭图片"。
+        .accessibilityLabel(speaking ? "停止朗读" : "朗读这一句")
+        .accessibilityHint("用设备本地的语音合成把这行字读出来")
     }
 }

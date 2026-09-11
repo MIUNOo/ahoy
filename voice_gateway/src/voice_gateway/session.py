@@ -259,7 +259,15 @@ class CallSession:
         await self._speak_opening(text, after)
 
     async def say(self, text: str) -> None:
-        """合成并播放一段话，边合成边播，全程可被打断。"""
+        """合成并播放一段话，边合成边播，全程可被打断。
+
+        **念完必打一行账**（M7）：真机上反复出现「文字出来了、声音没有」，
+        而「TTS 一个字节都没合成」和「合成了但没传到手机上」在日志里长得一模
+        一样。现在每念一句都记：合成了多少字节、真的往下推了多少帧、结果是
+        念完还是被打断。App 那头有一份对称的账（`PlaybackTally`），两个数一对
+        病因当场就分得出来 —— 服务端 0 字节就是 TTS 的事，服务端有帧而 App
+        收到 0 字节就是连接/播放引擎的事。
+        """
         if not text.strip():
             # 静默返回会让「它没念」和「它念了但没传出去」在日志上一模一样。
             # 稿子被上游清洗成空串时，这是唯一的线索。
@@ -267,19 +275,22 @@ class CallSession:
             return
         started = time.monotonic()
         first_byte: float | None = None
+        synthesized = 0
 
         async def timed():
-            nonlocal first_byte
+            nonlocal first_byte, synthesized
             async for chunk in self._tts.synthesize(text):
                 if first_byte is None:
                     first_byte = time.monotonic() - started
                     self._log.info("TTS 首包", t=self._t, 用时=round(first_byte, 2))
+                synthesized += len(chunk)
                 yield chunk
 
         async with self._speaking:
             await self._notify_say_start(text)
+            result = None
             try:
-                await self.player.play_stream(timed())
+                result = await self.player.play_stream(timed())
             except (ConnectionResetError, BrokenPipeError):
                 # 用户挂断时 Asterisk 关掉 AudioSocket，正在 drain 的那一帧就炸。
                 # 这是正常结束，记成 error 会让日志看起来「老是出故障」，真正的
@@ -288,7 +299,28 @@ class CallSession:
             except Exception:
                 self._log.exception("合成或播放失败")
             finally:
+                self._log_say_tally(text, synthesized, first_byte, result, started)
                 await self._notify_say_end()
+
+    def _log_say_tally(self, text, synthesized, first_byte, result, started) -> None:
+        """一句念完的账。**N=0 那一行必须是 warning**——它是「服务端压根没出声」
+        的铁证，混在一堆 info 里就等于没有。"""
+        frames = getattr(self.player, "frames_sent", 0)
+        fields = {
+            "t": self._t,
+            "字数": len(text),
+            "合成字节": synthesized,
+            "发出帧": frames,
+            "首包秒": round(first_byte, 2) if first_byte is not None else None,
+            "结果": result.name if result is not None else "异常",
+            "用时": round(time.monotonic() - started, 2),
+        }
+        if synthesized == 0:
+            self._log.warning("念完了但一个字节都没合成出来——TTS 这条路是断的", **fields)
+        elif frames == 0:
+            self._log.warning("合成了却一帧都没推下去——传输这条路是断的", **fields)
+        else:
+            self._log.info("这句念完", **fields)
 
     async def _notify_say_start(self, text: str) -> None:
         """告诉 App「开始念这段」——字幕气泡随 TTS 音频一起出现。钩子炸了不能拖累通话。"""

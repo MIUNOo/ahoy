@@ -512,7 +512,24 @@ class AppClient:
         # DialogRouter.pending 可传，退化成只用 item.announcement 当 prompt
         # 的空壳（同一份退化规则，见 dialog.resolve_decision）。
         script = render_announcement(item)
-        log.info("开始合成播报稿", task=item.task_id, 稿子=script[:60])
+        if not (item.announcement or "").strip() or not script.strip():
+            # **这条以前是静默的**：稿子被上游清洗成空串时，用户那头的表现是
+            # 「接了电话一声不吭」（或者只听见一句「汇报完毕」）——和「TTS 挂了」
+            # 「连接断了」长得一模一样。在合成之前就点破，别让它退化成静默。
+            #
+            # 两个条件都要看：`render_announcement` 会给 done 类补上「汇报完毕」，
+            # 所以原文空了成稿未必空——那种情况用户听到的是一句没头没尾的
+            # 「汇报完毕」，同样是个 bug，同样得留痕。
+            log.warning(
+                "播报稿是空的，接听之后没有内容可念",
+                task=item.task_id,
+                原文长度=len((item.announcement or "").strip()),
+                成稿长度=len(script.strip()),
+                kind=item.status,
+            )
+        log.info(
+            "开始合成播报稿", task=item.task_id, 字数=len(script), 稿子=script[:60]
+        )
         await self.on_report(script, mark)
         if not marked:
             # 销账失败不是"没念"——用户已经听见了。如实记一行：这条会在下一轮
@@ -530,8 +547,21 @@ class AppClient:
         if not task_id:
             await self._conn.send_text("error", message="report_accept 帧缺 task_id")
             return
+        # **这一行是 A 路的第一个锚点**：真机上「接听了却没声音」，第一件要
+        # 分清的事就是 report_accept 到底有没有到服务端。到了就有这行，没有
+        # 就说明断在 App 到网关之间（连接断了、帧被丢了），两边各查各的。
+        log.info(
+            "收到 report_accept",
+            task=task_id,
+            能出声=self.can_report,
+            有响铃在等=self._broker.pending(task_id),
+        )
+        if not self.can_report:
+            # 语音链路还没起来（ASR/TTS 正在握手）。以前这里会一路走到
+            # play_report 才发现，只留一行「这条连接还不能出声」。
+            log.warning("这条连接的语音链路还没起来，播报念不了", task=task_id)
         if self._broker.accept(task_id, self):
-            log.info("App 接听播报", task=task_id)
+            log.info("App 接听播报（响铃那一侧去念）", task=task_id)
             return
         log.info("App 直接取播报（冷启动或响铃已过期）", task=task_id)
         item = await self._tasks.get_task(task_id)

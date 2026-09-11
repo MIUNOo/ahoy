@@ -1,0 +1,118 @@
+import AVFoundation
+import Foundation
+
+/// 终端里每条文字右边那个小喇叭：点一下把这句读出来，再点一下停（M7）。
+///
+/// **为什么用系统自带的 `AVSpeechSynthesizer`，而不是走服务端的火山 TTS**：
+/// 这个按钮的用途是「刚才那句没听清，补看一眼顺便补听一遍」——它要的是
+/// **即点即出**。走服务端的话要加一条 WS 协议（"念这段给我听"）、要等一次
+/// TTS 往返（首包几百毫秒起步）、断网时直接失效、每点一次都在花钱。本地合成
+/// 三样全免：离线可用、零成本、按下就响。
+///
+/// **代价写在这儿，别以后当成 bug 来修**：本地音色和火山 TTS 明显不同，
+/// 同一句话用两个按钮听会是两个人在说。这是刻意的取舍——这个按钮不是"重播
+/// 刚才那段音频"，是"把这行字读出来"。真要音色一致，那是另一个功能
+/// （服务端缓存播报音频 + 一条重放协议），不在这一版里。
+///
+/// **和 `AudioIO` 共存的规矩**（两者用的是同一个 `AVAudioSession`）：
+///
+/// - 绝不碰 category / mode / `setActive` —— 这个 App 里
+///   `AudioIO` 是会话的唯一 owner（见那边的文件头）。iOS 上
+///   `AVSpeechSynthesizer.usesApplicationAudioSession` 默认就是 `true`，
+///   意思是"跟着 App 现有的会话走"，正是我们要的，别去改它。
+/// - 绝不停引擎。本地合成走的是它自己的输出路径，和 `AVAudioEngine` 无关。
+/// - **服务端一开口就先把本地合成停掉**（`AppModel` 在 `say_start` 和
+///   「按住说话」两处调 `stop()`）：两个声音叠在同一个扬声器上是灾难，
+///   两句都听不清。
+///
+/// macOS 上一样能用 —— `AVSpeechSynthesizer` 两端都有，而且不需要麦克风
+/// 权限，所以这是这一版里唯一能在本机真验到底的出声路径。
+@MainActor
+final class LocalSpeech: NSObject, ObservableObject {
+    /// 正在念的那一行的 id。`nil` = 没在念。视图靠它画高亮/换图标。
+    @Published private(set) var speakingID: String?
+
+    /// 纯状态机在 `AudioPolicy.swift` 里，能被单测钉住（合成器本身在 CI 上
+    /// 出不了声）。这里只负责把意图翻成对 `AVSpeechSynthesizer` 的调用。
+    private var state = LocalSpeechState() {
+        didSet { speakingID = state.speakingID }
+    }
+
+    private let synthesizer = AVSpeechSynthesizer()
+
+    /// 中文。不指定的话系统会按 App 的首选语言猜，中英混排的行上经常猜成
+    /// 英文，读出来是一串字母。
+    private static let voiceLanguage = "zh-CN"
+
+    override init() {
+        super.init()
+        synthesizer.delegate = self
+    }
+
+    func isSpeaking(_ id: String) -> Bool { state.isSpeaking(id) }
+
+    /// 点一下喇叭。同一条再点 = 停；点另一条 = 停掉这条、念那条。
+    func toggle(id: String, text: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        switch state.toggle(id: id) {
+        case .stop:
+            halt()
+            AppLog.info("本地朗读停止 \(id)")
+        case .speak(let target):
+            // 切换到另一条时，先把上一条掐干净再开新的。`.immediate` 而不是
+            // `.word`：用户点的是"换一条"，等上一条把当前这个词念完会让两条
+            // 的开头叠在一起。
+            halt()
+            let utterance = AVSpeechUtterance(string: trimmed)
+            utterance.voice = AVSpeechSynthesisVoice(language: Self.voiceLanguage)
+            // id 借道 `AVSpeechUtterance` 带到回调里：`didFinish` 只给
+            // utterance，不给我们自己的行号，不带的话回调认不出是哪一条念完了。
+            utteranceIDs[ObjectIdentifier(utterance)] = target
+            synthesizer.speak(utterance)
+            AppLog.info("本地朗读开始 \(target)（\(trimmed.count) 字，\(Self.voiceLanguage)）")
+        case .nothing:
+            break
+        }
+    }
+
+    /// 外部要求闭嘴：服务端开始播报、用户按住说话。幂等。
+    func stop() {
+        guard case .stop = state.stop() else { return }
+        halt()
+        AppLog.info("本地朗读让路（服务端要出声 / 用户要说话）")
+    }
+
+    private func halt() {
+        if synthesizer.isSpeaking {
+            synthesizer.stopSpeaking(at: .immediate)
+        }
+    }
+
+    /// utterance → 行 id。`AVSpeechUtterance` 不是 `Hashable`，用对象身份做键。
+    private var utteranceIDs: [ObjectIdentifier: String] = [:]
+
+    fileprivate func finished(_ utterance: AVSpeechUtterance) {
+        guard let id = utteranceIDs.removeValue(forKey: ObjectIdentifier(utterance)) else { return }
+        state.didFinish(id: id)
+    }
+}
+
+extension LocalSpeech: AVSpeechSynthesizerDelegate {
+    /// 念完了。**回调不保证在主线程**，而它改的是 `@Published` ——
+    /// 不跳主线程的话 SwiftUI 会在后台线程收到 `objectWillChange`，
+    /// 运行时紫色警告起步、偶发崩溃收尾（M7 通知点开那次崩溃就是这个形状）。
+    nonisolated func speechSynthesizer(
+        _ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance
+    ) {
+        MainThread.run { self.finished(utterance) }
+    }
+
+    /// 被 `stopSpeaking` 掐掉的那一条。状态在 `toggle`/`stop` 里已经改过了，
+    /// 这里只把 id 表清干净，别让它无限长。
+    nonisolated func speechSynthesizer(
+        _ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance
+    ) {
+        MainThread.run { self.finished(utterance) }
+    }
+}

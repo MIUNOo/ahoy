@@ -792,3 +792,246 @@ final class MainThreadTests: XCTestCase {
         wait(for: [done], timeout: 2)
     }
 }
+
+// ── 接听 → 出声 → 收线 ──────────────────────────────────
+
+/// M7 真机验收报的第一条：**锁屏来电响了、也接了，但电话里什么也没说就挂了**。
+///
+/// 三个坑同时存在，这一组把每一个都钉住：接听不许顺手挂断、连接断了要重连
+/// 重发、迟迟没出声要认输收线并留一行说得清的日志。
+final class ReportHandoffTests: XCTestCase {
+    func testAcceptingSendsRightAwayWhenTheSocketIsUp() {
+        var handoff = ReportHandoff()
+        XCTAssertEqual(handoff.accept(taskID: "t-1", connectionOpen: true), .sendNow(taskID: "t-1"))
+        XCTAssertEqual(handoff.taskID, "t-1")
+        XCTAssertFalse(handoff.isSpeaking)
+    }
+
+    /// 后台待久了连接常常已经断了。以前 `GatewayClient.send` 在这种情况下
+    /// 静默丢弃 —— 用户按了接听，服务端零日志，表现就是「接了电话没人说话」。
+    func testAcceptingWithADeadSocketAsksForAReconnectInsteadOfDroppingTheFrame() {
+        var handoff = ReportHandoff()
+        XCTAssertEqual(
+            handoff.accept(taskID: "t-2", connectionOpen: false),
+            .reconnectAndCarry(taskID: "t-2")
+        )
+        // 状态照样往前走：重连之后 hello 会把它带上去，等的还是同一个 say_start。
+        XCTAssertEqual(handoff.taskID, "t-2")
+    }
+
+    func testFirstSayStartStopsTheAlarmAndOnlyTheFirst() {
+        var handoff = ReportHandoff()
+        _ = handoff.accept(taskID: "t-3", connectionOpen: true)
+        XCTAssertTrue(handoff.sayStarted(), "第一声要撤掉超时闹钟")
+        XCTAssertTrue(handoff.isSpeaking)
+        XCTAssertFalse(handoff.sayStarted(), "同一次播报里的第二声不该再算一次")
+    }
+
+    func testSpeakingThroughIsTheOnlyCloseThatEndsWithAGracePeriod() {
+        var handoff = ReportHandoff()
+        _ = handoff.accept(taskID: "t-4", connectionOpen: true)
+        _ = handoff.sayStarted()
+        let close = handoff.sayEnded()
+        XCTAssertEqual(close, .spokenThrough(taskID: "t-4"))
+        XCTAssertTrue(close!.isSpokenThrough)
+        XCTAssertNil(handoff.taskID, "念完了这条路就该清空")
+    }
+
+    /// 没接过播报时的 `say_end`（问候语、普通回复）不许把通话收掉。
+    func testSayEndWithoutAnAcceptedReportIsIgnored() {
+        var handoff = ReportHandoff()
+        XCTAssertNil(handoff.sayEnded())
+        _ = handoff.accept(taskID: "t-5", connectionOpen: true)
+        XCTAssertNil(handoff.sayEnded(), "还没开口过就收到 say_end，不算这条播报念完了")
+    }
+
+    /// **正在念的不能被闹钟掐掉**：一段长播报念上二三十秒是正常的。
+    func testTimeoutOnlyFiresWhileStillWaitingForTheFirstWord() {
+        var handoff = ReportHandoff()
+        _ = handoff.accept(taskID: "t-6", connectionOpen: true)
+        _ = handoff.sayStarted()
+        XCTAssertNil(handoff.timedOut(taskID: "t-6", seconds: 20))
+
+        var other = ReportHandoff()
+        _ = other.accept(taskID: "t-7", connectionOpen: true)
+        XCTAssertEqual(other.timedOut(taskID: "t-7", seconds: 20), .neverSpoke(taskID: "t-7", seconds: 20))
+    }
+
+    /// 上一条的闹钟不能去收下一条的线。
+    func testAStaleTimeoutDoesNotEndTheNewCall() {
+        var handoff = ReportHandoff()
+        _ = handoff.accept(taskID: "旧的", connectionOpen: true)
+        _ = handoff.accept(taskID: "新的", connectionOpen: true)
+        XCTAssertNil(handoff.timedOut(taskID: "旧的", seconds: 20))
+        XCTAssertEqual(handoff.taskID, "新的")
+    }
+
+    func testLosingTheGatewayClosesTheCallMidSentence() {
+        var handoff = ReportHandoff()
+        _ = handoff.accept(taskID: "t-8", connectionOpen: true)
+        _ = handoff.sayStarted()
+        XCTAssertEqual(handoff.connectionLost(), .gatewayLost(taskID: "t-8"))
+        XCTAssertNil(handoff.connectionLost(), "没有在跑的播报就没有线可收")
+    }
+
+    /// **模拟器上实测到的回归**：接听时 socket 是死的 → 我们立刻重连并把 task
+    /// 交给下一发 hello，而重连过程中连接状态必然经过一次 `.waiting`。
+    /// 把那一下当成"网关断了，收线"的话，重连还没成功这条播报就被自己判了
+    /// 死刑（日志里是「立刻重连」紧跟着「网关连接断了，收线」）。
+    /// 等不等得到由那个 20 秒的闹钟说了算。
+    func testADroppedConnectionWhileStillWaitingIsNormalNotAFailure() {
+        var handoff = ReportHandoff()
+        _ = handoff.accept(taskID: "t-8b", connectionOpen: false)
+        XCTAssertNil(handoff.connectionLost(), "重连路上的断开是这条路的正常状态")
+        XCTAssertEqual(handoff.taskID, "t-8b", "状态要留着——hello 还要把它带上去")
+        // 真等不到的时候，认输的是闹钟。
+        XCTAssertEqual(
+            handoff.timedOut(taskID: "t-8b", seconds: 20), .neverSpoke(taskID: "t-8b", seconds: 20)
+        )
+    }
+
+    func testForgettingOnlyAppliesToTheTaskThatIsActuallyRunning() {
+        var handoff = ReportHandoff()
+        _ = handoff.accept(taskID: "t-9", connectionOpen: true)
+        handoff.forget(taskID: "别的")
+        XCTAssertEqual(handoff.taskID, "t-9")
+        handoff.forget(taskID: "t-9")
+        XCTAssertNil(handoff.taskID)
+    }
+
+    /// 收线的每一种都要能自己说清是为什么 —— 用户问的就是「是谁挂的」。
+    func testEveryCloseExplainsItself() {
+        XCTAssertTrue(ReportHandoff.Close.spokenThrough(taskID: "t").reason.contains("念完"))
+        let never = ReportHandoff.Close.neverSpoke(taskID: "t", seconds: 20)
+        XCTAssertTrue(never.reason.contains("20 秒"))
+        XCTAssertTrue(never.reason.contains("收到 report_accept"), "要指着日志里那一行说，别让人再猜一次")
+        XCTAssertTrue(ReportHandoff.Close.gatewayLost(taskID: "t").reason.contains("断"))
+    }
+}
+
+// ── 一句话到底播出去多少 ────────────────────────────────
+
+/// M7 真机验收报的第二条：**经常只有文字显示、没有声音**。
+///
+/// 病因有三种，而在这本账之前三种在日志上长得一模一样。这一组钉的就是
+/// 「那一行日志能不能把三种分开」。
+final class PlaybackTallyTests: XCTestCase {
+    func testBeginClearsTheLastUtterance() {
+        var tally = PlaybackTally()
+        tally.begin(text: "第一句")
+        tally.addReceived(3200)
+        tally.addScheduled(3200)
+        tally.begin(text: "第二句")
+        XCTAssertEqual(tally.received, 0, "不清零的话第二句永远看不出自己有没有出声")
+        XCTAssertEqual(tally.scheduled, 0)
+        XCTAssertEqual(tally.text, "第二句")
+    }
+
+    func testASilentUtteranceNamesTheServerSide() {
+        var tally = PlaybackTally()
+        tally.begin(text: "本该念出来的一句")
+        let line = tally.summary()
+        XCTAssertTrue(line.contains("一个下行音频帧都没收到"))
+        // 要指着网关日志里的对账行说，别让人自己去想下一步查哪。
+        XCTAssertTrue(line.contains("这句念完"))
+    }
+
+    /// 收到了却一帧都没排进队列 —— 播放引擎那半边是断的，和服务端没关系。
+    func testReceivedButNeverScheduledNamesThePlaybackSide() {
+        var tally = PlaybackTally()
+        tally.begin(text: "一句")
+        tally.addReceived(16000)
+        tally.addStashed(16000)
+        let line = tally.summary()
+        XCTAssertTrue(line.contains("收到了却一帧都没排进播放队列"))
+        XCTAssertFalse(line.contains("一个下行音频帧都没收到"))
+    }
+
+    /// 被 stash 上限挤掉的是**永久丢失的声音**，必须和"还压着"分开记。
+    func testDroppedBytesAreCalledOutSeparatelyFromStashed() {
+        var tally = PlaybackTally()
+        tally.begin(text: "一句")
+        tally.addReceived(6400)
+        tally.addStashed(6400)
+        tally.addDropped(3200)
+        XCTAssertEqual(tally.stashed, 3200)
+        XCTAssertEqual(tally.dropped, 3200)
+        XCTAssertTrue(tally.summary().contains("永久丢失"))
+    }
+
+    /// 补播是把压着的挪进播放队列，不是凭空多出来一份。
+    func testFlushingMovesStashedBytesIntoTheQueue() {
+        var tally = PlaybackTally()
+        tally.begin(text: "一句")
+        tally.addReceived(9600)
+        tally.addStashed(9600)
+        tally.flushed(9600)
+        XCTAssertEqual(tally.stashed, 0)
+        XCTAssertEqual(tally.scheduled, 9600)
+        let line = tally.summary()
+        XCTAssertFalse(line.contains("一个下行音频帧都没收到"))
+        XCTAssertFalse(line.contains("没排进播放队列"))
+    }
+
+    /// 8k/16bit：一毫秒 16 字节。日志里要直接给毫秒，读的人不用心算。
+    func testSummaryTranslatesBytesIntoMilliseconds() {
+        var tally = PlaybackTally()
+        tally.begin(text: "一句")
+        tally.addReceived(16000)
+        tally.addScheduled(16000)
+        XCTAssertTrue(tally.summary().contains("≈1000 毫秒"))
+    }
+
+    func testSummaryQuotesTheTextSoOneCanTellWhichSentenceItWas() {
+        var tally = PlaybackTally()
+        tally.begin(text: "改完了三个文件。汇报完毕。")
+        tally.addReceived(320)
+        tally.addScheduled(320)
+        XCTAssertTrue(tally.summary().contains("改完了三个文件"))
+    }
+}
+
+// ── 每条文字旁的「出声」按钮 ────────────────────────────
+
+/// 用户明确要的那个小喇叭。规则只有两条，但两条都容易写错：
+/// 一次只能有一条在念；异步回来的 `didFinish` 不许清掉别人的高亮。
+final class LocalSpeechStateTests: XCTestCase {
+    func testTappingTheSameRowTwiceStops() {
+        var state = LocalSpeechState()
+        XCTAssertEqual(state.toggle(id: "line-1"), .speak(id: "line-1"))
+        XCTAssertTrue(state.isSpeaking("line-1"))
+        XCTAssertEqual(state.toggle(id: "line-1"), .stop)
+        XCTAssertNil(state.speakingID)
+    }
+
+    /// 两条一起念出来是灾难，两句都听不清。
+    func testTappingAnotherRowHandsTheFloorOver() {
+        var state = LocalSpeechState()
+        _ = state.toggle(id: "line-1")
+        XCTAssertEqual(state.toggle(id: "line-2"), .speak(id: "line-2"))
+        XCTAssertFalse(state.isSpeaking("line-1"))
+        XCTAssertTrue(state.isSpeaking("line-2"))
+    }
+
+    /// 服务端要出声 / 用户要说话时调。没在念就什么都别做——否则每一帧
+    /// `say_start` 都会白白 `stopSpeaking` 一次。
+    func testStopIsANoOpWhenNothingIsSpeaking() {
+        var state = LocalSpeechState()
+        XCTAssertEqual(state.stop(), .nothing)
+        _ = state.toggle(id: "line-1")
+        XCTAssertEqual(state.stop(), .stop)
+        XCTAssertNil(state.speakingID)
+    }
+
+    /// 合成器的回调是异步的：点 A、立刻点 B，A 的 `didFinish` 会在 B 已经
+    /// 开念之后才回来。不认 id 的话它会把 B 的高亮顺手清掉。
+    func testAStaleDidFinishDoesNotClearTheCurrentRow() {
+        var state = LocalSpeechState()
+        _ = state.toggle(id: "line-1")
+        _ = state.toggle(id: "line-2")
+        state.didFinish(id: "line-1")
+        XCTAssertTrue(state.isSpeaking("line-2"), "上一条念完不该把正在念的这条清掉")
+        state.didFinish(id: "line-2")
+        XCTAssertNil(state.speakingID)
+    }
+}

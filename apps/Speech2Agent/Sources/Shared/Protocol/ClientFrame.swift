@@ -36,6 +36,12 @@ enum ClientFrame: Equatable {
     /// 主动结束会话。服务端的读循环收到就 return。
     case bye
 
+    /// 日志里认得出是哪一种帧。**不带任何字段值**——token 和工作目录都在
+    /// payload 里，整条打出来等于把凭据写进日志文件。
+    var kindForLog: String {
+        payload["type"]?.stringValue ?? "?"
+    }
+
     /// 编成一行 JSON。键序固定（sortedKeys）纯粹是为了单测好写断言，
     /// 服务端不关心顺序。
     func jsonString() throws -> String {

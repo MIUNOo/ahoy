@@ -113,6 +113,14 @@ class Player:
         self._frame_ms = frame_ms
         self._interrupt = asyncio.Event()
         self._playing = False
+        # 上一次播放真的往 sink 推了多少帧。
+        #
+        # **为什么要数**：M7 真机上反复出现「文字出来了、声音没有」，而
+        # 「服务端根本没合成」和「合成了但 App 没播」在两边日志上长得一模一样。
+        # 服务端这头数发出去的帧、App 那头数收到的字节（`PlaybackTally`），
+        # 两个数一对，病因当场就分出来了：都是 0 → TTS 没出声；这边有那边没有
+        # → 掉在网络/播放引擎上。
+        self.frames_sent = 0
 
     @property
     def is_playing(self) -> bool:
@@ -131,6 +139,7 @@ class Player:
         """
         self._interrupt.clear()
         self._playing = True
+        self.frames_sent = 0
         pacer = _Pacer(interval=self._frame_ms / 1000)
         pacer.start()
         buffer = bytearray()
@@ -143,12 +152,14 @@ class Player:
                     frame = bytes(buffer[:BYTES_PER_FRAME])
                     del buffer[:BYTES_PER_FRAME]
                     await self._sink.send_frame(frame)
+                    self.frames_sent += 1
                     await pacer.wait()
 
             if buffer and not self._interrupt.is_set():
                 await self._sink.send_frame(
                     bytes(buffer) + b"\x00" * (BYTES_PER_FRAME - len(buffer))
                 )
+                self.frames_sent += 1
             return (
                 PlaybackResult.INTERRUPTED
                 if self._interrupt.is_set()
@@ -165,6 +176,7 @@ class Player:
 
         self._interrupt.clear()
         self._playing = True
+        self.frames_sent = 0
         pacer = _Pacer(interval=self._frame_ms / 1000)
         pacer.start()
         try:
@@ -176,6 +188,7 @@ class Player:
                 if len(frame) < BYTES_PER_FRAME:
                     frame += b"\x00" * (BYTES_PER_FRAME - len(frame))
                 await self._sink.send_frame(frame)
+                self.frames_sent += 1
                 await pacer.wait()
             return PlaybackResult.COMPLETED
         finally:

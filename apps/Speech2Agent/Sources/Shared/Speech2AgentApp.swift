@@ -46,6 +46,12 @@ struct Speech2AgentApp: App {
         RootView()
             .environmentObject(settings)
             .environmentObject(model)
+            // 「出声」按钮散在终端的每一行里，一层层往下传参数不现实；
+            // 而它是个独立的 ObservableObject（不是 AppModel 的 @Published），
+            // 所以必须单独注入——挂在 AppModel 下面的话，视图读
+            // `model.speech.speakingID` 是不会刷新的（嵌套 ObservableObject
+            // 那个安静的坑，见 `AppModel.connection` 上的注释）。
+            .environmentObject(model.speech)
     }
 
     var body: some Scene {

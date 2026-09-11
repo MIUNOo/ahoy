@@ -29,6 +29,10 @@ final class AppModel: ObservableObject {
     let settings: AppSettings
     let client = GatewayClient()
     let audio = AudioIO()
+    /// 终端里每条文字右边那个小喇叭（M7，用户明确要的）。走设备本地的
+    /// `AVSpeechSynthesizer`，不碰 WS 协议、不走服务端 TTS —— 取舍写在
+    /// `LocalSpeech` 的文件头里。
+    let speech = LocalSpeech()
 
     // ── 会话列表 ────────────────────────────────────────
     @Published var sessions: [AgentSessionInfo] = []
@@ -105,6 +109,28 @@ final class AppModel: ObservableObject {
     private var desiredWorkdir: String?
     /// 记过「第一个下行音频帧」那一行没有。
     private var loggedFirstAudio = false
+    /// 「接听 → 服务端念稿 → 出声 → 收线」这条路走到哪了（M7）。
+    /// 规则和三个坑都写在 `ReportHandoff` 的类型注释里。
+    private var handoff = ReportHandoff()
+    /// 接听之后等服务端开口的那个闹钟。开口了（`say_start`）就撤掉。
+    private var reportVoiceTimeout: Task<Void, Never>?
+    /// 念完之后收线的那个延时。
+    private var reportHangUpTask: Task<Void, Never>?
+    /// 接听之后等多久还没听到 `say_start` 就认输收线。
+    ///
+    /// **20 秒不是拍脑袋**：这条路上最慢的一段是服务端取任务 + 火山 TTS 首包，
+    /// 正常两三秒；网关刚重启、ASR/TTS 还在握手的话能到十几秒。给到 20 秒，
+    /// 再久用户已经把手机从耳边拿下来了——那时让它明确收线并留一行日志，
+    /// 比举着一部安静的手机强。
+    private static let reportVoiceTimeoutSeconds = 20
+    /// 念完到收线之间的缓冲。
+    ///
+    /// **为什么不能念完就挂**：`say_end` 说的是"服务端把最后一帧**发出去**了"，
+    /// 而手机这头还在按实时节奏播队列里剩下的那点音频。立刻挂断 = 系统收回
+    /// 音频会话 = 最后一两句被切掉，正好是「汇报完毕」那句。
+    private static let reportHangUpGraceSeconds = 2.0
+    /// Combine 订阅的存放处（连接状态那一条）。
+    private var cancellables = Set<AnyCancellable>()
     /// 这一次按住说话是什么时候按下的。松开时用它算出「按了多少毫秒」，
     /// 和 `audio.talkTally` 一起打成一行可核对的账（见 `stopTalking()`）。
     private var talkStartedAt: Date?
@@ -176,7 +202,27 @@ final class AppModel: ObservableObject {
         // 引擎在 App 启动时就跑着了，不然不在通话里的普通使用永远等不到
         // 这个回调（首次真机验收怀疑过就是卡在这条 gate 上）。
         calls.onAudioSessionActivated = { [weak self] in self?.audio.handleCallKitActivation() }
+        // 系统把会话收回去了。**绝不 setActive(false)**，只把"就绪"的账改回去，
+        // 让下一次 activateSession 真的去激活一次（见 AudioIO 那边的注释）。
+        calls.onAudioSessionDeactivated = { [weak self] in self?.audio.handleCallKitDeactivation() }
         #endif
+        // 连接断了要把还挂着的那通"电话"收掉：后面的音频不会再来了，
+        // 留一通永远不说话的通话在锁屏上是最差的结果。
+        client.$status
+            .sink { [weak self] status in self?.connectionChanged(to: status) }
+            .store(in: &cancellables)
+    }
+
+    /// 连接状态变了。此刻只关心一件事：正在等播报的时候断了没有。
+    private func connectionChanged(to status: GatewayClient.Status) {
+        guard handoff.taskID != nil else { return }
+        switch status {
+        case .connected, .connecting, .idle:
+            return
+        case .waiting, .failed:
+            guard let close = handoff.connectionLost() else { return }
+            finish(close)
+        }
     }
 
     // ── 连接 ────────────────────────────────────────────
@@ -217,7 +263,34 @@ final class AppModel: ObservableObject {
         // 不响是最坏的结果。
         alerts.requestAuthorization()
         connect()
+        #if DEBUG
+        scheduleAutoAcceptIfNeeded()
+        #endif
     }
+
+    #if DEBUG
+    /// 联调后门（仅 DEBUG）：`-autoAcceptReport <task_id>` = 连上之后自动接听
+    /// 一条播报，等同用户在锁屏上按了绿键。
+    ///
+    /// **为什么需要它**：模拟器上没法用脚本点屏幕，而「接听 → 服务端念稿 →
+    /// 出声」正是 M7 翻车的那条路。`simctl openurl` 那条路会被系统弹一个
+    /// 「在 Speech2Agent 中打开？」的确认框挡住（要手点"打开"），CallKit 的
+    /// 来电 UI 在模拟器上更是起不来（报成功一秒多就被 SpringBoard 掐掉）。
+    /// 没有这个后门，这条路在本机一次都验不到——而它是这一版的核心场景。
+    ///
+    /// 和 `-autoOpenSession` / `-autoTalk` 同一个理由、同一种做法，
+    /// Release 包里整个消失。
+    private func scheduleAutoAcceptIfNeeded() {
+        let task = UserDefaults.standard.string(forKey: "autoAcceptReport") ?? ""
+        guard !task.isEmpty else { return }
+        AppLog.info("启动参数 -autoAcceptReport \(task)：连上之后自动接听这条播报")
+        Task { @MainActor [weak self] in
+            // 等握手和 session_list 落定，和真人从锁屏上滑到接听的耗时差不多。
+            try? await Task.sleep(for: .seconds(2))
+            self?.acceptReport(taskID: task)
+        }
+    }
+    #endif
 
     func connect() {
         guard let url = settings.url else {
@@ -331,6 +404,8 @@ final class AppModel: ObservableObject {
         }
         talkStartedAt = Date()
         isTalking = true
+        // 本地朗读也得闭嘴：一边念一边收音，念的那句会被自己的麦克风录回去。
+        speech.stop()
         // 顺序要紧：先清本地播放缓冲再发 talk_start。反过来的话，服务端打断
         // 之后那几百毫秒的余音还会响，听起来像「我开口了它还在说」。
         audio.flushPlayback()
@@ -410,6 +485,11 @@ final class AppModel: ObservableObject {
         incomingReport = report
         alerts.post(report)
         #if os(iOS)
+        // **必须在 reportNewIncomingCall 之前把 category 配好**：苹果对
+        // CallKit 的规矩是「报来电前配 category，接听后等 didActivate 再动
+        // 音频」。晚一步的话接听那一刻系统拿到的是一个还没配成
+        // playAndRecord/voiceChat 的会话，路由和 AEC 都会是错的。
+        audio.prepareForCallKitCall()
         calls.report(report, title: title(of: report.sessionID))
         #endif
     }
@@ -426,19 +506,103 @@ final class AppModel: ObservableObject {
         // 看不出因果的 `_performBlockAfterCATransactionCommit`（见 `MainThread`）。
         MainThread.assertOnMain("acceptReport")
         guard !taskID.isEmpty else { return }
-        AppLog.info("接听播报 \(taskID)")
-        clearRing(taskID: taskID)
+        AppLog.info("接听播报 \(taskID)（连接=\(connection.label)）")
+        // **只收铃，不收线**。M7 之前这里调的是把 CallKit 通话也一起 end 掉的
+        // `clearRing`——接听的第一个动作是挂断刚接起来的电话，播报稿那时候才
+        // 刚开始合成，用户听到的就是那句「什么也没说就挂了」。通话要一直挂到
+        // 念完（`finish(_:)` 里才收线），它是锁屏下能出声的唯一凭据。
+        dismissRingUI(taskID: taskID)
         // 播报音频照常从 WS 二进制帧进播放引擎，所以引擎得先起来。
         // 冷启动那条路上 `start()` 已经调过，这里是幂等的。
         audio.start()
-        client.send(.reportAccept(taskID: taskID))
+
+        switch handoff.accept(taskID: taskID, connectionOpen: client.isOpen) {
+        case .sendNow(let task):
+            if client.send(.reportAccept(taskID: task)) {
+                AppLog.info("已发出 report_accept \(task)，等服务端念稿")
+            } else {
+                // socket 明明在却没发出去（编码失败/刚好被关掉）。退回重连那条路，
+                // 别让它静默消失——这一帧丢了就是「接了电话没人说话」。
+                AppLog.warn("report_accept \(task) 没发出去，改走重连重发")
+                carryOverReconnect(taskID: task)
+            }
+        case .reconnectAndCarry(let task):
+            // 后台待久了连接常常已经断了。等退避最长要 30 秒，而用户此刻正把
+            // 手机贴在耳朵上——立刻重连，并把这条播报交给下一发 hello 带上去
+            // （服务端把 hello 里的 open_report 当成一次 report_accept）。
+            AppLog.warn("接听时 WS 是断的，立刻重连并把 report_accept \(task) 交给下一发 hello")
+            carryOverReconnect(taskID: task)
+        }
+        armReportVoiceTimeout(taskID: taskID)
+    }
+
+    private func carryOverReconnect(taskID: String) {
+        client.openReportTask = taskID
+        client.reconnectNow(reason: "接听播报 \(taskID)")
+    }
+
+    /// 接听之后等服务端开口的闹钟。听到 `say_start` 就撤。
+    private func armReportVoiceTimeout(taskID: String) {
+        reportVoiceTimeout?.cancel()
+        let seconds = Self.reportVoiceTimeoutSeconds
+        reportVoiceTimeout = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(seconds))
+            guard !Task.isCancelled, let self else { return }
+            guard let close = self.handoff.timedOut(taskID: taskID, seconds: seconds) else { return }
+            self.finish(close)
+        }
+    }
+
+    /// 这通"电话"到此为止：留一行说明是谁收的线、为什么，然后真的收掉。
+    ///
+    /// **所有收线都从这一个口子走**（念完、超时、连接断），不然「是我们挂的
+    /// 还是系统挂的」又会变回一笔糊涂账。
+    private func finish(_ close: ReportHandoff.Close) {
+        MainThread.assertOnMain("finish(report)")
+        reportVoiceTimeout?.cancel()
+        reportVoiceTimeout = nil
+        reportHangUpTask?.cancel()
+        switch close {
+        case .spokenThrough:
+            AppLog.info("播报 \(close.taskID) \(close.reason)")
+        case .neverSpoke, .gatewayLost:
+            AppLog.warn("播报 \(close.taskID) \(close.reason)")
+        }
+        #if os(iOS)
+        guard calls.hasCall(taskID: close.taskID) else {
+            endCallKitOwnership(why: close.reason)
+            return
+        }
+        let delay = close.isSpokenThrough ? Self.reportHangUpGraceSeconds : 0
+        reportHangUpTask = Task { @MainActor [weak self] in
+            if delay > 0 { try? await Task.sleep(for: .seconds(delay)) }
+            guard !Task.isCancelled, let self else { return }
+            self.calls.end(taskID: close.taskID, why: close.reason)
+            self.endCallKitOwnership(why: close.reason)
+        }
+        #endif
+    }
+
+    /// 把音频会话的归属从 CallKit 手里要回来。**漏了这一步整个 App 的音频会
+    /// 静默失效**（`AudioIO.activateSession` 从此不再 setActive），所以它挂在
+    /// 收线和收铃两条路上，重复调是幂等的。
+    private func endCallKitOwnership(why: String) {
+        #if os(iOS)
+        audio.endCallKitCall(reason: why)
+        #endif
     }
 
     func declineReport(taskID: String) {
         MainThread.assertOnMain("declineReport")
         guard !taskID.isEmpty else { return }
-        AppLog.info("稍后 \(taskID)")
-        clearRing(taskID: taskID)
+        // 用户在播报念到一半时按红键挂断，走的也是这条路（CXEndCallAction →
+        // onDecline）。服务端那边这条播报的响铃早就被 accept 摘掉了，
+        // report_decline 落空是无害的，但日志要说清是哪一种。
+        AppLog.info("稍后 / 挂断 \(taskID)（此刻状态 \(handoff.step)）")
+        handoff.forget(taskID: taskID)
+        reportVoiceTimeout?.cancel()
+        reportVoiceTimeout = nil
+        clearRing(taskID: taskID, why: "用户按了稍后 / 挂断")
         client.send(.reportDecline(taskID: taskID))
     }
 
@@ -446,15 +610,26 @@ final class AppModel: ObservableObject {
     private func dismissRing(taskID: String, reason: String) {
         MainThread.assertOnMain("dismissRing")
         AppLog.info("report_taken \(taskID) reason=\(reason)")
-        clearRing(taskID: taskID)
+        handoff.forget(taskID: taskID)
+        clearRing(taskID: taskID, why: "服务端收铃：\(reason)")
     }
 
-    private func clearRing(taskID: String) {
+    /// 收铃 **并且** 收线。用在"这条播报到此为止"的那几条路上。
+    private func clearRing(taskID: String, why: String) {
+        dismissRingUI(taskID: taskID)
+        #if os(iOS)
+        calls.end(taskID: taskID, why: why)
+        #endif
+        endCallKitOwnership(why: why)
+    }
+
+    /// **只收铃不收线**：撤掉系统通知和 App 内那条横幅，CallKit 通话原样挂着。
+    ///
+    /// 接听走的就是这条 —— 分开这两件事正是 M7 那条「接听后什么也没说就挂了」
+    /// 的修法（见 `acceptReport`）。
+    private func dismissRingUI(taskID: String) {
         if incomingReport?.taskID == taskID { incomingReport = nil }
         alerts.dismiss(taskID: taskID)
-        #if os(iOS)
-        calls.end(taskID: taskID)
-        #endif
     }
 
     /// URL scheme 唤起：`speech2agent://report?session=&task=`。
@@ -540,8 +715,27 @@ final class AppModel: ObservableObject {
             asrPartial = ""
         case .sayStart(let text):
             agentSay = text
+            // 服务端要出声了：本地朗读必须先让路。两个声音叠在同一个扬声器上
+            // 是灾难，两句都听不清（见 `LocalSpeech` 文件头）。
+            speech.stop()
+            // 这一句的播放账本从这里清零。规则和读法见 `PlaybackTally`。
+            audio.beginUtterance(text: text)
+            AppLog.info(
+                "服务端开念（\(text.count) 字，引擎在跑=\(audio.isEngineRunning)）："
+                + TerminalRenderer.short(text, limit: 40)
+            )
+            if handoff.sayStarted() {
+                // 等到了，闹钟撤掉。这一行也是「接听 → 出声」那条路上的最后
+                // 一个锚点：它出现了，说明服务端确实在这条连接上念了。
+                AppLog.info("播报 \(handoff.taskID ?? "?") 开始出声，撤掉超时闹钟")
+                reportVoiceTimeout?.cancel()
+                reportVoiceTimeout = nil
+            }
         case .sayEnd:
-            break
+            // **这一行是 B 那条 bug 的判据**：N=0 就分得出是服务端没发还是
+            // 我们没播，不用再猜第二次。
+            AppLog.info(audio.utteranceSummary())
+            if let close = handoff.sayEnded() { finish(close) }
         case .sessionList(let list):
             sessions = list.filter { !$0.archived }
             refreshAttention()

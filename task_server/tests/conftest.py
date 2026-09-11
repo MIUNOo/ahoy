@@ -114,6 +114,7 @@ class FakeAgent:
         resume_session: str | None = None,
         plan_mode: bool = False,
         claude_bin: str | None = None,
+        task_model: str | None = None,
         on_event=None,
     ) -> RunResult:
         self.runs += 1
@@ -124,6 +125,7 @@ class FakeAgent:
                 "timeout": timeout,
                 "resume_session": resume_session,
                 "plan_mode": plan_mode,
+                "task_model": task_model,
             }
         )
 

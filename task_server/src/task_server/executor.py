@@ -163,6 +163,7 @@ class TaskExecutor:
         *,
         allowed_dirs: list[Path],
         claude_bin: str = "claude",
+        task_model: str = "opus",
         timeout_seconds: float = 900,
         announcer: Announcer | None = None,
         auto_mode: AutoMode | None = None,
@@ -176,6 +177,7 @@ class TaskExecutor:
         self._store = store
         self._allowed_dirs = allowed_dirs
         self._claude_bin = claude_bin
+        self._task_model = task_model
         self._timeout = timeout_seconds
         self._permission_timeout = permission_timeout
         self._announce = announcer
@@ -339,6 +341,7 @@ class TaskExecutor:
                 resume_session=self._resume_id(task),
                 plan_mode=self._plan.enabled,
                 claude_bin=self._claude_bin,
+                task_model=self._task_model,
                 on_event=lambda kind, payload: self._record(task, kind, payload),
             )
         except ClaudeNotFound as exc:

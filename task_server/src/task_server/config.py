@@ -36,6 +36,14 @@ class Settings(BaseSettings):
     # 是已登录的那一个，所以默认还是指向系统里的 claude（见 runner.resolve_cli_path）。
     claude_bin: str = "claude"
     task_timeout_seconds: int = 900
+    # 电话/App 这条线的模型不能跟着用户终端里的临时默认漂移：Agent SDK 每轮
+    # 靠 resume= 续同一条会话，而恢复会话默认沿用它创建时的模型——用户在终端
+    # 把默认切到过 Fable 5.1，那条会话就永远钉在 Fable 上，哪怕后来
+    # ~/.claude/settings.json 早写回了别的模型，任务照样在
+    # "Fable 5.1 requires usage credits" 上失败到死。显式传 model 能盖过被
+    # resume 的会话原本的模型（CLI 文档实测确认），所以钉死在这里，不问
+    # settings.json。留空 = 不传 --model，跟随用户当时的设置（不建议）。
+    task_model: str = "opus"
 
     # Asterisk ARI，用于任务完成后回拨
     ari_url: str = "http://127.0.0.1:8088/ari"

@@ -31,6 +31,14 @@ spike 实测记录（2026-09-05，claude-agent-sdk 0.2.152 / CLI 2.1.260）：
   options: [{label, description}], multiSelect}]}``，**一次可能问多个问题**。
   回填格式是 ``updated_input={"questions": <原样>, "answers": {问题原文: 选项label}}``。
 - ``resume=<session_id>`` 续跑后 ``ResultMessage.session_id`` 还是同一个 id。
+- ``ClaudeAgentOptions.model`` 显式给了值时会盖过被 resume 会话原本创建时钉
+  的那个模型（CLI ``--model`` 帮助文本："Model for the current session"；
+  官方文档也明确写了 ``--model``/``ANTHROPIC_MODEL`` 优先于 restored model）。
+  这条线不指定就会跟着用户终端里的临时默认漂移——历史上出过一次：终端切到
+  过 Fable 5.1，某条会话的 session id 被 resume 续用，从此那条会话的每一轮
+  都在 Fable 上运行，不管 ``~/.claude/settings.json`` 后来写的是什么，任务
+  全部失败在 "Fable 5.1 requires usage credits"。所以这里必须显式传
+  ``model=``，见 ``config.task_model``。
 """
 
 from __future__ import annotations
@@ -453,6 +461,7 @@ async def run_task(
     resume_session: str | None = None,
     plan_mode: bool = False,
     claude_bin: str | None = None,
+    task_model: str | None = None,
     on_event: EventSink | None = None,
 ) -> RunResult:
     """跑一条任务，直到模型结束、超时，或用户 deny 掉整轮。
@@ -485,6 +494,10 @@ async def run_task(
         include_partial_messages=True,
         resume=resume_session,
         cli_path=resolve_cli_path(claude_bin),
+        # 空字符串表示「不钉，跟随用户当时的设置」——见 config.task_model 的
+        # 注释。传 None 时 SDK 就不带 --model，交给 CLI 自己的默认值/被
+        # resume 会话原本的模型。
+        model=task_model or None,
         system_prompt={
             "type": "preset",
             "preset": "claude_code",
@@ -496,6 +509,7 @@ async def run_task(
         "启动 Agent SDK",
         workdir=str(policy.workdir),
         resume=bool(resume_session),
+        model=options.model,
         plan=plan_mode,
         instruction=instruction[:120],
     )

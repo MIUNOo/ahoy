@@ -72,6 +72,7 @@ def main() -> None:
         store,
         allowed_dirs=allowed,
         claude_bin=settings.claude_bin,
+        task_model=settings.task_model,
         timeout_seconds=settings.task_timeout_seconds,
         auto_mode=auto,
         plan_mode=plan,

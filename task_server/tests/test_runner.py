@@ -437,3 +437,78 @@ class TestUrlHostsAreSpokenSeparately:
             "Bash", {"command": "curl https://a.example.com && curl https://b.example.com"}
         )
         assert "a.example.com" in text and "b.example.com" in text
+
+
+class TestRunTaskModel:
+    """``task_model`` 到 ``ClaudeAgentOptions.model`` 这一步不真的起 SDK 进程——
+
+    把 ``ClaudeSDKClient`` 换成一个记下 ``options`` 就立刻抛异常的假货，
+    ``run_task`` 的 ``except Exception`` 会接住，返回失败但不影响我们检查
+    ``options.model`` 到底是什么。真正"model 能盖过 resume 会话原本的模型"
+    这件事是 CLI 层的行为（``--model`` 帮助文本 + 官方文档已确认），不在这
+    个单测的职责里。
+    """
+
+    @staticmethod
+    def _policy(tmp_path) -> ExecutionPolicy:
+        return ExecutionPolicy(workdir=tmp_path, allowed_dirs=(tmp_path,))
+
+    @staticmethod
+    async def _decide(request) -> Decision:
+        return Decision(allow=True)
+
+    @staticmethod
+    def _capture_options(monkeypatch):
+        import claude_agent_sdk
+
+        captured: dict[str, Any] = {}
+
+        class _StopEarly(Exception):
+            pass
+
+        class _FakeClient:
+            def __init__(self, options):
+                captured["options"] = options
+                raise _StopEarly("stop before touching the network")
+
+        monkeypatch.setattr(claude_agent_sdk, "ClaudeSDKClient", _FakeClient)
+        return captured
+
+    async def test_empty_string_means_no_model_override(self, tmp_path, monkeypatch):
+        from task_server.runner import run_task
+
+        captured = self._capture_options(monkeypatch)
+        result = await run_task(
+            "测试指令",
+            self._policy(tmp_path),
+            decide=self._decide,
+            task_model="",
+        )
+        assert result.ok is False
+        # 留空就不该带 --model，交给 CLI 默认值 / 被 resume 会话原本的模型。
+        assert captured["options"].model is None
+
+    async def test_nonempty_model_is_passed_through(self, tmp_path, monkeypatch):
+        from task_server.runner import run_task
+
+        captured = self._capture_options(monkeypatch)
+        result = await run_task(
+            "测试指令",
+            self._policy(tmp_path),
+            decide=self._decide,
+            task_model="opus",
+        )
+        assert result.ok is False
+        assert captured["options"].model == "opus"
+
+    async def test_none_means_no_model_override(self, tmp_path, monkeypatch):
+        """不传 task_model（老调用方式）也不该意外带上 --model。"""
+        from task_server.runner import run_task
+
+        captured = self._capture_options(monkeypatch)
+        await run_task(
+            "测试指令",
+            self._policy(tmp_path),
+            decide=self._decide,
+        )
+        assert captured["options"].model is None

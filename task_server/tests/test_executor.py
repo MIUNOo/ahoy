@@ -377,3 +377,41 @@ class TestAutoChoiceMessage:
         assert decision.allow is False
         assert decision.answer is None
         assert decision.message == AUTO_CHOICE_MESSAGE
+
+
+class TestModelWiring:
+    """task_model 得从 TaskExecutor 一路传到 run_task，不能半路丢在 kwargs 里。
+
+    真正钉不钉得住模型（盖过 resume 会话原本的模型）在 runner 层测，这里只
+    管"配的那个值真的到了 run_task 手上"。
+    """
+
+    async def test_configured_model_reaches_run_task(self, store, workspace, fake_agent, monkeypatch):
+        from pathlib import Path
+
+        from task_server import executor as executor_module
+        from task_server.runtime_state import AutoMode, PlanMode
+
+        async def fake_run_task(instruction, policy, **kwargs):
+            return await fake_agent.run(instruction, policy, **kwargs)
+
+        monkeypatch.setattr(executor_module, "run_task", fake_run_task)
+
+        ex = TaskExecutor(
+            store,
+            allowed_dirs=[Path(workspace)],
+            claude_bin="claude",
+            task_model="opus",
+            timeout_seconds=60,
+            auto_mode=AutoMode(),
+            plan_mode=PlanMode(),
+        )
+        _task(store, str(workspace / "demo"))
+        await ex.run_once()
+        assert fake_agent.calls[0]["task_model"] == "opus"
+
+    async def test_default_model_is_opus(self, executor, store, workdir, fake_agent):
+        """不专门配置时，TaskExecutor 自己的默认值也是 opus——跟 Settings 默认值对齐。"""
+        _task(store, workdir)
+        await executor.run_once()
+        assert fake_agent.calls[0]["task_model"] == "opus"

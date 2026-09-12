@@ -308,6 +308,142 @@ enum CallKitAudioPolicy {
     static func rebind(engineRunning: Bool) -> EngineRebind {
         engineRunning ? .stopThenStart : .start
     }
+
+    /// **通话期间能不能碰 `AVAudioSession`**（第五轮加的，这是「完全放手」原则）。
+    ///
+    /// 苹果的规矩是：**报来电之前**把会话配好，通话期间**一行都别动**。
+    /// 在一通活着的 CallKit 通话里 `setCategory` 会把音频路由拆掉重建，
+    /// 而重建的那一下正在播的东西就没了——症状恰恰是「字节全排进队列却一声
+    /// 不响」。所以 pending 或 active 任一为真时，`setCategory`、`setActive`、
+    /// `overrideOutputAudioPort` 一律不许执行。
+    ///
+    /// **唯一的例外**是 `didActivate` 那一刻的输出 override（系统刚把会话交给
+    /// 我们、路由正要定下来），它由 `AudioIO.applyCallKitOutputRoute()` 单独走，
+    /// 只做一次，不经过这道闸。
+    static func mayTouchSession(callKitOwnsSession: Bool) -> Bool { !callKitOwnsSession }
+
+    /// **通话期间能不能动音频图**（stop/start、换实例、装 tap）。
+    ///
+    /// 和上面那条是一对。第四轮把「响铃期间别启动引擎」堵上了，但通话**中**
+    /// 还有好几条路会去动图：`repair()` → `installInputIfPossible()` 会为了
+    /// 装麦克风 tap 而 `stop()`+`start()` 引擎，0Hz 的机器上还会
+    /// `rebuildEngine()` **整个换掉实例**——换掉的那一瞬间，播放节点上排着的
+    /// 整句播报跟着旧实例一起消失，而 `PlaybackTally.scheduled` 早就记满了。
+    /// 账面完美、一声不响，和上一轮真机日志的形状一模一样。
+    ///
+    /// 所以通话中只允许 `didActivate` 那一次强制重绑，别的一概不许。
+    static func mayReshapeGraph(callKitActive: Bool, isDidActivate: Bool) -> Bool {
+        !callKitActive || isDidActivate
+    }
+}
+
+// ── 通话内播放的看门狗与降级 ────────────────────────────
+
+/// 看门狗这一下的判决。
+enum PlaybackFallbackVerdict: Equatable {
+    /// 还在等，或者已经出声了——什么都别做。
+    case keepWaiting
+    /// 通话内播放判定失败：结束通话、收回会话、从头重放。
+    case degrade
+    /// 这一句已经降过一次了，别再降第二次。
+    case alreadyDegraded
+}
+
+/// 「通话内到底有没有真的出声」的看门狗（第五轮）。
+///
+/// **为什么必须有它**：CallKit 通话内播放这条路已经烧掉四轮真机往返，每一轮
+/// 都是「改一处 → 等用户拿 iPhone 试 → 还是没声音」。这个 App 的用户要的是
+/// 「播报能听见」，不是「CallKit 通话内播放能跑通」——所以需要一条不依赖它
+/// 也成立的保障。
+///
+/// 判据用的是 `PlaybackTally.playedFrames`，也就是 `.dataPlayedBack` 回调
+/// 累加出来的**硬件真正播出去的帧数**。它是唯一能问到硬件那一侧的数：
+/// 排进队列的字节数再漂亮，这个数是 0 就等于用户什么都没听到。
+///
+/// 1.5 秒是这么定的：下行音频 20ms 一帧流式推过来，正常链路上第一个
+/// `.dataPlayedBack` 在几十毫秒内就回来了；1.5 秒还是 0，就不是「还没轮到」
+/// 而是「这条通道是死的」。再长的话用户已经在纳闷了。
+struct CallPlaybackWatchdog: Equatable {
+    /// 上弦之后等多久看一次。
+    static let silenceSeconds: Double = 1.5
+
+    /// 已经排了一个 1.5 秒后的检查。一句里只排一个。
+    private(set) var armed = false
+    /// 这一句已经降级过了。**降级只做一次**——重放本身也会触发新的
+    /// `scheduleBuffer`，不挡住的话会降了又降、一句话重放好几遍。
+    private(set) var degraded = false
+
+    /// 这一句的第一段音频排进队列时调。返回「要不要真的排那个延迟检查」。
+    ///
+    /// 不在通话里就不上弦：普通播放本来就不走 CallKit，没有可降的级。
+    mutating func arm(callActive: Bool) -> Bool {
+        guard callActive, !armed, !degraded else { return false }
+        armed = true
+        return true
+    }
+
+    /// 1.5 秒到了，看硬件那一侧的账。
+    ///
+    /// **通话已经不在了就撤**（用户自己挂了、服务端收线了）：那时候降级毫无
+    /// 意义，会话本来就已经回到我们手上。
+    mutating func verdict(
+        playedFrames: Int, scheduledFrames: Int, callActive: Bool
+    ) -> PlaybackFallbackVerdict {
+        // **`degraded` 要压在 `armed` 前面**：降级时会把弦卸掉（`armed = false`），
+        // 所以事后任何一次迟到的检查看到的都是「没上弦」。先问 armed 的话，
+        // 那些迟到的检查会答「还在等」——听起来像什么都没发生过，而事实是这一句
+        // 已经降过级、正在重放。降过就永远答 `alreadyDegraded`，别让日志说反话。
+        if degraded { return .alreadyDegraded }
+        guard armed else { return .keepWaiting }
+        // 这一次的弦用掉了。**判不出结果时刻意不留着**：下一段音频进来会重新
+        // 上弦、重新排一次检查（见 `arm`）。响铃期间音频还全压在 stash 里，
+        // 一帧都没排进播放队列，这时候判不了；要是把弦一直占着，接听之后
+        // 真的开始播了却再也没人来看一眼，这一句就永远没人管了。
+        armed = false
+        guard callActive else { return .keepWaiting }
+        // 一帧都没排进去说明这一句根本没有音频（服务端没合成），不是播放
+        // 通道的错——这时候挂电话重放是拿一段空音频糊弄用户。
+        guard scheduledFrames > 0 else { return .keepWaiting }
+        guard playedFrames == 0 else { return .keepWaiting }
+        degraded = true
+        return .degrade
+    }
+
+    /// 新的一句 / 用户开口打断 / 通话结束：这本账作废。
+    mutating func reset() { self = CallPlaybackWatchdog() }
+}
+
+/// 这一句播报的整段音频副本，降级之后要拿它从头重放。
+///
+/// **为什么不能复用 `AudioIO` 的 stash**：那个是「引擎没跑时才攒」的，引擎
+/// 一活过来就被 `flushStash()` 清空了。而降级要重放的恰恰是**已经排进队列、
+/// 账面上一切正常、就是没出声**的那一段——stash 那时候是空的。所以播报期间
+/// 整段单独留一份。
+///
+/// **上限不是可选的**：一句播报理论上可以很长，无上限地攒就是一条内存泄漏。
+/// 2MB ≈ 125 秒（8k/16bit/mono 一秒 16000 字节），比任何一条播报都长得多；
+/// 真超了就只留前面那段并记一笔 `truncated`，重放时在日志里说明尾部被截了，
+/// 总比整段都没有强。
+struct UtteranceRecording: Equatable {
+    /// ≈125 秒。
+    static let byteLimit = 2_000_000
+
+    private(set) var chunks: [Data] = []
+    private(set) var bytes = 0
+    /// 到过上限，尾部被丢了。重放时要在日志里说明。
+    private(set) var truncated = false
+
+    mutating func append(_ pcm: Data) {
+        guard bytes + pcm.count <= Self.byteLimit else {
+            truncated = true
+            return
+        }
+        chunks.append(pcm)
+        bytes += pcm.count
+    }
+
+    /// 这一句念完 / 换了一句 / 用户打断：把内存放掉。
+    mutating func reset() { self = UtteranceRecording() }
 }
 
 // ── 通知观察者的账本 ────────────────────────────────────
@@ -472,6 +608,19 @@ struct PlaybackTally: Equatable {
     mutating func begin(text: String) {
         self = PlaybackTally()
         self.text = text
+    }
+
+    /// 降级重放：播放这半边的账从头再记一遍。
+    ///
+    /// **`received` 和 `text` 刻意不动**：字节还是服务端发的那些字节，只是又
+    /// 排了一遍队。清掉的是「我们排了多少 / 硬件播出多少 / 收尾报没报过」这
+    /// 三项——不清的话 `scheduled` 会翻倍，`drainSummary()` 里「实际播出 N 帧
+    /// / 应播 M 帧」永远对不上，而那一行正是判读「有没有声音」的正主。
+    mutating func beginReplay() {
+        scheduled = 0
+        stashed = 0
+        playedFrames = 0
+        drainReported = false
     }
 
     mutating func addReceived(_ bytes: Int) { received += bytes }

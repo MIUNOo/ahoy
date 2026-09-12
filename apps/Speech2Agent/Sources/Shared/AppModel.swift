@@ -205,6 +205,21 @@ final class AppModel: ObservableObject {
         // 系统把会话收回去了。**绝不 setActive(false)**，只把"就绪"的账改回去，
         // 让下一次 activateSession 真的去激活一次（见 AudioIO 那边的注释）。
         calls.onAudioSessionDeactivated = { [weak self] in self?.audio.handleCallKitDeactivation() }
+        // 通话内播放判定失败（1.5 秒硬件一帧都没播出）：把这一通电话结束掉，
+        // `AudioIO` 那边会自己收回会话并从头重放整句。
+        //
+        // **只结束这一通，不关掉 CallKit**：下一条播报照样报来电、照样走锁屏
+        // 全屏 UI。这里也**不调 `endCallKitOwnership`**——`AudioIO` 在发出这条
+        // 回调时就已经把自己那套归属标记清掉了，再调一次只会白跑一趟 `repair`。
+        audio.onCallKitPlaybackFailed = { [weak self] why in
+            // 回调在 AudioIO 自己的队列上来，碰 CallProvider（@MainActor）
+            // 之前必须跳回主线程。
+            MainThread.run {
+                guard let self, let taskID = self.handoff.taskID else { return }
+                AppLog.warn("播报 \(taskID)：\(why)，结束 CallKit 通话改用普通播放")
+                self.calls.end(taskID: taskID, why: why)
+            }
+        }
         #endif
         // 连接断了要把还挂着的那通"电话"收掉：后面的音频不会再来了，
         // 留一通永远不说话的通话在锁屏上是最差的结果。

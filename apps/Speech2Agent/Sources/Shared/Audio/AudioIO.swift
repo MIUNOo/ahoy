@@ -65,6 +65,16 @@ final class AudioIO: @unchecked Sendable {
     /// 就是把那个真值捅到界面上去，让失败是响的。
     var onCaptureAliveChanged: ((Bool) -> Void)?
 
+    /// **通话内播放判定失败，已经降级**（第五轮）。参数是写进日志的原因。
+    ///
+    /// **在 `queue` 上调**，不是主线程——接这条线的人自己跳回去。
+    ///
+    /// 调用方（`AppModel`）要做的只有一件事：把这一通 CallKit 通话结束掉。
+    /// 会话怎么收回、音频怎么从头重放，`AudioIO` 在调完这条回调之后自己接着做。
+    /// **只结束这一通**，不许因此永久关掉 CallKit：下一条播报照样报来电、
+    /// 照样走锁屏全屏 UI。
+    var onCallKitPlaybackFailed: ((String) -> Void)?
+
     /// 一代引擎实例：引擎 + 挂在它上面的播放节点，三样绑死在一起。
     ///
     /// **为什么打包**：播放节点是 attach 到某一个 `AVAudioEngine` 上的，
@@ -144,6 +154,14 @@ final class AudioIO: @unchecked Sendable {
     /// 只有一行「收到第一个下行音频帧」，而且只打一次，第二句起就全是黑的。
     /// 规则和读法见 `PlaybackTally`。
     private let playbackTally = OSAllocatedUnfairLock(initialState: PlaybackTally())
+    /// 这一句播报的整段副本，降级之后从头重放要用。见 `UtteranceRecording`。
+    ///
+    /// **和 `stash` 是两回事**：那个是「引擎没跑时才攒」的，引擎一活过来就被
+    /// `flushStash()` 清空了；而要重放的恰恰是**已经排进队列、账面上一切正常、
+    /// 就是没出声**的那一段，stash 那时候是空的。
+    private let recording = OSAllocatedUnfairLock(initialState: UtteranceRecording())
+    /// 「通话内到底有没有真的出声」的看门狗。见 `CallPlaybackWatchdog`。
+    private let watchdog = OSAllocatedUnfairLock(initialState: CallPlaybackWatchdog())
     /// 引擎的起停全在这条队列上。理由见 `start()`。
     private let queue = DispatchQueue(label: "audio-io")
 
@@ -174,6 +192,46 @@ final class AudioIO: @unchecked Sendable {
     private var callKitPending = false
     private var callKitActive = false
     private var callKitOwnsSession: Bool { callKitPending || callKitActive }
+    /// `callKitOwnsSession` 的一份**任何线程都能读**的副本。
+    ///
+    /// `play()` 是从 WS 那条线上直接调进来的（不在 `queue` 上），而看门狗要在
+    /// 那一刻判断「此刻会话是不是在 CallKit 手里」。为这一个判断把整套 CallKit
+    /// 标记都搬进锁太吵，镜一份只读的出来最省事——写的地方只有下面那几处，
+    /// 全在 `queue` 上，每次都跟着 `callKitOwnsSession` 一起改。
+    ///
+    /// **镜的是 owns 而不是 active**：还有一种真机上会死得很难看的形状——
+    /// 用户接了、`didActivate` 却始终没来。那时 `callKitPending` 一直挂着，
+    /// `ensureEngineRunning` 一直拒绝启动引擎，音频全进 stash，一个字都不出，
+    /// 而 `callKitActive` 从头到尾是 false。只盯 active 的话看门狗根本不上弦，
+    /// 这条路就永远没人兜底。
+    private let callKitOwnsMirror = OSAllocatedUnfairLock(initialState: false)
+
+    #if DEBUG
+    /// 联调后门（仅 DEBUG）：`-forceCallKitDegrade YES` = 不管通话内播放是不是
+    /// 真的哑了，看门狗一律判失败，走降级重放那条路。
+    ///
+    /// **为什么非要有它**：降级这条路在模拟器上根本跑不到。这一轮实测的时序是
+    /// ——「CallKit 已报来电」之后 **58 毫秒**，SpringBoard 就自己发了一个
+    /// `CXEndCallAction` 把它掐了（它那套来电全屏 UI 在模拟器上起不来），而那
+    /// 时候服务端连念都还没开始，一帧音频都还没排进队列。于是「结束通话 → 收回
+    /// 会话 → 重新绑定 → 从头重放」这一整段新代码，不给个后门就一次都验不到，
+    /// 只能直接送到用户的 iPhone 上碰运气。
+    ///
+    /// 和 `-autoTalk` / `-autoAcceptReport` 同一个理由、同一种做法，
+    /// Release 包里整个消失。
+    static let forceDegrade = UserDefaults.standard.bool(forKey: "forceCallKitDegrade")
+    #endif
+
+    /// 看门狗眼里「会话此刻是不是归 CallKit」。DEBUG 后门能把它按成真。
+    private var watchdogSeesCall: Bool {
+        #if DEBUG
+        if Self.forceDegrade { return true }
+        #endif
+        return callKitOwnsMirror.withLock { $0 }
+    }
+    /// 此刻正走在 `didActivate` 那次强制重绑里。**这是通话期间唯一允许动音频图
+    /// 的窗口**，见 `CallKitAudioPolicy.mayReshapeGraph`。只在 `queue` 上读写。
+    private var didActivateRebindInFlight = false
     private var inputAttempt = 0
     /// 这一轮为了拿输入格式换过几次引擎实例。到 2 还不行就走兜底采集，
     /// 见 `CaptureRoutePolicy`。
@@ -272,7 +330,7 @@ final class AudioIO: @unchecked Sendable {
     func start() {
         queue.async { [self] in
             installSessionObserversIfNeeded()
-            activateSession()
+            activateSession(reason: "App 启动")
             requestMicrophoneAccess()
             ensureEngineRunning(reason: "启动")
         }
@@ -287,7 +345,7 @@ final class AudioIO: @unchecked Sendable {
     /// 最省事，全都是幂等操作。
     func resumeForeground() {
         queue.async { [self] in
-            activateSession()
+            activateSession(reason: "回到前台")
             // 上一轮放弃过就再给一次机会：用户很可能正是去系统设置里把麦克风
             // 打开了才切回来的。
             resetInputRetry()
@@ -323,12 +381,20 @@ final class AudioIO: @unchecked Sendable {
     /// `didActivate` 再动音频」。这里做前半句：把 `.playAndRecord/.voiceChat`
     /// 配上，但**不再自己 `setActive(true)`** —— 从这一刻起会话的归属交给
     /// 系统，理由见 `callKitPending` 上的注释。
+    ///
+    /// **顺序不能反**（第五轮）：先配会话、再立 `callKitPending`。反过来的话
+    /// 配置那一句会被「通话期间完全放手」那道闸自己挡掉
+    /// （`activateSession` 第一句就 return），报来电时会话根本没配过——而苹果
+    /// 的规矩恰恰是「报来电**之前**把 category 配好」。这是整通电话里最后一次
+    /// 碰会话，此后直到收线都不再动它。
     func prepareForCallKitCall() {
         #if os(iOS)
         queue.async { [self] in
+            AppLog.info("要报来电了：在报之前把音频 category 配好，之后整通电话都不再碰会话")
+            configureSessionCategory(reason: "报来电之前（整通电话最后一次碰会话）")
             callKitPending = true
-            AppLog.info("要报来电了：先配好音频 category，会话激活交给 CallKit")
-            activateSession()
+            callKitOwnsMirror.withLock { $0 = callKitOwnsSession }
+            AppLog.info("从这一刻起会话归 CallKit，我们完全放手：\(sessionSnapshot())")
         }
         #endif
     }
@@ -343,6 +409,7 @@ final class AudioIO: @unchecked Sendable {
         queue.async { [self] in
             callKitActive = true
             callKitPending = false
+            callKitOwnsMirror.withLock { $0 = callKitOwnsSession }
             // 系统已经激活了，我们的"就绪"标记要跟上——否则
             // `EngineLifecyclePolicy.birth` 那道 `sessionActive` 闸会一直
             // 拦着不让建引擎，接听之后引擎压根不存在。
@@ -356,7 +423,13 @@ final class AudioIO: @unchecked Sendable {
             // 格式，反过来的话得多绑一次。
             applyCallKitOutputRoute()
             #endif
+            // **只有这一段允许在通话里动音频图**，所以用一个明写的标记把它围
+            // 起来（见 `CallKitAudioPolicy.mayReshapeGraph`）。围栏之外那句
+            // `repair()` 从此只会补播、只会把停着的引擎拉起来，绝不 stop、
+            // 不换实例、不装 tap——上一轮正是那些动作把这一句拆没的。
+            didActivateRebindInFlight = true
             rebindEngineForCallKit()
+            didActivateRebindInFlight = false
             repair(reason: "CallKit 交出会话")
         }
     }
@@ -424,8 +497,17 @@ final class AudioIO: @unchecked Sendable {
         #if os(iOS)
         queue.async { [self] in
             callKitActive = false
+            callKitOwnsMirror.withLock { $0 = callKitOwnsSession }
             sessionActive = false
             AppLog.info("CallKit 收回音频会话（引擎在跑=\(isEngineRunning)），等下一次激活")
+            // **降级那条路上不能等**：会话刚被系统收回，而我们正要（或正在）
+            // 从头重放这一句。不当场自己激活的话，重放出去的音频落在一个没人
+            // 激活的会话上，降级救的这一句照样是哑的——那就白降了。
+            guard watchdog.withLock({ $0.degraded }) else { return }
+            AppLog.info("这一句已经降级到普通播放，会话一收回就立刻自己激活，别让重放也哑掉")
+            activateSession(reason: "降级后 CallKit 收回会话")
+            forceOutputToSpeaker(reason: "降级后 CallKit 收回会话")
+            ensureEngineRunning(reason: "降级后 CallKit 收回会话", playbackWanted: true)
         }
         #endif
     }
@@ -441,6 +523,9 @@ final class AudioIO: @unchecked Sendable {
             guard callKitOwnsSession else { return }
             callKitPending = false
             callKitActive = false
+            callKitOwnsMirror.withLock { $0 = false }
+            // 这通电话完了，看门狗那本账也跟着作废：下一句播报要能重新上弦。
+            watchdog.withLock { $0.reset() }
             AppLog.info("CallKit 通话结束（\(reason)），音频会话的归属交回给我们")
             // 通话期间会话是系统激活的，收回之后要自己激活一次，否则值班保活
             // 的静音会停在那儿，进程随时被回收。
@@ -605,6 +690,15 @@ final class AudioIO: @unchecked Sendable {
     /// 拿正在播的几百毫秒换一条能说话的链路，这笔账划得来；何况 stash 会补播。
     @discardableResult
     private func rebuildEngine(reason: String) -> Rig? {
+        // **通话期间不许换实例**（第五轮）：旧实例带走的是正在播的那一整句。
+        // 唯一的例外是 `didActivate` 那次强制重绑自己走不通、只能换实例救场，
+        // 那一段用 `didActivateRebindInFlight` 明写地围了起来。
+        guard CallKitAudioPolicy.mayReshapeGraph(
+            callKitActive: callKitActive, isDidActivate: didActivateRebindInFlight
+        ) else {
+            AppLog.info("通话中，这次不换引擎实例（\(reason)）——换掉就等于把正在播的这一句扔了")
+            return rig
+        }
         AppLog.warn("整个重建 AVAudioEngine 实例（\(reason)）——reset() 拆不掉 I/O 单元，换实例才是唯一出路")
         if let old = rig {
             // 先摘 tap 再停：反过来的话 tap 回调可能正踩在一个正在拆的图上。
@@ -628,7 +722,7 @@ final class AudioIO: @unchecked Sendable {
             converter = nil
             installedInputFormat = nil
         }
-        activateSession()
+        activateSession(reason: "换实例·\(reason)")
         // 换实例之后的第一件事是把播放拉回来：stash 里可能正压着问候语。
         guard let fresh = ensureRig(reason: reason, playbackWanted: true) else {
             AppLog.warn("换实例后暂时不建引擎（会话或权限还没就绪），等下一次机会")
@@ -697,8 +791,137 @@ final class AudioIO: @unchecked Sendable {
     /// 在 `AVAudioEngine` 的内部队列上调（不是实时渲染线程），可以打日志。
     private func notePlayedBack(frames: Int) {
         guard playbackTally.withLock({ $0.playedBack(frames: frames) }) else { return }
+        // 整句从硬件播完了，副本没用了，放掉（一句可以有兆字节级的 PCM）。
+        recording.withLock { $0.reset() }
         logDrainSummary()
     }
+
+    // ── 通话内播放的看门狗与降级（第五轮）────────────────
+
+    /// 这一句的音频开始往外走了，给看门狗上弦。**一句只上一次弦。**
+    ///
+    /// 从 `play()` 进来，也就是**不在 `queue` 上**——所以「在不在通话里」读的是
+    /// `callActiveMirror` 那份镜像，判重则在 `watchdog` 自己的锁里做。两道都过
+    /// 了才往 `queue` 上排那个延迟检查，于是一句播报只多一次 dispatch，
+    /// 而不是每 20ms 一次。
+    private func armPlaybackWatchdogIfNeeded() {
+        #if os(iOS)
+        guard watchdogSeesCall else { return }
+        guard watchdog.withLock({ $0.arm(callActive: true) }) else { return }
+        let seconds = CallPlaybackWatchdog.silenceSeconds
+        AppLog.info(
+            "通话内播放看门狗上弦：\(seconds) 秒后要是硬件一帧都没播出，"
+            + "就结束通话、收回会话、从头重放这一句"
+        )
+        queue.asyncAfter(deadline: .now() + seconds) { [self] in checkPlaybackWatchdog() }
+        #endif
+    }
+
+    /// 1.5 秒到了，问硬件那一侧要个真话。只在 `queue` 上跑。
+    private func checkPlaybackWatchdog() {
+        #if os(iOS)
+        var (played, scheduledFrames) = playbackTally.withLock { ($0.playedFrames, $0.scheduledFrames) }
+        #if DEBUG
+        // 后门：假装硬件一帧都没播出，把降级那条路整个走一遍（见 `forceDegrade`）。
+        if Self.forceDegrade { played = 0 }
+        #endif
+        let verdict = watchdog.withLock {
+            $0.verdict(
+                playedFrames: played, scheduledFrames: scheduledFrames, callActive: watchdogSeesCall
+            )
+        }
+        switch verdict {
+        case .alreadyDegraded:
+            return
+        case .keepWaiting:
+            AppLog.info(
+                "通话内播放看门狗撤岗：硬件已播出 \(played) 帧 / 排进 \(scheduledFrames) 帧"
+                + "（通话中=\(callKitActive)）——通话内播放这条路是通的"
+            )
+        case .degrade:
+            degradeToPlainPlayback(scheduledFrames: scheduledFrames)
+        }
+        #endif
+    }
+
+    /// **通话内播放没出声，降级到普通播放并从头重放。**
+    ///
+    /// 这条路是第五轮加的保障：CallKit 通话内播放已经烧掉四轮真机往返，用户要
+    /// 的是「播报能听见」，不是「通话内播放能跑通」。所以给它一个 1.5 秒的死线，
+    /// 过了就不再陪它耗——把电话挂掉，会话拿回自己手里，整句重来。
+    ///
+    /// **只降这一句**：`CallPlaybackWatchdog.degraded` 挡着不会降第二次，
+    /// 也**绝不因此永久关掉 CallKit**——下一条播报照样报来电、照样走锁屏全屏 UI。
+    /// 万一那时候通话内播放好了呢；就算没好，大不了再降一次，用户照样听得见。
+    private func degradeToPlainPlayback(scheduledFrames: Int) {
+        #if os(iOS)
+        AppLog.warn(
+            "通话内播放没出声，降级到普通播放并从头重放"
+            + "（\(CallPlaybackWatchdog.silenceSeconds) 秒里排进 \(scheduledFrames) 帧、"
+            + "硬件实际播出 0 帧）；\(playbackDiagnostics())"
+        )
+        // 1. 先让上层把这一通 CallKit 通话结束掉。要抢在收回会话之前：通话还
+        //    挂着的时候我们自己 setActive 是在和 `callservicesd` 抢，抢输了
+        //    只留一行 error（这正是前几轮踩过的坑）。
+        onCallKitPlaybackFailed?("通话内播放没出声，降级到普通播放")
+        // 2. 会话的归属立刻收回自己手里。`didDeactivate` 稍后还会来一趟，
+        //    那边看见 `degraded` 会再激活一次，两条路都是幂等的。
+        callKitPending = false
+        callKitActive = false
+        callKitOwnsMirror.withLock { $0 = false }
+        sessionActive = false
+        activateSession(reason: "降级到普通播放")
+        forceOutputToSpeaker(reason: "降级到普通播放")
+        // 3. 引擎按刚拿回来的这套 I/O 重新绑一遍，再从头把整句放出来。
+        rebindEngineAfterDegrade()
+        #endif
+    }
+
+    #if os(iOS)
+    /// 降级之后把引擎重新绑到「我们自己的」那套 I/O 上，然后重放。
+    ///
+    /// 和 `rebindEngineForCallKit()` 是同一套动作（stop → start → 重排），
+    /// 区别只在这一次会话是我们自己激活的。分成两个函数是为了让日志分得清。
+    private func rebindEngineAfterDegrade() {
+        guard let rig = ensureRig(reason: "降级到普通播放", playbackWanted: true) else {
+            AppLog.error("降级了却建不出引擎，这一句是真的救不回来了")
+            return
+        }
+        rig.player.stop()
+        rig.engine.stop()
+        do {
+            rig.engine.prepare()
+            try rig.engine.start()
+        } catch {
+            AppLog.error("降级后重新绑定引擎失败：\(error.localizedDescription)——整个换实例再来一次")
+            // 这时候 `callKitActive` 已经是 false 了，换实例那道闸不会挡。
+            guard let fresh = rebuildEngine(reason: "降级后重新绑定失败") else { return }
+            replayUtterance(on: fresh)
+            return
+        }
+        rig.player.play()
+        restoreKeepAlive()
+        AppLog.info("降级后重新绑定完成：\(playbackDiagnostics())")
+        replayUtterance(on: rig)
+    }
+
+    /// 把这一句从头再排一遍。
+    private func replayUtterance(on rig: Rig) {
+        let snapshot = recording.withLock { $0 }
+        guard !snapshot.chunks.isEmpty else {
+            AppLog.warn("降级了却没有可重放的副本（这一句一个字节都没收到过？），只能等下一句")
+            return
+        }
+        AppLog.info(
+            "从头重放这一句：\(snapshot.chunks.count) 段 / \(snapshot.bytes) 字节"
+            + (snapshot.truncated ? "（副本到过 \(UtteranceRecording.byteLimit) 字节上限，尾部有截断）" : "")
+        )
+        // 账要跟着从头记：不清的话 `scheduled` 会翻倍，收尾那行「实际播出 N 帧
+        // / 应播 M 帧」永远对不上，而那一行正是判读「有没有声音」的正主。
+        playbackTally.withLock { $0.beginReplay() }
+        for chunk in snapshot.chunks { schedule(chunk, on: rig) }
+    }
+    #endif
 
     /// 一次把会话、引擎、攒下的音频、保活静音、tap 全复查一遍。全都幂等。
     ///
@@ -707,7 +930,7 @@ final class AudioIO: @unchecked Sendable {
     /// `flushStash()` 排在它后面的话，攒下的问候语正好卡在那一下里，永远补
     /// 不出去。用户等的是声音，先给声音。
     private func repair(reason: String) {
-        activateSession()
+        activateSession(reason: reason)
         // `playbackWanted` 取「stash 里现在压着东西」这个真值：压着就说明下行
         // 音频已经在等，值得为它先建一个只播放的引擎；没压着就老老实实等录音
         // 权限，别在无权限时把 I/O 单元建出来（那正是 0Hz 的病根）。
@@ -746,42 +969,44 @@ final class AudioIO: @unchecked Sendable {
     ///
     /// `.defaultToSpeaker` 免得声音只从听筒出（`.playAndRecord` 的默认行为，
     /// 用户会以为没声音）。
-    private func activateSession() {
+    ///
+    /// **通话期间它整个是空转的**（第五轮）：`callKitOwnsSession` 为真时第一句
+    /// 就 return，一行会话配置都不执行。理由见 `CallKitAudioPolicy.mayTouchSession`
+    /// ——在一通活着的 CallKit 通话里 `setCategory` 会把路由拆掉重建，正在播的
+    /// 东西当场没了。配置提前到了 `prepareForCallKitCall()`（报来电之前）。
+    private func activateSession(reason: String) {
         #if os(iOS)
-        let session = AVAudioSession.sharedInstance()
-        do {
-            if session.category != .playAndRecord || session.mode != .voiceChat {
-                try session.setCategory(
-                    .playAndRecord, mode: .voiceChat,
-                    options: [.defaultToSpeaker, .allowBluetooth]
-                )
-            }
-            // **CallKit 通话期间不许自己激活**：那一刻会话归 `callservicesd` 管，
-            // 我们再 setActive 一次就是在抢，抢输了只留下一行 error，而表现是
-            // 「接听了却没声音」——M7 真机上那条路的第二颗钉子。系统会在接听时
-            // 替我们激活并回调 `didActivate`（→ `handleCallKitActivation`）。
-            if callKitOwnsSession {
-                AppLog.info(
-                    "会话归 CallKit 管（待接听=\(callKitPending) 通话中=\(callKitActive)），"
-                    + "只配 category 不自己激活；就绪=\(sessionActive)"
-                )
-                return
-            }
-            // setActive(true) 重复调是幂等的；**任何地方都不许 setActive(false)**，
-            // 那一下会连带停掉引擎，而没人负责再把它拉起来。
-            try session.setActive(true)
-            if !sessionActive {
-                sessionActive = true
-                AppLog.info(
-                    "AVAudioSession 就绪：playAndRecord / voiceChat，"
-                    + "硬件采样率 \(Int(session.sampleRate))Hz，输入通道 \(session.inputNumberOfChannels)"
-                )
-            }
-        } catch {
+        guard CallKitAudioPolicy.mayTouchSession(callKitOwnsSession: callKitOwnsSession) else {
+            AppLog.info(
+                "会话归 CallKit 管（待接听=\(callKitPending) 通话中=\(callKitActive)），"
+                + "「\(reason)」这次一行会话配置都不做"
+                + "（不 setCategory、不 setActive、不 override）；"
+                + "就绪=\(sessionActive) 当时 \(sessionSnapshot())"
+            )
+            return
+        }
+        guard configureSessionCategory(reason: reason) else {
             sessionActive = false
-            AppLog.error("AVAudioSession 激活失败：\(error.localizedDescription)")
+            return
+        }
+        // setActive(true) 重复调是幂等的；**任何地方都不许 setActive(false)**，
+        // 那一下会连带停掉引擎，而没人负责再把它拉起来。
+        guard mutateSession("setActive(true)", reason: reason, {
+            try AVAudioSession.sharedInstance().setActive(true)
+        }) else {
+            sessionActive = false
+            return
+        }
+        if !sessionActive {
+            sessionActive = true
+            let session = AVAudioSession.sharedInstance()
+            AppLog.info(
+                "AVAudioSession 就绪（\(reason)）：playAndRecord / voiceChat，"
+                + "硬件采样率 \(Int(session.sampleRate))Hz，输入通道 \(session.inputNumberOfChannels)"
+            )
         }
         #else
+        _ = reason
         // macOS 上没有 AVAudioSession，会话这个概念恒为就绪。写死成 true 是为了
         // 让 `EngineLifecyclePolicy.birth` 那道 `sessionActive` 闸在两个平台上
         // 是同一套判断，不用在策略里再分叉一次。
@@ -815,12 +1040,79 @@ final class AudioIO: @unchecked Sendable {
             AppLog.info("输出路由交给系统默认（callKitPrefersSpeaker=false）：\(outputDiagnostics())")
             return
         }
-        do {
+        // **这是整通电话里唯一一次允许碰会话的地方**，而且只在 `didActivate`
+        // 那一刻做一次（见 `CallKitAudioPolicy.mayTouchSession`）：系统刚把会话
+        // 交过来、路由正要定下来，这一下苹果是认的。此后直到收线都不再动它。
+        mutateSession(
+            "overrideOutputAudioPort(.speaker)",
+            reason: "didActivate 定路由（整通电话仅此一次）"
+        ) {
             try session.overrideOutputAudioPort(.speaker)
-        } catch {
-            AppLog.warn("切扬声器外放失败：\(error.localizedDescription)，只能听系统给的路由")
         }
-        AppLog.info("已要求扬声器外放，实际生效的输出路由：\(outputDiagnostics())")
+    }
+
+    /// 降级之后自己把输出定到扬声器。
+    ///
+    /// 和 `applyCallKitOutputRoute()` 是同一个系统调用，但语境相反：那一次是
+    /// 「CallKit 刚把会话交给我们」，这一次是「通话已经结束、会话回到我们手上」。
+    /// 分成两个函数是为了让日志里的 `来路=` 分得清是哪一条路干的。
+    private func forceOutputToSpeaker(reason: String) {
+        guard Self.callKitPrefersSpeaker else { return }
+        mutateSession("overrideOutputAudioPort(.speaker)", reason: reason) {
+            try AVAudioSession.sharedInstance().overrideOutputAudioPort(.speaker)
+        }
+    }
+
+    /// 把 category/mode 配成这条链路要用的那套。已经是对的就一个字都不打。
+    @discardableResult
+    private func configureSessionCategory(reason: String) -> Bool {
+        let session = AVAudioSession.sharedInstance()
+        guard session.category != .playAndRecord || session.mode != .voiceChat else { return true }
+        return mutateSession("setCategory(playAndRecord/voiceChat)", reason: reason) {
+            try session.setCategory(
+                .playAndRecord, mode: .voiceChat,
+                options: [.defaultToSpeaker, .allowBluetooth]
+            )
+        }
+    }
+
+    /// **动 `AVAudioSession` 的唯一出口**，每一次都留账。
+    ///
+    /// 第五轮加的，为的是把一个猜了一整轮的问题变成日志里一眼可查的事实。
+    /// 上一轮那行「会话归 CallKit 管…只配 category 不自己激活」是**无条件打
+    /// 的**——不管上面 `setCategory` 那个 `if` 到底进没进去，它都照打一行。
+    /// 于是「通话期间我们还在改 category 吗」翻遍整份真机日志也答不出来。
+    ///
+    /// 现在的规矩：谁（`来路=`）、动的哪一项、当时 pending/active 是什么、
+    /// 动之前和之后会话长什么样，全写进一行；**没动就一个字都不打**。
+    /// 下一轮日志里搜「动了音频会话」，通话期间要是一条都搜不到，这条假设
+    /// 就算彻底排除了。
+    @discardableResult
+    private func mutateSession(
+        _ what: String, reason: String, _ body: () throws -> Void
+    ) -> Bool {
+        let before = sessionSnapshot()
+        do {
+            try body()
+        } catch {
+            AppLog.error(
+                "动音频会话失败：\(what)（来路=\(reason) 待接听=\(callKitPending) "
+                + "通话中=\(callKitActive)）：\(error.localizedDescription)；当时 \(before)"
+            )
+            return false
+        }
+        AppLog.info(
+            "动了音频会话：\(what)（来路=\(reason) 待接听=\(callKitPending) "
+            + "通话中=\(callKitActive)）；之前 \(before)；之后 \(sessionSnapshot())"
+        )
+        return true
+    }
+
+    /// 会话此刻长什么样。`mutateSession` 前后各打一份，路由被谁拆了一眼看得出。
+    private func sessionSnapshot() -> String {
+        let session = AVAudioSession.sharedInstance()
+        return "category=\(session.category.rawValue) mode=\(session.mode.rawValue) "
+            + outputDiagnostics()
     }
 
     /// 输出侧的系统真值。**音量也要打**：`outputVolume` 是 0 的时候，
@@ -905,6 +1197,14 @@ final class AudioIO: @unchecked Sendable {
 
     private func handleConfigurationChange() {
         queue.async { [self] in
+            // 通话期间只记账不动手（第五轮）：这条通知本身多半就是 CallKit
+            // 换路由带出来的，跟着去重装 tap / 换实例就是自己把正在播的拆了。
+            guard CallKitAudioPolicy.mayReshapeGraph(
+                callKitActive: callKitActive, isDidActivate: false
+            ) else {
+                AppLog.info("引擎重配（在跑=\(isEngineRunning)），但通话中——只记一笔，不动音频图")
+                return
+            }
             let now = currentInputFormat()
             // 只在输入格式真的变了时才重装 tap。无条件重装的话，重装本身
             // （stop/start 引擎）又可能触发一条重配通知，转成死循环。
@@ -958,6 +1258,14 @@ final class AudioIO: @unchecked Sendable {
         let reason = AVAudioSession.RouteChangeReason(rawValue: raw) ?? .unknown
         queue.async { [self] in
             AppLog.info("音频路由变了（reason=\(raw)，引擎在跑=\(isEngineRunning)）")
+            // 通话期间只记账不动手（第五轮）。CallKit 接听那一下必然带出一条
+            // 路由变化，上一轮就是从这里进 `repair()` → 起了一个绑错 I/O 的引擎。
+            guard CallKitAudioPolicy.mayReshapeGraph(
+                callKitActive: callKitActive, isDidActivate: false
+            ) else {
+                AppLog.info("通话中，路由变化只记一笔不动手：\(sessionSnapshot())")
+                return
+            }
             // 插拔耳机/蓝牙这两种是真的换了输入设备，tap 得重装。
             // `.categoryChange` 和 `.routeConfigurationChange` 不碰 —— 我们
             // 自己 setCategory 就会触发它们，跟着重装会打转。
@@ -1076,12 +1384,23 @@ final class AudioIO: @unchecked Sendable {
         guard wantsInput.withLock({ $0 }), !hasInput.withLock({ $0 }) else { return }
         // 已经排了重试、或者这一轮已经试到底了，就别再进来烧机会。
         guard !inputRetryScheduled, !inputGaveUp else { return }
+        // **通话期间绝不装 tap**（第五轮）。装 tap 要 `stop()`+`start()` 引擎，
+        // 0Hz 的机器上还会一路走到 `rebuildEngine()` 整个换掉实例——换掉那一瞬
+        // 间，播放节点上排着的整句播报跟着旧实例一起消失，而账本上 `scheduled`
+        // 早就记满了。「字节全排进队列却一声不响」的形状正是这个。麦克风等收
+        // 线之后再装：这通电话是来听播报的，不是来说话的。
+        guard CallKitAudioPolicy.mayReshapeGraph(
+            callKitActive: callKitActive, isDidActivate: false
+        ) else {
+            AppLog.info("通话中（\(callKitActive)），先不装麦克风 tap——动音频图会把正在播的这一句拆掉")
+            return
+        }
         guard Self.microphoneAuthorization == .authorized else {
             AppLog.warn("麦克风还没授权，这次进会话只能听不能说")
             return
         }
         // 取格式之前必须先确保会话活着：不活着时它给的是 0Hz。
-        activateSession()
+        activateSession(reason: "装麦克风前")
 
         #if os(iOS)
         // 上一轮已经判过死刑了，别再从头烧 5 秒重试走同一条死路。
@@ -1592,6 +1911,10 @@ final class AudioIO: @unchecked Sendable {
     func play(_ pcm: Data) {
         guard pcm.count >= 2 else { return }
         playbackTally.withLock { $0.addReceived(pcm.count) }
+        // **整段留一份副本**：通话内播放要是没出声，降级之后得从头重放。
+        // 不留的话降级只能救下半句，用户听到的是一句拦腰砍断的播报。
+        recording.withLock { $0.append(pcm) }
+        armPlaybackWatchdogIfNeeded()
         guard let rig, rig.engine.isRunning, rig.player.isPlaying else {
             // 挤掉的那一段**要单独记一笔**：它是永久丢失的声音，和"还压着"
             // 完全是两回事。以前这一下是静默的 `removeFirst()`。
@@ -1614,6 +1937,9 @@ final class AudioIO: @unchecked Sendable {
     /// 一句下行播报开始了（收到 `say_start`）。账清零。
     func beginUtterance(text: String) {
         playbackTally.withLock { $0.begin(text: text) }
+        // 新的一句：上一句的副本放掉（内存），看门狗重新上弦。
+        recording.withLock { $0.reset() }
+        watchdog.withLock { $0.reset() }
     }
 
     /// 一句念完了（收到 `say_end`）。返回那一行账，由 `AppModel` 打进日志。
@@ -1689,6 +2015,11 @@ final class AudioIO: @unchecked Sendable {
     /// 本地立刻停播。按下说话按钮时调 —— 服务端那边会打断 TTS，但已经在路上
     /// 和已经排进播放队列的那几百毫秒还会响，不清就是「我都开口了它还在说」。
     func flushPlayback() {
+        // 用户开口了，这一句作废：副本放掉、看门狗撤掉。不撤的话 1.5 秒后那个
+        // 检查还会醒过来，看见「排了 N 帧、播出 0 帧」就去降级——而这一句本来
+        // 就是用户自己打断的，降级纯属添乱（还会白白挂掉一通电话）。
+        recording.withLock { $0.reset() }
+        watchdog.withLock { $0.reset() }
         let dropped = stash.withLock { buf -> Int in
             let bytes = buf.reduce(0) { $0 + $1.count }
             buf.removeAll(keepingCapacity: true)

@@ -1105,6 +1105,165 @@ final class CallKitAudioPolicyTests: XCTestCase {
         XCTAssertTrue(CallKitAudioPolicy.startFailureIsExpected(callKitOwnsSession: true))
         XCTAssertFalse(CallKitAudioPolicy.startFailureIsExpected(callKitOwnsSession: false))
     }
+
+    /// **第五轮的第一条**：响铃和通话期间，会话一行都不许碰。
+    ///
+    /// 在一通活着的 CallKit 通话里 `setCategory` 会把音频路由拆掉重建，正在播
+    /// 的东西当场没了。配置的时机只有一个——报来电**之前**。
+    func testTheSessionIsUntouchableWhileCallKitOwnsIt() {
+        XCTAssertFalse(CallKitAudioPolicy.mayTouchSession(callKitOwnsSession: true))
+        XCTAssertTrue(CallKitAudioPolicy.mayTouchSession(callKitOwnsSession: false))
+    }
+
+    /// **第五轮的第二条**：通话期间只有 `didActivate` 那次重绑能动音频图。
+    ///
+    /// 别的路（装 tap 要 stop+start、0Hz 上还会整个换实例）动一下，播放节点上
+    /// 排着的整句播报就跟着旧实例一起没了——而 `PlaybackTally.scheduled` 早就
+    /// 记满了。「字节全排进队列却一声不响」正是这个形状。
+    func testOnlyDidActivateMayReshapeTheGraphDuringACall() {
+        XCTAssertFalse(
+            CallKitAudioPolicy.mayReshapeGraph(callKitActive: true, isDidActivate: false),
+            "通话中除了 didActivate 那一次，谁都不许动音频图"
+        )
+        XCTAssertTrue(CallKitAudioPolicy.mayReshapeGraph(callKitActive: true, isDidActivate: true))
+        // 不在通话里就随便动——普通使用那条路本来就靠 repair 自愈。
+        XCTAssertTrue(CallKitAudioPolicy.mayReshapeGraph(callKitActive: false, isDidActivate: false))
+    }
+}
+
+// ── 通话内播放的看门狗与降级 ────────────────────────────
+
+/// 「保证用户一定听得到」那条兜底。判据是 `.dataPlayedBack` 累出来的
+/// `playedFrames`——硬件那一侧唯一的真话。
+final class CallPlaybackWatchdogTests: XCTestCase {
+    /// 1.5 秒里硬件一帧都没播出 = 通话内播放失败，降级。
+    func testSilenceForTheWholeWindowDegrades() {
+        var dog = CallPlaybackWatchdog()
+        XCTAssertTrue(dog.arm(callActive: true))
+        XCTAssertEqual(
+            dog.verdict(playedFrames: 0, scheduledFrames: 8000, callActive: true), .degrade
+        )
+        XCTAssertTrue(dog.degraded)
+    }
+
+    /// 出过声就别动它——通话内播放是通的。
+    func testAnyPlayedFrameKeepsTheCallAlive() {
+        var dog = CallPlaybackWatchdog()
+        XCTAssertTrue(dog.arm(callActive: true))
+        XCTAssertEqual(
+            dog.verdict(playedFrames: 160, scheduledFrames: 8000, callActive: true), .keepWaiting
+        )
+        XCTAssertFalse(dog.degraded)
+    }
+
+    /// **一句只降一次**。重放本身也会 `scheduleBuffer`，不挡住的话会降了又降、
+    /// 一句话重放好几遍，还会重复去结束通话。
+    func testDegradingHappensAtMostOncePerUtterance() {
+        var dog = CallPlaybackWatchdog()
+        _ = dog.arm(callActive: true)
+        XCTAssertEqual(
+            dog.verdict(playedFrames: 0, scheduledFrames: 8000, callActive: true), .degrade
+        )
+        // 降过之后连弦都上不了，更排不出第二个检查。
+        XCTAssertFalse(dog.arm(callActive: true), "降过一次就不该再上弦")
+        _ = dog.arm(callActive: true)
+        XCTAssertEqual(
+            dog.verdict(playedFrames: 0, scheduledFrames: 8000, callActive: true), .alreadyDegraded
+        )
+    }
+
+    /// 通话已经不在了（用户自己挂了 / 服务端收线了）就撤岗：那时候会话本来
+    /// 就已经回到我们手上，降级毫无意义，还会白白再挂一次电话。
+    func testACallThatAlreadyEndedIsNotDegraded() {
+        var dog = CallPlaybackWatchdog()
+        _ = dog.arm(callActive: true)
+        XCTAssertEqual(
+            dog.verdict(playedFrames: 0, scheduledFrames: 8000, callActive: false), .keepWaiting
+        )
+        XCTAssertFalse(dog.degraded)
+    }
+
+    /// 一帧都没排进去说明这一句根本没有音频（服务端没合成），不是播放通道的
+    /// 错。这时候挂电话重放是在拿一段空音频糊弄用户。
+    func testAnUtteranceWithNoAudioIsNotAPlaybackFailure() {
+        var dog = CallPlaybackWatchdog()
+        _ = dog.arm(callActive: true)
+        XCTAssertEqual(
+            dog.verdict(playedFrames: 0, scheduledFrames: 0, callActive: true), .keepWaiting
+        )
+        XCTAssertFalse(dog.degraded)
+    }
+
+    /// 不在通话里就不上弦：普通播放那条路没有可降的级。
+    func testNothingIsArmedOutsideACall() {
+        var dog = CallPlaybackWatchdog()
+        XCTAssertFalse(dog.arm(callActive: false))
+        XCTAssertEqual(
+            dog.verdict(playedFrames: 0, scheduledFrames: 8000, callActive: true), .keepWaiting
+        )
+    }
+
+    /// **判不出结果的那一次不许把弦占掉**。
+    ///
+    /// 响铃期间音频全压在 stash 里、一帧都没排进播放队列，这时候判不了。要是
+    /// 那一次就把弦用掉且不许再上，接听之后音频真的开始排队了却再也没人来看
+    /// 一眼——这一句就永远没人兜底了。
+    func testAnInconclusiveCheckLetsTheWatchdogArmAgain() {
+        var dog = CallPlaybackWatchdog()
+        XCTAssertTrue(dog.arm(callActive: true))
+        XCTAssertEqual(
+            dog.verdict(playedFrames: 0, scheduledFrames: 0, callActive: true), .keepWaiting
+        )
+        XCTAssertTrue(dog.arm(callActive: true), "判不出结果之后必须能重新上弦")
+        XCTAssertEqual(
+            dog.verdict(playedFrames: 0, scheduledFrames: 8000, callActive: true), .degrade
+        )
+    }
+
+    /// 一句只排一个延迟检查——下行音频 20ms 一帧，不去重的话一秒排 50 个。
+    func testTheWatchdogIsArmedOnlyOncePerUtterance() {
+        var dog = CallPlaybackWatchdog()
+        XCTAssertTrue(dog.arm(callActive: true))
+        XCTAssertFalse(dog.arm(callActive: true))
+        XCTAssertFalse(dog.arm(callActive: true))
+    }
+}
+
+/// 降级要从头重放，所以整段得留着。**一个字节都不许丢**：重放丢字节的表现
+/// 是「降级之后听到的是半句话」，比不降级还难查。
+final class UtteranceRecordingTests: XCTestCase {
+    func testEveryByteComesBackInOrder() {
+        var tape = UtteranceRecording()
+        let chunks = [Data([1, 2]), Data([3, 4]), Data([5, 6])]
+        for chunk in chunks { tape.append(chunk) }
+        XCTAssertEqual(tape.chunks, chunks, "重放的顺序和内容必须和收到时一模一样")
+        XCTAssertEqual(tape.bytes, 6)
+        XCTAssertFalse(tape.truncated)
+    }
+
+    /// 上限不是可选的：无上限地攒就是一条内存泄漏。超了只留前面那段，
+    /// 并记一笔 `truncated` 让日志说明尾部被截了。
+    func testItStopsGrowingAtTheByteLimit() {
+        var tape = UtteranceRecording()
+        let chunk = Data(repeating: 7, count: 1000)
+        // 灌到刚好装不下下一段为止。
+        while !tape.truncated { tape.append(chunk) }
+        XCTAssertLessThanOrEqual(tape.bytes, UtteranceRecording.byteLimit)
+        XCTAssertTrue(tape.truncated)
+        let bytesAtLimit = tape.bytes
+        tape.append(chunk)
+        XCTAssertEqual(tape.bytes, bytesAtLimit, "到顶之后不该再涨")
+    }
+
+    /// 新的一句 / 用户打断 / 整句播完，都要把这几兆放掉。
+    func testResetGivesTheMemoryBack() {
+        var tape = UtteranceRecording()
+        tape.append(Data([1, 2, 3, 4]))
+        tape.reset()
+        XCTAssertTrue(tape.chunks.isEmpty)
+        XCTAssertEqual(tape.bytes, 0)
+        XCTAssertFalse(tape.truncated)
+    }
 }
 
 // ── 每条文字旁的「出声」按钮 ────────────────────────────

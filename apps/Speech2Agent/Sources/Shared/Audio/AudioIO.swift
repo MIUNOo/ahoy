@@ -49,6 +49,26 @@ import os
 /// 全文件的 `engine.stop()` 只剩两类：`installInput()` 里装完 tap 那一次
 /// （改了图，引擎必须重启才认），以及 `rebuildEngine()` 里把旧实例送走那一次。
 /// 两处停完都立刻拉起来、补播 stash、重挂值班静音，别再加第三类。
+///
+/// **第六轮**：CallKit 通话内播放硬件一帧都没渲染（`.dataPlayedBack` 恒为
+/// 0），而通话期间会话管理那条假设已经排除了——整通电话只在 `didActivate`
+/// override 过一次输出路由。剩下的怀疑落在引擎本身：`AURemoteIO.cpp:1135`
+/// 那行失败日志里的 `enable 2` 说明输入输出两端都被启用了，而这台机器的
+/// 输入端本来就是钉死的 0Hz。病根很可能是——**读 `inputNode` 这个属性本身
+/// 就会把 I/O 单元的输入端点亮**，而上面第 1、3 两条为了诊断/重试，在
+/// `currentInputFormat()` 等好几处反复读过它，即使从没装过 tap，也已经把
+/// 引擎染成了「输入输出都启用、输入侧是废格式」的怪引擎。自己
+/// `setActive(true)` 时系统能忍这具怪引擎，CallKit 激活的会话下大概率不忍。
+///
+/// 解法：**采集一旦真的落到 `AVCaptureSession` 兜底**（麦克风这条路已经
+/// 判死刑，不会再有任何理由碰 `inputNode`），播放就换一台从出生起就没读过
+/// `inputNode` 的**纯播放引擎**（`Rig.neverTouchInput`）。约束固化在类型上，
+/// 不是靠注释：全文件唯一允许出现 `engine.inputNode` 字样的地方是
+/// `Rig.inputNodeIfAllowed(context:)` 内部，其余每一处都要经过它，纯播放
+/// 引擎会拿到 `nil`（DEBUG 下额外 `assertionFailure`，线上只留一行 error）。
+/// 判定时机见 `PurePlaybackEnginePolicy.shouldSwitchToPure` 和
+/// `ensurePureRigIfNeeded(reason:)`：兜底采集刚起来那一刻，以及
+/// `didActivate` 里发现「采集早就在兜底、引擎却还是脏的那台」这种形状。
 final class AudioIO: @unchecked Sendable {
     static let sampleRate: Double = 8000
     static let frameSamples = 160
@@ -95,6 +115,35 @@ final class AudioIO: @unchecked Sendable {
         /// 第几代。观察者按这个认人（`AVAudioEngineConfigurationChange` 是按
         /// object 注册的，换实例必须重新注册）。
         let generation: Int
+        /// **一旦为真，这一代实例终身不许碰 `engine.inputNode`**（第六轮）。
+        ///
+        /// 造它的时候采集已经确定走 `AVCaptureSession` 兜底
+        /// （`PurePlaybackEnginePolicy.shouldSwitchToPure`）：这台机器的
+        /// `inputNode` 已经被反复读格式的代码钉成了 `enable 2`（输入输出都
+        /// 启用、输入侧 0Hz），CallKit 通话内播放疑似就是被这具「输入端亮着
+        /// 却没人接」的怪引擎拖累的。别再造一台一模一样命运的实例——唯一的
+        /// 活法是从出生起就没人读过 `inputNode` 这个属性，因为**读它本身就
+        /// 会重配 I/O 单元、把输入端点亮**（文件头已经踩过这个坑）。
+        ///
+        /// **不是只靠注释挡着**：全文件唯一允许出现 `engine.inputNode` 字样
+        /// 的地方是 `inputNodeIfAllowed(context:)` 内部，别的地方都要经过它。
+        let neverTouchInput: Bool
+
+        /// **触碰 `inputNode` 的唯一入口。** 纯播放引擎（`neverTouchInput`）
+        /// 返回 `nil`，并且留一行 error（DEBUG 下额外 `assertionFailure`）——
+        /// 线上不崩溃，但开发/单测时但凡有新代码想绕开这道闸直接写
+        /// `engine.inputNode`，跑一次就会当场炸出来，不用等下一次真机往返。
+        func inputNodeIfAllowed(context: String) -> AVAudioInputNode? {
+            guard !neverTouchInput else {
+                AppLog.error(
+                    "代码想碰纯播放引擎（第 \(generation) 代）的 inputNode（\(context)）"
+                    + "——已经拦下，这本该是死代码"
+                )
+                assertionFailure("纯播放引擎不许碰 inputNode：\(context)")
+                return nil
+            }
+            return engine.inputNode
+        }
     }
 
     /// 当前这一代。**可能是 `nil`**——引擎现在是惰性创建的，会话就绪且录音
@@ -455,6 +504,21 @@ final class AudioIO: @unchecked Sendable {
     /// 真实的输出格式打在 `playbackDiagnostics()` 里（`outputNode=…`），
     /// 采样率是 0 或者和会话对不上都是线索。
     private func rebindEngineForCallKit() {
+        // **第六轮补的一步**：采集要是已经落到 `AVCaptureSession` 兜底
+        // （可能是这次会话里刚落的，也可能是上一次会话就落过、这通电话是
+        // 全新起的），而现存那台引擎还是当初染脏过 `inputNode` 的普通引擎，
+        // 就地换成纯播放引擎再往下走——不然下面这一整套 stop/start 重绑，
+        // 绑的还是那具「输入端亮着却没人接」的怪引擎。
+        //
+        // 换过之后 `rebuildEngine()` 已经把新实例启动、`play()`、补播全做完
+        // 了（它内部走的是和这个函数下半段一样的流程），`engine.isRunning`
+        // 为真就直接收工，别在它屁股后面再 stop 一遍重新绑——那只是白白多
+        // 一次没必要的停顿。万一没启动成（会话/权限当时没跟上），照样往下
+        // 走一遍正常流程，不吞这个失败。
+        if ensurePureRigIfNeeded(reason: "didActivate 重新绑定"), rig?.engine.isRunning == true {
+            AppLog.info("didActivate：换纯播放引擎那一步已经启动、播放、补播完毕：\(playbackDiagnostics())")
+            return
+        }
         guard let rig = ensureRig(reason: "CallKit 交出会话", playbackWanted: true) else {
             AppLog.warn("didActivate 了却建不出引擎（会话或权限没就绪），这通电话多半是哑的")
             return
@@ -619,8 +683,14 @@ final class AudioIO: @unchecked Sendable {
 
     /// 拿到当前这一代引擎；还没有就按 `EngineLifecyclePolicy` 决定造不造。
     /// 只在 `queue` 上调。
+    ///
+    /// `pure`：造出来的这一代要不要是「终身不碰 `inputNode`」的纯播放引擎
+    /// （见 `Rig.neverTouchInput`）。只有 `rebuildEngine(reason:pure:)` 会传
+    /// `true`；`rig` 已经存在时这个参数不起作用——换成纯播放引擎必须先把旧
+    /// 实例整个丢掉（`rebuildEngine` 已经这么做了），不然「已经有一个」这条
+    /// 分支会把脏实例原样返回。
     @discardableResult
-    private func ensureRig(reason: String, playbackWanted: Bool) -> Rig? {
+    private func ensureRig(reason: String, playbackWanted: Bool, pure: Bool = false) -> Rig? {
         if let existing = rig { return existing }
         let granted = Self.microphoneAuthorization == .authorized
         switch EngineLifecyclePolicy.birth(
@@ -635,19 +705,19 @@ final class AudioIO: @unchecked Sendable {
             )
             return nil
         case .createFull:
-            return makeRig(bornWithoutRecordPermission: false, reason: reason)
+            return makeRig(bornWithoutRecordPermission: false, pure: pure, reason: reason)
         case .createPlaybackOnly:
             AppLog.warn(
                 "录音权限还没到手，但有音频要播——先建一个只播放的引擎（\(reason)）；"
                 + "它的输入侧注定是 0Hz，权限一到手第一件事就是整个换掉"
             )
-            return makeRig(bornWithoutRecordPermission: true, reason: reason)
+            return makeRig(bornWithoutRecordPermission: true, pure: pure, reason: reason)
         }
     }
 
     /// 造一代新的：新引擎 + 新播放节点，接好线、prepare、装上引擎级观察者。
     /// 只在 `queue` 上调。
-    private func makeRig(bornWithoutRecordPermission: Bool, reason: String) -> Rig {
+    private func makeRig(bornWithoutRecordPermission: Bool, pure: Bool = false, reason: String) -> Rig {
         rigGeneration += 1
         let engine = AVAudioEngine()
         let player = AVAudioPlayerNode()
@@ -659,12 +729,14 @@ final class AudioIO: @unchecked Sendable {
         engine.connect(keepAlive, to: engine.mainMixerNode, format: playFormat)
         let fresh = Rig(
             engine: engine, player: player, keepAlivePlayer: keepAlive,
-            bornWithoutRecordPermission: bornWithoutRecordPermission, generation: rigGeneration
+            bornWithoutRecordPermission: bornWithoutRecordPermission, generation: rigGeneration,
+            neverTouchInput: pure
         )
         #else
         let fresh = Rig(
             engine: engine, player: player,
-            bornWithoutRecordPermission: bornWithoutRecordPermission, generation: rigGeneration
+            bornWithoutRecordPermission: bornWithoutRecordPermission, generation: rigGeneration,
+            neverTouchInput: pure
         )
         #endif
         engine.prepare()
@@ -672,7 +744,7 @@ final class AudioIO: @unchecked Sendable {
         installEngineObserver(for: fresh)
         AppLog.info(
             "新建 AVAudioEngine 实例（第 \(rigGeneration) 代，\(reason)，"
-            + "带录音权限=\(!bornWithoutRecordPermission)）"
+            + "带录音权限=\(!bornWithoutRecordPermission)，纯播放=\(pure)）"
         )
         return fresh
     }
@@ -688,8 +760,13 @@ final class AudioIO: @unchecked Sendable {
     /// `InputFormatPolicy.shouldRebuildEngineInstance` 说的那两次，以及「录音
     /// 权限刚到手而引擎是无权限时建的」那一次。走到这一步说明采集本来就是坏的，
     /// 拿正在播的几百毫秒换一条能说话的链路，这笔账划得来；何况 stash 会补播。
+    ///
+    /// `pure`：换出来的这一代要不要是纯播放引擎（见 `Rig.neverTouchInput`、
+    /// `ensurePureRigIfNeeded`）。第六轮新增——采集一旦确定走
+    /// `AVCaptureSession` 兜底，播放这台引擎也该整个换成一台从没被问过
+    /// `inputNode` 的干净实例。
     @discardableResult
-    private func rebuildEngine(reason: String) -> Rig? {
+    private func rebuildEngine(reason: String, pure: Bool = false) -> Rig? {
         // **通话期间不许换实例**（第五轮）：旧实例带走的是正在播的那一整句。
         // 唯一的例外是 `didActivate` 那次强制重绑自己走不通、只能换实例救场，
         // 那一段用 `didActivateRebindInFlight` 明写地围了起来。
@@ -703,7 +780,7 @@ final class AudioIO: @unchecked Sendable {
         if let old = rig {
             // 先摘 tap 再停：反过来的话 tap 回调可能正踩在一个正在拆的图上。
             if captureRoute == .audioEngine, hasInput.withLock({ $0 }) {
-                old.engine.inputNode.removeTap(onBus: 0)
+                old.inputNodeIfAllowed(context: "rebuildEngine 换实例前摘 tap")?.removeTap(onBus: 0)
             }
             old.player.stop()
             #if os(iOS)
@@ -724,7 +801,7 @@ final class AudioIO: @unchecked Sendable {
         }
         activateSession(reason: "换实例·\(reason)")
         // 换实例之后的第一件事是把播放拉回来：stash 里可能正压着问候语。
-        guard let fresh = ensureRig(reason: reason, playbackWanted: true) else {
+        guard let fresh = ensureRig(reason: reason, playbackWanted: true, pure: pure) else {
             AppLog.warn("换实例后暂时不建引擎（会话或权限还没就绪），等下一次机会")
             return nil
         }
@@ -746,6 +823,48 @@ final class AudioIO: @unchecked Sendable {
         restoreKeepAlive()
         flushStash()
         return fresh
+    }
+
+    /// 采集已经确定走 `AVCaptureSession` 兜底之后，把播放引擎也换成一台
+    /// 终身不碰 `inputNode` 的纯播放引擎（第六轮，见 `PurePlaybackEnginePolicy`
+    /// 和 `Rig.neverTouchInput` 上的注释）。
+    ///
+    /// **为什么不能让原来那台继续用**：它在退到兜底之前，已经在
+    /// `installInputIfPossible()` 的重试循环里被 `currentInputFormat()` 读过
+    /// 好几次 `inputNode`——读的那几次已经把它的 I/O 单元染脏了（输入端被
+    /// 点亮、格式钉在 0Hz）。染脏的实例继续拿来播放，CallKit 通话内播放极可能
+    /// 还是啃到同一颗钉子。唯一干净的办法是整个换一个从没被问过 `inputNode`
+    /// 的新实例。
+    ///
+    /// 幂等：当前已经是纯播放引擎就什么都不做（`PurePlaybackEnginePolicy`
+    /// 那道判断）。两个调用点——`startCaptureSessionFallback()`（兜底刚起来
+    /// 那一刻）和 `rebindEngineForCallKit()`（`didActivate` 里，覆盖「采集在
+    /// 上一次会话里就已经落到兜底，这一通电话是重新开始，当前引擎还是那台
+    /// 旧的普通引擎」这种形状）。
+    ///
+    /// **摆在这个不分平台的区块里**（而不是「兜底采集」那个 `#if os(iOS)`
+    /// 区块）：`rebindEngineForCallKit()` 本身不分平台编译（CallKit 只在 iOS
+    /// 上真的调得到它），这个函数要被它调到，就不能被关进 iOS-only 的块里；
+    /// `captureRoute` / `engineInputHopeless` 两个字段本来也不分平台。
+    /// macOS 上 `captureRoute` 恒为 `.audioEngine`、`engineInputHopeless` 恒为
+    /// `false`，`PurePlaybackEnginePolicy.shouldSwitchToPure` 恒为假，这个函数
+    /// 在那边纯粹是个 no-op。
+    /// 返回「这一下真的换过了」。`rebindEngineForCallKit()` 靠这个值判断要不要
+    /// 再走一遍它自己那套 stop/start——`rebuildEngine()` 换完就已经把新实例
+    /// 启动、播放、补播全做了，换过的话没必要在它屁股后面再来一次。
+    @discardableResult
+    private func ensurePureRigIfNeeded(reason: String) -> Bool {
+        guard PurePlaybackEnginePolicy.shouldSwitchToPure(
+            currentRigIsPure: rig?.neverTouchInput ?? false,
+            engineInputHopeless: engineInputHopeless,
+            captureRoute: captureRoute
+        ) else { return false }
+        AppLog.info(
+            "采集已经在用 AVCaptureSession 兜底，播放引擎换成一台终身不碰 "
+            + "inputNode 的纯播放引擎（\(reason)）"
+        )
+        rebuildEngine(reason: "换纯播放引擎·\(reason)", pure: true)
+        return true
     }
 
     /// 引擎起不来这件事该记多重。
@@ -770,14 +889,17 @@ final class AudioIO: @unchecked Sendable {
 
     /// 播放这半边此刻的实况。**「没声音」的时候第一眼看这行。**
     ///
-    /// 四个真值缺一不可：引擎在不在跑、播放节点在不在播（两者都为真、声音
+    /// 五个真值缺一不可：引擎在不在跑、播放节点在不在播（两者都为真、声音
     /// 却没出来，那就是绑错了 I/O）、`outputNode` 协商出来的输出格式
     /// （采样率 0 或者和会话对不上都是线索，见 `rebindEngineForCallKit`）、
-    /// 以及输出路由和音量。
+    /// 输出路由和音量，以及**这一代是不是纯播放引擎**（第六轮加的——通话内
+    /// 播放要是又哑了，第一件事就是看这台是不是还在用染脏过 `inputNode` 的
+    /// 普通引擎）。
     private func playbackDiagnostics() -> String {
         guard let rig else { return "引擎还没建出来" }
         var line = "引擎在跑=\(rig.engine.isRunning)"
             + " 播放节点在播=\(rig.player.isPlaying)"
+            + " 引擎类型=\(rig.neverTouchInput ? "纯播放" : "普通")"
             + " outputNode=\(describe(rig.engine.outputNode.outputFormat(forBus: 0)))"
             + " mainMixer=\(describe(rig.engine.mainMixerNode.outputFormat(forBus: 0)))"
         #if os(iOS)
@@ -906,8 +1028,34 @@ final class AudioIO: @unchecked Sendable {
     }
 
     /// 把这一句从头再排一遍。
+    ///
+    /// **已知小瑕疵的修法（第六轮）**：`play()` 不在 `queue` 上跑，
+    /// 和「结束通话 → 收回会话 → 重新绑定」这一整套（全在 `queue` 上）是并发
+    /// 的。降级决定做出之后、引擎重新绑定完成之前那一小段窗口里，服务端流式
+    /// 推来的下一帧照样会到 `play()`：那时引擎还没起来，帧会走 `stash` 分支——
+    /// 但 `play()` 顶上 `recording.append(pcm)` 是无条件先做的，所以这一帧
+    /// **同时**也进了下面这份 `snapshot` 里。不清掉 `stash` 的话，这一帧会被
+    /// 播两遍：一遍是这里的整句重放，另一遍是随便哪次 `ensureEngineRunning()`
+    /// 收尾时无条件调的 `flushStash()`（降级这条路上，`handleCallKitDeactivation()`
+    /// 看见 `degraded` 就会调一次）——用户听到的是这句开头被重复播了一小段
+    /// （20ms 一帧，一次竞态通常也就抢进一帧）。
     private func replayUtterance(on rig: Rig) {
         let snapshot = recording.withLock { $0 }
+        // 到这一刻引擎已经重新起来、播放节点已经在播了（调用方都是在
+        // `engine.start()` + `player.play()` 之后才调这个函数），此后任何
+        // 新到的 `play()` 都会走 `schedule()` 快路径，不会再落进 stash——
+        // 所以这里清一次就够，不用担心清完又有新的竞态帧溜进来。
+        let raced = stash.withLock { buf -> Int in
+            let bytes = buf.reduce(0) { $0 + $1.count }
+            buf.removeAll(keepingCapacity: true)
+            return bytes
+        }
+        if raced > 0 {
+            AppLog.info(
+                "重放前清掉降级窗口里抢跑进 stash 的 \(raced) 字节"
+                + "（已经在下面这份重放副本里，留着不清会被 flushStash() 再播一遍）"
+            )
+        }
         guard !snapshot.chunks.isEmpty else {
             AppLog.warn("降级了却没有可重放的副本（这一句一个字节都没收到过？），只能等下一句")
             return
@@ -1205,22 +1353,29 @@ final class AudioIO: @unchecked Sendable {
                 AppLog.info("引擎重配（在跑=\(isEngineRunning)），但通话中——只记一笔，不动音频图")
                 return
             }
-            let now = currentInputFormat()
-            // 只在输入格式真的变了时才重装 tap。无条件重装的话，重装本身
-            // （stop/start 引擎）又可能触发一条重配通知，转成死循环。
+            // **先问路，再决定读不读格式**（第六轮改的顺序）：兜底那条不挂在
+            // 引擎上，引擎怎么重配都跟它没关系。以前这里是无条件先
+            // `currentInputFormat()` 再看 `captureRoute`——当前这台引擎一旦
+            // 是纯播放引擎，那一句会被 `inputNodeIfAllowed` 拦下并留一行
+            // error（DEBUG 下还会 assert），而这条重配通知在兜底模式下几乎
+            // 每次路由抖动都会来一趟，天天触发这道保险毫无必要。
             if captureRoute == .captureSession {
-                // 兜底那条不挂在引擎上，引擎怎么重配都跟它没关系。碰它只会
-                // 把一条正在好好收音的路拆掉。
+                // 碰它只会把一条正在好好收音的路拆掉。
                 AppLog.info("引擎重配（在跑=\(isEngineRunning)），采集走的是 AVCaptureSession，不动它")
-            } else if let old = installedInputFormat,
-               now.sampleRate > 0,
-               now.sampleRate != old.sampleRate || now.channelCount != old.channelCount {
-                AppLog.warn(
-                    "引擎重配：输入格式 \(Int(old.sampleRate))Hz → \(Int(now.sampleRate))Hz，重装 tap"
-                )
-                dropInput()
             } else {
-                AppLog.info("引擎重配（在跑=\(isEngineRunning)），复查一遍")
+                let now = currentInputFormat()
+                // 只在输入格式真的变了时才重装 tap。无条件重装的话，重装本身
+                // （stop/start 引擎）又可能触发一条重配通知，转成死循环。
+                if let old = installedInputFormat,
+                   now.sampleRate > 0,
+                   now.sampleRate != old.sampleRate || now.channelCount != old.channelCount {
+                    AppLog.warn(
+                        "引擎重配：输入格式 \(Int(old.sampleRate))Hz → \(Int(now.sampleRate))Hz，重装 tap"
+                    )
+                    dropInput()
+                } else {
+                    AppLog.info("引擎重配（在跑=\(isEngineRunning)），复查一遍")
+                }
             }
             resetInputRetry()
             repair(reason: "引擎重配")
@@ -1510,7 +1665,13 @@ final class AudioIO: @unchecked Sendable {
             AppLog.info("引擎还没建出来，这次不读输入格式")
             return zeroFormat
         }
-        let input = rig.engine.inputNode
+        // 正常情况下走不到这儿——`installInputIfPossible()` 一看见
+        // `engineInputHopeless` 就直接绕去兜底，压根不会调这个函数。留着这道
+        // 闸是给万一有新代码漏掉那道检查的兜底：纯播放引擎宁可给个假 0Hz，
+        // 也不能真的去碰 `inputNode`。
+        guard let input = rig.inputNodeIfAllowed(context: "currentInputFormat") else {
+            return zeroFormat
+        }
         let inFormat = input.inputFormat(forBus: 0)
         let outFormat = input.outputFormat(forBus: 0)
         AppLog.info(
@@ -1631,7 +1792,9 @@ final class AudioIO: @unchecked Sendable {
     private func installInput(format: AVAudioFormat) {
         guard let rig else { return }
         guard ensureConverter(from: format) else { return }
-        let input = rig.engine.inputNode
+        // 正常情况下这个函数只会被走 `.audioEngine` 路线的格式检查调到，纯
+        // 播放引擎不会走到这儿——这道闸是防新代码写歪的最后一道保险。
+        guard let input = rig.inputNodeIfAllowed(context: "installInput") else { return }
         // 幂等：重配之后可能还挂着一个收不到回调的死 tap，重装前先摘掉。
         input.removeTap(onBus: 0)
         // bufferSize 只是个请求值，系统会给它认为合适的（Mac 上常是 4800）。
@@ -1681,7 +1844,7 @@ final class AudioIO: @unchecked Sendable {
             // **要按路走**：兜底那条根本没在 `inputNode` 上装 tap，去摘它等于
             // 白白碰一次 `inputNode`（那个属性本身就会重配音频图）。
             if captureRoute == .audioEngine {
-                rig?.engine.inputNode.removeTap(onBus: 0)
+                rig?.inputNodeIfAllowed(context: "dropInput")?.removeTap(onBus: 0)
             }
             setCaptureAlive(false)
         }
@@ -1758,6 +1921,7 @@ final class AudioIO: @unchecked Sendable {
         if let existing = captureSession, existing.isRunning {
             captureRoute = .captureSession
             setCaptureAlive(true)
+            ensurePureRigIfNeeded(reason: reason)
             return true
         }
         guard let device = AVCaptureDevice.default(for: .audio) else {
@@ -1800,6 +1964,7 @@ final class AudioIO: @unchecked Sendable {
             "引擎输入拿不到，采集改走 AVCaptureSession（\(reason)，设备：\(device.localizedName)）；"
             + "播放仍旧走 AVAudioEngine，上层无感"
         )
+        ensurePureRigIfNeeded(reason: reason)
         return true
     }
 

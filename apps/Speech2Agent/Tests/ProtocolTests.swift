@@ -1131,6 +1131,49 @@ final class CallKitAudioPolicyTests: XCTestCase {
     }
 }
 
+// ── 纯播放引擎（第六轮）──────────────────────────────────
+
+/// 采集一旦真的落到 `AVCaptureSession` 兜底，播放这台引擎该不该换成一台
+/// 终身不碰 `inputNode` 的纯播放引擎。`AudioIO.Rig` 本身用不了真硬件测，
+/// 但这个判断是纯逻辑，抽出来就能钉住。
+final class PurePlaybackEnginePolicyTests: XCTestCase {
+    /// 兜底刚起来那一刻：`engineInputHopeless` 和 `captureRoute` 通常一起变，
+    /// 当前那台还是普通引擎——该换。
+    func testSwitchesWhenFallbackJustKickedIn() {
+        XCTAssertTrue(PurePlaybackEnginePolicy.shouldSwitchToPure(
+            currentRigIsPure: false, engineInputHopeless: true, captureRoute: .captureSession
+        ))
+    }
+
+    /// 只看 `engineInputHopeless` 也该换——媒体服务复位会先把它清成 false
+    /// 再给正路一次机会，`captureRoute` 那一刻可能还没跟上，两个条件用「或」
+    /// 才不会漏判。
+    func testEitherSignalAloneIsEnough() {
+        XCTAssertTrue(PurePlaybackEnginePolicy.shouldSwitchToPure(
+            currentRigIsPure: false, engineInputHopeless: true, captureRoute: .audioEngine
+        ))
+        XCTAssertTrue(PurePlaybackEnginePolicy.shouldSwitchToPure(
+            currentRigIsPure: false, engineInputHopeless: false, captureRoute: .captureSession
+        ))
+    }
+
+    /// 正常机器上（采集正常走 `AVAudioEngine`、从没判过死刑）不许换——普通
+    /// 引擎能录能播，换成纯播放会把麦克风也带没了。
+    func testDoesNotSwitchWhenTheEngineInputIsFine() {
+        XCTAssertFalse(PurePlaybackEnginePolicy.shouldSwitchToPure(
+            currentRigIsPure: false, engineInputHopeless: false, captureRoute: .audioEngine
+        ))
+    }
+
+    /// 已经是纯播放引擎就别再换一遍——`rebuildEngine` 不是免费的，排队的下行
+    /// 音频会跟着旧实例一起丢。
+    func testAlreadyPureIsIdempotent() {
+        XCTAssertFalse(PurePlaybackEnginePolicy.shouldSwitchToPure(
+            currentRigIsPure: true, engineInputHopeless: true, captureRoute: .captureSession
+        ))
+    }
+}
+
 // ── 通话内播放的看门狗与降级 ────────────────────────────
 
 /// 「保证用户一定听得到」那条兜底。判据是 `.dataPlayedBack` 累出来的
@@ -1308,5 +1351,21 @@ final class LocalSpeechStateTests: XCTestCase {
         XCTAssertTrue(state.isSpeaking("line-2"), "上一条念完不该把正在念的这条清掉")
         state.didFinish(id: "line-2")
         XCTAssertNil(state.speakingID)
+    }
+}
+
+/// 本地朗读的会话要跟 `AudioIO` 完全独立（第六轮，见 `LocalSpeechSessionPolicy`
+/// 上的注释）——iPhone 15 真机上默认的「跟着 App 会话走」会撞见
+/// `IPCAUClient: can't connect to server (-66748)`，一个字都读不出来。
+///
+/// **`LocalSpeech` 本身没接进这个测试目标**（它 import 了 `AVFoundation`，
+/// 这个目标只编不碰硬件的 `AudioPolicy.swift`），所以这里只能钉住策略常量
+/// 本身；真正接线的地方（`LocalSpeech.init()` 里那句
+/// `synthesizer.usesApplicationAudioSession = ...`）靠代码审查加真机验收核对，
+/// 不属于本轮能补的自动化覆盖。
+final class LocalSpeechSessionPolicyTests: XCTestCase {
+    /// 这条决定本身钉死为真，别哪天又被当成「多此一举」改回默认值。
+    func testThePolicyRequiresAnIndependentSession() {
+        XCTAssertTrue(LocalSpeechSessionPolicy.usesIndependentAudioSession)
     }
 }

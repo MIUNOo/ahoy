@@ -183,6 +183,39 @@ enum CaptureRoutePolicy {
     }
 }
 
+// ── 纯播放引擎（第六轮）──────────────────────────────────
+
+/// 现在这一刻，该不该把当前引擎换成一台**终身不碰 `inputNode`** 的纯播放引擎。
+///
+/// **为什么要有这么一台**：第五轮真机日志证实通话内播放硬件一帧都没渲染，
+/// 而通话期间我们**只在 `didActivate` 那一次** override 过路由——会话管理
+/// 那条假设已经排除了。剩下的假设是引擎本身：这台 iPhone 15 上
+/// `AVAudioEngine.inputNode` 被钉死在 `2 ch, 0 Hz`（`AURemoteIO.cpp:1135` 那行
+/// `enable 2` 说明输入输出两端都被启用了），而代码为了诊断/重试反复读过
+/// `inputNode`——**读这个属性本身就会重配 I/O 单元、把输入端点亮**。自己
+/// `setActive(true)` 时系统还能容忍这具「输入端亮着但没人接、输出端也亮着」
+/// 的怪引擎；CallKit 激活的会话下，系统大概率认定这条 IO 路径不干净，`.
+/// dataPlayedBack` 于是恒为 0。
+///
+/// 解法：采集一旦真的落到 `AVCaptureSession` 兜底（麦克风这条路已经死了，
+/// 不会再有任何理由去碰 `inputNode`），播放就换一台从出生起就没读过
+/// `inputNode` 的干净引擎——`enable` 就只剩输出这一端。
+///
+/// **触发条件是「或」不是「与」**：`engineInputHopeless` 记的是「这台机器上
+/// `inputNode` 反复读过、已经认定拿不到格式」这个结论本身；
+/// `captureRoute == .captureSession` 记的是「采集这一刻实际就在走兜底」。
+/// 正常情况下两者同时为真（`startCaptureSessionFallback()` 成功那一刻两个都
+/// 会被置上），但媒体服务复位那条路会先把 `engineInputHopeless` 清成 false
+/// 再给正路一次机会，这时候 `captureRoute` 可能还没来得及切回
+/// `.audioEngine`——只看一个会漏判，所以用「或」。
+enum PurePlaybackEnginePolicy {
+    static func shouldSwitchToPure(
+        currentRigIsPure: Bool, engineInputHopeless: Bool, captureRoute: CaptureRoute
+    ) -> Bool {
+        !currentRigIsPure && (engineInputHopeless || captureRoute == .captureSession)
+    }
+}
+
 // ── 引擎实例的生死 ──────────────────────────────────────
 
 /// 此刻该不该造引擎，造出来的是哪一种。
@@ -720,6 +753,32 @@ enum TextPreview {
 }
 
 // ── 本地「出声」按钮 ────────────────────────────────────
+
+/// 本地朗读该不该用一条跟 App 自己的 `AVAudioSession` 完全独立的会话。
+///
+/// **真机实测推翻了 `LocalSpeech.swift` 原来的假设**：那边以前认为
+/// `AVSpeechSynthesizer.usesApplicationAudioSession` 默认的 `true`（跟着 App
+/// 现有会话走）正是我们要的。iPhone 15 上的表现是点了就停、一个字没读出来：
+/// ```
+/// IPCAUClient.cpp:139 IPCAUClient: can't connect to server (-66748)
+/// AVAudioBuffer.mm:281 mBuffers[0].mDataByteSize (0) should be non-zero
+/// ```
+/// 病根：那条会话（`.playAndRecord`/`.voiceChat`）上正挂着一个真的在收/在播
+/// 的 `AVAudioEngine`。`AVSpeechSynthesizer` 想在同一条会话上再插一路渲染，
+/// 系统不给——`.voiceChat` 这类语音处理模式的 IO 路径是独占的，容不下第二个
+/// 客户端。改成独立会话（`usesApplicationAudioSession = false`）之后，本地
+/// 朗读走系统自己那条默认的 ambient/playback 会话，跟正在播的报告、正在收的
+/// 麦克风不共享同一个 IO 单元，自然就不冲突了——这也是苹果对「App 已经在用
+/// `AVAudioEngine`、还想同时用 `AVSpeechSynthesizer`」这个场景给的官方解法。
+///
+/// **不会破坏播报播放**：独立会话只是「不跟我们共享 IO」，不会去停、也不会
+/// 去激活/停用 `AudioIO` 的那条会话——`AudioIO` 依旧是会话的唯一 owner。
+///
+/// macOS 没有 `AVAudioSession` 这个概念，这条判断在那边不作数
+/// （`LocalSpeech` 只在 iOS 上设这个属性）。
+enum LocalSpeechSessionPolicy {
+    static let usesIndependentAudioSession = true
+}
 
 /// 点一下本地合成该干什么。
 enum LocalSpeechIntent: Equatable {

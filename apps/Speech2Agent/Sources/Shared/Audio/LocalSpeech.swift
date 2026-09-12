@@ -14,12 +14,16 @@ import Foundation
 /// 刚才那段音频"，是"把这行字读出来"。真要音色一致，那是另一个功能
 /// （服务端缓存播报音频 + 一条重放协议），不在这一版里。
 ///
-/// **和 `AudioIO` 共存的规矩**（两者用的是同一个 `AVAudioSession`）：
+/// **和 `AudioIO` 共存的规矩**：
 ///
-/// - 绝不碰 category / mode / `setActive` —— 这个 App 里
-///   `AudioIO` 是会话的唯一 owner（见那边的文件头）。iOS 上
-///   `AVSpeechSynthesizer.usesApplicationAudioSession` 默认就是 `true`，
-///   意思是"跟着 App 现有的会话走"，正是我们要的，别去改它。
+/// - 绝不碰 `AudioIO` 那条会话的 category / mode / `setActive` / override ——
+///   这个 App 里 `AudioIO` 是它的唯一 owner（见那边的文件头）。
+/// - **iOS 上用一条完全独立的会话**（见 `LocalSpeechSessionPolicy`）。以前
+///   这里用的是默认的 `usesApplicationAudioSession = true`（"跟着 App 现有
+///   会话走"），理由是听起来最省事；真机验收推翻了这个假设——那条会话上
+///   正跑着一个在收/在播的 `AVAudioEngine`，本地朗读一开口就是
+///   `IPCAUClient: can't connect to server (-66748)`，一个字都读不出来。
+///   独立会话之后两条路各用各的 IO，互不相干。
 /// - 绝不停引擎。本地合成走的是它自己的输出路径，和 `AVAudioEngine` 无关。
 /// - **服务端一开口就先把本地合成停掉**（`AppModel` 在 `say_start` 和
 ///   「按住说话」两处调 `stop()`）：两个声音叠在同一个扬声器上是灾难，
@@ -47,6 +51,26 @@ final class LocalSpeech: NSObject, ObservableObject {
     override init() {
         super.init()
         synthesizer.delegate = self
+        #if os(iOS)
+        // 见 `LocalSpeechSessionPolicy`：这条会话必须和 `AudioIO` 那条完全
+        // 独立，否则在真机上一开口就是 `IPCAUClient: can't connect to
+        // server (-66748)`，一个字都读不出来。
+        synthesizer.usesApplicationAudioSession = !LocalSpeechSessionPolicy.usesIndependentAudioSession
+        #endif
+    }
+
+    /// 诊断用：确认这台合成器真的按 `LocalSpeechSessionPolicy` 配好了。
+    /// **没有接进单测**——这个文件 `import AVFoundation`，测试目标只编不碰
+    /// 硬件的 `AudioPolicy.swift`（见那边 `LocalSpeechSessionPolicyTests` 上
+    /// 的说明）。真机/模拟器上排查时可以在调用处断言或打日志核对这个值。
+    /// 只读，别的地方不该有理由去改它。
+    var usesIndependentAudioSession: Bool {
+        #if os(iOS)
+        !synthesizer.usesApplicationAudioSession
+        #else
+        // macOS 没有 AVAudioSession，这个开关在那边不存在，恒为「独立」。
+        true
+        #endif
     }
 
     func isSpeaking(_ id: String) -> Bool { state.isSpeaking(id) }

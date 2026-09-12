@@ -989,6 +989,122 @@ final class PlaybackTallyTests: XCTestCase {
         tally.addScheduled(320)
         XCTAssertTrue(tally.summary().contains("改完了三个文件"))
     }
+
+    // ── 硬件到底播出去了没 ──────────────────────────
+
+    /// 第四轮的账：「收到 136960，排进播放队列 136960，还压着 0，丢弃 0」
+    /// 四项全中，用户却一点声音都没听到。这一项是唯一能把
+    /// 「排进队列了」和「真的出声了」分开的。
+    func testSummaryCarriesTheHardwarePlayedFrameCount() {
+        var tally = PlaybackTally()
+        tally.begin(text: "一句")
+        tally.addReceived(16000)
+        tally.addScheduled(16000)
+        XCTAssertEqual(tally.scheduledFrames, 8000, "8k/16bit：两字节一帧")
+        XCTAssertTrue(tally.summary().contains("硬件实际播出 0 帧 / 应播 8000 帧"))
+    }
+
+    /// **模拟器上当场撞见的坑**：下行音频是 20ms 一帧流式推过来的，
+    /// `scheduled` 边收边涨。第一帧排 160 帧、播完 160 帧，
+    /// 「播出 ≥ 排队」当场成立——收尾那行于是在整句才念了 20 毫秒时就打了
+    /// 出来，而真正的 16000 帧还在后头。`say_end`（`seal()`）之前这个比较
+    /// 没有意义。
+    func testStreamingUtteranceIsNotDeclaredDoneAfterTheFirstFrame() {
+        var tally = PlaybackTally()
+        tally.begin(text: "一句")
+        tally.addScheduled(320)
+        XCTAssertFalse(tally.playedBack(frames: 160), "才第一帧，整句还没念完呢")
+        tally.addScheduled(320)
+        XCTAssertFalse(tally.playedBack(frames: 160))
+        XCTAssertFalse(tally.drainReported)
+    }
+
+    /// 收尾那行只打一次 —— 一句话有几百块 buffer，每块都打就是刷屏。
+    func testDrainIsReportedExactlyOnceAfterSayEnd() {
+        var tally = PlaybackTally()
+        tally.begin(text: "一句")
+        tally.addScheduled(3200)
+        XCTAssertFalse(tally.seal(), "say_end 到了但还没播完")
+        XCTAssertFalse(tally.playedBack(frames: 800), "才播一半")
+        XCTAssertTrue(tally.playedBack(frames: 800), "播满 1600 帧，收尾打一次")
+        XCTAssertFalse(tally.playedBack(frames: 800), "只打一次")
+        XCTAssertEqual(tally.playedFrames, 2400)
+    }
+
+    /// 短句会在 say_end 之前就把队列播空 —— 那时收尾这行得由 `seal()` 打，
+    /// 不然永远等不到下一个 `.dataPlayedBack` 回调，那行就彻底没了。
+    func testAnUtteranceAlreadyDrainedAtSayEndIsReportedBySeal() {
+        var tally = PlaybackTally()
+        tally.begin(text: "短句")
+        tally.addScheduled(3200)
+        XCTAssertFalse(tally.playedBack(frames: 1600), "还没 say_end，先不报")
+        XCTAssertTrue(tally.seal(), "say_end 一到，发现早就播完了，这行由 seal 打")
+        XCTAssertFalse(tally.seal(), "只打一次")
+    }
+
+    /// 一帧都没排过队就别说自己"播完了"，否则每句 say_end 都会打一行假的。
+    func testNothingScheduledNeverClaimsToHaveDrained() {
+        var tally = PlaybackTally()
+        tally.begin(text: "一句")
+        XCTAssertFalse(tally.seal())
+        XCTAssertFalse(tally.playedBack(frames: 0))
+        XCTAssertFalse(tally.drainReported)
+    }
+
+    /// 收尾那行要把两边的数并排放着，N≈M 还是 N=0 一眼看得出来。
+    func testDrainSummaryPutsBothNumbersSideBySide() {
+        var tally = PlaybackTally()
+        tally.begin(text: "改完了三个文件")
+        tally.addScheduled(16000)
+        _ = tally.seal()
+        XCTAssertTrue(tally.playedBack(frames: 8000))
+        let line = tally.drainSummary()
+        XCTAssertTrue(line.contains("实际播出 8000 帧 / 应播 8000 帧"))
+        XCTAssertTrue(line.contains("改完了三个文件"))
+    }
+
+    /// 新的一句必须把播出帧、收尾闸、封口标记一起清掉，否则第二句永远
+    /// 看不出自己有没有出声。
+    func testBeginClearsThePlaybackProbeToo() {
+        var tally = PlaybackTally()
+        tally.begin(text: "第一句")
+        tally.addScheduled(3200)
+        _ = tally.seal()
+        XCTAssertTrue(tally.playedBack(frames: 1600))
+        tally.begin(text: "第二句")
+        XCTAssertEqual(tally.playedFrames, 0)
+        XCTAssertFalse(tally.drainReported)
+        XCTAssertFalse(tally.sealed)
+    }
+}
+
+// ── CallKit 通话期间的引擎闸 ────────────────────────────
+
+/// 「接听后音频全排进了播放队列，但一点声音都听不到」那一轮定下的三条规矩。
+///
+/// 病根：引擎在 `didActivate` **之前**就被「路由变化 → repair」那条路启动了，
+/// 绑的是 CallKit 激活之前的 I/O 配置；等系统真把会话交过来，
+/// `EngineGuard.ensureRunning` 看见「已经在跑」就直接返回，引擎再没重绑过。
+final class CallKitAudioPolicyTests: XCTestCase {
+    /// 响铃期间一律不启动引擎。音频进 stash，接听后补播。
+    func testRingingNeverStartsTheEngine() {
+        XCTAssertFalse(CallKitAudioPolicy.mayStartEngine(callKitPending: true))
+        XCTAssertTrue(CallKitAudioPolicy.mayStartEngine(callKitPending: false))
+    }
+
+    /// **这一条是这一轮的核心**：`didActivate` 里不许因为「已经在跑」就跳过。
+    /// 在跑的那个引擎恰恰是绑错了的那个。
+    func testDidActivateRebindsEvenWhenTheEngineIsAlreadyRunning() {
+        XCTAssertEqual(CallKitAudioPolicy.rebind(engineRunning: true), .stopThenStart)
+        XCTAssertEqual(CallKitAudioPolicy.rebind(engineRunning: false), .start)
+    }
+
+    /// 会话归 CallKit 时起不来是系统在说「现在不是你的音频」，属预期，
+    /// 别记成 ERROR 吓人（上一轮日志里三行血红的全是这个）。
+    func testStartFailuresWhileCallKitOwnsTheSessionAreExpected() {
+        XCTAssertTrue(CallKitAudioPolicy.startFailureIsExpected(callKitOwnsSession: true))
+        XCTAssertFalse(CallKitAudioPolicy.startFailureIsExpected(callKitOwnsSession: false))
+    }
 }
 
 // ── 每条文字旁的「出声」按钮 ────────────────────────────

@@ -241,6 +241,75 @@ enum EngineLifecyclePolicy {
     }
 }
 
+// ── CallKit 通话期间的引擎闸 ────────────────────────────
+
+/// `didActivate` 这一刻该怎么把引擎接到系统刚交过来的那套 I/O 上。
+enum EngineRebind: Equatable {
+    /// 引擎已经在跑了 —— **照样要 stop 再 start**。理由见
+    /// `CallKitAudioPolicy.rebind`：它绑的是 CallKit 激活之前的那套配置。
+    case stopThenStart
+    /// 没在跑，直接起。
+    case start
+}
+
+/// CallKit 通话这条路上，引擎什么时候能起、起来之后要不要重绑。
+///
+/// **这是第四轮真机日志定的案**（「接听后音频全排进播放队列，但一点声音都
+/// 听不到」）。日志里的形状是这样的：
+///
+/// ```
+/// INFO 音频路由变了（reason=3，引擎在跑=false）
+/// INFO 会话归 CallKit 管（待接听=true 通话中=false），只配 category 不自己激活
+/// INFO 音频引擎已启动（路由变化，第 3 代实例，播放 8000Hz）   ← 还没 didActivate
+/// INFO CallKit 交出音频会话（引擎在跑=true …），复查并补播      ← 于是什么都没做
+/// INFO 这句「…」：收到 136960 字节，排进播放队列 136960，还压着 0，丢弃 0
+/// ```
+///
+/// 账面上完美：136960 字节一个不少地排进了播放队列。但用户一点声音都没听到。
+///
+/// 病根是**引擎在 `didActivate` 之前就被「路由变化 → repair」那条路启动了**。
+/// 那一刻会话还归 `callservicesd` 管（`待接听=true`、我们自己的
+/// `就绪=false`），引擎绑上的是 CallKit 激活**之前**的那套 I/O 配置；等系统
+/// 真把会话交过来，`ensureEngineRunning` 看见「已经在跑」（`.alreadyRunning`）
+/// 就直接返回，引擎再没重新绑定过。于是 `scheduleBuffer` 照收、缓冲区照排，
+/// 声音全播进了一个已经作废的通道。
+///
+/// **为什么以前的闸没拦住**：`EngineLifecyclePolicy.birth` 那道
+/// `sessionActive` 闸管的是「造不造引擎」，而这一次引擎（第 3 代）**早就
+/// 造好了**——`ensureRig` 第一句就是 `if let existing = rig { return existing }`，
+/// 直接跳过整个 birth 判断，`EngineGuard.ensureRunning` 于是把它启动了。
+/// 拦「创建」拦不住「启动」，这两件事得分开管。
+///
+/// 苹果的规矩本来就是「`didActivate` 之前不要启动音频，`didActivate` 里才
+/// 启动」。所以现在是两条硬规矩，写在这里让单测钉住。
+enum CallKitAudioPolicy {
+    /// 现在能不能启动引擎。
+    ///
+    /// **响铃期间（报了来电、还没接）一律不许启动**。那几秒里系统会拒绝
+    /// （日志里的 `AUIOClient_StartIO failed 2003329396` 和
+    /// `561017449`（'!pri'，优先级不够）就是它在说「不是你的音频」），
+    /// 侥幸起来了也是绑在作废的配置上——正是这次这个 bug。
+    /// 音频照旧进 stash，等接听后补播，一个字都不会丢。
+    static func mayStartEngine(callKitPending: Bool) -> Bool { !callKitPending }
+
+    /// 响铃期间那几条启动失败该记成什么级别。
+    ///
+    /// **系统不让启动是预期行为，不是故障**。上一轮日志里三行血红的
+    /// `ERROR 音频引擎启动失败` 全是这个，既吓人又把注意力从真正的病根
+    /// （引擎绑错了配置）上引开了。
+    static func startFailureIsExpected(callKitOwnsSession: Bool) -> Bool { callKitOwnsSession }
+
+    /// `didActivate` 里怎么接手。
+    ///
+    /// **绝不能因为「已经在跑」就跳过**——那正是这次这个 bug。在跑的那个
+    /// 引擎绑的是激活之前的 I/O，只有 stop 再 start 才会让它重新向系统要
+    /// 一套当前的（顺带把 `playFormat` 8k → 硬件 48k 那条升采样链路
+    /// 重新协商一遍，见 `AudioIO.rebindEngineForCallKit`）。
+    static func rebind(engineRunning: Bool) -> EngineRebind {
+        engineRunning ? .stopThenStart : .start
+    }
+}
+
 // ── 通知观察者的账本 ────────────────────────────────────
 
 /// 引擎级观察者这次该怎么装。
@@ -372,6 +441,32 @@ struct PlaybackTally: Equatable {
     private(set) var stashed = 0
     /// 被 stash 上限挤掉的。**这部分是永久丢失的声音**，必须单独记一笔。
     private(set) var dropped = 0
+    /// **硬件真正播出去了多少采样帧**（`.dataPlayedBack` 回调累加）。
+    ///
+    /// **为什么非有它不可**（第四轮真机日志定的案）：上面那四个数全是
+    /// 「我们这边做了什么」，没有一个是「声音有没有真的出来」。上一轮的账
+    /// 是「收到 136960 字节，排进播放队列 136960，还压着 0，丢弃 0」——
+    /// 账面完美，而用户一点声音都没听到。`scheduleBuffer` 收下缓冲区从来
+    /// 不代表它会被渲染：引擎绑在一个作废的 I/O 上时，排进去的音频就是
+    /// 静静地烂在队列里，App 这边零迹象。
+    ///
+    /// `.dataPlayedBack` 是唯一能问到硬件那一侧的回调，它一响就说明这块
+    /// 数据**真的从扬声器出去了**。有了这个数，「没声音」当场分成两件事：
+    /// N≈M → 音频出去了，剩下的是路由/音量的事；N=0 → 引擎压根没在渲染。
+    private(set) var playedFrames = 0
+    /// 整句播完那行日志只打一次的闸。
+    private(set) var drainReported = false
+    /// `say_end` 到了没 —— 这一句的音频不会再多了。
+    ///
+    /// **少了这个闸，"整句播完"会在第一帧就打出来**（模拟器上当场撞见）：
+    /// 下行音频是 20ms 一帧流式推过来的，`scheduled` 是边收边涨的。第一帧
+    /// 排进去 160 帧、播完 160 帧，`played >= scheduled` 当场成立，于是
+    /// 「实际播出 160 帧 / 应播 160 帧」在整句才念了 20 毫秒时就打了出来，
+    /// 而真正的 16000 帧还在后头。只有 `say_end` 之后这个比较才有意义。
+    private(set) var sealed = false
+
+    /// 排进队列的采样帧数。8k/16bit/mono：两字节一帧。
+    var scheduledFrames: Int { scheduled / 2 }
 
     /// 收到 `say_start`：新的一句，账清零。
     mutating func begin(text: String) {
@@ -394,6 +489,46 @@ struct PlaybackTally: Equatable {
         scheduled += bytes
     }
 
+    /// 硬件播完了一块。返回「这一块是否正好把整句播完」——为真时调用方打那行
+    /// 收尾日志，**只会为真一次**。
+    ///
+    /// **为什么收尾要单独一行**：`say_end` 那一刻音频才刚开始播（上一轮日志里
+    /// 一次就排了 8.5 秒的量进队列），那时读 `playedFrames` 必然接近 0，
+    /// 拿它判「没播出去」是冤枉的。真正能一锤定音的是队列排空这一刻。
+    ///
+    /// **一个已知的脏数据源**：`AVAudioPlayerNode.stop()` 会把还没播的 buffer
+    /// 的 completion 立刻回调掉（`flushPlayback()`，也就是用户开口打断那条路）。
+    /// 那时 N 会虚高。可以接受——打断是用户自己要的，而每句 `say_start` 都会
+    /// 把这本账清零。
+    mutating func playedBack(frames: Int) -> Bool {
+        playedFrames += frames
+        return claimDrain()
+    }
+
+    /// `say_end`：这一句的音频到此为止，`scheduled` 不会再涨了。
+    /// 返回「此刻是不是已经全部播完」——短句会在 `say_end` 之前就播空队列，
+    /// 那时收尾这行得由这里打，不然永远等不到下一个 `.dataPlayedBack` 回调。
+    mutating func seal() -> Bool {
+        sealed = true
+        return claimDrain()
+    }
+
+    /// 收尾那行该不该由这一下来打。**只会为真一次**。
+    private mutating func claimDrain() -> Bool {
+        guard sealed, !drainReported, scheduledFrames > 0,
+              playedFrames >= scheduledFrames
+        else { return false }
+        drainReported = true
+        return true
+    }
+
+    /// 整句的音频从硬件播完那一刻打的那行。**这是判读「有没有声音」的正主。**
+    func drainSummary() -> String {
+        "这句「\(TextPreview.short(text, limit: 20))」的音频硬件播完了："
+            + "实际播出 \(playedFrames) 帧 / 应播 \(scheduledFrames) 帧"
+            + "（≈\(Self.ms(scheduled)) 毫秒）"
+    }
+
     private static func ms(_ bytes: Int) -> Int { bytes / bytesPerMillisecond }
 
     /// `say_end` 时打的那一行。
@@ -404,7 +539,11 @@ struct PlaybackTally: Equatable {
     func summary() -> String {
         let head = "这句「\(TextPreview.short(text, limit: 20))」："
             + "收到 \(received) 字节（≈\(Self.ms(received)) 毫秒），"
-            + "排进播放队列 \(scheduled)，还压着 \(stashed)，丢弃 \(dropped)"
+            + "排进播放队列 \(scheduled)，还压着 \(stashed)，丢弃 \(dropped)，"
+            // **这一项才是「有没有声音」的真值**，前面四个都只是「我们做了什么」。
+            // 带「此刻」两个字是因为 say_end 时音频通常才刚开始播，这个数偏小是
+            // 正常的；定案看队列排空时那行 `drainSummary()`。
+            + "硬件实际播出 \(playedFrames) 帧 / 应播 \(scheduledFrames) 帧（此刻）"
         if received == 0 {
             return head + "——一个下行音频帧都没收到，声音断在服务端或连接上"
                 + "（去网关日志看那一句的「这句念完 合成字节/发出帧」）"

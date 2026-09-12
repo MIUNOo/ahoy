@@ -349,10 +349,70 @@ final class AudioIO: @unchecked Sendable {
             sessionActive = true
             AppLog.info(
                 "CallKit 交出音频会话（引擎在跑=\(isEngineRunning)，"
-                + "stash 里压着 \(stash.withLock { $0.count }) 段），复查并补播"
+                + "stash 里压着 \(stash.withLock { $0.count }) 段），重新绑定引擎并补播"
             )
+            #if os(iOS)
+            // 先定路由再重绑引擎：引擎 start 的那一刻会按当时的输出路由去协商
+            // 格式，反过来的话得多绑一次。
+            applyCallKitOutputRoute()
+            #endif
+            rebindEngineForCallKit()
             repair(reason: "CallKit 交出会话")
         }
+    }
+
+    /// `didActivate` 里**无条件**把引擎重新绑一遍。这是第四轮修复的核心。
+    ///
+    /// **为什么不能沿用 `ensureEngineRunning`**：它走 `EngineGuard.ensureRunning`，
+    /// 看见引擎在跑就返回 `.alreadyRunning` 什么都不做——而这次的病根恰恰是
+    /// 「在跑的那个引擎绑错了 I/O」。上一轮日志里那两行挨着的：
+    ///
+    /// ```
+    /// INFO 音频引擎已启动（路由变化，第 3 代实例…）   ← 还没 didActivate 就起来了
+    /// INFO CallKit 交出音频会话（引擎在跑=true …）    ← 于是这里什么都没做
+    /// ```
+    ///
+    /// 所以这里按 `CallKitAudioPolicy.rebind` 走：在跑就 stop 再 start。
+    ///
+    /// **顺带治了采样率对不上那件事**：`playFormat` 是 8k，而 CallKit 会话的
+    /// 硬件是 48k。`player → mainMixerNode` 那条连接是在 `makeRig()` 里按 8k
+    /// 定死的（这没问题，混音器负责升采样），但 `mainMixerNode → outputNode`
+    /// 那条是引擎在 **start 的时候**按当前硬件格式协商的。激活前 start 过的
+    /// 引擎，协商用的是激活前那套输出格式；stop 再 start 会把它重新协商一遍。
+    /// 真实的输出格式打在 `playbackDiagnostics()` 里（`outputNode=…`），
+    /// 采样率是 0 或者和会话对不上都是线索。
+    private func rebindEngineForCallKit() {
+        guard let rig = ensureRig(reason: "CallKit 交出会话", playbackWanted: true) else {
+            AppLog.warn("didActivate 了却建不出引擎（会话或权限没就绪），这通电话多半是哑的")
+            return
+        }
+        switch CallKitAudioPolicy.rebind(engineRunning: rig.engine.isRunning) {
+        case .stopThenStart:
+            AppLog.info(
+                "didActivate：引擎（第 \(rig.generation) 代）已经在跑，但它绑的是 CallKit "
+                + "激活之前那套 I/O——stop 再 start 强制重新绑定"
+            )
+            // 播放节点也要停：它排的 buffer 挂在旧的渲染链路上，引擎一停就作废。
+            // stash 那边还压着原始 PCM，下面 `flushStash()` 会重新排一遍。
+            rig.player.stop()
+            rig.engine.stop()
+        case .start:
+            AppLog.info("didActivate：引擎（第 \(rig.generation) 代）没在跑，直接启动")
+        }
+        do {
+            rig.engine.prepare()
+            try rig.engine.start()
+        } catch {
+            AppLog.error(
+                "didActivate 重新绑定引擎失败：\(error.localizedDescription)——整个换实例再来一次"
+            )
+            rebuildEngine(reason: "didActivate 重新绑定失败")
+            return
+        }
+        rig.player.play()
+        restoreKeepAlive()
+        flushStash()
+        AppLog.info("didActivate 重新绑定完成：\(playbackDiagnostics())")
     }
 
     /// CallKit 收回音频会话（通话结束、或被别的通话抢走）。
@@ -433,6 +493,22 @@ final class AudioIO: @unchecked Sendable {
     /// 权限弹窗把问候语丢掉。
     @discardableResult
     private func ensureEngineRunning(reason: String, playbackWanted: Bool = false) -> Bool {
+        // **响铃期间一律不启动引擎**（第四轮真机日志定的案，见
+        // `CallKitAudioPolicy`）。那几秒会话还归 `callservicesd` 管，这时候
+        // 起来的引擎绑的是 CallKit 激活**之前**的 I/O 配置，而 `didActivate`
+        // 里看见「已经在跑」就不会再重绑——声音于是全播进一个作废的通道，
+        // 账面上却是「排进播放队列 136960 字节」一切正常。
+        //
+        // 注意这道闸**不能靠 `EngineLifecyclePolicy.birth` 代劳**：那个管的是
+        // 「造不造引擎」，而这条路上引擎早就造好了（`ensureRig` 第一句就把
+        // 已有实例直接返回），birth 压根不会被问到。
+        guard CallKitAudioPolicy.mayStartEngine(callKitPending: callKitPending) else {
+            AppLog.info(
+                "响铃中（还没等到 didActivate），先不启动引擎（\(reason)）——"
+                + "音频进 stash，接听后一起补播，一个字都不会丢"
+            )
+            return false
+        }
         guard let rig = ensureRig(reason: reason, playbackWanted: playbackWanted) else { return false }
         switch EngineGuard.ensureRunning(rig.engine) {
         case .alreadyRunning:
@@ -443,7 +519,7 @@ final class AudioIO: @unchecked Sendable {
                 + "播放 \(Int(Self.sampleRate))Hz，一帧 \(Self.frameBytes) 字节）"
             )
         case .failed(let message):
-            AppLog.error("音频引擎启动失败（\(reason)）：\(message)")
+            logEngineStartFailure(reason: reason, message: message)
             return false
         }
         if !rig.player.isPlaying { rig.player.play() }
@@ -558,17 +634,70 @@ final class AudioIO: @unchecked Sendable {
             AppLog.warn("换实例后暂时不建引擎（会话或权限还没就绪），等下一次机会")
             return nil
         }
+        // 响铃期间连新实例也不许启动，理由同 `ensureEngineRunning`：这时候起来
+        // 的引擎绑的是 CallKit 激活之前那套 I/O。`startInput()` 是能绕过
+        // `repair()` 直接走到这儿的，所以这道闸在这里也得有一份。
+        guard CallKitAudioPolicy.mayStartEngine(callKitPending: callKitPending) else {
+            AppLog.info("响铃中，换出来的新实例先不启动（\(reason)）——等 didActivate 再绑")
+            return fresh
+        }
         switch EngineGuard.ensureRunning(fresh.engine) {
         case .alreadyRunning, .restarted:
             break
         case .failed(let message):
-            AppLog.error("新实例起不来（\(reason)）：\(message)")
+            logEngineStartFailure(reason: "新实例·\(reason)", message: message)
             return fresh
         }
         fresh.player.play()
         restoreKeepAlive()
         flushStash()
         return fresh
+    }
+
+    /// 引擎起不来这件事该记多重。
+    ///
+    /// **CallKit 手上那几次不算故障**：响铃/通话期间会话归 `callservicesd`，
+    /// 系统拒绝我们 start 是它在说「现在不是你的音频」（真机日志里的
+    /// `AUIOClient_StartIO failed (2003329396)` 和 `561017449`——后者是
+    /// `'!pri'`，优先级不够）。上一轮那三行血红的 `ERROR 音频引擎启动失败`
+    /// 全是这个，既吓人又把注意力从真正的病根上引开。等 `didActivate` 一到
+    /// `rebindEngineForCallKit()` 会把引擎正经绑一遍，那时候起不来才是真的坏。
+    private func logEngineStartFailure(reason: String, message: String) {
+        guard CallKitAudioPolicy.startFailureIsExpected(callKitOwnsSession: callKitOwnsSession) else {
+            AppLog.error("音频引擎启动失败（\(reason)）：\(message)")
+            return
+        }
+        AppLog.info(
+            "音频引擎这次没起来（\(reason)）：\(message)——会话此刻归 CallKit 管"
+            + "（待接听=\(callKitPending) 通话中=\(callKitActive)），系统不让启动是预期的，"
+            + "等 didActivate 再绑"
+        )
+    }
+
+    /// 播放这半边此刻的实况。**「没声音」的时候第一眼看这行。**
+    ///
+    /// 四个真值缺一不可：引擎在不在跑、播放节点在不在播（两者都为真、声音
+    /// 却没出来，那就是绑错了 I/O）、`outputNode` 协商出来的输出格式
+    /// （采样率 0 或者和会话对不上都是线索，见 `rebindEngineForCallKit`）、
+    /// 以及输出路由和音量。
+    private func playbackDiagnostics() -> String {
+        guard let rig else { return "引擎还没建出来" }
+        var line = "引擎在跑=\(rig.engine.isRunning)"
+            + " 播放节点在播=\(rig.player.isPlaying)"
+            + " outputNode=\(describe(rig.engine.outputNode.outputFormat(forBus: 0)))"
+            + " mainMixer=\(describe(rig.engine.mainMixerNode.outputFormat(forBus: 0)))"
+        #if os(iOS)
+        line += " " + outputDiagnostics()
+        #endif
+        return line
+    }
+
+    /// `.dataPlayedBack` 回调：这一块**真的从扬声器出去了**。
+    ///
+    /// 在 `AVAudioEngine` 的内部队列上调（不是实时渲染线程），可以打日志。
+    private func notePlayedBack(frames: Int) {
+        guard playbackTally.withLock({ $0.playedBack(frames: frames) }) else { return }
+        logDrainSummary()
     }
 
     /// 一次把会话、引擎、攒下的音频、保活静音、tap 全复查一遍。全都幂等。
@@ -659,6 +788,54 @@ final class AudioIO: @unchecked Sendable {
         sessionActive = true
         #endif
     }
+
+    #if os(iOS)
+    /// 播报默认走**扬声器外放**，不走听筒。
+    ///
+    /// **为什么**：这条链路的播报是「念给用户听」，不是打电话——用户十有八九
+    /// 没把手机贴在耳朵上，从听筒出来的话音量小得像没声音。而
+    /// `.playAndRecord` 在 CallKit 通话里默认就是听筒（`.defaultToSpeaker`
+    /// 这个 option 在通话场景下不作数，系统会按「电话」来选路由）。
+    ///
+    /// **想改回听筒**：把这个常量改成 `false`，路由就交回系统默认
+    /// （通话里 = 听筒，插耳机/连蓝牙时仍旧跟着走）。不要改成
+    /// `overrideOutputAudioPort(.none)` 之外的别的值——`.none` 就是"别 override"
+    /// 的意思，而这里我们连调都不调，语义更干净。
+    private static let callKitPrefersSpeaker = true
+
+    /// `didActivate` 之后把输出路由定下来，并把**实际生效**的路由打进日志。
+    ///
+    /// **必须在 didActivate 之后调**：会话还没被系统激活时 override 是无效的
+    /// （不报错，就是不生效），而"设了但没生效"和"设了也没用"在日志上长得
+    /// 一样。所以这里设完立刻把 `currentRoute.outputs` 读回来打出去——
+    /// 那才是系统真正在用的那条路。
+    private func applyCallKitOutputRoute() {
+        let session = AVAudioSession.sharedInstance()
+        guard Self.callKitPrefersSpeaker else {
+            AppLog.info("输出路由交给系统默认（callKitPrefersSpeaker=false）：\(outputDiagnostics())")
+            return
+        }
+        do {
+            try session.overrideOutputAudioPort(.speaker)
+        } catch {
+            AppLog.warn("切扬声器外放失败：\(error.localizedDescription)，只能听系统给的路由")
+        }
+        AppLog.info("已要求扬声器外放，实际生效的输出路由：\(outputDiagnostics())")
+    }
+
+    /// 输出侧的系统真值。**音量也要打**：`outputVolume` 是 0 的时候，
+    /// 音频链路一切正常也照样一个字听不见，而这在日志上原来完全看不出来。
+    private func outputDiagnostics() -> String {
+        let session = AVAudioSession.sharedInstance()
+        let outputs = session.currentRoute.outputs
+        let described = outputs.isEmpty
+            ? "空"
+            : outputs.map { "\($0.portType.rawValue):\($0.portName)" }.joined(separator: "+")
+        return "currentRoute.outputs=[\(described)]"
+            + " 系统音量=\(String(format: "%.2f", session.outputVolume))"
+            + " 会话采样率=\(Int(session.sampleRate))Hz"
+    }
+    #endif
 
     /// **会话级**的那几条通知：系统会在背后停掉引擎/收走会话，这是唯一的知情
     /// 渠道。`object: nil`，跟具体哪个引擎实例无关，所以整个进程只注册一次。
@@ -1445,7 +1622,20 @@ final class AudioIO: @unchecked Sendable {
     /// 并排读，打在 `AppModel` 里才和 transcript 那几行挨着，翻日志的人
     /// 不用在两个子系统之间来回跳。
     func utteranceSummary() -> String {
-        playbackTally.withLock { $0.summary() }
+        // `say_end` = 这一句的音频不会再多了。封了口，「播出帧 ≥ 排进队列的帧」
+        // 才真的等于整句播完（理由见 `PlaybackTally.sealed`）。
+        let drainedAlready = playbackTally.withLock { $0.seal() }
+        let line = playbackTally.withLock { $0.summary() } + "；" + playbackDiagnostics()
+        // 短句会在 say_end 之前就把队列播空，那时收尾这行没有别的机会打。
+        // 它会排在对账行**前面**一点（对账行由 `AppModel` 拿到返回值再打），
+        // 顺序上略怪，但比彻底不打强。
+        if drainedAlready { logDrainSummary() }
+        return line
+    }
+
+    private func logDrainSummary() {
+        let summary = playbackTally.withLock { $0.drainSummary() }
+        AppLog.info(summary + "；" + playbackDiagnostics())
     }
 
     private func schedule(_ pcm: Data, on rig: Rig, fromStash: Bool = false) {
@@ -1464,7 +1654,15 @@ final class AudioIO: @unchecked Sendable {
                 out[0][i] = Float(ints[i]) / 32768.0
             }
         }
-        rig.player.scheduleBuffer(buffer, completionHandler: nil)
+        // **`.dataPlayedBack` 不是随手选的**：默认的 `.dataConsumed` 只说明
+        // 播放节点把数据交出去了，而这次的 bug 恰恰是「交出去了、没人渲染」。
+        // 只有 `.dataPlayedBack` 是硬件那一侧回来的，它一响就证明这块音频
+        // 真的出了扬声器。读法见 `PlaybackTally.playedFrames`。
+        rig.player.scheduleBuffer(
+            buffer, at: nil, options: [], completionCallbackType: .dataPlayedBack
+        ) { [weak self] _ in
+            self?.notePlayedBack(frames: samples)
+        }
         playbackTally.withLock { tally in
             if fromStash {
                 tally.flushed(pcm.count)

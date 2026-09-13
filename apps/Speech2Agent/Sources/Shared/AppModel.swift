@@ -207,10 +207,10 @@ final class AppModel: ObservableObject {
         calls.onAudioSessionActivated = { [weak self] in
             guard let self else { return }
             self.audio.handleCallKitActivation()
-            // 自检模式（默认关）：引擎照常复查/重绑之后，紧接着跑三条发声探针。
-            // **顺序不能反**——探针 A 是对照组，它要用的正是刚被
-            // `handleCallKitActivation()` 重绑过的那台引擎，也就是平时播报走的
-            // 那条路；抢在重绑之前跑，测的就不是同一样东西了。
+            // 自检模式（默认关，第九轮起留着当唯一能在真机上快速验音频通路的
+            // 手段）：`handleCallKitActivation()` 跑完之后才开探针。
+            // **顺序不能反**——那一句里定输出路由、建通话专用播放引擎，探针要
+            // 测的正是这之后的现场；抢在它前面跑，测的就不是同一样东西了。
             guard CallSelfTest.isOn else { return }
             self.selfTest.run(using: self.audio)
         }

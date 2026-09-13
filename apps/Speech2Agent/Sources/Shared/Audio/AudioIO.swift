@@ -283,9 +283,24 @@ final class AudioIO: @unchecked Sendable {
         #endif
         return callKitOwnsMirror.withLock { $0 }
     }
-    /// 此刻正走在 `didActivate` 那次强制重绑里。**这是通话期间唯一允许动音频图
-    /// 的窗口**，见 `CallKitAudioPolicy.mayReshapeGraph`。只在 `queue` 上读写。
-    private var didActivateRebindInFlight = false
+    #if os(iOS)
+    /// **通话专用播放引擎**（第九轮）。`didActivate` 之后才 new 出来，通话一
+    /// 结束就 stop + 放掉。它是什么、为什么长这样，见 `CallPlaybackEngine`。
+    ///
+    /// **它和主 rig 是两台毫不相干的引擎**：主 rig 那套自愈（`repair()` /
+    /// `rebuildEngine()` / 路由变化修复）一行都碰不到它；它也不采集、不保活、
+    /// 从生到死没有一行代码读过它的 `inputNode`。
+    private let callRigLock = OSAllocatedUnfairLock<CallPlaybackEngine?>(uncheckedState: nil)
+    /// 通话内那条兜底出声路（WAV + `AVAudioPlayer`，真机上探针 C 走的就是它）。
+    /// 只有看门狗第一级触发之后才有，见 `CallFilePlayback`。
+    private let callFileLock = OSAllocatedUnfairLock<CallFilePlayback?>(uncheckedState: nil)
+    /// 两个槽位任何线程都能读；真正**使唤**它们只在 `queue` 上（理由见
+    /// `CallPlaybackEngine`：探针 B 那几步也是在一条串行队列上连着跑的）。
+    private var callRig: CallPlaybackEngine? { callRigLock.withLockUnchecked { $0 } }
+    private var callFile: CallFilePlayback? { callFileLock.withLockUnchecked { $0 } }
+    /// 通话这半边此刻接不接管报告音频。
+    private var callPlaybackOwnsAudio: Bool { callRig != nil || callFile != nil }
+    #endif
     private var inputAttempt = 0
     /// 这一轮为了拿输入格式换过几次引擎实例。到 2 还不行就走兜底采集，
     /// 见 `CaptureRoutePolicy`。
@@ -470,91 +485,25 @@ final class AudioIO: @unchecked Sendable {
             sessionActive = true
             AppLog.info(
                 "CallKit 交出音频会话（引擎在跑=\(isEngineRunning)，"
-                + "stash 里压着 \(stash.withLock { $0.count }) 段），重新绑定引擎并补播"
+                + "stash 里压着 \(stash.withLock { $0.count }) 段），"
+                + "建通话专用播放引擎并补播（主 rig 不动）"
             )
             #if os(iOS)
-            // 先定路由再重绑引擎：引擎 start 的那一刻会按当时的输出路由去协商
-            // 格式，反过来的话得多绑一次。
+            // 先定路由再建通话专用引擎：引擎 start 的那一刻会按当时的输出路由
+            // 去协商格式，反过来的话协商到的是旧路由。（探针 B 当初也是在这一
+            // 句跑完之后才被 new 出来的，顺序照着来。）
             applyCallKitOutputRoute()
+            // **主 rig 从这一刻起彻底放手**（第九轮）。上一轮那套
+            // `rebindEngineForCallKit()`（对旧实例 stop→start 重新协商 I/O）
+            // 在 iPhone 15 上验过，不管用；而它每次都要把正在跑的主引擎停一下，
+            // 纯属白折腾。通话内的报告音频改走下面这台全新的通话专用引擎。
+            makeCallPlaybackEngine()
             #endif
-            // **只有这一段允许在通话里动音频图**，所以用一个明写的标记把它围
-            // 起来（见 `CallKitAudioPolicy.mayReshapeGraph`）。围栏之外那句
-            // `repair()` 从此只会补播、只会把停着的引擎拉起来，绝不 stop、
-            // 不换实例、不装 tap——上一轮正是那些动作把这一句拆没的。
-            didActivateRebindInFlight = true
-            rebindEngineForCallKit()
-            didActivateRebindInFlight = false
+            // `repair()` 留着：它只补播、只把停着的引擎拉起来，不 stop、不换
+            // 实例。通话中 `flushStash()` 会把响铃期间攒下的音频送进通话专用
+            // 引擎，不送主 rig。
             repair(reason: "CallKit 交出会话")
         }
-    }
-
-    /// `didActivate` 里**无条件**把引擎重新绑一遍。这是第四轮修复的核心。
-    ///
-    /// **为什么不能沿用 `ensureEngineRunning`**：它走 `EngineGuard.ensureRunning`，
-    /// 看见引擎在跑就返回 `.alreadyRunning` 什么都不做——而这次的病根恰恰是
-    /// 「在跑的那个引擎绑错了 I/O」。上一轮日志里那两行挨着的：
-    ///
-    /// ```
-    /// INFO 音频引擎已启动（路由变化，第 3 代实例…）   ← 还没 didActivate 就起来了
-    /// INFO CallKit 交出音频会话（引擎在跑=true …）    ← 于是这里什么都没做
-    /// ```
-    ///
-    /// 所以这里按 `CallKitAudioPolicy.rebind` 走：在跑就 stop 再 start。
-    ///
-    /// **顺带治了采样率对不上那件事**：`playFormat` 是 8k，而 CallKit 会话的
-    /// 硬件是 48k。`player → mainMixerNode` 那条连接是在 `makeRig()` 里按 8k
-    /// 定死的（这没问题，混音器负责升采样），但 `mainMixerNode → outputNode`
-    /// 那条是引擎在 **start 的时候**按当前硬件格式协商的。激活前 start 过的
-    /// 引擎，协商用的是激活前那套输出格式；stop 再 start 会把它重新协商一遍。
-    /// 真实的输出格式打在 `playbackDiagnostics()` 里（`outputNode=…`），
-    /// 采样率是 0 或者和会话对不上都是线索。
-    private func rebindEngineForCallKit() {
-        // **第六轮补的一步**：采集要是已经落到 `AVCaptureSession` 兜底
-        // （可能是这次会话里刚落的，也可能是上一次会话就落过、这通电话是
-        // 全新起的），而现存那台引擎还是当初染脏过 `inputNode` 的普通引擎，
-        // 就地换成纯播放引擎再往下走——不然下面这一整套 stop/start 重绑，
-        // 绑的还是那具「输入端亮着却没人接」的怪引擎。
-        //
-        // 换过之后 `rebuildEngine()` 已经把新实例启动、`play()`、补播全做完
-        // 了（它内部走的是和这个函数下半段一样的流程），`engine.isRunning`
-        // 为真就直接收工，别在它屁股后面再 stop 一遍重新绑——那只是白白多
-        // 一次没必要的停顿。万一没启动成（会话/权限当时没跟上），照样往下
-        // 走一遍正常流程，不吞这个失败。
-        if ensurePureRigIfNeeded(reason: "didActivate 重新绑定"), rig?.engine.isRunning == true {
-            AppLog.info("didActivate：换纯播放引擎那一步已经启动、播放、补播完毕：\(playbackDiagnostics())")
-            return
-        }
-        guard let rig = ensureRig(reason: "CallKit 交出会话", playbackWanted: true) else {
-            AppLog.warn("didActivate 了却建不出引擎（会话或权限没就绪），这通电话多半是哑的")
-            return
-        }
-        switch CallKitAudioPolicy.rebind(engineRunning: rig.engine.isRunning) {
-        case .stopThenStart:
-            AppLog.info(
-                "didActivate：引擎（第 \(rig.generation) 代）已经在跑，但它绑的是 CallKit "
-                + "激活之前那套 I/O——stop 再 start 强制重新绑定"
-            )
-            // 播放节点也要停：它排的 buffer 挂在旧的渲染链路上，引擎一停就作废。
-            // stash 那边还压着原始 PCM，下面 `flushStash()` 会重新排一遍。
-            rig.player.stop()
-            rig.engine.stop()
-        case .start:
-            AppLog.info("didActivate：引擎（第 \(rig.generation) 代）没在跑，直接启动")
-        }
-        do {
-            rig.engine.prepare()
-            try rig.engine.start()
-        } catch {
-            AppLog.error(
-                "didActivate 重新绑定引擎失败：\(error.localizedDescription)——整个换实例再来一次"
-            )
-            rebuildEngine(reason: "didActivate 重新绑定失败")
-            return
-        }
-        rig.player.play()
-        restoreKeepAlive()
-        flushStash()
-        AppLog.info("didActivate 重新绑定完成：\(playbackDiagnostics())")
     }
 
     /// CallKit 收回音频会话（通话结束、或被别的通话抢走）。
@@ -569,6 +518,8 @@ final class AudioIO: @unchecked Sendable {
             callKitOwnsMirror.withLock { $0 = callKitOwnsSession }
             sessionActive = false
             AppLog.info("CallKit 收回音频会话（引擎在跑=\(isEngineRunning)），等下一次激活")
+            // 通话专用引擎的命就绑在这通电话上，会话一收回它就该走了。
+            releaseCallPlayback(reason: "CallKit 收回音频会话")
             // **降级那条路上不能等**：会话刚被系统收回，而我们正要（或正在）
             // 从头重放这一句。不当场自己激活的话，重放出去的音频落在一个没人
             // 激活的会话上，降级救的这一句照样是哑的——那就白降了。
@@ -596,6 +547,9 @@ final class AudioIO: @unchecked Sendable {
             // 这通电话完了，看门狗那本账也跟着作废：下一句播报要能重新上弦。
             watchdog.withLock { $0.reset() }
             AppLog.info("CallKit 通话结束（\(reason)），音频会话的归属交回给我们")
+            // 电话没了，通话专用引擎和兜底文件播放也一起收摊。之后的播报回到
+            // 普通那条路（那条本来就是好的——自动挂断之后能听到完整播报的就是它）。
+            releaseCallPlayback(reason: reason)
             // 通话期间会话是系统激活的，收回之后要自己激活一次，否则值班保活
             // 的静音会停在那儿，进程随时被回收。
             sessionActive = false
@@ -773,10 +727,13 @@ final class AudioIO: @unchecked Sendable {
     @discardableResult
     private func rebuildEngine(reason: String, pure: Bool = false) -> Rig? {
         // **通话期间不许换实例**（第五轮）：旧实例带走的是正在播的那一整句。
-        // 唯一的例外是 `didActivate` 那次强制重绑自己走不通、只能换实例救场，
-        // 那一段用 `didActivateRebindInFlight` 明写地围了起来。
+        //
+        // **第九轮起 `isDidActivate` 恒为假**，这条闸从此没有例外：`didActivate`
+        // 不再动主 rig 一根手指。那次「对旧实例 stop→start 重新协商 I/O」真机上
+        // 验过，不管用；通话内的报告音频改走一台全新的通话专用引擎
+        // （`CallPlaybackEngine`），主 rig 整通电话保持现状。
         guard CallKitAudioPolicy.mayReshapeGraph(
-            callKitActive: callKitActive, isDidActivate: didActivateRebindInFlight
+            callKitActive: callKitActive, isDidActivate: false
         ) else {
             AppLog.info("通话中，这次不换引擎实例（\(reason)）——换掉就等于把正在播的这一句扔了")
             return rig
@@ -842,21 +799,18 @@ final class AudioIO: @unchecked Sendable {
     /// 的新实例。
     ///
     /// 幂等：当前已经是纯播放引擎就什么都不做（`PurePlaybackEnginePolicy`
-    /// 那道判断）。两个调用点——`startCaptureSessionFallback()`（兜底刚起来
-    /// 那一刻）和 `rebindEngineForCallKit()`（`didActivate` 里，覆盖「采集在
-    /// 上一次会话里就已经落到兜底，这一通电话是重新开始，当前引擎还是那台
-    /// 旧的普通引擎」这种形状）。
+    /// 那道判断）。**第九轮起只剩一个调用点**：`startCaptureSessionFallback()`
+    /// （兜底采集刚起来那一刻）。原来还有一个在 `rebindEngineForCallKit()` 里，
+    /// 那个函数连同「didActivate 重绑主 rig」整条路一起删了——通话内播报现在
+    /// 走 `CallPlaybackEngine`，主 rig 是不是纯播放引擎跟播报已经没关系了。
     ///
-    /// **摆在这个不分平台的区块里**（而不是「兜底采集」那个 `#if os(iOS)`
-    /// 区块）：`rebindEngineForCallKit()` 本身不分平台编译（CallKit 只在 iOS
-    /// 上真的调得到它），这个函数要被它调到，就不能被关进 iOS-only 的块里；
-    /// `captureRoute` / `engineInputHopeless` 两个字段本来也不分平台。
-    /// macOS 上 `captureRoute` 恒为 `.audioEngine`、`engineInputHopeless` 恒为
-    /// `false`，`PurePlaybackEnginePolicy.shouldSwitchToPure` 恒为假，这个函数
-    /// 在那边纯粹是个 no-op。
-    /// 返回「这一下真的换过了」。`rebindEngineForCallKit()` 靠这个值判断要不要
-    /// 再走一遍它自己那套 stop/start——`rebuildEngine()` 换完就已经把新实例
-    /// 启动、播放、补播全做了，换过的话没必要在它屁股后面再来一次。
+    /// **摆在这个不分平台的区块里**：`captureRoute` / `engineInputHopeless`
+    /// 两个字段本来就不分平台。macOS 上 `captureRoute` 恒为 `.audioEngine`、
+    /// `engineInputHopeless` 恒为 `false`，
+    /// `PurePlaybackEnginePolicy.shouldSwitchToPure` 恒为假，
+    /// 这个函数在那边纯粹是个 no-op。
+    ///
+    /// 返回「这一下真的换过了」。
     @discardableResult
     private func ensurePureRigIfNeeded(reason: String) -> Bool {
         guard PurePlaybackEnginePolicy.shouldSwitchToPure(
@@ -878,8 +832,9 @@ final class AudioIO: @unchecked Sendable {
     /// 系统拒绝我们 start 是它在说「现在不是你的音频」（真机日志里的
     /// `AUIOClient_StartIO failed (2003329396)` 和 `561017449`——后者是
     /// `'!pri'`，优先级不够）。上一轮那三行血红的 `ERROR 音频引擎启动失败`
-    /// 全是这个，既吓人又把注意力从真正的病根上引开。等 `didActivate` 一到
-    /// `rebindEngineForCallKit()` 会把引擎正经绑一遍，那时候起不来才是真的坏。
+    /// 全是这个，既吓人又把注意力从真正的病根上引开。第九轮起通话内的报告
+    /// 音频走的是另一台引擎（`CallPlaybackEngine`），主 rig 在通话里起不起得来
+    /// 已经不影响播报了。
     private func logEngineStartFailure(reason: String, message: String) {
         guard CallKitAudioPolicy.startFailureIsExpected(callKitOwnsSession: callKitOwnsSession) else {
             AppLog.error("音频引擎启动失败（\(reason)）：\(message)")
@@ -896,7 +851,7 @@ final class AudioIO: @unchecked Sendable {
     ///
     /// 五个真值缺一不可：引擎在不在跑、播放节点在不在播（两者都为真、声音
     /// 却没出来，那就是绑错了 I/O）、`outputNode` 协商出来的输出格式
-    /// （采样率 0 或者和会话对不上都是线索，见 `rebindEngineForCallKit`）、
+    /// （采样率 0 或者和会话对不上都是线索）、
     /// 输出路由和音量，以及**这一代是不是纯播放引擎**（第六轮加的——通话内
     /// 播放要是又哑了，第一件事就是看这台是不是还在用染脏过 `inputNode` 的
     /// 普通引擎）。
@@ -937,8 +892,10 @@ final class AudioIO: @unchecked Sendable {
         guard watchdog.withLock({ $0.arm(callActive: true) }) else { return }
         let seconds = CallPlaybackWatchdog.silenceSeconds
         AppLog.info(
-            "通话内播放看门狗上弦：\(seconds) 秒后要是硬件一帧都没播出，"
-            + "就结束通话、收回会话、从头重放这一句"
+            "通话内播放看门狗上弦：\(seconds) 秒后要是硬件一帧都没播出，先在通话内"
+            + "改用 WAV + AVAudioPlayer 兜底（不挂电话）；那条也哑了才结束通话、"
+            + "收回会话、从头重放。**这一轮它本不该响**——通话内播报已经改走"
+            + "一台逐字复刻探针 B 的新引擎，而 B 在真机上是出过声的"
         )
         queue.asyncAfter(deadline: .now() + seconds) { [self] in checkPlaybackWatchdog() }
         #endif
@@ -947,9 +904,15 @@ final class AudioIO: @unchecked Sendable {
     /// 1.5 秒到了，问硬件那一侧要个真话。只在 `queue` 上跑。
     private func checkPlaybackWatchdog() {
         #if os(iOS)
+        let level = watchdog.withLock { $0.rescueLevel }
         var (played, scheduledFrames) = playbackTally.withLock { ($0.playedFrames, $0.scheduledFrames) }
+        // **兜底上马之后换一把尺子**：那条路走的是 `AVAudioPlayer`，它不回调
+        // `.dataPlayedBack`，硬件到底走了多少帧只能问它自己的 `currentTime`。
+        // 还拿 `playbackTally` 那个数去判的话，一段放得好好的 WAV 会被读成
+        // 0 帧，然后白白把电话挂掉。
+        if level >= 1 { played = callFile?.playedFrames ?? 0 }
         #if DEBUG
-        // 后门：假装硬件一帧都没播出，把降级那条路整个走一遍（见 `forceDegrade`）。
+        // 后门：假装硬件一帧都没播出，把两级兜底整个走一遍（见 `forceDegrade`）。
         if Self.forceDegrade { played = 0 }
         #endif
         let verdict = watchdog.withLock {
@@ -961,32 +924,43 @@ final class AudioIO: @unchecked Sendable {
         case .alreadyDegraded:
             return
         case .keepWaiting:
-            AppLog.info(
-                "通话内播放看门狗撤岗：硬件已播出 \(played) 帧 / 排进 \(scheduledFrames) 帧"
-                + "（通话中=\(callKitActive)）——通话内播放这条路是通的"
-            )
+            if level == 0 {
+                AppLog.info(
+                    "通话内播放看门狗撤岗：通话专用播放引擎已播出 \(played) 帧 / 排进 "
+                    + "\(scheduledFrames) 帧（通话中=\(callKitActive)）——逐字复刻探针 B 这条路是通的"
+                )
+            } else {
+                AppLog.info(
+                    "通话内播放看门狗撤岗：兜底的 WAV + AVAudioPlayer 已播出 \(played) 帧"
+                    + "（通话中=\(callKitActive)）——用户在通话里听得到，只是起播晚了一点"
+                )
+            }
         case .degrade:
-            degradeToPlainPlayback(scheduledFrames: scheduledFrames)
+            runRescue(
+                level: watchdog.withLock { $0.rescueLevel }, scheduledFrames: scheduledFrames
+            )
         }
         #endif
     }
 
-    /// **通话内播放没出声，降级到普通播放并从头重放。**
+    /// **最后一手：结束通话、收回会话、用普通播放从头重放。**
     ///
-    /// 这条路是第五轮加的保障：CallKit 通话内播放已经烧掉四轮真机往返，用户要
-    /// 的是「播报能听见」，不是「通话内播放能跑通」。所以给它一个 1.5 秒的死线，
-    /// 过了就不再陪它耗——把电话挂掉，会话拿回自己手里，整句重来。
+    /// 第五轮加的保障，第九轮降成了**第二级**——通话内还有一条真机验过能出声
+    /// 的路（WAV + `AVAudioPlayer`，探针 C）排在它前面。走到这里说明连那条都
+    /// 哑了：不再陪着耗，把电话挂掉，会话拿回自己手里，整句重来。
     ///
-    /// **只降这一句**：`CallPlaybackWatchdog.degraded` 挡着不会降第二次，
-    /// 也**绝不因此永久关掉 CallKit**——下一条播报照样报来电、照样走锁屏全屏 UI。
-    /// 万一那时候通话内播放好了呢；就算没好，大不了再降一次，用户照样听得见。
+    /// **只降这一句**：`CallPlaybackWatchdog.exhausted` 挡着不会再降，也
+    /// **绝不因此永久关掉 CallKit**——下一条播报照样报来电、照样走锁屏全屏 UI。
     private func degradeToPlainPlayback(scheduledFrames: Int) {
         #if os(iOS)
         AppLog.warn(
-            "通话内播放没出声，降级到普通播放并从头重放"
+            "通话内两条路都没出声（逐字复刻探针 B 的新引擎、以及 WAV + AVAudioPlayer），"
+            + "最后一手：结束通话、改用普通播放从头重放"
             + "（\(CallPlaybackWatchdog.silenceSeconds) 秒里排进 \(scheduledFrames) 帧、"
             + "硬件实际播出 0 帧）；\(playbackDiagnostics())"
         )
+        // 通话这半边全部收摊，别让它们和马上要开始的重放叠在一起。
+        releaseCallPlayback(reason: "降到最后一手：结束通话重播")
         // 1. 先让上层把这一通 CallKit 通话结束掉。要抢在收回会话之前：通话还
         //    挂着的时候我们自己 setActive 是在和 `callservicesd` 抢，抢输了
         //    只留一行 error（这正是前几轮踩过的坑）。
@@ -1007,8 +981,8 @@ final class AudioIO: @unchecked Sendable {
     #if os(iOS)
     /// 降级之后把引擎重新绑到「我们自己的」那套 I/O 上，然后重放。
     ///
-    /// 和 `rebindEngineForCallKit()` 是同一套动作（stop → start → 重排），
-    /// 区别只在这一次会话是我们自己激活的。分成两个函数是为了让日志分得清。
+    /// stop → start → 重排。这时候电话已经挂掉、会话是我们自己激活的，
+    /// 所以「通话期间不许动主 rig」那道闸本来就不拦这一下。
     private func rebindEngineAfterDegrade() {
         guard let rig = ensureRig(reason: "降级到普通播放", playbackWanted: true) else {
             AppLog.error("降级了却建不出引擎，这一句是真的救不回来了")
@@ -1073,6 +1047,180 @@ final class AudioIO: @unchecked Sendable {
         // / 应播 M 帧」永远对不上，而那一行正是判读「有没有声音」的正主。
         playbackTally.withLock { $0.beginReplay() }
         for chunk in snapshot.chunks { schedule(chunk, on: rig) }
+    }
+
+    // ── 通话专用播放引擎（第九轮）────────────────────────
+
+    /// `didActivate` 之后 new 出一台通话专用播放引擎。只在 `queue` 上调。
+    ///
+    /// **这一步只 new，不 start**：真机上出过声的探针 B，
+    /// `prepare()` → `start()` → `scheduleBuffer` → `play()` 是连着做完的四步，
+    /// 中间没有一台空转着等音频的引擎。所以启动推迟到第一段报告音频攒够
+    /// （`CallPlaybackPrimer.primeMilliseconds` 毫秒）那一刻，和排帧、开播一起做。
+    private func makeCallPlaybackEngine() {
+        guard callRig == nil else { return }
+        guard let engine = CallPlaybackEngine(sampleRate: Self.sampleRate) else {
+            AppLog.error("通话专用播放引擎造不出来（8k 单声道格式都建不了），这通电话只能靠兜底出声")
+            return
+        }
+        callRigLock.withLockUnchecked { $0 = engine }
+        AppLog.info(
+            "didActivate：通话专用播放引擎已 new 出来（AVAudioEngine + 一个全新的 "
+            + "AVAudioPlayerNode → mainMixer；不采集、不保活、终身不碰 inputNode"
+            + "——逐字复刻真机上唯一出过声的探针 B）。prepare→start→scheduleBuffer→play "
+            + "要等第一段报告音频攒够 \(CallPlaybackPrimer.primeMilliseconds) 毫秒再连着做完；"
+            + "主 rig 这通电话里一根手指都不动它"
+        )
+    }
+
+    /// 通话结束：停掉并放掉通话这半边的全部东西。**幂等**，三条路都会调到
+    /// （`didDeactivate`、`endCallKitCall`、降到最后一手时）。只在 `queue` 上调。
+    private func releaseCallPlayback(reason: String) {
+        let engine = callRigLock.withLockUnchecked { slot -> CallPlaybackEngine? in
+            let held = slot
+            slot = nil
+            return held
+        }
+        let file = callFileLock.withLockUnchecked { slot -> CallFilePlayback? in
+            let held = slot
+            slot = nil
+            return held
+        }
+        if let engine {
+            AppLog.info("通话结束（\(reason)），停掉并放掉通话专用播放引擎：\(engine.diagnostics())")
+            engine.stop()
+        }
+        if let file {
+            AppLog.info(
+                "通话结束（\(reason)），停掉通话内兜底文件播放"
+                + "（放完 \(file.segmentsPlayed) 段、硬件走了 \(file.playedFrames) 帧）"
+            )
+            file.stop()
+        }
+    }
+
+    /// 通话中，这一段报告音频归通话这半边接。只在 `queue` 上调。
+    private func routeToCallPlayback(_ pcm: Data, fromStash: Bool = false) {
+        // 兜底一旦上马，后面的音频就跟着它走：那条路是一段接一段往下续播的。
+        if let file = callFile {
+            file.append(pcm)
+            playbackTally.withLock { $0.flushed(pcm.count) }
+            return
+        }
+        guard let engine = callRig else {
+            // 通话在「排进队列」和「真的跑到这儿」之间那一小段窗口里结束了。
+            // 别把这一帧丢了，退回普通那条路。
+            if !fromStash { stashForPlayback(pcm) }
+            requestRepair(reason: "通话刚结束，报告音频退回普通播放")
+            return
+        }
+        let submission = engine.accept(pcm) { [weak self] frames in
+            self?.notePlayedBack(frames: frames)
+        }
+        switch submission {
+        case .scheduled(let bytes):
+            // `flushed` 而不是 `addScheduled`：攒着没播的那几段之前记在
+            // `stashed` 名下，开播这一下要把它们挪过来。没攒过的话 `stashed`
+            // 是 0，`flushed` 正好退化成 `addScheduled`，一个函数管两种情形。
+            playbackTally.withLock { $0.flushed(bytes) }
+        case .held:
+            if !fromStash { playbackTally.withLock { $0.addStashed(pcm.count) } }
+            guard engine.armPrimeDeadline() else { return }
+            queue.asyncAfter(deadline: .now() + CallPlaybackPrimer.primeSeconds) { [self] in
+                flushCallPrime(
+                    reason: "攒够 \(CallPlaybackPrimer.primeMilliseconds) 毫秒那条死线到了"
+                )
+            }
+        case .engineDead(let why):
+            claimRescueNow(why: why)
+        }
+    }
+
+    /// 攒着的那点音频别再等了，现在就开播。死线到了、`say_end` 了都会调。
+    /// 只在 `queue` 上调。
+    private func flushCallPrime(reason: String) {
+        guard let engine = callRig else { return }
+        let submission = engine.flushPrime { [weak self] frames in
+            self?.notePlayedBack(frames: frames)
+        }
+        switch submission {
+        case .scheduled(let bytes):
+            AppLog.info("通话专用播放引擎：\(reason)，把攒着的 \(bytes) 字节一次排进去并开播")
+            playbackTally.withLock { $0.flushed(bytes) }
+        case .held:
+            break
+        case .engineDead(let why):
+            claimRescueNow(why: why)
+        }
+    }
+
+    /// 通话专用引擎连 `start()` 都失败了：不等看门狗那 1.5 秒，当场走下一级。
+    ///
+    /// **为什么不能等**：一帧都没排进去的话 `PlaybackTally.scheduledFrames`
+    /// 恒为 0，而看门狗看见 0 会判「这一句根本没有音频」然后撤岗——这条路上
+    /// 没人来救（见 `CallPlaybackSubmission.engineDead`）。
+    private func claimRescueNow(why: String) {
+        AppLog.error(
+            "通话专用播放引擎起不来（\(why)）——不等看门狗那 "
+            + "\(CallPlaybackWatchdog.silenceSeconds) 秒了，当场走通话内兜底文件播放"
+        )
+        let level = watchdog.withLock { $0.claimRescue() }
+        runRescue(level: level, scheduledFrames: 0)
+    }
+
+    /// 通话内播放判死之后，走哪一级兜底。只在 `queue` 上调。
+    private func runRescue(level: Int, scheduledFrames: Int) {
+        let snapshot = recording.withLock { $0 }
+        switch CallPlaybackRescuePolicy.next(level: level, haveAudio: !snapshot.chunks.isEmpty) {
+        case .filePlayerInCall:
+            AppLog.warn(
+                "**通话专用播放引擎也哑了**——这台是 didActivate 之后才 new 出来的、"
+                + "逐字复刻真机上出过声的探针 B 的那台，不是前几轮那台老引擎"
+                + "（\(CallPlaybackWatchdog.silenceSeconds) 秒里排进 \(scheduledFrames) 帧、"
+                + "硬件播出 0 帧）；\(callRig?.diagnostics() ?? "引擎已经不在了")"
+            )
+            startCallFilePlayback(snapshot)
+        case .endCallAndReplay:
+            degradeToPlainPlayback(scheduledFrames: scheduledFrames)
+        case .nothing:
+            AppLog.warn(
+                "通话内播放没出声，但这一句一个字节都没收到过——没什么可救的，"
+                + "去网关日志看那一句的「这句念完 合成字节/发出帧」"
+            )
+        }
+    }
+
+    /// 第一级兜底：通话内改用 WAV + `AVAudioPlayer` 把已收到的整段放出来。
+    /// **不挂电话**——用户还在这通电话里，只是起播晚了一点。只在 `queue` 上调。
+    private func startCallFilePlayback(_ snapshot: UtteranceRecording) {
+        // 复刻 B 的那台已经判死，停掉并放掉，别让两条路的声音叠在一起。
+        let dead = callRigLock.withLockUnchecked { slot -> CallPlaybackEngine? in
+            let held = slot
+            slot = nil
+            return held
+        }
+        dead?.stop()
+        var joined = Data()
+        joined.reserveCapacity(snapshot.bytes)
+        for chunk in snapshot.chunks { joined.append(chunk) }
+        AppLog.warn(
+            "改走通话内兜底：把已收到的 \(joined.count) 字节写成 WAV 用 AVAudioPlayer 播"
+            + "（真机上探针 C 走的就是这条，出过声）"
+            + (snapshot.truncated ? "；副本到过上限，尾部有截断" : "")
+        )
+        let file = CallFilePlayback()
+        callFileLock.withLockUnchecked { $0 = file }
+        // 账从头记：`scheduled` 记的是刚才排给那台死引擎的，已经对不上了。
+        playbackTally.withLock { tally in
+            tally.beginReplay()
+            tally.flushed(joined.count)
+        }
+        file.append(joined)
+        // 再给它一个死线：这条也哑了才轮到最后一手。
+        guard watchdog.withLock({ $0.rearm() }) else { return }
+        queue.asyncAfter(deadline: .now() + CallPlaybackWatchdog.silenceSeconds) { [self] in
+            checkPlaybackWatchdog()
+        }
     }
     #endif
 
@@ -2085,23 +2233,39 @@ final class AudioIO: @unchecked Sendable {
         // 不留的话降级只能救下半句，用户听到的是一句拦腰砍断的播报。
         recording.withLock { $0.append(pcm) }
         armPlaybackWatchdogIfNeeded()
+        #if os(iOS)
+        // **通话中报告音频不走主 rig**（第九轮）：走 `didActivate` 之后 new
+        // 出来的那台通话专用引擎，或者它哑了之后的兜底文件播放。
+        //
+        // 整条路排到 `queue` 上串行地跑：探针 B 那几步也是在一条串行队列上
+        // 连着做完的，`start` / `scheduleBuffer` / `play` 中间不许插进别的线程。
+        if callPlaybackOwnsAudio {
+            queue.async { [self] in routeToCallPlayback(pcm) }
+            return
+        }
+        #endif
         guard let rig, rig.engine.isRunning, rig.player.isPlaying else {
-            // 挤掉的那一段**要单独记一笔**：它是永久丢失的声音，和"还压着"
-            // 完全是两回事。以前这一下是静默的 `removeFirst()`。
-            let dropped = stash.withLock { buf -> Int in
-                var dropped = 0
-                if buf.count >= Self.stashLimit { dropped = buf.removeFirst().count }
-                buf.append(pcm)
-                return dropped
-            }
-            playbackTally.withLock { tally in
-                tally.addStashed(pcm.count)
-                if dropped > 0 { tally.addDropped(dropped) }
-            }
+            stashForPlayback(pcm)
             requestRepair(reason: "要播音频但引擎没在跑")
             return
         }
         schedule(pcm, on: rig)
+    }
+
+    /// 引擎没在跑，这一段先压进 stash，账一起记上。
+    private func stashForPlayback(_ pcm: Data) {
+        // 挤掉的那一段**要单独记一笔**：它是永久丢失的声音，和"还压着"
+        // 完全是两回事。以前这一下是静默的 `removeFirst()`。
+        let dropped = stash.withLock { buf -> Int in
+            var dropped = 0
+            if buf.count >= Self.stashLimit { dropped = buf.removeFirst().count }
+            buf.append(pcm)
+            return dropped
+        }
+        playbackTally.withLock { tally in
+            tally.addStashed(pcm.count)
+            if dropped > 0 { tally.addDropped(dropped) }
+        }
     }
 
     /// 一句下行播报开始了（收到 `say_start`）。账清零。
@@ -2118,6 +2282,10 @@ final class AudioIO: @unchecked Sendable {
     /// 并排读，打在 `AppModel` 里才和 transcript 那几行挨着，翻日志的人
     /// 不用在两个子系统之间来回跳。
     func utteranceSummary() -> String {
+        #if os(iOS)
+        // 整句还不到 400 毫秒的短句，攒着的那点音频等不到死线就没人放它出来。
+        queue.async { [self] in flushCallPrime(reason: "say_end：这一句到此为止") }
+        #endif
         // `say_end` = 这一句的音频不会再多了。封了口，「播出帧 ≥ 排进队列的帧」
         // 才真的等于整句播完（理由见 `PlaybackTally.sealed`）。
         let drainedAlready = playbackTally.withLock { $0.seal() }
@@ -2134,12 +2302,18 @@ final class AudioIO: @unchecked Sendable {
         AppLog.info(summary + "；" + playbackDiagnostics())
     }
 
-    private func schedule(_ pcm: Data, on rig: Rig, fromStash: Bool = false) {
+    /// 小端 Int16 的下行 PCM → `AVAudioPCMBuffer`。
+    ///
+    /// **主 rig 和通话专用引擎共用同一份换算**：两条路放出来的必须是同一段
+    /// 声音，各写一份迟早会差出一个字节序或者一个除数来。
+    static func pcmBuffer(_ pcm: Data, format: AVAudioFormat) -> AVAudioPCMBuffer? {
         let samples = pcm.count / 2
         guard samples > 0,
-              let buffer = AVAudioPCMBuffer(pcmFormat: playFormat, frameCapacity: AVAudioFrameCount(samples)),
+              let buffer = AVAudioPCMBuffer(
+                  pcmFormat: format, frameCapacity: AVAudioFrameCount(samples)
+              ),
               let out = buffer.floatChannelData
-        else { return }
+        else { return nil }
         buffer.frameLength = AVAudioFrameCount(samples)
         pcm.withUnsafeBytes { raw in
             let ints = raw.bindMemory(to: Int16.self)
@@ -2150,6 +2324,12 @@ final class AudioIO: @unchecked Sendable {
                 out[0][i] = Float(ints[i]) / 32768.0
             }
         }
+        return buffer
+    }
+
+    private func schedule(_ pcm: Data, on rig: Rig, fromStash: Bool = false) {
+        guard let buffer = Self.pcmBuffer(pcm, format: playFormat) else { return }
+        let samples = Int(buffer.frameLength)
         // **`.dataPlayedBack` 不是随手选的**：默认的 `.dataConsumed` 只说明
         // 播放节点把数据交出去了，而这次的 bug 恰恰是「交出去了、没人渲染」。
         // 只有 `.dataPlayedBack` 是硬件那一侧回来的，它一响就证明这块音频
@@ -2170,16 +2350,34 @@ final class AudioIO: @unchecked Sendable {
 
     /// 引擎修好之后，把停摆期间攒下的补播出去。
     private func flushStash() {
-        guard let rig, rig.engine.isRunning, rig.player.isPlaying else { return }
-        let chunks = stash.withLock { buf -> [Data] in
-            let all = buf
-            buf.removeAll(keepingCapacity: true)
-            return all
+        #if os(iOS)
+        // 通话中：响铃期间攒下的那几段归通话专用引擎。送进主 rig 的话，送的是
+        // 一台在 CallKit 通话里已经被真机证明推不动一帧的引擎。
+        if callPlaybackOwnsAudio {
+            let chunks = drainStash()
+            guard !chunks.isEmpty else { return }
+            let bytes = chunks.reduce(0) { $0 + $1.count }
+            AppLog.info(
+                "补播响铃期间攒下的 \(chunks.count) 段音频（共 \(bytes) 字节）到通话专用播放引擎"
+            )
+            for chunk in chunks { routeToCallPlayback(chunk, fromStash: true) }
+            return
         }
+        #endif
+        guard let rig, rig.engine.isRunning, rig.player.isPlaying else { return }
+        let chunks = drainStash()
         guard !chunks.isEmpty else { return }
         let bytes = chunks.reduce(0) { $0 + $1.count }
         AppLog.info("补播引擎停摆期间攒下的 \(chunks.count) 段音频，共 \(bytes) 字节")
         for chunk in chunks { schedule(chunk, on: rig, fromStash: true) }
+    }
+
+    private func drainStash() -> [Data] {
+        stash.withLock { buf -> [Data] in
+            let all = buf
+            buf.removeAll(keepingCapacity: true)
+            return all
+        }
     }
 
     /// 本地立刻停播。按下说话按钮时调 —— 服务端那边会打断 TTS，但已经在路上
@@ -2190,6 +2388,19 @@ final class AudioIO: @unchecked Sendable {
         // 就是用户自己打断的，降级纯属添乱（还会白白挂掉一通电话）。
         recording.withLock { $0.reset() }
         watchdog.withLock { $0.reset() }
+        #if os(iOS)
+        // 通话这半边也要立刻闭嘴。引擎留着（电话还挂着，下一句照样用它），
+        // 只把排着的清掉；兜底文件播放那条则整个撤掉。
+        queue.async { [self] in
+            callRig?.interrupt()
+            let file = callFileLock.withLockUnchecked { slot -> CallFilePlayback? in
+                let held = slot
+                slot = nil
+                return held
+            }
+            file?.stop()
+        }
+        #endif
         let dropped = stash.withLock { buf -> Int in
             let bytes = buf.reduce(0) { $0 + $1.count }
             buf.removeAll(keepingCapacity: true)
@@ -2653,6 +2864,238 @@ final class CallSelfTestRunner: @unchecked Sendable {
             player.stop()
             probeCPlayer = nil
         }
+    }
+}
+
+// ── 通话内播报这条路（第九轮）────────────────────────────
+
+/// **通话专用播放引擎。**
+///
+/// 前八轮在 CallKit 通话里一个字都没播出来。第八轮那场自检在 iPhone 15 上
+/// 换回了唯一一条确定的情报：
+///
+/// - **探针 A**（App 那台现有引擎，440Hz）——一帧都没推出去；
+/// - **探针 B**（`didActivate` **之后**才 new 出来的一台全新引擎，660Hz）——出声了；
+/// - **探针 C**（WAV + `AVAudioPlayer`，880Hz）——出声了。
+///
+/// 我们**至今不知道** A 为什么是死的（0Hz 的 `inputNode`、实例年龄、重绑失效
+/// ……查了六轮都没有定论），而「对旧实例 stop→start 重新协商 I/O」那条也已经
+/// 被真机否掉了。所以这个类不解释，只照抄 B：
+///
+/// 1. `didActivate` 之后才 `AVAudioEngine()`；
+/// 2. attach 一个全新的 `AVAudioPlayerNode`，`connect` 到 `mainMixerNode`；
+/// 3. `prepare()` → `start()` → `scheduleBuffer(一整段)` → `player.play()`，
+///    **这四步连着做完**（所以开播要等攒够一小段，见 `CallPlaybackPrimer`）；
+/// 4. 通话结束 `stop()` 并整个放掉。
+///
+/// **刻意不做的每一件事，都是为了少一处和 B 的差异**：不采集、不装 tap、不挂
+/// 值班保活那个静音节点、不参与 `repair()` / `rebuildEngine()` / 路由变化那套
+/// 自愈，也**从生到死没有一行代码读过它的 `inputNode`**——读那个属性本身就会
+/// 把 I/O 单元的输入端点亮（见文件头第六轮那段）。
+///
+/// **调用方全在 `AudioIO.queue` 上**，所以这里面没有锁：B 那几步同样是在一条
+/// 串行队列上连着跑完的。
+final class CallPlaybackEngine: @unchecked Sendable {
+    private let engine = AVAudioEngine()
+    private let player = AVAudioPlayerNode()
+    private let format: AVAudioFormat
+    /// 攒帧策略。只在 `AudioIO.queue` 上读写。
+    private var primer = CallPlaybackPrimer()
+
+    /// `sampleRate` 就是 `AudioIO.sampleRate`（8k）——和探针 B 用的一模一样。
+    init?(sampleRate: Double) {
+        guard let format = AVAudioFormat(
+            standardFormatWithSampleRate: sampleRate, channels: 1
+        ) else { return nil }
+        self.format = format
+        // 照抄 B，就这两句：attach 一个新节点，连到 mainMixer。
+        engine.attach(player)
+        engine.connect(player, to: engine.mainMixerNode, format: format)
+    }
+
+    func diagnostics() -> String {
+        "通话专用引擎在跑=\(engine.isRunning) 播放节点在播=\(player.isPlaying)"
+            + " 已开播=\(primer.started)"
+            + " outputNode=\(engine.outputNode.outputFormat(forBus: 0))"
+            + " mainMixer=\(engine.mainMixerNode.outputFormat(forBus: 0))"
+    }
+
+    /// 一段下行 PCM 进来。
+    func accept(_ pcm: Data, onPlayed: @escaping (Int) -> Void) -> CallPlaybackSubmission {
+        submit(primer.accept(pcm), onPlayed: onPlayed)
+    }
+
+    /// 别再等攒够了，现在就开播。
+    func flushPrime(onPlayed: @escaping (Int) -> Void) -> CallPlaybackSubmission {
+        submit(primer.flush(), onPlayed: onPlayed)
+    }
+
+    /// 该不该去排那条「攒不够也要开播」的死线。一台引擎只排一次。
+    func armPrimeDeadline() -> Bool { primer.armDeadline() }
+
+    /// 用户开口打断：把排着的清掉。引擎和电话都还在，下一句照样用它。
+    func interrupt() {
+        guard primer.started else { return }
+        player.stop()
+        player.play()
+    }
+
+    func stop() {
+        player.stop()
+        engine.stop()
+    }
+
+    private func submit(
+        _ prime: CallPlaybackPrime, onPlayed: @escaping (Int) -> Void
+    ) -> CallPlaybackSubmission {
+        switch prime {
+        case .hold:
+            return .held
+        case .start(let pcm):
+            // **这四步连着做完，中间一个字都别插**——真机上出过声的就是这个形状。
+            do {
+                engine.prepare()
+                try engine.start()
+            } catch {
+                return .engineDead("engine.start() " + CallSelfTestFailure.describe(error))
+            }
+            guard let bytes = schedule(pcm, onPlayed: onPlayed) else {
+                return .engineDead("造不出 PCM buffer（\(pcm.count) 字节）")
+            }
+            player.play()
+            AppLog.info(
+                "通话专用播放引擎开播：prepare→start→scheduleBuffer(\(bytes) 字节)→play() "
+                + "一步不差地照探针 B 走完了；\(diagnostics())"
+            )
+            return .scheduled(bytes)
+        case .stream(let pcm):
+            guard let bytes = schedule(pcm, onPlayed: onPlayed) else { return .held }
+            return .scheduled(bytes)
+        }
+    }
+
+    private func schedule(_ pcm: Data, onPlayed: @escaping (Int) -> Void) -> Int? {
+        guard let buffer = AudioIO.pcmBuffer(pcm, format: format) else { return nil }
+        let frames = Int(buffer.frameLength)
+        // `.dataPlayedBack` 是唯一能问到硬件那一侧的回调，看门狗判的就是它。
+        player.scheduleBuffer(
+            buffer, at: nil, options: [], completionCallbackType: .dataPlayedBack
+        ) { _ in
+            onPlayed(frames)
+        }
+        return pcm.count
+    }
+}
+
+/// **通话内那条兜底出声路**：把报告音频写成 WAV，用 `AVAudioPlayer` 播。
+///
+/// **为什么它排在「结束通话重播」前面**：真机上探针 C 走的就是这条，出过声。
+/// 而结束通话要用户先听着电话被挂掉、再等整句从头来一遍。能在通话里救就别
+/// 挂电话——最坏也只是起播晚一点，人还在这通电话里。
+///
+/// **一段接一段地续播**：`AVAudioPlayer` 吃的是整个文件，没法往里追加，而报告
+/// 音频还在流式往下来。所以当前这段播完了就把这期间攒下的写成下一段接着播。
+/// 段与段之间有一点点缝，但比听不到强得多。
+///
+/// **`playedFrames` 是给看门狗第二级用的**：这条路不回调 `.dataPlayedBack`，
+/// 硬件到底走了多少只能问 `AVAudioPlayer.currentTime`，所以自己按 `tickSeconds`
+/// 采样着记。**要取最大值**——一段播完之后 `currentTime` 会归零，只在结束那
+/// 一刻读的话，一段放得好好的音频会被读成 0 帧。
+final class CallFilePlayback: @unchecked Sendable {
+    /// 多久看一眼当前这段播完了没、走到哪了。
+    private static let tickSeconds: Double = 0.2
+
+    private let queue = DispatchQueue(label: "call-file-playback")
+    private let progress = OSAllocatedUnfairLock(initialState: Progress())
+
+    private struct Progress: Equatable {
+        /// 之前那些段加起来播出的帧。
+        var doneFrames = 0
+        /// 正在播的这一段走到第几帧。
+        var currentFrames = 0
+        var segments = 0
+        var total: Int { doneFrames + currentFrames }
+    }
+
+    // 下面这几个只在自己那条 `queue` 上读写。
+    private var pending = Data()
+    private var player: AVAudioPlayer?
+    private var stopped = false
+    private var written = 0
+
+    /// 硬件那一侧到此为止走了多少帧（含正在播的这一段）。
+    var playedFrames: Int { progress.withLock { $0.total } }
+    var segmentsPlayed: Int { progress.withLock { $0.segments } }
+
+    /// 交一段 PCM 进来。当前没在播就立刻起一段，在播就攒着等它播完。
+    func append(_ pcm: Data) {
+        queue.async { [self] in
+            guard !stopped else { return }
+            pending.append(pcm)
+            pump()
+        }
+    }
+
+    func stop() {
+        queue.async { [self] in
+            stopped = true
+            player?.stop()
+            player = nil
+            pending.removeAll()
+        }
+    }
+
+    private func pump() {
+        guard !stopped, player == nil, !pending.isEmpty else { return }
+        let pcm = pending
+        pending.removeAll(keepingCapacity: true)
+        written += 1
+        let bytes = CallSelfTestWav.data(pcm: pcm, sampleRate: AudioIO.sampleRate)
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("call-report-\(written).wav")
+        let next: AVAudioPlayer
+        do {
+            try bytes.write(to: url, options: .atomic)
+            next = try AVAudioPlayer(contentsOf: url)
+        } catch {
+            AppLog.error(
+                "通话内兜底文件播放：第 \(written) 段写/开 WAV 失败 "
+                + CallSelfTestFailure.describe(error)
+            )
+            return
+        }
+        next.volume = 1
+        next.prepareToPlay()
+        let accepted = next.play()
+        AppLog.info(
+            "通话内兜底文件播放：第 \(written) 段 \(pcm.count) 字节"
+            + "（≈\(String(format: "%.2f", next.duration)) 秒）落到 \(url.lastPathComponent)，"
+            + "play() 返回 \(accepted)"
+        )
+        guard accepted else { return }
+        player = next
+        queue.asyncAfter(deadline: .now() + Self.tickSeconds) { [self] in tick() }
+    }
+
+    private func tick() {
+        guard !stopped, let current = player else { return }
+        let frames = CallSelfTestMath.playedFrames(
+            currentTime: current.currentTime, sampleRate: AudioIO.sampleRate
+        )
+        // 取最大值，理由见类型上的注释。
+        progress.withLock { $0.currentFrames = max($0.currentFrames, frames) }
+        guard !current.isPlaying else {
+            queue.asyncAfter(deadline: .now() + Self.tickSeconds) { [self] in tick() }
+            return
+        }
+        // 这一段播完了：帧数结转，接着放下一段（攒着的话）。
+        progress.withLock {
+            $0.doneFrames += $0.currentFrames
+            $0.currentFrames = 0
+            $0.segments += 1
+        }
+        player = nil
+        pump()
     }
 }
 #endif

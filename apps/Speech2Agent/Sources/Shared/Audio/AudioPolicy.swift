@@ -276,16 +276,7 @@ enum EngineLifecyclePolicy {
 
 // ── CallKit 通话期间的引擎闸 ────────────────────────────
 
-/// `didActivate` 这一刻该怎么把引擎接到系统刚交过来的那套 I/O 上。
-enum EngineRebind: Equatable {
-    /// 引擎已经在跑了 —— **照样要 stop 再 start**。理由见
-    /// `CallKitAudioPolicy.rebind`：它绑的是 CallKit 激活之前的那套配置。
-    case stopThenStart
-    /// 没在跑，直接起。
-    case start
-}
-
-/// CallKit 通话这条路上，引擎什么时候能起、起来之后要不要重绑。
+/// CallKit 通话这条路上，引擎什么时候能起、通话期间还能碰什么。
 ///
 /// **这是第四轮真机日志定的案**（「接听后音频全排进播放队列，但一点声音都
 /// 听不到」）。日志里的形状是这样的：
@@ -332,15 +323,11 @@ enum CallKitAudioPolicy {
     /// （引擎绑错了配置）上引开了。
     static func startFailureIsExpected(callKitOwnsSession: Bool) -> Bool { callKitOwnsSession }
 
-    /// `didActivate` 里怎么接手。
-    ///
-    /// **绝不能因为「已经在跑」就跳过**——那正是这次这个 bug。在跑的那个
-    /// 引擎绑的是激活之前的 I/O，只有 stop 再 start 才会让它重新向系统要
-    /// 一套当前的（顺带把 `playFormat` 8k → 硬件 48k 那条升采样链路
-    /// 重新协商一遍，见 `AudioIO.rebindEngineForCallKit`）。
-    static func rebind(engineRunning: Bool) -> EngineRebind {
-        engineRunning ? .stopThenStart : .start
-    }
+    // **「`didActivate` 里把主 rig 重新绑一遍」那条规矩第九轮删掉了**，连同
+    // `EngineRebind` 和 `AudioIO.rebindEngineForCallKit()`。iPhone 15 上验过：
+    // 对旧实例 stop→start 重新协商 I/O 照样一帧都不出，白搭上一次主引擎的停顿。
+    // 通话内播报改走一台 `didActivate` 之后才 new 出来的通话专用引擎
+    // （`CallPlaybackEngine`），主 rig 整通电话保持现状。
 
     /// **通话期间能不能碰 `AVAudioSession`**（第五轮加的，这是「完全放手」原则）。
     ///
@@ -364,7 +351,13 @@ enum CallKitAudioPolicy {
     /// 整句播报跟着旧实例一起消失，而 `PlaybackTally.scheduled` 早就记满了。
     /// 账面完美、一声不响，和上一轮真机日志的形状一模一样。
     ///
-    /// 所以通话中只允许 `didActivate` 那一次强制重绑，别的一概不许。
+    /// **第九轮起通话中一概不许**：`didActivate` 那次「强制重绑主 rig」的
+    /// 例外已经删掉了（见上面 `CallKitAudioPolicy` 中段那段说明）——主 rig
+    /// 整通电话保持现状，`isDidActivate` 这个入参现在恒为 `false`。留着这个
+    /// 参数没有删，是因为这道闸本身描述的是一条通用规矩（「通话中不许换实例
+    /// /装tap/stop-start」），不是专门为 `didActivate` 那个已经没了的分支写的；
+    /// 单测里 `isDidActivate: true` 那一条也留着，钉住这道闸本该有的形状，
+    /// 免得日后谁想重新加一个「某个时机例外」又踩回原来的坑。
     static func mayReshapeGraph(callKitActive: Bool, isDidActivate: Bool) -> Bool {
         !callKitActive || isDidActivate
     }
@@ -376,10 +369,37 @@ enum CallKitAudioPolicy {
 enum PlaybackFallbackVerdict: Equatable {
     /// 还在等，或者已经出声了——什么都别做。
     case keepWaiting
-    /// 通话内播放判定失败：结束通话、收回会话、从头重放。
+    /// 通话内播放判定失败：走下一级兜底（哪一级见 `CallPlaybackRescuePolicy`）。
     case degrade
-    /// 这一句已经降过一次了，别再降第二次。
+    /// 兜底已经走到头了，别再降。
     case alreadyDegraded
+}
+
+/// 通话内播放哑了之后，下一级兜底走哪条（第九轮）。
+///
+/// **顺序是真机结论定的，不是拍脑袋排的**：探针 C（WAV + `AVAudioPlayer`）
+/// 在 iPhone 15 上实打实出过声，而「结束通话 + 普通会话重播」要用户先听着
+/// 电话被挂掉、再等整句从头来一遍。所以能在通话里救就别挂电话——最坏也
+/// 只是起播晚一点，人还在这通电话里。
+enum CallPlaybackRescue: Equatable {
+    /// 第一级：**不挂电话**，通话内改用 WAV + `AVAudioPlayer` 把已收到的整段放出来。
+    case filePlayerInCall
+    /// 第二级（最后一手）：连文件播放都哑了——结束通话、收回会话、用普通播放重放。
+    case endCallAndReplay
+    /// 没什么可救的：这一句一个字节都没收到过，挂电话重放是拿空音频糊弄用户。
+    case nothing
+}
+
+enum CallPlaybackRescuePolicy {
+    /// `level` 是看门狗刚认下的第几级（`CallPlaybackWatchdog.rescueLevel`）。
+    static func next(level: Int, haveAudio: Bool) -> CallPlaybackRescue {
+        guard haveAudio else { return .nothing }
+        switch level {
+        case 1: return .filePlayerInCall
+        case 2: return .endCallAndReplay
+        default: return .nothing
+        }
+    }
 }
 
 /// 「通话内到底有没有真的出声」的看门狗（第五轮）。
@@ -396,23 +416,56 @@ enum PlaybackFallbackVerdict: Equatable {
 /// 1.5 秒是这么定的：下行音频 20ms 一帧流式推过来，正常链路上第一个
 /// `.dataPlayedBack` 在几十毫秒内就回来了；1.5 秒还是 0，就不是「还没轮到」
 /// 而是「这条通道是死的」。再长的话用户已经在纳闷了。
+///
+/// **第九轮起兜底有两级**（见 `CallPlaybackRescue`）：第一级不挂电话，通话内
+/// 改用 WAV + `AVAudioPlayer`；那条也哑了才轮到第二级「结束通话 + 普通会话
+/// 重播」。所以这本账记的不再是一个「降过没有」的布尔，而是「救到第几级了」。
+///
+/// **它现在应该一次都不该触发**：通话内播报已经改走一台逐字复刻探针 B 的
+/// 通话专用引擎，而 B 在真机上是出过声的。它要是还响，日志里那句说的就是
+/// 「新引擎也哑了」——那是一条全新的情报，不是又一次旧病复发。
 struct CallPlaybackWatchdog: Equatable {
     /// 上弦之后等多久看一次。
     static let silenceSeconds: Double = 1.5
+    /// 兜底一共两级，见 `CallPlaybackRescue`。救到第二级还不出声就没招了。
+    static let maxRescueLevel = 2
 
     /// 已经排了一个 1.5 秒后的检查。一句里只排一个。
     private(set) var armed = false
-    /// 这一句已经降级过了。**降级只做一次**——重放本身也会触发新的
-    /// `scheduleBuffer`，不挡住的话会降了又降、一句话重放好几遍。
-    private(set) var degraded = false
+    /// 这一句已经救到第几级：0 = 还没救过，1 = 通话内文件播放，2 = 结束通话重播。
+    private(set) var rescueLevel = 0
+
+    /// 已经降过级了（任意一级）。`AudioIO.handleCallKitDeactivation()` 靠它
+    /// 判断「会话被收回时要不要自己抢着激活一次」。
+    var degraded: Bool { rescueLevel > 0 }
+    /// 两级兜底都用完了。
+    var exhausted: Bool { rescueLevel >= Self.maxRescueLevel }
 
     /// 这一句的第一段音频排进队列时调。返回「要不要真的排那个延迟检查」。
     ///
     /// 不在通话里就不上弦：普通播放本来就不走 CallKit，没有可降的级。
+    /// 救过之后也不许再从这条路上弦——那之后只有 `rearm()` 能重新上，
+    /// 不然兜底自己排进去的音频会把弦一次次顶起来，降了又降。
     mutating func arm(callActive: Bool) -> Bool {
-        guard callActive, !armed, !degraded else { return false }
+        guard callActive, !armed, rescueLevel == 0 else { return false }
         armed = true
         return true
+    }
+
+    /// 上一级兜底刚上马，再给它一个 1.5 秒的死线。返回「要不要真的排那个检查」。
+    mutating func rearm() -> Bool {
+        guard rescueLevel > 0, !exhausted, !armed else { return false }
+        armed = true
+        return true
+    }
+
+    /// 不等死线，当场认输走下一级（通话专用引擎连 `start()` 都失败时用）。
+    /// 返回这次该走第几级，0 = 已经走到头了。
+    mutating func claimRescue() -> Int {
+        guard !exhausted else { return 0 }
+        armed = false
+        rescueLevel += 1
+        return rescueLevel
     }
 
     /// 1.5 秒到了，看硬件那一侧的账。
@@ -422,11 +475,15 @@ struct CallPlaybackWatchdog: Equatable {
     mutating func verdict(
         playedFrames: Int, scheduledFrames: Int, callActive: Bool
     ) -> PlaybackFallbackVerdict {
-        // **`degraded` 要压在 `armed` 前面**：降级时会把弦卸掉（`armed = false`），
+        // **「救过了」要压在 `armed` 前面**：降级时会把弦卸掉（`armed = false`），
         // 所以事后任何一次迟到的检查看到的都是「没上弦」。先问 armed 的话，
         // 那些迟到的检查会答「还在等」——听起来像什么都没发生过，而事实是这一句
-        // 已经降过级、正在重放。降过就永远答 `alreadyDegraded`，别让日志说反话。
-        if degraded { return .alreadyDegraded }
+        // 已经降过级、正在兜底。救过就答 `alreadyDegraded`，别让日志说反话。
+        //
+        // 例外是 `rearm()` 之后：那时弦是我们自己重新上的，正等着看下一级
+        // 兜底出没出声，得让它照常判下去。
+        if exhausted { return .alreadyDegraded }
+        if rescueLevel > 0, !armed { return .alreadyDegraded }
         guard armed else { return .keepWaiting }
         // 这一次的弦用掉了。**判不出结果时刻意不留着**：下一段音频进来会重新
         // 上弦、重新排一次检查（见 `arm`）。响铃期间音频还全压在 stash 里，
@@ -438,7 +495,7 @@ struct CallPlaybackWatchdog: Equatable {
         // 通道的错——这时候挂电话重放是拿一段空音频糊弄用户。
         guard scheduledFrames > 0 else { return .keepWaiting }
         guard playedFrames == 0 else { return .keepWaiting }
-        degraded = true
+        rescueLevel += 1
         return .degrade
     }
 
@@ -477,6 +534,100 @@ struct UtteranceRecording: Equatable {
 
     /// 这一句念完 / 换了一句 / 用户打断：把内存放掉。
     mutating func reset() { self = UtteranceRecording() }
+}
+
+// ── 通话专用播放引擎的排帧策略（第九轮）──────────────────
+
+/// 一段下行 PCM 交给通话专用播放引擎之后，该怎么处置它。
+enum CallPlaybackPrime: Equatable {
+    /// 还没攒够，先压着——一帧都别排，`player.play()` 更不能提前调。
+    case hold
+    /// 攒够了：把这一整段**一次**排进去，然后才 `play()`。
+    ///
+    /// **合成一段不是省事，是照抄**：真机上出过声的探针 B，
+    /// `engine.start()` → `scheduleBuffer(一整段)` → `player.play()`
+    /// 是连着做完的三步。开播那一下差异越小，这次成的概率越大。
+    case start(Data)
+    /// 已经开播过了，后面的照常流式追加。
+    case stream(Data)
+}
+
+/// 通话专用播放引擎「先攒一小段再开播」的策略（第九轮）。
+///
+/// **为什么不直接逐帧流式排**：报告音频是 20ms 一帧推过来的，而真机上唯一
+/// 出过声的那条构造（探针 B）是「一次排完一整段 buffer，紧接着 `play()`」。
+/// 开播那一瞬间的形状是这一轮唯一有真机证据的东西，不该拿它去赌。攒够
+/// \(primeMilliseconds) 毫秒再开播，第一下就和 B 一模一样；之后引擎已经在
+/// 渲染了，再逐段追加就只是普通的排队，风险小得多。
+///
+/// **代价是起播晚 400 毫秒**，用户听不出来（电话接通本来就有这个量级的静默），
+/// 而看门狗那 1.5 秒的死线还留着 1.1 秒的余量，不会被这一下顶掉。
+///
+/// **攒不够也得开播**：短句可能整句还不到 400 毫秒。调用方在收到第一段时给
+/// `armDeadline()` 上弦、到点调 `flush()`，`say_end` 也调一次。
+struct CallPlaybackPrimer: Equatable {
+    /// 8k / 16bit / mono：一毫秒 16 字节。和 `PlaybackTally.bytesPerMillisecond` 同源。
+    static let bytesPerMillisecond = 16
+    /// 攒够多少毫秒才开播。
+    static let primeMilliseconds = 400
+    static var primeBytes: Int { primeMilliseconds * bytesPerMillisecond }
+    /// 同一个数，给 `asyncAfter` 用的秒。
+    static var primeSeconds: Double { Double(primeMilliseconds) / 1000 }
+
+    /// `player.play()` 已经调过了。**这是引擎级的状态，不是一句一清的**：
+    /// 一通电话里的第二句不用再攒一次，那台引擎早就在渲染了。
+    private(set) var started = false
+    private(set) var pending: [Data] = []
+    private(set) var pendingBytes = 0
+    /// 那条「攒不够也要开播」的死线已经排过了。一台引擎只排一次。
+    private(set) var deadlineArmed = false
+
+    mutating func accept(_ pcm: Data) -> CallPlaybackPrime {
+        if started { return .stream(pcm) }
+        pending.append(pcm)
+        pendingBytes += pcm.count
+        guard pendingBytes >= Self.primeBytes else { return .hold }
+        return startNow()
+    }
+
+    /// 死线到了 / `say_end` 了 / 通话要结束了：攒着的立刻开播，别再等。
+    /// 没攒到东西或者早开播过了就 `.hold`（调用方什么都不用做）。
+    mutating func flush() -> CallPlaybackPrime {
+        guard !started, !pending.isEmpty else { return .hold }
+        return startNow()
+    }
+
+    /// 该不该真的去排那条死线。返回真的那一次才排，一台引擎只排一次。
+    mutating func armDeadline() -> Bool {
+        guard !started, !deadlineArmed else { return false }
+        deadlineArmed = true
+        return true
+    }
+
+    private mutating func startNow() -> CallPlaybackPrime {
+        started = true
+        var joined = Data()
+        joined.reserveCapacity(pendingBytes)
+        for chunk in pending { joined.append(chunk) }
+        pending = []
+        pendingBytes = 0
+        return .start(joined)
+    }
+}
+
+/// 一段 PCM 交给通话专用播放引擎之后的结果。
+enum CallPlaybackSubmission: Equatable {
+    /// 还在攒着等开播，一个字节都没排进去。
+    case held
+    /// 排进去了这么多字节。
+    case scheduled(Int)
+    /// **这台引擎废了**（`start()` 抛了、或者造不出 buffer）。
+    ///
+    /// 单独一种是因为它不能靠看门狗来兜：一帧都没排进去的话
+    /// `PlaybackTally.scheduledFrames` 恒为 0，而看门狗看见 0 会判
+    /// 「这一句根本没有音频」然后撤岗——这条路上没人来救。所以引擎一死
+    /// 就当场认输走下一级，不等那 1.5 秒。
+    case engineDead(String)
 }
 
 // ── 通知观察者的账本 ────────────────────────────────────
@@ -1051,6 +1202,23 @@ enum CallSelfTestWav {
             out.append(UInt8(bits & 0xFF))
             out.append(UInt8(bits >> 8))
         }
+        return out
+    }
+
+    /// 报告音频本来就是**小端 Int16 的字节流**（服务端发的就是这个），
+    /// 不用先解成 `[Int16]` 再一个个写回去——直接接在头后面。
+    ///
+    /// **它不只给自检用了**（第九轮）：通话内那条兜底出声路
+    /// （`AudioIO.CallFilePlayback`）写 WAV 走的就是这个函数。类型名还带着
+    /// `SelfTest` 是故意没改的——兜底的全部底气就在于「走的是真机上探针 C
+    /// 已经证明能出声的那条路」，换一份实现就不算同一条路了。
+    static func data(pcm: Data, sampleRate: Double, channels: Int = 1) -> Data {
+        let bytesPerFrame = channels * bitsPerSample / 8
+        var out = header(
+            sampleCount: bytesPerFrame > 0 ? pcm.count / bytesPerFrame : 0,
+            sampleRate: sampleRate, channels: channels
+        )
+        out.append(pcm)
         return out
     }
 

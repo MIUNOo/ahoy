@@ -1092,13 +1092,6 @@ final class CallKitAudioPolicyTests: XCTestCase {
         XCTAssertTrue(CallKitAudioPolicy.mayStartEngine(callKitPending: false))
     }
 
-    /// **这一条是这一轮的核心**：`didActivate` 里不许因为「已经在跑」就跳过。
-    /// 在跑的那个引擎恰恰是绑错了的那个。
-    func testDidActivateRebindsEvenWhenTheEngineIsAlreadyRunning() {
-        XCTAssertEqual(CallKitAudioPolicy.rebind(engineRunning: true), .stopThenStart)
-        XCTAssertEqual(CallKitAudioPolicy.rebind(engineRunning: false), .start)
-    }
-
     /// 会话归 CallKit 时起不来是系统在说「现在不是你的音频」，属预期，
     /// 别记成 ERROR 吓人（上一轮日志里三行血红的全是这个）。
     func testStartFailuresWhileCallKitOwnsTheSessionAreExpected() {
@@ -1269,6 +1262,209 @@ final class CallPlaybackWatchdogTests: XCTestCase {
         XCTAssertTrue(dog.arm(callActive: true))
         XCTAssertFalse(dog.arm(callActive: true))
         XCTAssertFalse(dog.arm(callActive: true))
+    }
+
+    // ── 两级兜底（第九轮）──────────────────────────────
+
+    /// 第一级救完要能再上弦：通话内那条 WAV 兜底也哑了的话，还得有人把它送到
+    /// 第二级去。原来那个「降过就永远不许再降」会把它死死卡在第一级。
+    func testTheSecondRescueLevelIsReachableAfterRearming() {
+        var dog = CallPlaybackWatchdog()
+        _ = dog.arm(callActive: true)
+        XCTAssertEqual(
+            dog.verdict(playedFrames: 0, scheduledFrames: 8000, callActive: true), .degrade
+        )
+        XCTAssertEqual(dog.rescueLevel, 1)
+        XCTAssertTrue(dog.rearm(), "第一级兜底上马之后要能再给它一个死线")
+        XCTAssertEqual(
+            dog.verdict(playedFrames: 0, scheduledFrames: 8000, callActive: true), .degrade
+        )
+        XCTAssertEqual(dog.rescueLevel, 2)
+        XCTAssertTrue(dog.exhausted)
+    }
+
+    /// 两级用完就到头了：再上弦、再判都不许有第三次。
+    func testThereIsNoThirdRescueAfterBothLevelsAreUsed() {
+        var dog = CallPlaybackWatchdog()
+        _ = dog.arm(callActive: true)
+        _ = dog.verdict(playedFrames: 0, scheduledFrames: 8000, callActive: true)
+        _ = dog.rearm()
+        _ = dog.verdict(playedFrames: 0, scheduledFrames: 8000, callActive: true)
+        XCTAssertFalse(dog.rearm())
+        XCTAssertFalse(dog.arm(callActive: true))
+        XCTAssertEqual(
+            dog.verdict(playedFrames: 0, scheduledFrames: 8000, callActive: true), .alreadyDegraded
+        )
+        XCTAssertEqual(dog.rescueLevel, CallPlaybackWatchdog.maxRescueLevel)
+    }
+
+    /// 兜底出声了就停在那一级——用户已经在通话里听到了，再挂电话重播纯属添乱。
+    func testASoundingFallbackStopsTheLadder() {
+        var dog = CallPlaybackWatchdog()
+        _ = dog.arm(callActive: true)
+        _ = dog.verdict(playedFrames: 0, scheduledFrames: 8000, callActive: true)
+        XCTAssertTrue(dog.rearm())
+        XCTAssertEqual(
+            dog.verdict(playedFrames: 4000, scheduledFrames: 8000, callActive: true), .keepWaiting
+        )
+        XCTAssertEqual(dog.rescueLevel, 1, "出声了就停在第一级，不该再挂电话")
+    }
+
+    /// 通话专用引擎连 `start()` 都失败时不等那 1.5 秒——一帧都没排进去的话，
+    /// 看门狗会判「这一句根本没有音频」然后撤岗，那条路上没人来救。
+    func testClaimingARescueSkipsTheDeadline() {
+        var dog = CallPlaybackWatchdog()
+        _ = dog.arm(callActive: true)
+        XCTAssertEqual(dog.claimRescue(), 1)
+        XCTAssertTrue(dog.degraded)
+        XCTAssertEqual(dog.claimRescue(), 2)
+        XCTAssertEqual(dog.claimRescue(), 0, "两级用完就没得认了")
+    }
+}
+
+// ── 通话专用播放引擎的排帧与兜底顺序（第九轮）────────────
+
+/// 「先攒一小段再开播」的策略。
+///
+/// **开播那一下的形状是这一轮唯一有真机证据的东西**（探针 B：一次排完一整段
+/// buffer，紧接着 `play()`），所以它得被钉死——改成逐帧流式排，验的就不是
+/// 真机上出过声的那条路了。
+final class CallPlaybackPrimerTests: XCTestCase {
+    private func chunk(_ bytes: Int, fill: UInt8 = 1) -> Data {
+        Data(repeating: fill, count: bytes)
+    }
+
+    /// 攒不够就一帧都别排：提前 `play()` 的话，第一下就不是 B 那个形状了。
+    func testNothingIsScheduledBeforeThePrimeIsFull() {
+        var primer = CallPlaybackPrimer()
+        XCTAssertEqual(primer.accept(chunk(320)), .hold)
+        XCTAssertEqual(primer.accept(chunk(320)), .hold)
+        XCTAssertFalse(primer.started)
+        XCTAssertEqual(primer.pendingBytes, 640)
+    }
+
+    /// 攒够了就**合成一整段**一次排进去——B 排的是一段，不是几十段。
+    func testThePrimeIsHandedOverAsOneJoinedChunk() {
+        var primer = CallPlaybackPrimer()
+        let half = CallPlaybackPrimer.primeBytes / 2
+        XCTAssertEqual(primer.accept(chunk(half, fill: 7)), .hold)
+        guard case .start(let joined) = primer.accept(chunk(half, fill: 9)) else {
+            return XCTFail("攒够了就该开播")
+        }
+        XCTAssertEqual(joined.count, CallPlaybackPrimer.primeBytes)
+        XCTAssertEqual(joined.first, 7)
+        XCTAssertEqual(joined.last, 9, "两段的先后和内容都得原样留着")
+        XCTAssertTrue(primer.started)
+        XCTAssertEqual(primer.pendingBytes, 0)
+    }
+
+    /// 开播之后就是普通流式：后面的一段一段照常追加，不再攒。
+    func testEverythingAfterThePrimeStreamsStraightThrough() {
+        var primer = CallPlaybackPrimer()
+        _ = primer.accept(chunk(CallPlaybackPrimer.primeBytes))
+        XCTAssertEqual(primer.accept(chunk(320)), .stream(chunk(320)))
+    }
+
+    /// **一通电话里的第二句不用再攒一次**：那台引擎早就在渲染了，
+    /// 再攒 400 毫秒就是白让用户多等。所以 `started` 是引擎级的，不是一句一清的。
+    func testTheStartedFlagIsEngineScopedNotUtteranceScoped() {
+        var primer = CallPlaybackPrimer()
+        _ = primer.accept(chunk(CallPlaybackPrimer.primeBytes))
+        XCTAssertTrue(primer.started)
+        XCTAssertEqual(primer.accept(chunk(16)), .stream(chunk(16)))
+    }
+
+    /// 整句还不到 400 毫秒的短句：死线 / `say_end` 一到就得把攒着的放出来，
+    /// 不然它永远等不到人。
+    func testAShortUtteranceStillGetsPlayedWhenFlushed() {
+        var primer = CallPlaybackPrimer()
+        _ = primer.accept(chunk(160))
+        guard case .start(let joined) = primer.flush() else {
+            return XCTFail("攒不够也得开播")
+        }
+        XCTAssertEqual(joined.count, 160)
+        XCTAssertTrue(primer.started)
+    }
+
+    /// 没东西可放 / 早开播过了，`flush()` 就什么都不做——调用方靠这个不重复排队。
+    func testFlushingIsANoOpWhenThereIsNothingHeld() {
+        var primer = CallPlaybackPrimer()
+        XCTAssertEqual(primer.flush(), .hold)
+        _ = primer.accept(chunk(CallPlaybackPrimer.primeBytes))
+        XCTAssertEqual(primer.flush(), .hold, "开播过之后再 flush 不许再排一遍")
+    }
+
+    /// 死线只排一次：20ms 一帧，不去重的话攒着的那 400 毫秒里就排了 20 个。
+    func testThePrimeDeadlineIsArmedOnlyOnce() {
+        var primer = CallPlaybackPrimer()
+        XCTAssertTrue(primer.armDeadline())
+        XCTAssertFalse(primer.armDeadline())
+        var started = CallPlaybackPrimer()
+        _ = started.accept(chunk(CallPlaybackPrimer.primeBytes))
+        XCTAssertFalse(started.armDeadline(), "已经开播了就不需要死线了")
+    }
+
+    /// 攒帧那 400 毫秒必须留得住看门狗那 1.5 秒的余量，
+    /// 否则「还在攒」自己就会把兜底顶起来，白挂一通电话。
+    func testThePrimeWindowLeavesRoomBeforeTheWatchdogFires() {
+        XCTAssertLessThan(CallPlaybackPrimer.primeSeconds, CallPlaybackWatchdog.silenceSeconds)
+        XCTAssertEqual(CallPlaybackPrimer.primeBytes, 6400, "8k / 16bit / mono 的 400 毫秒")
+    }
+}
+
+/// 兜底的顺序。**顺序是真机结论定的**：探针 C（WAV + `AVAudioPlayer`）出过声，
+/// 所以能在通话里救就别挂电话——挂了用户得先听着电话断掉、再等整句重来。
+final class CallPlaybackRescuePolicyTests: XCTestCase {
+    func testTheFirstRescueStaysInsideTheCall() {
+        XCTAssertEqual(
+            CallPlaybackRescuePolicy.next(level: 1, haveAudio: true), .filePlayerInCall
+        )
+    }
+
+    func testHangingUpIsOnlyTheLastResort() {
+        XCTAssertEqual(
+            CallPlaybackRescuePolicy.next(level: 2, haveAudio: true), .endCallAndReplay
+        )
+    }
+
+    /// 一个字节都没收到过的时候挂电话重放，是拿一段空音频糊弄用户。
+    func testAnUtteranceWithNoAudioIsNeverRescued() {
+        XCTAssertEqual(CallPlaybackRescuePolicy.next(level: 1, haveAudio: false), .nothing)
+        XCTAssertEqual(CallPlaybackRescuePolicy.next(level: 2, haveAudio: false), .nothing)
+    }
+
+    /// 级数出了界（还没救过 / 两级都用完了）就什么都别做。
+    func testOutOfRangeLevelsDoNothing() {
+        XCTAssertEqual(CallPlaybackRescuePolicy.next(level: 0, haveAudio: true), .nothing)
+        XCTAssertEqual(CallPlaybackRescuePolicy.next(level: 3, haveAudio: true), .nothing)
+    }
+
+    /// 阶梯的级数和看门狗那本账要一样长，不然要么救不到底，要么救过头。
+    func testTheLadderMatchesTheWatchdogsRescueBudget() {
+        XCTAssertEqual(CallPlaybackWatchdog.maxRescueLevel, 2)
+    }
+}
+
+/// 通话内兜底那条路写 WAV 用的是自检那份代码。**这正是它的底气**：真机上
+/// 探针 C 走的就是这一份，出过声；换一份实现就不算同一条路了。
+final class ReportWavTests: XCTestCase {
+    /// 报告音频本来就是小端 Int16 的字节流，头后面照原样接上，一个字节都不许动。
+    func testTheHeaderIsFollowedByTheRawPcmUntouched() {
+        let pcm = Data([0x01, 0x02, 0x03, 0x04, 0x05, 0x06])
+        let file = CallSelfTestWav.data(pcm: pcm, sampleRate: 8000)
+        XCTAssertEqual(file.count, CallSelfTestWav.headerBytes + pcm.count)
+        XCTAssertEqual(file.suffix(pcm.count), pcm)
+    }
+
+    /// 头里的块大小要按**帧**算而不是按字节——写错的话 `AVAudioPlayer` 要么
+    /// 少放一截，要么干脆说格式不认识，而那时我们会以为是通话把它掐了。
+    func testTheHeaderCountsFramesNotBytes() {
+        let pcm = Data(repeating: 0, count: 200)
+        XCTAssertEqual(
+            CallSelfTestWav.data(pcm: pcm, sampleRate: 8000),
+            CallSelfTestWav.data(samples: [Int16](repeating: 0, count: 100), sampleRate: 8000),
+            "两个入口写出来的必须是同一个文件"
+        )
     }
 }
 

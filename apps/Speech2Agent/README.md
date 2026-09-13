@@ -24,7 +24,11 @@ xcodebuild -scheme Speech2Agent-iOS  -destination 'generic/platform=iOS Simulato
 ## 跑起来
 
 ```sh
-python -m voice_gateway.ws_server                    # 网关，默认 :8092
+./scripts/gatewayctl.sh start ws                     # 网关（launchd 托管），默认 :8092
+./scripts/gatewayctl.sh status ws                    # 看它在不在
+# 没装 LaunchAgent 时手工起一份：python -m voice_gateway.ws_server
+# 注意 .env：WS_HOST 绑非回环地址（比如 Tailscale，手机要连就得这么绑）时
+# 必须设 WS_AUTH_TOKEN，否则网关拒绝启动。App 设置页里填同一个 token。
 open <构建产物>/Speech2Agent.app                       # 首启弹设置页填地址
 open <构建产物>/Speech2Agent.app --args -autoOpenSession <会话id>   # 不点屏幕直接进会话（联调用）
 tail -f ~/Library/Logs/speech2agent/app.log          # App 自己的日志

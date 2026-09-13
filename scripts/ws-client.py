@@ -12,9 +12,14 @@ M3 起它还是个**终端**：连上先打印会话列表，`--session` 选一�
 
     uv pip install -e 'voice_gateway[client]'      # 或 pip install sounddevice pynput
 
-起网关：
+起网关（日常由 launchd 托管，见 scripts/install-launchagents.sh）：
 
-    python -m voice_gateway.ws_server
+    ./scripts/gatewayctl.sh start ws        # 托管着就交给 launchd，没装就手工拉起
+    ./scripts/gatewayctl.sh status ws
+
+没装 LaunchAgent 时也可以直接跑 `python -m voice_gateway.ws_server`，但别和
+托管的实例同时开，两边抢 8092。另外：`.env` 里 WS_HOST 绑非回环地址时必须
+设 WS_AUTH_TOKEN，否则网关拒绝启动 —— 本脚本用 `--token` 传同一个值。
 
 再跑本脚本：
 

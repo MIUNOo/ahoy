@@ -1,61 +1,104 @@
 #!/usr/bin/env bash
-# voice-gateway 的启停控制。
+# 两个网关进程的启停控制。
 #
-#   gatewayctl.sh start|stop|restart|status
+#   gatewayctl.sh [start|stop|restart|status] [sip|ws|all]
 #
-# 装了 LaunchAgent 就一切交给 launchd。两套机制不能并存：手工 kill 掉进程后
-# launchd 的 KeepAlive 会立刻把它拉起来，表现为「关不掉」；而手工 start 又会
-# 和托管的实例抢 8090 端口。
+#   sip（默认）  com.speech2agent.gateway    python -m voice_gateway            :8090
+#   ws           com.speech2agent.wsgateway  python -m voice_gateway.ws_server  :8092
+#   all          两个一起
+#
+# 不写服务名就是 sip。这是为了向后兼容：phone.sh 和 README 里到处是
+# `gatewayctl.sh status` 这种不带参数的调用，它们说的都是老的那个 SIP 网关，
+# 不能因为多了一个服务就改了意思。
+#
+# 装了对应的 LaunchAgent 就一切交给 launchd —— 这条对两个服务同样成立。
+# 两套机制不能并存：手工 kill 掉进程后 launchd 的 KeepAlive 会立刻把它拉起来，
+# 表现为「关不掉」；而手工 start 又会和托管的实例抢同一个端口。
 set -uo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 VENV="${GATEWAY_VENV:-$REPO_ROOT/.venv}"
-LABEL=com.speech2agent.gateway
-PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
 GUI="gui/$(id -u)"
-LOGFILE="$HOME/Library/Logs/speech2agent/$LABEL.log"
-PIDFILE="${TMPDIR:-/tmp}/speech2agent-gateway.pid"
+
+# 服务表。macOS 自带的是 bash 3.2，没有关联数组，所以用 case 填一组全局变量。
+# 参数化而不是复制粘贴出第二份：start/stop/status 那三段逻辑对两个服务是
+# 一模一样的，不同的只有 label、模块名、端口、pid 文件这几个值。抄一份出来，
+# 日后改一处就必然漏一处。
+select_service() {
+    case "$1" in
+        sip|gateway)
+            SVC_LABEL=com.speech2agent.gateway
+            SVC_MODULE=voice_gateway
+            SVC_PORT=8090
+            SVC_PIDFILE="${TMPDIR:-/tmp}/speech2agent-gateway.pid"
+            SVC_DESC="SIP 网关"
+            SVC_PORT_DESC="AudioSocket"
+            ;;
+        ws)
+            SVC_LABEL=com.speech2agent.wsgateway
+            SVC_MODULE=voice_gateway.ws_server
+            SVC_PORT=8092
+            SVC_PIDFILE="${TMPDIR:-/tmp}/speech2agent-wsgateway.pid"
+            SVC_DESC="WS 网关"
+            SVC_PORT_DESC="App WebSocket"
+            ;;
+        *)
+            echo "未知服务：${1}（可选 sip / ws / all）" >&2
+            return 1
+            ;;
+    esac
+    SVC_PLIST="$HOME/Library/LaunchAgents/$SVC_LABEL.plist"
+    SVC_LOGFILE="$HOME/Library/Logs/speech2agent/$SVC_LABEL.log"
+    # 注意变量都写成 ${VAR}：bash 3.2 不认多字节字符，`$VAR）` 会把全角括号
+    # 的头一个字节吃进变量名里，变成「unbound variable」。
+    # 认进程用的正则（ERE，喂给 grep -E / pgrep -f / pkill -f）。
+    # `-m voice_gateway` 是 `-m voice_gateway.ws_server` 的前缀，光匹配模块名
+    # 会把另一个服务也算进来 —— 那样 `stop sip` 会顺手打死 ws。所以模块名
+    # 后面必须咬死「空白或行尾」，点号也要转义。
+    # 开头用 [[:space:]] 而不是 `-m`：pkill 会把以 - 开头的模式当成选项。
+    SVC_PSRE="[[:space:]]-m[[:space:]]+${SVC_MODULE//./\\.}([[:space:]]|\$)"
+}
 
 managed_by_launchd() {
-    [[ -f "$PLIST" ]]
+    [[ -f "$SVC_PLIST" ]]
 }
 
 launchd_running() {
-    launchctl print "$GUI/$LABEL" 2>/dev/null | grep -qE 'state = running'
+    launchctl print "$GUI/$SVC_LABEL" 2>/dev/null | grep -qE 'state = running'
 }
 
 running_pid() {
-    [[ -f "$PIDFILE" ]] || return 1
+    [[ -f "$SVC_PIDFILE" ]] || return 1
     local pid
-    pid="$(cat "$PIDFILE" 2>/dev/null)"
+    pid="$(cat "$SVC_PIDFILE" 2>/dev/null)"
     [[ -n "$pid" ]] || return 1
-    # 校验这个 pid 确实是网关，而不是被别的进程复用了同一个号。
+    # 校验这个 pid 确实是本服务，而不是被别的进程复用了同一个号。
     # macOS 没有 /proc，用 ps 拿命令行。
-    ps -p "$pid" -o command= 2>/dev/null | grep -q voice_gateway || return 1
+    ps -p "$pid" -o command= 2>/dev/null | grep -qE "$SVC_PSRE" || return 1
     echo "$pid"
 }
 
-listening_8090() {
-    lsof -nP -iTCP:8090 -sTCP:LISTEN >/dev/null 2>&1
+listening() {
+    lsof -nP -iTCP:"$SVC_PORT" -sTCP:LISTEN >/dev/null 2>&1
 }
 
 start() {
     if managed_by_launchd; then
-        launchctl kickstart "$GUI/$LABEL" 2>/dev/null \
-            || launchctl bootstrap "$GUI" "$PLIST"
+        launchctl kickstart "$GUI/$SVC_LABEL" 2>/dev/null \
+            || launchctl bootstrap "$GUI" "$SVC_PLIST"
         sleep 2
         if launchd_running; then
-            echo "网关已启动（launchd）"
+            echo "$SVC_DESC 已启动（launchd）"
         else
-            echo "launchd 启动网关失败，日志尾部：" >&2
-            tail -20 "$LOGFILE" >&2 2>/dev/null
+            echo "launchd 启动 $SVC_DESC 失败，日志尾部：" >&2
+            tail -20 "$SVC_LOGFILE" >&2 2>/dev/null
             return 1
         fi
         return 0
     fi
 
     if pid="$(running_pid)"; then
-        echo "网关已在运行（pid $pid）"
+        echo "$SVC_DESC 已在运行（pid ${pid}）"
         return 0
     fi
 
@@ -64,20 +107,20 @@ start() {
         return 1
     fi
 
-    mkdir -p "$(dirname "$LOGFILE")"
+    mkdir -p "$(dirname "$SVC_LOGFILE")"
     cd "$REPO_ROOT" || return 1
 
     # nohup + & 让它脱离调用者常驻：网关挂在某个终端上，那个会话一结束
     # 它就跟着死。macOS 没有 setsid，nohup 足够。
-    nohup "$VENV/bin/python" -m voice_gateway >>"$LOGFILE" 2>&1 &
-    echo $! > "$PIDFILE"
+    nohup "$VENV/bin/python" -m "$SVC_MODULE" >>"$SVC_LOGFILE" 2>&1 &
+    echo $! > "$SVC_PIDFILE"
     sleep 3
 
     if pid="$(running_pid)"; then
-        echo "网关已启动（pid $pid），日志 $LOGFILE"
+        echo "$SVC_DESC 已启动（pid ${pid}），日志 $SVC_LOGFILE"
     else
-        echo "网关启动失败，日志尾部：" >&2
-        tail -20 "$LOGFILE" >&2
+        echo "$SVC_DESC 启动失败，日志尾部：" >&2
+        tail -20 "$SVC_LOGFILE" >&2
         return 1
     fi
 }
@@ -86,8 +129,8 @@ stop() {
     if managed_by_launchd; then
         # bootout 是「停下并卸载」，KeepAlive 不会再把它拉起来。
         # 想保留托管只是重启，用 restart。
-        launchctl bootout "$GUI/$LABEL" 2>/dev/null
-        echo "网关已停止（launchd，已卸载；重装跑 install-launchagents.sh）"
+        launchctl bootout "$GUI/$SVC_LABEL" 2>/dev/null
+        echo "$SVC_DESC 已停止（launchd，已卸载；重装跑 install-launchagents.sh）"
         return 0
     fi
 
@@ -95,16 +138,16 @@ stop() {
         kill "$pid" 2>/dev/null
         sleep 1
         kill -9 "$pid" 2>/dev/null
-        rm -f "$PIDFILE"
-        echo "网关已停止"
+        rm -f "$SVC_PIDFILE"
+        echo "$SVC_DESC 已停止"
     else
         # 兜底：pidfile 丢了但进程还在
-        if pkill -f 'python -m voice_gateway' 2>/dev/null; then
-            echo "网关已停止（按进程名兜底）"
+        if pkill -f "$SVC_PSRE" 2>/dev/null; then
+            echo "$SVC_DESC 已停止（按进程名兜底）"
         else
-            echo "网关本来就没在跑"
+            echo "$SVC_DESC 本来就没在跑"
         fi
-        rm -f "$PIDFILE"
+        rm -f "$SVC_PIDFILE"
     fi
 }
 
@@ -112,36 +155,64 @@ status() {
     if managed_by_launchd; then
         if launchd_running; then
             echo "运行中（launchd，登录自启）"
-            listening_8090 \
-                && echo "AudioSocket 监听正常" \
-                || echo "警告：服务在但 8090 没监听"
+            listening \
+                && echo "$SVC_PORT_DESC 监听正常（:${SVC_PORT}）" \
+                || echo "警告：服务在但 $SVC_PORT 没监听"
             return 0
         fi
-        echo "未运行（LaunchAgent 已装但没起来）"
+        echo "未运行（LaunchAgent 已装但没起来），日志 $SVC_LOGFILE"
         return 1
     fi
 
     if pid="$(running_pid)"; then
-        echo "运行中（pid $pid）"
-        listening_8090 \
-            && echo "AudioSocket 监听正常" \
-            || echo "警告：进程在但 8090 没监听"
+        echo "运行中（pid ${pid}）"
+        listening \
+            && echo "$SVC_PORT_DESC 监听正常（:${SVC_PORT}）" \
+            || echo "警告：进程在但 $SVC_PORT 没监听"
     else
         echo "未运行"
         return 1
     fi
 }
 
-case "${1:-status}" in
-    start)  start ;;
-    stop)   stop ;;
-    restart)
-        if managed_by_launchd; then
-            launchctl kickstart -k "$GUI/$LABEL" && echo "网关已重启（launchd）"
-        else
-            stop; start
-        fi
-        ;;
-    status) status ;;
-    *) echo "用法: gatewayctl.sh start|stop|restart|status" >&2; exit 1 ;;
+restart() {
+    if managed_by_launchd; then
+        launchctl kickstart -k "$GUI/$SVC_LABEL" && echo "$SVC_DESC 已重启（launchd）"
+    else
+        stop
+        start
+    fi
+}
+
+usage() {
+    cat >&2 <<'USAGE'
+用法: gatewayctl.sh [start|stop|restart|status] [sip|ws|all]
+  sip  SIP 网关（默认）  com.speech2agent.gateway    :8090
+  ws   WS 网关           com.speech2agent.wsgateway  :8092  原生 App 走这条
+  all  两个一起
+USAGE
+}
+
+ACTION="${1:-status}"
+TARGET="${2:-sip}"
+
+case "$ACTION" in
+    start|stop|restart|status) ;;
+    *) usage; exit 1 ;;
 esac
+
+case "$TARGET" in
+    all)          SERVICES="sip ws" ;;
+    sip|gateway)  SERVICES="sip" ;;
+    ws)           SERVICES="ws" ;;
+    *)            usage; exit 1 ;;
+esac
+
+rc=0
+for svc in $SERVICES; do
+    select_service "$svc" || { rc=1; continue; }
+    # 单个服务时不加标题，免得改了老命令的输出形状
+    [[ "$TARGET" == all ]] && echo "== $SVC_DESC =="
+    "$ACTION" || rc=1
+done
+exit $rc

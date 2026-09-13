@@ -52,7 +52,10 @@ URL scheme 冷启动那条路，等同于连上之后立刻 ``report_accept``。
 扇给所有连接（:class:`EventHub`）、再按 ``__main__`` 里那套把 ASR / TTS /
 :class:`~voice_gateway.dialog.DialogRouter` 拼起来跑一次会话。
 
-独立进程，联调不需要 Asterisk：``python -m voice_gateway.ws_server``。
+独立进程，联调不需要 Asterisk。日常由 launchd 托管
+（``com.speech2agent.wsgateway``，装在 ``scripts/install-launchagents.sh`` 里，
+启停走 ``scripts/gatewayctl.sh <start|stop|status> ws``）；手工起一份用
+``python -m voice_gateway.ws_server``，但别和托管的实例同时开，两边抢 8092。
 """
 
 from __future__ import annotations
@@ -60,8 +63,10 @@ from __future__ import annotations
 import argparse
 import asyncio
 import contextlib
+import ipaddress
 import json
 import signal
+import sys
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 
@@ -1008,6 +1013,40 @@ async def _handle(ws: ServerConnection) -> None:
             await ws.close()
 
 
+def _is_loopback(host: str) -> bool:
+    """这个监听地址是不是只有本机能连上。"""
+    if host in ("localhost", "localhost."):
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        # 空串（= 所有网卡）、或者解析不了的主机名。拿不准的时候按「对外」算：
+        # 这道闸宁可误伤一次让人去改配置，也不能漏放一个对全网敞开的口子。
+        return False
+
+
+def _insecure_bind_reason(host: str, token: str) -> str | None:
+    """对外监听却没设 token 时，返回该拒绝启动的理由；配置没问题返回 ``None``。
+
+    为什么要拦：这个端口后面接的是 Claude Code —— 连上来就能派活、能改文件。
+    从前它是手动起的临时进程，谁起谁看着，风险有限；现在它是开机自启的常驻
+    服务，暴露面的性质变了。``0.0.0.0`` + 无 token 意味着同网段任何人都能对着
+    它下命令，而这种口子一旦静悄悄地开着，没人会发现。所以宁可响亮地失败。
+    """
+    if _is_loopback(host) or token:
+        return None
+    return (
+        f"WS 网关拒绝启动：绑定地址 {host or '(所有网卡)'} 不是回环地址，"
+        "而 WS_AUTH_TOKEN 是空的。\n"
+        "这个端口后面接的是 Claude Code —— 连上来就能派活、能改文件。\n"
+        "同网段任何人都能连上来下命令，所以这里不放行。改 .env，两条路选一条：\n"
+        "  1) 要让手机连（Tailscale）：设一个 token，App 设置页里填同一个。\n"
+        "       python3 -c 'import secrets; print(\"WS_AUTH_TOKEN=\" + secrets.token_urlsafe(32))' >> .env\n"
+        "     再把 WS_HOST 收窄到 Tailscale 地址（`tailscale ip -4` 的结果），别留 0.0.0.0。\n"
+        "  2) 只在本机联调：WS_HOST=127.0.0.1，回环地址不要求 token。"
+    )
+
+
 async def serve_forever(host: str, port: int) -> None:
     if not settings.volc_app_id or not settings.volc_access_token:
         log.error("未配置火山引擎凭据，语音功能不可用")
@@ -1072,6 +1111,20 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 def main() -> None:
     args = _parse_args()
     configure_logging(settings.log_level)
+
+    # 绑定地址与鉴权的自检。两个位置讲究：
+    # - 查的是 args.host 而不是 settings.ws_host —— 命令行 --host 能盖掉 .env，
+    #   只有真正要监听的那个地址说了算。
+    # - 放在 asyncio.run 之前。在协程里 raise SystemExit 的话，asyncio 会把它
+    #   当成任务异常，往日志里糊一整段 traceback；而这是个被 launchd 每 5 秒
+    #   重拉一次的常驻服务，那段噪音会把日志刷爆，还盖住真正要看的那句话。
+    if reason := _insecure_bind_reason(args.host, settings.ws_auth_token):
+        # 多行指引走 stderr，托管时原样进 launchd 日志；再补一条结构化日志，
+        # 免得只盯着 log 的人不知道发生了什么。
+        print(reason, file=sys.stderr, flush=True)
+        log.error("WS 网关拒绝启动：对外监听但未设 WS_AUTH_TOKEN", host=args.host)
+        raise SystemExit(1)
+
     try:
         asyncio.run(_run(args.host, args.port))
     except KeyboardInterrupt:

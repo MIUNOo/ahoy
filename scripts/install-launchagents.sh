@@ -1,12 +1,20 @@
 #!/usr/bin/env bash
-# 把 Asterisk、voice-gateway、task-server 交给 launchd 托管：登录即起、崩了自动重来。
+# 把 Asterisk、voice-gateway、ws-gateway、task-server 交给 launchd 托管：
+# 登录即起、崩了自动重来。
 #
-#   ./scripts/install-launchagents.sh          装上并立即启动
-#   ./scripts/install-launchagents.sh --uninstall   卸掉
+#   ./scripts/install-launchagents.sh              四个全装上并立即启动
+#   ./scripts/install-launchagents.sh ws           只装其中几个
+#   ./scripts/install-launchagents.sh --uninstall  卸掉（同样可以只点名几个）
 #
-# 三个都是用户级 LaunchAgent，不是 root 的 LaunchDaemon。理由：task-server 要跑
+# 为什么能只装几个：全量重装会把正在服务用户的另外几个也 bootout 一次再拉起来，
+# 只为加一个新服务而中断电话链路，不值当。
+#
+# 服务名：asterisk / gateway（SIP 那条，:8090）/ ws（原生 App 那条，:8092）/
+# taskserver。
+#
+# 四个都是用户级 LaunchAgent，不是 root 的 LaunchDaemon。理由：task-server 要跑
 # claude CLI，而 claude 的登录态在 ~/.claude；做成 root daemon 就得处理跨用户凭据
-# 和 TCC 授权，不值当。三个服务绑的端口（5060/8088/8090/8091）全都 >1024，
+# 和 TCC 授权，不值当。四个服务绑的端口（5060/8088/8090/8091/8092）全都 >1024，
 # 本来也不需要 root。
 #
 # Asterisk 用 -f（不 fork）跑：launchd 要能盯住进程本身，让它自己 daemonize
@@ -25,29 +33,62 @@ ASTERISK_BIN="${ASTERISK_BIN:-$ASTERISK_PREFIX/sbin/asterisk}"
 
 ASTERISK_LABEL=com.speech2agent.asterisk
 GATEWAY_LABEL=com.speech2agent.gateway
+WS_LABEL=com.speech2agent.wsgateway
 TASK_LABEL=com.speech2agent.taskserver
 
+label_of() {
+    case "$1" in
+        asterisk)   echo "$ASTERISK_LABEL" ;;
+        gateway)    echo "$GATEWAY_LABEL" ;;
+        ws)         echo "$WS_LABEL" ;;
+        taskserver) echo "$TASK_LABEL" ;;
+    esac
+}
+
+# 不点名就是四个全要 —— 老的调用方式（不带参数）行为不变。
+WANTED="asterisk gateway ws taskserver"
+DO_UNINSTALL=0
+picked=""
+for a in "$@"; do
+    case "$a" in
+        --uninstall) DO_UNINSTALL=1 ;;
+        asterisk|gateway|ws|taskserver) picked="$picked $a" ;;
+        *)
+            echo "不认识的参数：$a" >&2
+            echo "用法: install-launchagents.sh [--uninstall] [asterisk|gateway|ws|taskserver ...]" >&2
+            exit 1
+            ;;
+    esac
+done
+[[ -n "$picked" ]] && WANTED="${picked# }"   # 去掉累加时带出来的前导空格
+
+wants() { [[ " $WANTED " == *" $1 "* ]]; }
+
 uninstall() {
-    for label in "$GATEWAY_LABEL" "$TASK_LABEL" "$ASTERISK_LABEL"; do
+    for svc in $WANTED; do
+        local label
+        label="$(label_of "$svc")"
         launchctl bootout "$GUI/$label" 2>/dev/null || true
         rm -f "$AGENT_DIR/$label.plist"
         echo "  已移除 $label"
     done
-    echo "日志留在 $LOG_DIR，要清自己删。"
+    # ${VAR} 不能省：bash 3.2 不认多字节字符，`$LOG_DIR，` 会把全角逗号的头一个
+    # 字节吃进变量名，报「unbound variable」——set -e 之下就是卸载卸到一半退出。
+    echo "日志留在 ${LOG_DIR}，要清自己删。"
 }
 
-if [[ "${1:-}" == "--uninstall" ]]; then
+if [[ $DO_UNINSTALL -eq 1 ]]; then
     uninstall
     exit 0
 fi
 
 if [[ ! -x "$PYTHON" ]]; then
-    echo "找不到 $PYTHON。先建 venv：" >&2
+    echo "找不到 ${PYTHON}。先建 venv：" >&2
     echo "  python3 -m venv .venv && .venv/bin/pip install -e voice_gateway -e task_server" >&2
     exit 1
 fi
-if [[ ! -x "$ASTERISK_BIN" ]]; then
-    echo "找不到 $ASTERISK_BIN。先跑 ./scripts/install-asterisk.sh" >&2
+if wants asterisk && [[ ! -x "$ASTERISK_BIN" ]]; then
+    echo "找不到 ${ASTERISK_BIN}。先跑 ./scripts/install-asterisk.sh" >&2
     exit 1
 fi
 
@@ -108,14 +149,26 @@ install_one() {
 
 echo "== Speech2agent launchd 托管 =="
 
-# 手工起的实例占着端口的话，托管起来立刻就是启动失败
-for pat in 'python -m voice_gateway' 'python -m task_server'; do
-    if pgrep -f "$pat" >/dev/null 2>&1; then
-        echo "  停掉手工启动的实例：$pat"
-        pkill -f "$pat" || true
+# 手工起的实例占着端口的话，托管起来立刻就是启动失败。
+# 只停要装的那几个：没点名的服务不该被这一趟碰到。
+#
+# 匹配必须咬死模块名的结尾。`-m voice_gateway` 是 `-m voice_gateway.ws_server`
+# 的前缀，松一点的模式会把 ws 网关一起打死 —— 这个坑在只有一个 python 服务时
+# 不显形，多了 ws 之后才会咬人。开头用 [[:space:]] 而不是 `-m`，
+# 否则 pkill 会把模式当成自己的选项。
+kill_manual() {   # kill_manual <服务名> <模块名>
+    wants "$1" || return 0
+    local re="[[:space:]]-m[[:space:]]+${2//./\\.}([[:space:]]|\$)"
+    if pgrep -f "$re" >/dev/null 2>&1; then
+        echo "  停掉手工启动的实例：python -m $2"
+        pkill -f "$re" || true
     fi
-done
-if "$ASTERISK_BIN" -rx 'core show version' >/dev/null 2>&1; then
+}
+kill_manual gateway voice_gateway
+kill_manual ws voice_gateway.ws_server
+kill_manual taskserver task_server
+
+if wants asterisk && "$ASTERISK_BIN" -rx 'core show version' >/dev/null 2>&1; then
     echo "  停掉手工启动的 Asterisk"
     "$ASTERISK_BIN" -rx 'core stop now' >/dev/null 2>&1 || true
     for _ in $(seq 20); do
@@ -125,52 +178,80 @@ if "$ASTERISK_BIN" -rx 'core show version' >/dev/null 2>&1; then
 fi
 sleep 1
 
-install_one "$ASTERISK_LABEL" "$ASTERISK_BIN" -f
-install_one "$GATEWAY_LABEL" "$PYTHON" -m voice_gateway
-install_one "$TASK_LABEL" "$PYTHON" -m task_server
+wants asterisk   && install_one "$ASTERISK_LABEL" "$ASTERISK_BIN" -f
+wants gateway    && install_one "$GATEWAY_LABEL" "$PYTHON" -m voice_gateway
+wants ws         && install_one "$WS_LABEL" "$PYTHON" -m voice_gateway.ws_server
+wants taskserver && install_one "$TASK_LABEL" "$PYTHON" -m task_server
 
 echo
 echo "等服务起来…"
 ok=0
 
-for _ in $(seq 30); do
-    sleep 0.5
-    "$ASTERISK_BIN" -rx 'core show version' >/dev/null 2>&1 && break
-done
-if "$ASTERISK_BIN" -rx 'core show version' >/dev/null 2>&1; then
-    echo "  asterisk: 有响应"
-else
-    echo "  asterisk: 没起来，看 $LOG_DIR/$ASTERISK_LABEL.log"
-    ok=1
-fi
-
-up=1
-for _ in $(seq 30); do
-    sleep 0.5
-    if curl -fsS --max-time 2 http://127.0.0.1:8091/health >/dev/null 2>&1; then
-        echo "  task-server: 有响应"
-        up=0
-        break
+if wants asterisk; then
+    for _ in $(seq 30); do
+        sleep 0.5
+        "$ASTERISK_BIN" -rx 'core show version' >/dev/null 2>&1 && break
+    done
+    if "$ASTERISK_BIN" -rx 'core show version' >/dev/null 2>&1; then
+        echo "  asterisk: 有响应"
+    else
+        echo "  asterisk: 没起来，看 $LOG_DIR/$ASTERISK_LABEL.log"
+        ok=1
     fi
-done
-if [[ $up -ne 0 ]]; then
-    echo "  task-server: 没起来，看 $LOG_DIR/$TASK_LABEL.log"
-    ok=1
 fi
 
-if launchctl print "$GUI/$GATEWAY_LABEL" 2>/dev/null | grep -qE 'state = running'; then
-    echo "  voice-gateway: running"
-else
-    echo "  voice-gateway: 没在跑，看 $LOG_DIR/$GATEWAY_LABEL.log"
-    ok=1
+if wants taskserver; then
+    up=1
+    for _ in $(seq 30); do
+        sleep 0.5
+        if curl -fsS --max-time 2 http://127.0.0.1:8091/health >/dev/null 2>&1; then
+            echo "  task-server: 有响应"
+            up=0
+            break
+        fi
+    done
+    if [[ $up -ne 0 ]]; then
+        echo "  task-server: 没起来，看 $LOG_DIR/$TASK_LABEL.log"
+        ok=1
+    fi
+fi
+
+if wants gateway; then
+    if launchctl print "$GUI/$GATEWAY_LABEL" 2>/dev/null | grep -qE 'state = running'; then
+        echo "  voice-gateway: running"
+    else
+        echo "  voice-gateway: 没在跑，看 $LOG_DIR/$GATEWAY_LABEL.log"
+        ok=1
+    fi
+fi
+
+if wants ws; then
+    # 这个直接看端口：它是 WS 服务端，没有 /health，而 launchd 的
+    # state = running 只说明进程还活着，不代表 socket 已经绑上。
+    up=1
+    for _ in $(seq 30); do
+        sleep 0.5
+        if lsof -nP -iTCP:8092 -sTCP:LISTEN >/dev/null 2>&1; then
+            echo "  ws-gateway: 已监听 8092"
+            up=0
+            break
+        fi
+    done
+    if [[ $up -ne 0 ]]; then
+        echo "  ws-gateway: 没起来，看 $LOG_DIR/$WS_LABEL.log"
+        echo "              最常见的原因：.env 里 WS_HOST 绑了非回环地址却没设"
+        echo "              WS_AUTH_TOKEN，这时网关会拒绝启动（日志里有中文指引）。"
+        ok=1
+    fi
 fi
 
 echo
-echo "三个服务已登录自启。要真正做到重启后无人值守，还得开自动登录："
+echo "已登录自启：${WANTED}。要真正做到重启后无人值守，还得开自动登录："
 echo "  系统设置 → 用户与群组 → 自动以此用户身份登录"
 echo "另外把插电时的自动睡眠关掉（系统设置 → 电池 → 选件，或 sudo pmset -c sleep 0），"
 echo "否则合盖/空闲睡下去就等于服务器失联。"
 echo
 echo "日志：tail -f $LOG_DIR/*.log"
 echo "重启单个：launchctl kickstart -k $GUI/$GATEWAY_LABEL"
+echo "          WS 网关的 label 是 ${WS_LABEL}，或者用 ./scripts/gatewayctl.sh restart ws"
 exit $ok

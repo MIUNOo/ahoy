@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sys
 
 import pytest
 import websockets
@@ -1472,3 +1473,70 @@ class TestReportPathIsTraceable:
 
         start = [e for e in logs if e["event"] == "开始合成播报稿"][0]
         assert start["字数"] > 0
+
+
+class TestBindGuard:
+    """绑定地址与鉴权的开机自检。
+
+    这道闸是随 launchd 托管一起加的：ws_server 从「手动起的临时进程」变成
+    「开机自启的常驻服务」之后，对外监听 + 无 token 就等于把一个能给
+    Claude Code 派活的接口长期敞给整个网段。宁可响亮地失败。
+    """
+
+    @pytest.mark.parametrize("host", ["127.0.0.1", "127.0.0.2", "::1", "localhost"])
+    def test_loopback_needs_no_token(self, host):
+        """只有本机连得上就不强求 token —— 本机联调不该被这道闸卡住。"""
+        assert ws_server._insecure_bind_reason(host, "") is None
+
+    @pytest.mark.parametrize(
+        "host", ["0.0.0.0", "", "100.64.1.2", "::", "gateway.example.com"]
+    )
+    def test_public_bind_without_token_is_refused(self, host):
+        reason = ws_server._insecure_bind_reason(host, "")
+        assert reason is not None
+        # 报错必须自带出路：只说「起不来」而不说改哪一行，等于没说
+        assert "WS_AUTH_TOKEN" in reason
+        assert "WS_HOST" in reason
+
+    @pytest.mark.parametrize("host", ["0.0.0.0", "100.64.1.2"])
+    def test_public_bind_with_token_is_fine(self, host):
+        assert ws_server._insecure_bind_reason(host, "s3cret") is None
+
+    def test_an_unparseable_host_counts_as_public(self):
+        """主机名解析不了就按「对外」算 —— 拿不准的时候按危险处理。"""
+        assert not ws_server._is_loopback("gateway.example.com")
+
+    def test_main_refuses_before_entering_the_loop(self, monkeypatch, capsys):
+        """拒绝要发生在进事件循环之前，退出码非 0（launchd 靠它知道服务失败了）。"""
+        monkeypatch.setattr(ws_server.settings, "ws_host", "0.0.0.0")
+        monkeypatch.setattr(ws_server.settings, "ws_auth_token", "")
+        monkeypatch.setattr(sys, "argv", ["ws_server"])
+
+        def never_run(*args, **kwargs):
+            raise AssertionError("拒绝启动却还是进了事件循环")
+
+        monkeypatch.setattr(ws_server.asyncio, "run", never_run)
+
+        with pytest.raises(SystemExit) as exc:
+            ws_server.main()
+
+        assert exc.value.code == 1
+        # 指引走 stderr，托管时原样进 launchd 日志
+        assert "WS_AUTH_TOKEN" in capsys.readouterr().err
+
+    def test_main_proceeds_once_a_token_is_set(self, monkeypatch):
+        """配置合规就照常往下走 —— 这道闸不能顺手拦住正常启动。"""
+        monkeypatch.setattr(ws_server.settings, "ws_host", "0.0.0.0")
+        monkeypatch.setattr(ws_server.settings, "ws_auth_token", "s3cret")
+        monkeypatch.setattr(sys, "argv", ["ws_server"])
+
+        entered: list[bool] = []
+
+        def fake_run(coro, *args, **kwargs):
+            entered.append(True)
+            coro.close()  # 不真跑，只确认走到了这一步
+
+        monkeypatch.setattr(ws_server.asyncio, "run", fake_run)
+
+        ws_server.main()
+        assert entered == [True]

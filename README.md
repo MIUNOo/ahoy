@@ -193,13 +193,22 @@ python3 -m venv .venv
 ./scripts/install-launchagents.sh
 ```
 
-托管三个：`com.speech2agent.asterisk` / `.gateway` / `.taskserver`。Asterisk 也
-在里面——验收标准是「重启后不碰任何东西直接拨号」，少了它必挂。它用 `-f`
-（不 fork）跑，否则 launchd 盯不住进程，会以为服务一起来就退了。
+托管四个：`com.speech2agent.asterisk` / `.gateway` / `.wsgateway` /
+`.taskserver`。`.gateway` 是 SIP 那条链路（:8090），`.wsgateway` 是原生 App
+直连的那条（:8092）。Asterisk 也在里面——验收标准是「重启后不碰任何东西直接
+拨号」，少了它必挂。它用 `-f`（不 fork）跑，否则 launchd 盯不住进程，会以为
+服务一起来就退了。
 
-三个都是**用户级 LaunchAgent**，不是 root 的 LaunchDaemon：task-server 要跑
+只想装/卸其中几个，把服务名跟在后面（全量重装会把正在跑的那几个也中断一次）：
+
+```bash
+./scripts/install-launchagents.sh ws              # 只装 WS 网关
+./scripts/install-launchagents.sh --uninstall ws  # 只卸它
+```
+
+四个都是**用户级 LaunchAgent**，不是 root 的 LaunchDaemon：task-server 要跑
 `claude`，而它的登录态在 `~/.claude`，做成 root daemon 就得处理跨用户凭据和
-TCC 授权，不值当。绑的端口（5060/8088/8090/8091）全都 >1024，本来也不需要 root。
+TCC 授权，不值当。绑的端口（5060/8088/8090/8091/8092）全都 >1024，本来也不需要 root。
 
 `KeepAlive` 比 Windows 时代的计划任务强：那边是登录时触发 + 重试 3 次就放弃，
 `KeepAlive` 是真正的常驻监督。但「重启后没人登录就不恢复」这个缺口
@@ -230,7 +239,7 @@ ARI，起早了就退出，`ThrottleInterval` 5 秒后重拉，直到依赖就�
 
 ```bash
 uptime
-for l in asterisk gateway taskserver; do
+for l in asterisk gateway wsgateway taskserver; do
     launchctl print "gui/$(id -u)/com.speech2agent.$l" | grep -E 'state = running|pid = '
 done
 ```

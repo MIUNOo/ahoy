@@ -31,10 +31,16 @@ class Settings(BaseSettings):
     audiosocket_port: int = 8090
 
     # WebSocket 服务端（原生 App 直连，替代 SIP/AudioSocket 那条链路）。
-    # 独立进程 `python -m voice_gateway.ws_server`，联调不需要 Asterisk。
+    # 独立进程，launchd 托管 com.speech2agent.wsgateway，联调不需要 Asterisk。
+    #
+    # 这里的默认值故意保持 0.0.0.0，和 .env.example 里的 127.0.0.1 不一样：
+    # 没在 .env 里就绑定地址表过态的机器，宁可被下面那道闸拦下来响亮地报错，
+    # 也好过被悄悄改成回环 —— 那样手机连不上，而且报错发生在手机那头，
+    # 在服务端日志里什么都看不出来。
     ws_host: str = "0.0.0.0"
     ws_port: int = 8092
-    # hello 帧里的鉴权令牌。留空 = 不校验，仅限本机联调；对外暴露必须设。
+    # hello 帧里的鉴权令牌。留空 = 不校验，只在回环地址上允许；绑对外地址却
+    # 留空的，ws_server 启动时直接拒绝（见 ws_server._insecure_bind_reason）。
     ws_auth_token: str = ""
 
     # Asterisk ARI —— 网关独占话务控制面：呼入接管、鉴权、呼出回拨都走这里

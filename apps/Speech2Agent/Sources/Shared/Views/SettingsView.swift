@@ -8,6 +8,9 @@ struct SettingsView: View {
     /// 通话内发声自检（第七轮）。**默认关**，键名在 `CallSelfTest.key`——
     /// 非视图代码（`CallProvider`、`AppModel`）读的是同一个键。
     @AppStorage(CallSelfTest.key) private var callSelfTest = false
+    /// 「只测探针 A」（第八轮）。上面那个总开关的从属开关，**默认关**，
+    /// 键名在 `CallSelfTest.aOnlyKey`。关着时自检照旧跑 D→A→B→C。
+    @AppStorage(CallSelfTest.aOnlyKey) private var callSelfTestAOnly = false
     var onSave: () -> Void
 
     var body: some View {
@@ -54,9 +57,19 @@ struct SettingsView: View {
                 Text("开着的时候，接听来电后只依次播 440 / 660 / 880 Hz 三段测试音（各 1.5 秒），不念播报、也不会自动挂断；结果在日志里搜「\(CallSelfTest.logPrefix)」。平时请关掉。")
                     .font(.caption2).foregroundStyle(.secondary)
                 if callSelfTest {
+                    // 从属开关：只在总开关开着时才出现，关着时行为和上一轮
+                    // （cb52311）逐字一样。缩进一格，读起来就知道它管的是
+                    // 上面那件事的一个模式，不是另一件事。
+                    Toggle("只测探针 A（440 Hz 长鸣）", isOn: $callSelfTestAOnly)
+                        .padding(.leading, 16)
+                    Text("上一轮三段音连着响，分不清第一声到底有没有响。开着这个：接听后只播一声 3 秒的 440 Hz 长鸣（现有播放引擎，就是怀疑哑掉的那条路），停 0.5 秒，再用已经证明能出声的那条路补一声 0.4 秒的 880 Hz 短促标记音。听到「长鸣→滴」= 那条路是好的；只听到「滴」= 它确实一帧都没出去。")
+                        .font(.caption2).foregroundStyle(.secondary)
+                        .padding(.leading, 16)
                     Button("触发一通自检来电") { model.ringSelfTestCall() }
                         .buttonStyle(.bordered)
-                    Text("按下之后锁屏/全屏来电 UI 会响，接听，然后把手机放在耳边或外放听这三段音。")
+                    Text(callSelfTestAOnly
+                        ? "按下之后锁屏/全屏来电 UI 会响，接听，然后把手机放在耳边或外放，听「长鸣 → 滴」这两声。"
+                        : "按下之后锁屏/全屏来电 UI 会响，接听，然后把手机放在耳边或外放听这三段音。")
                         .font(.caption2).foregroundStyle(.secondary)
                 }
             }

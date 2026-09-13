@@ -115,6 +115,11 @@ final class AudioIO: @unchecked Sendable {
         /// 第几代。观察者按这个认人（`AVAudioEngineConfigurationChange` 是按
         /// object 注册的，换实例必须重新注册）。
         let generation: Int
+        /// 这台实例是什么时候造出来的。**第八轮加的诊断，别的地方不读它**：
+        /// 探针 A 和探针 B 唯一的差别就是「引擎是在 `didActivate` 之前还是
+        /// 之后创建的」，不记下这一刻，那个差别就只能靠猜。
+        /// 见 `CallSelfTestEngineIdentity`。
+        let createdAt: Date
         /// **一旦为真，这一代实例终身不许碰 `engine.inputNode`**（第六轮）。
         ///
         /// 造它的时候采集已经确定走 `AVCaptureSession` 兜底
@@ -730,13 +735,13 @@ final class AudioIO: @unchecked Sendable {
         let fresh = Rig(
             engine: engine, player: player, keepAlivePlayer: keepAlive,
             bornWithoutRecordPermission: bornWithoutRecordPermission, generation: rigGeneration,
-            neverTouchInput: pure
+            createdAt: Date(), neverTouchInput: pure
         )
         #else
         let fresh = Rig(
             engine: engine, player: player,
             bornWithoutRecordPermission: bornWithoutRecordPermission, generation: rigGeneration,
-            neverTouchInput: pure
+            createdAt: Date(), neverTouchInput: pure
         )
         #endif
         engine.prepare()
@@ -2215,8 +2220,11 @@ final class AudioIO: @unchecked Sendable {
     /// 没在跑时把它们拉起来：连跑都没跑的话这条探针什么也证明不了。
     ///
     /// 帧数用两套算法各读一遍，理由见 `CallSelfTestPlayback`。
+    ///
+    /// `activatedAt`：`didActivate` 到达的那一刻。**只用来算这台引擎是早于
+    /// 还是晚于会话激活出生的**（第八轮，见 `CallSelfTestEngineIdentity`）。
     func runSelfTestProbeA(
-        samples: [Float], waitSeconds: Double,
+        samples: [Float], waitSeconds: Double, activatedAt: Date,
         completion: @escaping (CallSelfTestPlayback) -> Void
     ) {
         queue.async { [self] in
@@ -2224,11 +2232,17 @@ final class AudioIO: @unchecked Sendable {
                 completion(CallSelfTestPlayback(error: "引擎还没建出来"))
                 return
             }
+            // 这一轮 A 是唯一的被测对象，先把「被测的到底是谁」讲清楚。
+            CallSelfTestRunner.log(engineIdentity(rig, activatedAt: activatedAt).logLine())
             CallSelfTestRunner.log(
                 "探针 A 用的是第 \(rig.generation) 代引擎：" + playbackDiagnostics()
             )
+            // **拉起来之前先读**：拉起来之后再读，读到的永远是 true，
+            // 「本来就没在跑」和「本来就跑着」就分不出来了。
+            let engineRunningBefore = rig.engine.isRunning
+            let playerPlayingBefore = rig.player.isPlaying
             var startError: String?
-            if !rig.engine.isRunning {
+            if !engineRunningBefore {
                 do {
                     rig.engine.prepare()
                     try rig.engine.start()
@@ -2240,7 +2254,9 @@ final class AudioIO: @unchecked Sendable {
             guard let buffer = Self.selfTestBuffer(samples: samples, format: playFormat) else {
                 completion(CallSelfTestPlayback(
                     error: [startError, "造不出 PCM buffer"]
-                        .compactMap { $0 }.joined(separator: "；")
+                        .compactMap { $0 }.joined(separator: "；"),
+                    engineRunningBefore: engineRunningBefore,
+                    playerPlayingBefore: playerPlayingBefore
                 ))
                 return
             }
@@ -2260,10 +2276,31 @@ final class AudioIO: @unchecked Sendable {
                     renderTimeFrames: CallSelfTestMath.playedFrames(
                         startSampleTime: before, endSampleTime: after
                     ),
-                    error: startError
+                    error: startError,
+                    engineRunningBefore: engineRunningBefore,
+                    playerPlayingBefore: playerPlayingBefore,
+                    engineRunningAfter: rig.engine.isRunning,
+                    playerPlayingAfter: rig.player.isPlaying
                 ))
             }
         }
+    }
+
+    /// 这台引擎的身份证（第八轮）。**只在 `queue` 上调**——`captureRoute`
+    /// 是条裸字段，只在那条队列上读写。
+    ///
+    /// 每一项各自意味着什么，见 `CallSelfTestEngineIdentity` 的文档注释。
+    private func engineIdentity(_ rig: Rig, activatedAt: Date) -> CallSelfTestEngineIdentity {
+        CallSelfTestEngineIdentity(
+            generation: rig.generation,
+            objectID: String(UInt(bitPattern: ObjectIdentifier(rig.engine)), radix: 16),
+            pure: rig.neverTouchInput,
+            createdAt: CallSelfTest.stamp(rig.createdAt),
+            secondsBeforeActivation: activatedAt.timeIntervalSince(rig.createdAt),
+            captureRoute: captureRoute == .captureSession
+                ? "AVCaptureSession 兜底（引擎那条 tap 已经放弃了）"
+                : "AVAudioEngine 的 tap"
+        )
     }
 
     /// `[Float]` → `AVAudioPCMBuffer`。探针 A、B 共用。
@@ -2316,6 +2353,14 @@ extension AVAudioEngine: RestartableAudioEngine {
 /// 三条组合起来能一次定案，判读表在 `CallSelfTestConclusion`（它那一行也会
 /// 被直接打进日志，不用读日志的人自己推）。
 ///
+/// **第八轮多了一个「只测探针 A」模式**（设置里那个从属开关，默认关）。上一
+/// 轮真机跑完，用户的原话是「只响了两声，我感觉 A 并没有响啊」——三段音连着
+/// 响，他没法排除自己错过了第一声，那次往返只换回一个"感觉"。开着这个模式时
+/// 序列变成：D 照旧 → A 拉长到 3 秒 → 停 0.5 秒 → 用 C 那条**已被真机证明能
+/// 出声**的路补一声 0.4 秒的收尾标记音，不跑 B。听感只剩两种：「长鸣→滴」=
+/// A 是好的；只有「滴」= A 真的一帧都没出去。判据见
+/// `CallSelfTestConclusion.readAOnly`，它同样会被打进日志。
+///
 /// **纯逻辑都不在这里**：波形、WAV 头、状态机、帧数换算、判读全在
 /// `AudioPolicy.swift`（那个文件不 import AVFoundation，能被单测钉住）。
 /// 这个类只负责把它们翻译成对音频框架的调用，以及把现场打进日志。
@@ -2326,6 +2371,9 @@ final class CallSelfTestRunner: @unchecked Sendable {
     private var plan = CallSelfTestPlan()
     private var sounded: [CallSelfTestProbe: Bool] = [:]
     private var running = false
+    /// `didActivate` 到达的那一刻。**只用来算探针 A 那台引擎是早于还是晚于
+    /// 会话激活出生的**（第八轮，见 `CallSelfTestEngineIdentity`）。
+    private var activatedAt = Date()
     /// 探针 B 那台一次性引擎。跑完立刻停掉并放掉——留着它就等于在这台机器上
     /// 又多了一个「输出端亮着」的引擎，会污染下一次自检。
     private var probeBEngine: AVAudioEngine?
@@ -2372,19 +2420,36 @@ final class CallSelfTestRunner: @unchecked Sendable {
     /// `didActivate` 到达之后开跑。**只从 `AppModel` 那一处调**，而且挡在
     /// `CallSelfTest.isOn` 后面。
     func run(using audio: AudioIO) {
+        // **在这儿取时间，不是在队列里取**：这个方法就是从 `didActivate` 的
+        // 回调上调进来的，跳一次队列已经差出几毫秒，而「引擎比会话激活早
+        // 还是晚」这个判断有时就差在这几毫秒上。
+        let arrived = Date()
         queue.async { [self] in
             guard !running else {
                 Self.warn("上一轮自检还没跑完，这次忽略")
                 return
             }
             running = true
-            plan = CallSelfTestPlan()
+            activatedAt = arrived
+            let aOnly = CallSelfTest.isAOnly
+            plan = CallSelfTestPlan(aOnly: aOnly)
             sounded = [:]
-            Self.log(
-                "自检开始（\(CallSelfTest.stamp())）：三条发声探针各 "
-                + "\(CallSelfTestPlan.probeSeconds) 秒，中间隔 \(CallSelfTestPlan.gapSeconds) 秒；"
-                + "全程只播自己生成的正弦波，不碰网关 / TTS / 已排队的报告音频"
-            )
+            if aOnly {
+                Self.log(
+                    "自检开始（\(CallSelfTest.stamp(arrived))，只测探针 A 模式）："
+                    + "先用现有播放引擎播一声 \(CallSelfTestPlan.aOnlyProbeSeconds) 秒的 440Hz 长鸣，"
+                    + "停 \(CallSelfTestPlan.aOnlyGapSeconds) 秒，再用 WAV + AVAudioPlayer 那条"
+                    + "上一轮真机已证明能出声的路补一声 \(CallSelfTestPlan.markSeconds) 秒的 880Hz "
+                    + "收尾标记音；不跑 B、不跑常规的 C。"
+                    + "听到「长鸣→滴」= A 是好的；只听到「滴」= A 一帧都没出去"
+                )
+            } else {
+                Self.log(
+                    "自检开始（\(CallSelfTest.stamp(arrived))）：三条发声探针各 "
+                    + "\(CallSelfTestPlan.probeSeconds) 秒，中间隔 \(CallSelfTestPlan.gapSeconds) 秒；"
+                    + "全程只播自己生成的正弦波，不碰网关 / TTS / 已排队的报告音频"
+                )
+            }
             Self.log(Self.sessionSnapshot("didActivate 那一刻"))
             step(audio)
         }
@@ -2393,24 +2458,31 @@ final class CallSelfTestRunner: @unchecked Sendable {
     private func step(_ audio: AudioIO) {
         guard let next = plan.advance() else {
             running = false
-            Self.log("三条探针跑完。" + CallSelfTestConclusion.read(
-                a: sounded[.a] ?? false, b: sounded[.b] ?? false, c: sounded[.c] ?? false
-            ))
+            if plan.aOnly {
+                // 二选一的判据，和用户耳朵听到的两种听感一一对应。
+                Self.log("只测探针 A 跑完。" + CallSelfTestConclusion.readAOnly(
+                    a: sounded[.a] ?? false, mark: sounded[.mark] ?? false
+                ))
+            } else {
+                Self.log("三条探针跑完。" + CallSelfTestConclusion.read(
+                    a: sounded[.a] ?? false, b: sounded[.b] ?? false, c: sounded[.c] ?? false
+                ))
+            }
             Self.log("通话保持不动（自检不挂电话、也不播报告），听完自己按红键挂断即可")
             return
         }
         queue.asyncAfter(deadline: .now() + next.delay) { [self] in
             let started = CallSelfTest.stamp()
-            Self.log(Self.sessionSnapshot("探针 \(next.probe.letter) 开始前（\(started)）"))
+            Self.log(Self.sessionSnapshot("\(next.probe.label) 开始前（\(started)）"))
             let samples = CallSelfTestTone.float32(
                 frequency: next.probe.frequency ?? 0,
                 sampleRate: CallSelfTestPlan.sampleRate,
-                seconds: CallSelfTestPlan.probeSeconds
+                seconds: next.seconds
             )
             switch next.probe {
             case .a:
                 audio.runSelfTestProbeA(
-                    samples: samples, waitSeconds: CallSelfTestPlan.probeSeconds
+                    samples: samples, waitSeconds: next.seconds, activatedAt: activatedAt
                 ) { [self] playback in
                     // 回调落在 `AudioIO` 自己的队列上，先跳回我们这条。
                     queue.async { finish(next.probe, started, playback, audio) }
@@ -2419,8 +2491,10 @@ final class CallSelfTestRunner: @unchecked Sendable {
                 runProbeB(samples: samples) { [self] playback in
                     finish(next.probe, started, playback, audio)
                 }
-            case .c:
-                runProbeC { [self] playback in
+            case .c, .mark:
+                // 同一条路（WAV + `AVAudioPlayer`）：C 是探针，收尾标记音是
+                // 「这场自检确实跑完了」的凭据，只差频率和时长。
+                runFilePlayback(probe: next.probe, seconds: next.seconds) { [self] playback in
                     finish(next.probe, started, playback, audio)
                 }
             case .d:
@@ -2438,6 +2512,9 @@ final class CallSelfTestRunner: @unchecked Sendable {
         let result = CallSelfTestResult(probe: probe, startedAt: startedAt, playback: playback)
         sounded[probe] = result.soundedOut
         Self.log(result.logLine())
+        // A 是第八轮唯一的被测对象：它跑完再照一次现场，和「开始前」那张并排
+        // 读，路由 / 音量 / 谁在占着这条路有没有在播的过程中被动过，一眼可查。
+        if probe == .a { Self.log(Self.sessionSnapshot("探针 A 结束后")) }
         step(audio)
     }
 
@@ -2509,22 +2586,31 @@ final class CallSelfTestRunner: @unchecked Sendable {
         probeBEngine = nil
     }
 
-    // ── 探针 C：绕开 AVAudioEngine ──────────────────────
+    // ── 探针 C / 收尾标记音：绕开 AVAudioEngine ──────────
 
     /// 写一个 WAV 到临时目录，用 `AVAudioPlayer` 播。
     ///
     /// **这条路和 `AVAudioEngine` 的 I/O 单元没有任何关系**，所以它是整个
     /// 自检里信息量最大的一条：C 出声而 A/B 不出声，结论就是「通话内播放别用
     /// `AVAudioEngine`」，后续直接改成文件 + `AVAudioPlayer` 播报。
-    private func runProbeC(completion: @escaping (CallSelfTestPlayback) -> Void) {
+    ///
+    /// **第八轮起它有两个身份**：探针 C（三选一模式，880Hz / 1.5 秒），以及
+    /// 「只测 A」模式末尾那声收尾标记音（880Hz / 0.4 秒）。用同一份代码是
+    /// 故意的——标记音的全部价值就在于它走的是**上一轮真机已经证明能出声的
+    /// 那条路**，换一份实现就不算同一条路了。
+    private func runFilePlayback(
+        probe: CallSelfTestProbe, seconds: Double,
+        completion: @escaping (CallSelfTestPlayback) -> Void
+    ) {
+        let frequency = probe.frequency ?? 880
         let samples = CallSelfTestTone.int16(
-            frequency: CallSelfTestProbe.c.frequency ?? 880,
+            frequency: frequency,
             sampleRate: CallSelfTestPlan.sampleRate,
-            seconds: CallSelfTestPlan.probeSeconds
+            seconds: seconds
         )
         let bytes = CallSelfTestWav.data(samples: samples, sampleRate: CallSelfTestPlan.sampleRate)
         let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("call-self-test-880.wav")
+            .appendingPathComponent("call-self-test-\(probe.rawValue)-\(Int(frequency)).wav")
         let player: AVAudioPlayer
         do {
             try bytes.write(to: url, options: .atomic)
@@ -2540,18 +2626,18 @@ final class CallSelfTestRunner: @unchecked Sendable {
         player.prepareToPlay()
         let accepted = player.play()
         Self.log(
-            "探针 C：\(bytes.count) 字节 WAV 落到 \(url.lastPathComponent)，"
+            "\(probe.label)：\(bytes.count) 字节 WAV 落到 \(url.lastPathComponent)，"
             + "play() 返回 \(accepted)，文件时长 \(String(format: "%.2f", player.duration)) 秒"
         )
         let midway = OSAllocatedUnfairLock<Bool?>(initialState: nil)
         // **`currentTime` 要取两次的最大值**：播完之后它会归零，只在结束那一刻
         // 读的话，一段播得好好的音频会被读成 0 帧——那正好是这一轮最不能读错的数。
         let peak = OSAllocatedUnfairLock(initialState: 0.0)
-        queue.asyncAfter(deadline: .now() + CallSelfTestPlan.probeSeconds / 2) {
+        queue.asyncAfter(deadline: .now() + seconds / 2) {
             midway.withLock { $0 = player.isPlaying }
             peak.withLock { $0 = max($0, player.currentTime) }
         }
-        queue.asyncAfter(deadline: .now() + CallSelfTestPlan.probeSeconds) { [self] in
+        queue.asyncAfter(deadline: .now() + seconds) { [self] in
             let seconds = peak.withLock { value -> Double in
                 value = max(value, player.currentTime)
                 return value

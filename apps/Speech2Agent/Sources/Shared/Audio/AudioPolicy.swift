@@ -850,6 +850,17 @@ enum CallSelfTest {
     /// 用下面的 `isOn`，两边是同一个键、同一份 `UserDefaults`，不会各说各话。
     static let key = "callSelfTest"
 
+    /// **只测探针 A**（第八轮）。同样默认关，而且是上面那个开关的**从属开关**
+    /// ——总开关关着时它一行代码都影响不到。
+    ///
+    /// **为什么要有它**：上一轮三条探针（A 440 / B 660 / C 880）连着响，用户
+    /// 听完的原话是「只响了两声，我感觉 A 并没有响啊」。"感觉"两个字说明这次
+    /// 真机往返没换回一个确定的答案：他没法排除自己错过了第一声。于是这一轮
+    /// 把被测对象砍到只剩 A，拉长到 3 秒，末尾再用**已经被真机证明能出声**的
+    /// 那条路（WAV + `AVAudioPlayer`）补一声短促的收尾标记音——听感只剩两种，
+    /// 没有第三种。判据见 `CallSelfTestConclusion.readAOnly`。
+    static let aOnlyKey = "callSelfTestAOnly"
+
     /// 日志前缀。真机日志里搜这四个字就能把这一轮的所有诊断捞出来。
     static let logPrefix = "[通话自检]"
 
@@ -859,6 +870,10 @@ enum CallSelfTest {
 
     /// 非视图代码读开关。
     static var isOn: Bool { UserDefaults.standard.bool(forKey: key) }
+
+    /// 非视图代码读「只测 A」这个从属开关。**读它之前先读 `isOn`**：总开关
+    /// 关着的时候整场自检压根不跑，这一位是什么都无所谓。
+    static var isAOnly: Bool { UserDefaults.standard.bool(forKey: aOnlyKey) }
 
     static func isSelfTestTask(_ taskID: String) -> Bool { taskID.hasPrefix(taskPrefix) }
 
@@ -891,17 +906,28 @@ enum CallSelfTestProbe: String, CaseIterable, Equatable {
     /// `AVAudioPlayer` 播。这条路和 `AVAudioEngine` 的 I/O 单元没有任何关系，
     /// 是整个自检里信息量最大的一条。
     case c
+    /// **收尾标记音**（第八轮，只在「只测探针 A」模式里出现）。
+    ///
+    /// **它不是探针**，是「这场自检确实跑完了、你的耳朵和音量都没问题」的
+    /// 凭据：走的是探针 C 那条**已经被真机证明能出声**的路（WAV +
+    /// `AVAudioPlayer`）。所以它哑了只说明整场自检没跑起来，说明不了 A 的
+    /// 好坏；它响了、A 没响，才是「A 真的一帧都没推出去」。
+    case mark
 
     var letter: String { rawValue.uppercased() }
 
+    /// 日志和判读里怎么称呼它。`mark` 不是探针，不能被叫成「探针 MARK」。
+    var label: String { self == .mark ? "收尾标记音" : "探针 \(letter)" }
+
     /// 播多少赫兹。三条发声探针各给一个能一耳朵分得开的频率，用户听到第几声
-    /// 就知道走到哪条路了；D 不发声。
+    /// 就知道走到哪条路了；D 不发声。收尾标记音和 C 同频（880），因为它走的
+    /// 本来就是 C 那条路——同一条路就该是同一个音。
     var frequency: Double? {
         switch self {
         case .d: return nil
         case .a: return 440
         case .b: return 660
-        case .c: return 880
+        case .c, .mark: return 880
         }
     }
 
@@ -911,12 +937,18 @@ enum CallSelfTestProbe: String, CaseIterable, Equatable {
         case .a: return "现有播放引擎，对照组"
         case .b: return "didActivate 之后新建的引擎"
         case .c: return "绕开 AVAudioEngine，WAV + AVAudioPlayer"
+        case .mark: return "WAV + AVAudioPlayer，真机已证明能出声的那条路"
         }
     }
 }
 
-/// 三条发声探针的推进顺序。**纯状态机**，好在单测里把顺序和间隔钉死——
+/// 发声探针的推进顺序。**纯状态机**，好在单测里把顺序、时长和间隔钉死——
 /// 真机上跑歪了（比如两条探针叠在一起播）会让读数完全没法判读。
+///
+/// 两种模式：
+/// - **默认（三选一）**：A → B → C，各 1.5 秒，中间隔 0.3 秒。第七轮那一版。
+/// - **只测 A**（第八轮）：A 一条、拉长到 3 秒，停 0.5 秒，再补一声 0.4 秒的
+///   收尾标记音。**不跑 B、不跑常规的 C**。理由见 `CallSelfTest.aOnlyKey`。
 struct CallSelfTestPlan: Equatable {
     /// 一条探针播多久。1.5 秒和 `CallPlaybackWatchdog.silenceSeconds` 对齐：
     /// 那是这个项目里已经验过的「正常链路上早该出声了」的时长。
@@ -929,19 +961,45 @@ struct CallSelfTestPlan: Equatable {
     /// D 不在这里，理由见 `CallSelfTestProbe.d`。
     static let order: [CallSelfTestProbe] = [.a, .b, .c]
 
+    /// 「只测 A」模式下 A 播多久。**3 秒，不是 1.5 秒**：上一轮真机之后用户的
+    /// 原话是「只响了两声，我感觉 A 并没有响啊」——"感觉"两个字说明 1.5 秒
+    /// 短到他没法确定自己是不是错过了第一声。一声足够长的连续音，漏不掉。
+    static let aOnlyProbeSeconds: Double = 3
+    /// A 播完到收尾标记音之间的静默。断得干净，两声才不会连成一声。
+    static let aOnlyGapSeconds: Double = 0.5
+    /// 收尾标记音多长。**短促是故意的**：它要和 A 那声长鸣在听感上完全两样，
+    /// 用户不用记频率也分得清自己听到的是哪一声。
+    static let markSeconds: Double = 0.4
+    /// 只测 A：一条 A，然后一声收尾标记音。**没有 B，也没有常规的 C**。
+    static let aOnlyOrder: [CallSelfTestProbe] = [.a, .mark]
+
+    /// 这一场是不是「只测 A」。**不可变**：跑到一半换模式，读数就没法判读了。
+    let aOnly: Bool
     private(set) var done = 0
 
-    /// 下一个探针，以及在它开始之前该等多久。跑完了给 `nil`。
-    /// 第一条不等（`didActivate` 刚到，就是该立刻开播）。
-    mutating func advance() -> (probe: CallSelfTestProbe, delay: Double)? {
-        guard done < Self.order.count else { return nil }
-        let probe = Self.order[done]
-        let delay = done == 0 ? 0 : Self.gapSeconds
-        done += 1
-        return (probe, delay)
+    init(aOnly: Bool = false) { self.aOnly = aOnly }
+
+    /// 这一场要依次走哪几步。
+    var steps: [CallSelfTestProbe] { aOnly ? Self.aOnlyOrder : Self.order }
+
+    /// 这一步该播多久。
+    static func seconds(for probe: CallSelfTestProbe, aOnly: Bool) -> Double {
+        guard aOnly else { return probeSeconds }
+        return probe == .mark ? markSeconds : aOnlyProbeSeconds
     }
 
-    var isFinished: Bool { done >= Self.order.count }
+    /// 下一步：播什么、开始前等多久、播多久。跑完了给 `nil`。
+    /// 第一条不等（`didActivate` 刚到，就是该立刻开播）。
+    mutating func advance() -> (probe: CallSelfTestProbe, delay: Double, seconds: Double)? {
+        let steps = self.steps
+        guard done < steps.count else { return nil }
+        let probe = steps[done]
+        let delay = done == 0 ? 0 : (aOnly ? Self.aOnlyGapSeconds : Self.gapSeconds)
+        done += 1
+        return (probe, delay, Self.seconds(for: probe, aOnly: aOnly))
+    }
+
+    var isFinished: Bool { done >= steps.count }
 }
 
 /// 自检用的正弦波。
@@ -1074,6 +1132,16 @@ struct CallSelfTestPlayback: Equatable {
     /// 就停掉是真会发生的，只看返回值看不出来。
     var isPlayingMidway: Bool?
     var error: String?
+    /// 播放**之前**引擎和播放节点各自在不在跑（第八轮，A 专有）。
+    ///
+    /// **为什么两头都要读**：「`engine.isRunning=true` 而
+    /// `player.isPlaying=false`」和「两个都为真却一帧没出去」是两种完全不同
+    /// 的病——前者是我们自己没把节点开起来，后者才轮得到怀疑 I/O 那一侧。
+    /// 播完再读一次，还能看出引擎是不是在播的过程中被谁停掉了。
+    var engineRunningBefore: Bool?
+    var playerPlayingBefore: Bool?
+    var engineRunningAfter: Bool?
+    var playerPlayingAfter: Bool?
 
     var soundedOut: Bool { playedFrames > 0 || renderTimeFrames > 0 }
 }
@@ -1091,13 +1159,23 @@ struct CallSelfTestResult: Equatable {
     /// 多少帧。少任何一样，这一行在真机日志里就又说明不了任何事——前六轮
     /// 反复栽在这上面。
     func logLine() -> String {
-        var line = "探针 \(probe.letter)（\(probe.what)）\(startedAt) 起："
+        var line = "\(probe.label)（\(probe.what)）\(startedAt) 起："
             + "排进 \(playback.scheduledFrames) 帧，硬件实际播出 \(playback.playedFrames) 帧"
-        if probe != .c {
+        // C 和收尾标记音走的是 `AVAudioPlayer`，没有 `AVAudioPlayerNode`
+        // 那套 `playerTime`，打出来只会是一个恒为 0 的假读数。
+        if probe != .c, probe != .mark {
             line += "（playerTime 差值 \(playback.renderTimeFrames) 帧）"
         }
         if let playing = playback.isPlayingMidway {
             line += "，中途 isPlaying=\(playing)"
+        }
+        if let running = playback.engineRunningBefore {
+            let playing = playback.playerPlayingBefore.map { "\($0)" } ?? "?"
+            line += "；播放前 engine.isRunning=\(running) player.isPlaying=\(playing)"
+        }
+        if let running = playback.engineRunningAfter {
+            let playing = playback.playerPlayingAfter.map { "\($0)" } ?? "?"
+            line += "；播放后 engine.isRunning=\(running) player.isPlaying=\(playing)"
         }
         if let error = playback.error {
             line += "；抛错 \(error)"
@@ -1128,5 +1206,70 @@ enum CallSelfTestConclusion {
                 + "回头看这几行里的 系统音量 / outputs / 别人在放音频 / 该让路提示，"
                 + "以及探针 D 那两行会话现场（配置到底生没生效）"
         }
+    }
+
+    /// 「只测 A」模式的**二选一**判据（第八轮）。
+    ///
+    /// **只有两种情况，没有第三种**——这正是这一轮把探针砍到只剩 A 的目的。
+    /// 上一轮三条探针连着响，用户听完的反馈是「我*感觉* A 并没有响」：他没法
+    /// 确定自己是不是错过了第一声，于是那次真机往返只换回来一个"感觉"。这次
+    /// 用户耳朵能给的答案和日志能给的答案必须是同一个：
+    ///
+    /// - 听到「低沉长鸣 → 短促滴」= A 是好的；
+    /// - 只听到「短促滴」= A 确实一帧都没推出去。
+    static func readAOnly(a: Bool, mark: Bool) -> String {
+        switch (a, mark) {
+        case (true, true):
+            return "A 的长鸣和收尾标记音都出声了 → 现有引擎在 CallKit 通话里本来就能播。"
+                + "那么哑掉的不是播放路径本身，回去查播报音频为什么没走到这台引擎上"
+                + "（看门狗、降级、stash 那几本账）"
+        case (false, true):
+            return "只有收尾标记音出声、A 一帧都没推出去 → cb52311 那轮的推断成立："
+                + "引擎必须在 didActivate 之后才创建。"
+                + "把通话内播报改成「接听后现建一台引擎、播完就扔」"
+        case (true, false):
+            return "A 出声了、反倒是收尾标记音哑了 → 和上一轮真机结果矛盾"
+                + "（那次 WAV + AVAudioPlayer 这条路是响的）。先别据此改代码，"
+                + "核对这两行的帧数和上面那几张会话现场"
+        case (false, false):
+            return "A 和收尾标记音都哑 → 整场自检大概根本没跑起来，**不能据此判 A**。"
+                + "先看 系统音量 / outputs / 别人在放音频 / 该让路提示，"
+                + "以及探针 D 那两行会话现场（配置到底生没生效）"
+        }
+    }
+}
+
+/// 「探针 A 用的到底是哪台引擎」——第八轮把这几项单独打成一行。
+///
+/// **这几项直接决定下一步怎么修**：
+/// - `generation` / `objectID`：这一代实例是谁。两次自检读到同一个
+///   `ObjectIdentifier`，说明中间那次「换引擎」压根没换成。
+/// - `pure`：是不是第六轮那台终身不碰 `inputNode` 的纯播放引擎
+///   （见 `PurePlaybackEnginePolicy`）。
+/// - `createdAt` 和它相对 `didActivate` 的先后：**这就是 A 和 B 唯一的差别**。
+///   B 是 `didActivate` 之后才 new 的；A 要是早于 `didActivate` 出生，
+///   「引擎必须在会话激活之后才创建」这条推断才站得住。
+/// - `captureRoute`：采集此刻走的是 `AVAudioEngine` 的 tap，还是已经落到了
+///   `AVCaptureSession` 兜底。落到兜底，说明这台播放引擎是第六轮那条
+///   「换成纯播放引擎」的路换出来的。
+struct CallSelfTestEngineIdentity: Equatable {
+    var generation: Int
+    /// `ObjectIdentifier` 的十六进制。**认的是实例，不是代数**。
+    var objectID: String
+    var pure: Bool
+    /// 创建时刻，`HH:mm:ss.SSS`。
+    var createdAt: String
+    /// 引擎创建早于 `didActivate` 多少秒。**负数 = 晚于**。
+    var secondsBeforeActivation: Double
+    var captureRoute: String
+
+    var bornBeforeActivation: Bool { secondsBeforeActivation > 0 }
+
+    func logLine() -> String {
+        let gap = String(format: "%.3f", abs(secondsBeforeActivation))
+        return "这台引擎的身份：第 \(generation) 代实例（AVAudioEngine 0x\(objectID)），"
+            + "纯播放引擎=\(pure)，创建于 \(createdAt)（didActivate "
+            + (bornBeforeActivation ? "之前 \(gap) 秒" : "之后 \(gap) 秒")
+            + "），采集此刻走 \(captureRoute)"
     }
 }

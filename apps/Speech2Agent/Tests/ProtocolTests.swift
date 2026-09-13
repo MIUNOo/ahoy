@@ -1652,3 +1652,224 @@ final class CallSelfTestTests: XCTestCase {
         )
     }
 }
+
+/// 「只测探针 A」模式（第八轮）。
+///
+/// **为什么又加一轮诊断而不是直接修**：上一轮三段音（A 440 / B 660 / C 880）
+/// 连着响，用户听完的原话是「只响了两声，我感觉 A 并没有响啊」——"感觉"两个
+/// 字说明那次真机往返没换回一个确定的答案，他没法排除自己错过了第一声。这一
+/// 轮把被测对象砍到只剩 A、拉长到 3 秒，末尾用**已经被真机证明能出声**的那条
+/// 路补一声短促的收尾标记音，于是听感只剩两种、没有第三种。
+///
+/// 这个类钉的就是那个「两种、没有第三种」：计划的构成、时长、间隔，以及
+/// 二选一的判据。
+final class CallSelfTestAOnlyTests: XCTestCase {
+
+    // ── 计划的构成 ──────────────────────────────────
+
+    /// 只测 A：**A，然后一声收尾标记音**。多一条 B 或者常规的 C，用户就又
+    /// 分不清自己听到的是第几声了——那正是这一轮要消掉的那个不确定。
+    func testTheAOnlyPlanIsProbeAThenTheMarkAndNothingElse() {
+        let plan = CallSelfTestPlan(aOnly: true)
+        XCTAssertEqual(plan.steps, [.a, .mark])
+        XCTAssertFalse(plan.steps.contains(.b), "B 不跑")
+        XCTAssertFalse(plan.steps.contains(.c), "常规的 C 不跑（标记音走的是同一条路，但它不是探针）")
+        XCTAssertFalse(plan.steps.contains(.d), "D 跑在接听那一刻，从来不归这个状态机推")
+    }
+
+    /// 三样时长间隔一个都不能错：A 3 秒、停 0.5 秒、标记音 0.4 秒。
+    func testTheAOnlyPlanStretchesAAndEndsWithAShortMark() {
+        var plan = CallSelfTestPlan(aOnly: true)
+
+        let first = plan.advance()
+        XCTAssertEqual(first?.probe, .a)
+        XCTAssertEqual(first?.delay, 0, "didActivate 刚到，就是该立刻开播")
+        XCTAssertEqual(first?.seconds, 3, "A 拉长到 3 秒，短了用户没法确定自己听没听见")
+
+        let second = plan.advance()
+        XCTAssertEqual(second?.probe, .mark)
+        XCTAssertEqual(second?.delay, 0.5, "中间那 0.5 秒静默是「两声」而不是「一声」的分界")
+        XCTAssertEqual(second?.seconds, 0.4, "标记音短促，和 A 那声长鸣听感上完全两样")
+
+        XCTAssertTrue(plan.isFinished)
+        XCTAssertNil(plan.advance(), "跑完就得停住，不然通话里会一直响")
+    }
+
+    /// A 那声必须明显比默认模式长——「听漏了」这个可能性就是这一轮要排除的。
+    func testTheAOnlyProbeIsLongerThanTheDefaultOne() {
+        XCTAssertGreaterThan(CallSelfTestPlan.aOnlyProbeSeconds, CallSelfTestPlan.probeSeconds)
+        XCTAssertGreaterThan(CallSelfTestPlan.aOnlyGapSeconds, CallSelfTestPlan.gapSeconds)
+        XCTAssertLessThan(CallSelfTestPlan.markSeconds, CallSelfTestPlan.aOnlyProbeSeconds)
+    }
+
+    /// **关掉这个开关，行为必须和 cb52311 逐字一样**。默认模式是这一轮唯一
+    /// 不许动的东西：动了的话，上一轮那次真机结果就不再能拿来对照。
+    func testTheDefaultPlanIsExactlyWhatItWasBeforeThisRound() {
+        var plan = CallSelfTestPlan()
+        XCTAssertFalse(plan.aOnly)
+        XCTAssertEqual(plan.steps, [.a, .b, .c])
+        for expected in [CallSelfTestProbe.a, .b, .c] {
+            let step = plan.advance()
+            XCTAssertEqual(step?.probe, expected)
+            XCTAssertEqual(step?.seconds, CallSelfTestPlan.probeSeconds)
+        }
+        XCTAssertNil(plan.advance())
+    }
+
+    /// 时长表本身也钉一遍：默认模式下每一步都是 1.5 秒，跟探针是谁无关。
+    func testTheSecondsTableFollowsTheMode() {
+        XCTAssertEqual(CallSelfTestPlan.seconds(for: .a, aOnly: false), 1.5)
+        XCTAssertEqual(CallSelfTestPlan.seconds(for: .c, aOnly: false), 1.5)
+        XCTAssertEqual(CallSelfTestPlan.seconds(for: .a, aOnly: true), 3)
+        XCTAssertEqual(CallSelfTestPlan.seconds(for: .mark, aOnly: true), 0.4)
+    }
+
+    /// A 那声 3 秒的长鸣，在 8k 上就是 24000 帧。日志里「排进多少帧」对不上
+    /// 这个数，说明波形那一步就已经出问题了，后面的读数都不用看。
+    func testTheThreeSecondToneIsTwentyFourThousandFrames() {
+        let samples = CallSelfTestTone.float32(
+            frequency: 440, sampleRate: CallSelfTestPlan.sampleRate,
+            seconds: CallSelfTestPlan.aOnlyProbeSeconds
+        )
+        XCTAssertEqual(samples.count, 24_000)
+        let mark = CallSelfTestTone.int16(
+            frequency: 880, sampleRate: CallSelfTestPlan.sampleRate,
+            seconds: CallSelfTestPlan.markSeconds
+        )
+        XCTAssertEqual(mark.count, 3_200)
+    }
+
+    // ── 收尾标记音是什么、不是什么 ──────────────────
+
+    /// 标记音和探针 C **同频**：它走的本来就是 C 那条路，换个音就等于换了
+    /// 一件被验的事。但它不叫「探针」——它证明的是自检跑完了，不是某条路通了。
+    func testTheMarkRidesTheProvenPathAndIsNotCalledAProbe() {
+        XCTAssertEqual(CallSelfTestProbe.mark.frequency, CallSelfTestProbe.c.frequency)
+        XCTAssertEqual(CallSelfTestProbe.mark.label, "收尾标记音")
+        XCTAssertEqual(CallSelfTestProbe.a.label, "探针 A")
+        XCTAssertTrue(CallSelfTestProbe.mark.what.contains("AVAudioPlayer"))
+    }
+
+    /// 标记音那一行要能自己站住：排进 / 播出帧数 + 中途 `isPlaying`。
+    /// 连它都哑了，我们立刻知道是整场自检没跑起来，而不是 A 的问题。
+    func testTheMarkLineCarriesItsOwnNumbersAndSkipsThePlayerTimeReading() {
+        let line = CallSelfTestResult(
+            probe: .mark, startedAt: "12:00:00.000",
+            playback: CallSelfTestPlayback(
+                scheduledFrames: 3_200, playedFrames: 3_100, isPlayingMidway: true
+            )
+        ).logLine()
+        XCTAssertTrue(line.contains("收尾标记音"))
+        XCTAssertFalse(line.contains("探针 MARK"))
+        XCTAssertTrue(line.contains("排进 3200 帧"))
+        XCTAssertTrue(line.contains("硬件实际播出 3100 帧"))
+        XCTAssertTrue(line.contains("中途 isPlaying=true"))
+        XCTAssertFalse(line.contains("playerTime"), "它走的是 AVAudioPlayer，没有这个读数")
+    }
+
+    // ── A 那一行的信息量 ────────────────────────────
+
+    /// A 这次是主角，它那一行必须把两头的引擎/节点状态都带上：
+    /// 「引擎在跑但节点没播」和「两个都在、就是一帧没出去」是两种不同的病。
+    func testTheProbeALineCarriesEngineAndPlayerStateOnBothSides() {
+        let line = CallSelfTestResult(
+            probe: .a, startedAt: "12:00:00.000",
+            playback: CallSelfTestPlayback(
+                scheduledFrames: 24_000,
+                engineRunningBefore: false, playerPlayingBefore: false,
+                engineRunningAfter: true, playerPlayingAfter: true
+            )
+        ).logLine()
+        XCTAssertTrue(line.contains("播放前 engine.isRunning=false player.isPlaying=false"))
+        XCTAssertTrue(line.contains("播放后 engine.isRunning=true player.isPlaying=true"))
+        XCTAssertTrue(line.contains("一帧都没出去"))
+    }
+
+    /// 没读到这几项的时候（B、C、标记音）不许打空字段——真机日志里一行
+    /// `engine.isRunning=nil` 只会让人以为读到了个假值。
+    func testTheStateFieldsStayOutOfTheLineWhenNobodyReadThem() {
+        let line = CallSelfTestResult(
+            probe: .b, startedAt: "12:00:00.000",
+            playback: CallSelfTestPlayback(scheduledFrames: 12_000, playedFrames: 12_000)
+        ).logLine()
+        XCTAssertFalse(line.contains("播放前"))
+        XCTAssertFalse(line.contains("播放后"))
+    }
+
+    // ── 引擎身份 ────────────────────────────────────
+
+    /// 「这台引擎的身份」那一行。**四项缺一不可**，每一项都直接决定下一步
+    /// 怎么修：第几代实例 / 是哪一个实例 / 是不是纯播放引擎 / 采集在走哪条路。
+    func testTheEngineIdentityLineNamesTheInstanceAndItsBirthOrder() {
+        let line = CallSelfTestEngineIdentity(
+            generation: 3, objectID: "600001a2b3c4", pure: true,
+            createdAt: "12:00:00.100", secondsBeforeActivation: 4.25,
+            captureRoute: "AVCaptureSession 兜底"
+        ).logLine()
+        XCTAssertTrue(line.contains("第 3 代实例"))
+        XCTAssertTrue(line.contains("0x600001a2b3c4"))
+        XCTAssertTrue(line.contains("纯播放引擎=true"))
+        XCTAssertTrue(line.contains("12:00:00.100"))
+        XCTAssertTrue(line.contains("didActivate 之前 4.250 秒"), "早于会话激活出生 = B 那个假设的前提")
+        XCTAssertTrue(line.contains("AVCaptureSession 兜底"))
+    }
+
+    /// 晚于 `didActivate` 出生要说成「之后」。**这一项读反了，整轮结论就反了**
+    /// ——探针 A 和探针 B 的唯一差别就是这个先后。
+    func testAnEngineBornAfterActivationIsSaidSoInWords() {
+        let identity = CallSelfTestEngineIdentity(
+            generation: 1, objectID: "abc", pure: false,
+            createdAt: "12:00:05.000", secondsBeforeActivation: -0.5,
+            captureRoute: "AVAudioEngine 的 tap"
+        )
+        XCTAssertFalse(identity.bornBeforeActivation)
+        XCTAssertTrue(identity.logLine().contains("didActivate 之后 0.500 秒"))
+    }
+
+    // ── 二选一的判据 ────────────────────────────────
+
+    /// 用户耳朵能给的两种答案，日志里各对应一条**可执行的**下一步。
+    func testTheTwoWayConclusionMatchesWhatTheEarHears() {
+        // 听到「长鸣 → 滴」
+        let bothSounded = CallSelfTestConclusion.readAOnly(a: true, mark: true)
+        XCTAssertTrue(bothSounded.contains("本来就能播"))
+        // 只听到「滴」
+        let onlyMark = CallSelfTestConclusion.readAOnly(a: false, mark: true)
+        XCTAssertTrue(onlyMark.contains("didActivate"))
+        XCTAssertTrue(onlyMark.contains("cb52311"), "结论要指名它印证的是哪一轮的推断")
+
+        XCTAssertNotEqual(bothSounded, onlyMark)
+    }
+
+    /// 连标记音都哑了 = 整场自检没跑起来。**这时候绝不能说「A 是哑的」**
+    /// ——那正是上一轮那个"感觉"的来源，这一轮的全部意义就是把它挡掉。
+    func testASilentMarkMeansTheWholeRunNeverHappenedNotThatAIsDead() {
+        let nothing = CallSelfTestConclusion.readAOnly(a: false, mark: false)
+        XCTAssertTrue(nothing.contains("不能据此判 A"))
+        XCTAssertTrue(nothing.contains("系统音量"))
+
+        let onlyA = CallSelfTestConclusion.readAOnly(a: true, mark: false)
+        XCTAssertTrue(onlyA.contains("矛盾"), "A 响而已证明能出声的那条路哑了，先别信，去核对")
+
+        let all = [
+            CallSelfTestConclusion.readAOnly(a: true, mark: true),
+            CallSelfTestConclusion.readAOnly(a: false, mark: true),
+            onlyA, nothing,
+        ]
+        XCTAssertEqual(Set(all).count, 4, "四种组合各说各的，不能有两种撞成同一句")
+    }
+
+    // ── 开关 ────────────────────────────────────────
+
+    /// 从属开关得有自己的键，而且**默认关**：默认开的话，用户下次做常规
+    /// 三选一自检时会拿到一个只测 A 的结果，还以为 B/C 哑了。
+    func testTheAOnlySwitchHasItsOwnKeyAndDefaultsOff() {
+        XCTAssertNotEqual(CallSelfTest.aOnlyKey, CallSelfTest.key)
+        let defaults = UserDefaults.standard
+        defaults.removeObject(forKey: CallSelfTest.aOnlyKey)
+        XCTAssertFalse(CallSelfTest.isAOnly)
+        defaults.set(true, forKey: CallSelfTest.aOnlyKey)
+        XCTAssertTrue(CallSelfTest.isAOnly)
+        defaults.removeObject(forKey: CallSelfTest.aOnlyKey)
+    }
+}

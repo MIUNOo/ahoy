@@ -733,12 +733,17 @@ final class AppModel: ObservableObject {
     func ringSelfTestCall() {
         MainThread.assertOnMain("ringSelfTestCall")
         let taskID = CallSelfTest.taskPrefix + String(UUID().uuidString.prefix(8))
+        let aOnly = CallSelfTest.isAOnly
         let report = IncomingReport(
             sessionID: boundSession?.id ?? "", taskID: taskID,
-            text: "通话内发声自检：接听后会依次播 440 / 660 / 880 Hz 三段测试音",
+            text: aOnly
+                ? "通话内发声自检（只测探针 A）：接听后先播一声 3 秒的 440Hz 长鸣，停 0.5 秒，再补一声短促的 880Hz 收尾标记音"
+                : "通话内发声自检：接听后会依次播 440 / 660 / 880 Hz 三段测试音",
             kind: "done"
         )
-        CallSelfTestRunner.log("手动触发自检来电 \(taskID)")
+        CallSelfTestRunner.log(
+            "手动触发自检来电 \(taskID)（\(aOnly ? "只测探针 A" : "三条探针 A/B/C")）"
+        )
         // App 内那条横幅也挂上：万一 CallKit 的全屏 UI 又没起来，还能从横幅
         // 上按「接听」走同一条路（`acceptReport`）。
         incomingReport = report

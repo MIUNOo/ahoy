@@ -146,6 +146,7 @@ extension CallProvider: CXProviderDelegate {
 
     nonisolated func provider(_ provider: CXProvider, perform action: CXAnswerCallAction) {
         MainThread.run {
+            let receivedAt = CallSelfTest.stamp()
             guard let taskID = self.tasksByCall[action.callUUID] else {
                 action.fail()
                 return
@@ -155,9 +156,64 @@ extension CallProvider: CXProviderDelegate {
             // （`didActivate`），锁屏状态下才出得了声。谁在这儿顺手 `end` 一下，
             // 用户听到的就是 M7 报的那句「什么也没说就挂了」。
             AppLog.info("来电被接听 \(taskID)，通话保持到播报念完")
+            // ── 四个锚点 ①②③（第七轮，只在自检开着时打）────────────
+            //
+            // **这几行回答的是一个到现在都没人答得上来的问题**：answer action
+            // 收到、会话配置完成、`fulfill()` 完成、`didActivate` 到达，
+            // 这四件事的真实先后。
+            //
+            // 现在这条路的实情是：**先 fulfill，再走 `onAccept`**，而 `onAccept`
+            // 那条链路上一行会话配置都没有——`AudioIO.activateSession()` 第一句
+            // 看见 `callKitPending` 就整个 return（见那边 `mayTouchSession` 的
+            // 注释）。真正配 category 的地方是报来电**之前**的
+            // `AudioIO.prepareForCallKitCall()`，而且是异步排到 `AudioIO` 自己
+            // 那条队列上做的，和这里隔着好几毫秒和一次线程切换。
+            //
+            // 苹果的规矩是反过来的：在 answer action 的 handler 里**先**把
+            // category / mode 配好，**然后**才 `fulfill()`，系统之后才去激活会话
+            // 并回调 `didActivate`。探针 D 就是把这件事单独试一次。
+            if CallSelfTest.isOn {
+                CallSelfTestRunner.log("锚点① answer action 收到 \(receivedAt)")
+                let configuredAt = self.runProbeD()
+                CallSelfTestRunner.log("锚点② 会话配置完成 \(configuredAt)")
+            }
             action.fulfill()
+            if CallSelfTest.isOn {
+                CallSelfTestRunner.log("锚点③ fulfill() 完成 \(CallSelfTest.stamp())")
+            }
             self.onAccept?(taskID)
         }
+    }
+
+    /// **探针 D**：在 `fulfill()` 之前、**同步**地把 `AVAudioSession` 配成这条
+    /// 链路通话该用的样子。返回配完那一刻的时间戳。
+    ///
+    /// **参数照抄 `AudioIO.configureSessionCategory`**（`.playAndRecord` +
+    /// `.voiceChat` + `[.defaultToSpeaker, .allowBluetooth]`），一个字都不自创
+    /// ——自创的话这次真机往返验的就不是同一条链路了。
+    ///
+    /// **不 `setActive`**：CallKit 通话里会话的激活权归系统，这里只配不激活，
+    /// 这也是 `AudioIO` 全文件的铁律。
+    ///
+    /// **只在自检开着时才调**。关着的时候这个方法一次都不会被执行，接听那条路
+    /// 和以前逐字一样。
+    private func runProbeD() -> String {
+        let session = AVAudioSession.sharedInstance()
+        CallSelfTestRunner.log(CallSelfTestRunner.sessionSnapshot("探针 D 之前"))
+        do {
+            try session.setCategory(
+                .playAndRecord, mode: .voiceChat,
+                options: [.defaultToSpeaker, .allowBluetooth]
+            )
+            CallSelfTestRunner.log(
+                "探针 D：fulfill 之前同步配好会话（playAndRecord / voiceChat / "
+                + "defaultToSpeaker+allowBluetooth），没有 setActive"
+            )
+        } catch {
+            CallSelfTestRunner.warn("探针 D 配会话失败：" + CallSelfTestFailure.describe(error))
+        }
+        CallSelfTestRunner.log(CallSelfTestRunner.sessionSnapshot("探针 D 之后"))
+        return CallSelfTest.stamp()
     }
 
     nonisolated func provider(_ provider: CXProvider, perform action: CXEndCallAction) {
@@ -179,6 +235,11 @@ extension CallProvider: CXProviderDelegate {
         _ provider: CXProvider, didActivate audioSession: AVAudioSession
     ) {
         MainThread.run {
+            // 四个锚点里的最后一个。和上面那三个并排读，「配置到底早于还是晚于
+            // fulfill」「fulfill 到 didActivate 隔了多久」一眼可查。
+            if CallSelfTest.isOn {
+                CallSelfTestRunner.log("锚点④ didActivate 到达 \(CallSelfTest.stamp())")
+            }
             self.onAudioSessionActivated?()
         }
     }

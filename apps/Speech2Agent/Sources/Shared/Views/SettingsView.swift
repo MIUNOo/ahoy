@@ -3,7 +3,11 @@ import SwiftUI
 /// 网关地址 + token。首启弹一次，之后从列表页的齿轮进。
 struct SettingsView: View {
     @EnvironmentObject private var settings: AppSettings
+    @EnvironmentObject private var model: AppModel
     @Environment(\.dismiss) private var dismiss
+    /// 通话内发声自检（第七轮）。**默认关**，键名在 `CallSelfTest.key`——
+    /// 非视图代码（`CallProvider`、`AppModel`）读的是同一个键。
+    @AppStorage(CallSelfTest.key) private var callSelfTest = false
     var onSave: () -> Void
 
     var body: some View {
@@ -41,6 +45,20 @@ struct SettingsView: View {
                 Toggle("值班：退到后台也保持连接，能接回拨", isOn: $settings.onDuty)
                 Text("开着的话锁屏、切到别的 App 也能响铃接回拨，代价是更耗电；关掉之后退后台不久 App 就会被系统冻住，只能靠 Bark 通知兜底。")
                     .font(.caption2).foregroundStyle(.secondary)
+            }
+            #endif
+            #if os(iOS)
+            // 调试开关，刻意摆在最下面、字最小：它不是给日常用的。
+            VStack(alignment: .leading, spacing: 6) {
+                Toggle("通话内发声自检（调试）", isOn: $callSelfTest)
+                Text("开着的时候，接听来电后只依次播 440 / 660 / 880 Hz 三段测试音（各 1.5 秒），不念播报、也不会自动挂断；结果在日志里搜「\(CallSelfTest.logPrefix)」。平时请关掉。")
+                    .font(.caption2).foregroundStyle(.secondary)
+                if callSelfTest {
+                    Button("触发一通自检来电") { model.ringSelfTestCall() }
+                        .buttonStyle(.bordered)
+                    Text("按下之后锁屏/全屏来电 UI 会响，接听，然后把手机放在耳边或外放听这三段音。")
+                        .font(.caption2).foregroundStyle(.secondary)
+                }
             }
             #endif
             if let path = AppLog.fileURL?.path {

@@ -2202,6 +2202,95 @@ final class AudioIO: @unchecked Sendable {
         rig.player.stop()
         rig.player.play()
     }
+
+    // ── 通话内发声自检（第七轮）────────────────────────
+
+    #if os(iOS)
+    /// **自检探针 A**：拿 App 当前这台引擎和播放节点，播一段我们自己在内存里
+    /// 算出来的正弦波。
+    ///
+    /// **它是对照组，所以刻意什么都不修**：不动会话、不换实例、不装 tap、
+    /// 不碰 `inputNode`——要的就是把「现在失败的那条路」原样再跑一遍，好和
+    /// B（新引擎）、C（绕开 AVAudioEngine）对照。唯一的例外是引擎/播放节点
+    /// 没在跑时把它们拉起来：连跑都没跑的话这条探针什么也证明不了。
+    ///
+    /// 帧数用两套算法各读一遍，理由见 `CallSelfTestPlayback`。
+    func runSelfTestProbeA(
+        samples: [Float], waitSeconds: Double,
+        completion: @escaping (CallSelfTestPlayback) -> Void
+    ) {
+        queue.async { [self] in
+            guard let rig else {
+                completion(CallSelfTestPlayback(error: "引擎还没建出来"))
+                return
+            }
+            CallSelfTestRunner.log(
+                "探针 A 用的是第 \(rig.generation) 代引擎：" + playbackDiagnostics()
+            )
+            var startError: String?
+            if !rig.engine.isRunning {
+                do {
+                    rig.engine.prepare()
+                    try rig.engine.start()
+                } catch {
+                    startError = "engine.start() " + CallSelfTestFailure.describe(error)
+                }
+            }
+            if !rig.player.isPlaying { rig.player.play() }
+            guard let buffer = Self.selfTestBuffer(samples: samples, format: playFormat) else {
+                completion(CallSelfTestPlayback(
+                    error: [startError, "造不出 PCM buffer"]
+                        .compactMap { $0 }.joined(separator: "；")
+                ))
+                return
+            }
+            let scheduled = Int(buffer.frameLength)
+            let before = Self.selfTestPlayerSampleTime(rig.player)
+            let played = OSAllocatedUnfairLock(initialState: 0)
+            rig.player.scheduleBuffer(
+                buffer, at: nil, options: [], completionCallbackType: .dataPlayedBack
+            ) { _ in
+                played.withLock { $0 += scheduled }
+            }
+            queue.asyncAfter(deadline: .now() + waitSeconds) {
+                let after = Self.selfTestPlayerSampleTime(rig.player)
+                completion(CallSelfTestPlayback(
+                    scheduledFrames: scheduled,
+                    playedFrames: played.withLock { $0 },
+                    renderTimeFrames: CallSelfTestMath.playedFrames(
+                        startSampleTime: before, endSampleTime: after
+                    ),
+                    error: startError
+                ))
+            }
+        }
+    }
+
+    /// `[Float]` → `AVAudioPCMBuffer`。探针 A、B 共用。
+    static func selfTestBuffer(samples: [Float], format: AVAudioFormat) -> AVAudioPCMBuffer? {
+        guard !samples.isEmpty,
+              let buffer = AVAudioPCMBuffer(
+                  pcmFormat: format, frameCapacity: AVAudioFrameCount(samples.count)
+              ),
+              let channel = buffer.floatChannelData
+        else { return nil }
+        buffer.frameLength = AVAudioFrameCount(samples.count)
+        samples.withUnsafeBufferPointer { source in
+            guard let base = source.baseAddress else { return }
+            channel[0].update(from: base, count: samples.count)
+        }
+        return buffer
+    }
+
+    /// 播放节点此刻渲染到第几个采样。节点还没开始渲染时是 `nil`，
+    /// 换算规则见 `CallSelfTestMath.playedFrames(startSampleTime:endSampleTime:)`。
+    static func selfTestPlayerSampleTime(_ player: AVAudioPlayerNode) -> Int64? {
+        guard let nodeTime = player.lastRenderTime,
+              let playerTime = player.playerTime(forNodeTime: nodeTime)
+        else { return nil }
+        return playerTime.sampleTime
+    }
+    #endif
 }
 
 /// 让 `AVAudioEngine` 能走 `EngineGuard`。协议是我们自己的，写在这里是因为
@@ -2210,3 +2299,274 @@ extension AVAudioEngine: RestartableAudioEngine {
     func prepareToStart() { prepare() }
     func startEngine() throws { try start() }
 }
+
+#if os(iOS)
+/// 通话内发声自检的执行器（第七轮）。
+///
+/// **这一轮不修功能，只加诊断**。前六轮每一轮都是「基于一个未经验证的推测改
+/// 一处 → 等用户拿 iPhone 试 → 通话里还是一个字都听不见」，第六轮那台「终身
+/// 不碰 `inputNode` 的纯播放引擎」是最后一个这样的推测，真机上照样哑。所以
+/// 这一轮把 ASR / 网关 / TTS / 报告流水线整个摘掉，在 CallKit 激活的会话里
+/// 只播自己生成的正弦波，分三条互相独立的播放路径走一遍：
+///
+/// - **A**：App 现有的那台 `AVAudioEngine`（现在失败的那条路，对照组）；
+/// - **B**：`didActivate` 之后才 new 出来的一台全新引擎；
+/// - **C**：完全绕开 `AVAudioEngine`，WAV 文件 + `AVAudioPlayer`。
+///
+/// 三条组合起来能一次定案，判读表在 `CallSelfTestConclusion`（它那一行也会
+/// 被直接打进日志，不用读日志的人自己推）。
+///
+/// **纯逻辑都不在这里**：波形、WAV 头、状态机、帧数换算、判读全在
+/// `AudioPolicy.swift`（那个文件不 import AVFoundation，能被单测钉住）。
+/// 这个类只负责把它们翻译成对音频框架的调用，以及把现场打进日志。
+final class CallSelfTestRunner: @unchecked Sendable {
+    /// 三条探针串行地跑在这条队列上。**不能用 `AudioIO` 那条**：探针 A 会在
+    /// 那上面排 1.5 秒的延迟检查，共用的话 B、C 会被它顶到后面去。
+    private let queue = DispatchQueue(label: "call-self-test")
+    private var plan = CallSelfTestPlan()
+    private var sounded: [CallSelfTestProbe: Bool] = [:]
+    private var running = false
+    /// 探针 B 那台一次性引擎。跑完立刻停掉并放掉——留着它就等于在这台机器上
+    /// 又多了一个「输出端亮着」的引擎，会污染下一次自检。
+    private var probeBEngine: AVAudioEngine?
+    private var probeBPlayer: AVAudioPlayerNode?
+    /// 探针 C 那个播放器。**必须留住引用**：不留的话它会在函数返回时被释放，
+    /// 表现是「play() 返回 true 然后一声不响」。
+    private var probeCPlayer: AVAudioPlayer?
+
+    static func log(_ message: String) {
+        AppLog.info("\(CallSelfTest.logPrefix) \(message)")
+    }
+
+    static func warn(_ message: String) {
+        AppLog.warn("\(CallSelfTest.logPrefix) \(message)")
+    }
+
+    /// 会话此刻的全部现场。`didActivate` 那一刻、以及每个探针开始前各打一次。
+    ///
+    /// **这十项缺一不可**：category / mode / options 决定系统怎么给路由；
+    /// 采样率和 `ioBufferDuration` 是硬件那一侧的实况；系统音量是 0 的话
+    /// 一切正常也照样听不见；`isOtherAudioPlaying` 和
+    /// `secondaryAudioShouldBeSilencedHint` 说明是不是别人占着这条路；
+    /// `currentRoute` 的 outputs / inputs 才是声音真正会从哪儿出来。
+    static func sessionSnapshot(_ when: String) -> String {
+        let session = AVAudioSession.sharedInstance()
+        func ports(_ list: [AVAudioSessionPortDescription]) -> String {
+            list.isEmpty
+                ? "空"
+                : list.map { "\($0.portType.rawValue):\($0.portName)" }.joined(separator: "+")
+        }
+        return "\(when) 会话现场："
+            + "category=\(session.category.rawValue)"
+            + " mode=\(session.mode.rawValue)"
+            + " options=\(session.categoryOptions.rawValue)"
+            + " 采样率=\(Int(session.sampleRate))Hz"
+            + " ioBufferDuration=\(String(format: "%.4f", session.ioBufferDuration))s"
+            + " 系统音量=\(String(format: "%.2f", session.outputVolume))"
+            + " 别人在放音频=\(session.isOtherAudioPlaying)"
+            + " 该让路提示=\(session.secondaryAudioShouldBeSilencedHint)"
+            + " outputs=[\(ports(session.currentRoute.outputs))]"
+            + " inputs=[\(ports(session.currentRoute.inputs))]"
+    }
+
+    /// `didActivate` 到达之后开跑。**只从 `AppModel` 那一处调**，而且挡在
+    /// `CallSelfTest.isOn` 后面。
+    func run(using audio: AudioIO) {
+        queue.async { [self] in
+            guard !running else {
+                Self.warn("上一轮自检还没跑完，这次忽略")
+                return
+            }
+            running = true
+            plan = CallSelfTestPlan()
+            sounded = [:]
+            Self.log(
+                "自检开始（\(CallSelfTest.stamp())）：三条发声探针各 "
+                + "\(CallSelfTestPlan.probeSeconds) 秒，中间隔 \(CallSelfTestPlan.gapSeconds) 秒；"
+                + "全程只播自己生成的正弦波，不碰网关 / TTS / 已排队的报告音频"
+            )
+            Self.log(Self.sessionSnapshot("didActivate 那一刻"))
+            step(audio)
+        }
+    }
+
+    private func step(_ audio: AudioIO) {
+        guard let next = plan.advance() else {
+            running = false
+            Self.log("三条探针跑完。" + CallSelfTestConclusion.read(
+                a: sounded[.a] ?? false, b: sounded[.b] ?? false, c: sounded[.c] ?? false
+            ))
+            Self.log("通话保持不动（自检不挂电话、也不播报告），听完自己按红键挂断即可")
+            return
+        }
+        queue.asyncAfter(deadline: .now() + next.delay) { [self] in
+            let started = CallSelfTest.stamp()
+            Self.log(Self.sessionSnapshot("探针 \(next.probe.letter) 开始前（\(started)）"))
+            let samples = CallSelfTestTone.float32(
+                frequency: next.probe.frequency ?? 0,
+                sampleRate: CallSelfTestPlan.sampleRate,
+                seconds: CallSelfTestPlan.probeSeconds
+            )
+            switch next.probe {
+            case .a:
+                audio.runSelfTestProbeA(
+                    samples: samples, waitSeconds: CallSelfTestPlan.probeSeconds
+                ) { [self] playback in
+                    // 回调落在 `AudioIO` 自己的队列上，先跳回我们这条。
+                    queue.async { finish(next.probe, started, playback, audio) }
+                }
+            case .b:
+                runProbeB(samples: samples) { [self] playback in
+                    finish(next.probe, started, playback, audio)
+                }
+            case .c:
+                runProbeC { [self] playback in
+                    finish(next.probe, started, playback, audio)
+                }
+            case .d:
+                // 走不到：D 跑在接听那一刻（`CallProvider`），不在这个状态机里
+                // （见 `CallSelfTestPlan.order`）。留着只为 switch 穷尽。
+                finish(next.probe, started, CallSelfTestPlayback(), audio)
+            }
+        }
+    }
+
+    private func finish(
+        _ probe: CallSelfTestProbe, _ startedAt: String,
+        _ playback: CallSelfTestPlayback, _ audio: AudioIO
+    ) {
+        let result = CallSelfTestResult(probe: probe, startedAt: startedAt, playback: playback)
+        sounded[probe] = result.soundedOut
+        Self.log(result.logLine())
+        step(audio)
+    }
+
+    // ── 探针 B：didActivate 之后才新建的引擎 ──────────────
+
+    /// **整台引擎都是 `didActivate` 之后才 new 出来的**，而且从生到死没有
+    /// 任何一行代码读过它的 `inputNode`——这正是要验的那个假设。
+    private func runProbeB(
+        samples: [Float], completion: @escaping (CallSelfTestPlayback) -> Void
+    ) {
+        guard let format = AVAudioFormat(
+            standardFormatWithSampleRate: CallSelfTestPlan.sampleRate, channels: 1
+        ) else {
+            completion(CallSelfTestPlayback(error: "造不出 8k 单声道格式"))
+            return
+        }
+        let engine = AVAudioEngine()
+        let player = AVAudioPlayerNode()
+        engine.attach(player)
+        engine.connect(player, to: engine.mainMixerNode, format: format)
+        probeBEngine = engine
+        probeBPlayer = player
+        do {
+            engine.prepare()
+            try engine.start()
+        } catch {
+            completion(CallSelfTestPlayback(
+                error: "engine.start() " + CallSelfTestFailure.describe(error)
+            ))
+            releaseProbeB()
+            return
+        }
+        guard let buffer = AudioIO.selfTestBuffer(samples: samples, format: format) else {
+            completion(CallSelfTestPlayback(error: "造不出 PCM buffer"))
+            releaseProbeB()
+            return
+        }
+        Self.log(
+            "探针 B 的新引擎已启动："
+            + "outputNode=\(engine.outputNode.outputFormat(forBus: 0)) "
+            + "mainMixer=\(engine.mainMixerNode.outputFormat(forBus: 0))"
+        )
+        let scheduled = Int(buffer.frameLength)
+        let played = OSAllocatedUnfairLock(initialState: 0)
+        player.scheduleBuffer(
+            buffer, at: nil, options: [], completionCallbackType: .dataPlayedBack
+        ) { _ in
+            played.withLock { $0 += scheduled }
+        }
+        player.play()
+        let before = AudioIO.selfTestPlayerSampleTime(player)
+        queue.asyncAfter(deadline: .now() + CallSelfTestPlan.probeSeconds) { [self] in
+            let after = AudioIO.selfTestPlayerSampleTime(player)
+            completion(CallSelfTestPlayback(
+                scheduledFrames: scheduled,
+                playedFrames: played.withLock { $0 },
+                renderTimeFrames: CallSelfTestMath.playedFrames(
+                    startSampleTime: before, endSampleTime: after
+                )
+            ))
+            releaseProbeB()
+        }
+    }
+
+    private func releaseProbeB() {
+        probeBPlayer?.stop()
+        probeBEngine?.stop()
+        probeBPlayer = nil
+        probeBEngine = nil
+    }
+
+    // ── 探针 C：绕开 AVAudioEngine ──────────────────────
+
+    /// 写一个 WAV 到临时目录，用 `AVAudioPlayer` 播。
+    ///
+    /// **这条路和 `AVAudioEngine` 的 I/O 单元没有任何关系**，所以它是整个
+    /// 自检里信息量最大的一条：C 出声而 A/B 不出声，结论就是「通话内播放别用
+    /// `AVAudioEngine`」，后续直接改成文件 + `AVAudioPlayer` 播报。
+    private func runProbeC(completion: @escaping (CallSelfTestPlayback) -> Void) {
+        let samples = CallSelfTestTone.int16(
+            frequency: CallSelfTestProbe.c.frequency ?? 880,
+            sampleRate: CallSelfTestPlan.sampleRate,
+            seconds: CallSelfTestPlan.probeSeconds
+        )
+        let bytes = CallSelfTestWav.data(samples: samples, sampleRate: CallSelfTestPlan.sampleRate)
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("call-self-test-880.wav")
+        let player: AVAudioPlayer
+        do {
+            try bytes.write(to: url, options: .atomic)
+            player = try AVAudioPlayer(contentsOf: url)
+        } catch {
+            completion(CallSelfTestPlayback(
+                error: "写/开 WAV 失败 " + CallSelfTestFailure.describe(error)
+            ))
+            return
+        }
+        probeCPlayer = player
+        player.volume = 1
+        player.prepareToPlay()
+        let accepted = player.play()
+        Self.log(
+            "探针 C：\(bytes.count) 字节 WAV 落到 \(url.lastPathComponent)，"
+            + "play() 返回 \(accepted)，文件时长 \(String(format: "%.2f", player.duration)) 秒"
+        )
+        let midway = OSAllocatedUnfairLock<Bool?>(initialState: nil)
+        // **`currentTime` 要取两次的最大值**：播完之后它会归零，只在结束那一刻
+        // 读的话，一段播得好好的音频会被读成 0 帧——那正好是这一轮最不能读错的数。
+        let peak = OSAllocatedUnfairLock(initialState: 0.0)
+        queue.asyncAfter(deadline: .now() + CallSelfTestPlan.probeSeconds / 2) {
+            midway.withLock { $0 = player.isPlaying }
+            peak.withLock { $0 = max($0, player.currentTime) }
+        }
+        queue.asyncAfter(deadline: .now() + CallSelfTestPlan.probeSeconds) { [self] in
+            let seconds = peak.withLock { value -> Double in
+                value = max(value, player.currentTime)
+                return value
+            }
+            completion(CallSelfTestPlayback(
+                scheduledFrames: samples.count,
+                playedFrames: CallSelfTestMath.playedFrames(
+                    currentTime: seconds, sampleRate: CallSelfTestPlan.sampleRate
+                ),
+                isPlayingMidway: midway.withLock { $0 },
+                error: accepted ? nil : "AVAudioPlayer.play() 返回 false"
+            ))
+            player.stop()
+            probeCPlayer = nil
+        }
+    }
+}
+#endif

@@ -826,3 +826,307 @@ struct LocalSpeechState: Equatable {
         speakingID = nil
     }
 }
+
+// ── 通话内发声自检（第七轮）──────────────────────────────
+//
+// **这一段不修任何功能，只加诊断。** 前六轮每一轮都是「基于一个未经验证的
+// 推测改一处 → 等用户拿 iPhone 试 → 通话里还是一个字都听不见」。第六轮那台
+// 「终身不碰 inputNode 的纯播放引擎」是最后一个这样的推测，真机上照样哑，
+// 所以这一轮换个做法：**把 ASR、网关、TTS、报告流水线整个摘掉**，在通话里
+// 只播我们自己在内存里按 sin 算出来的正弦波，分三条互相独立的播放路径走一遍，
+// 看哪一条能在 CallKit 激活的会话里真的把帧推到硬件上。
+//
+// 这个文件里的都是**不碰 AVFoundation 的纯逻辑**（波形生成、WAV 头、状态机、
+// 帧数换算、判读），所以能被单测钉住；真正碰音频框架的执行器在
+// `AudioIO.swift` 末尾的 `CallSelfTestRunner`。
+
+/// 「通话内发声自检」这个调试开关，以及和它绑在一起的几个常量。
+///
+/// **默认关**，关着的时候整条链路的行为和以前逐字一样——自检的每一处
+/// 分支都挡在 `CallSelfTest.isOn` 后面。
+enum CallSelfTest {
+    /// `UserDefaults` 的键。**只在这里出现一次**：视图那边用
+    /// `@AppStorage(CallSelfTest.key)`，非视图代码（`CallProvider`、`AppModel`）
+    /// 用下面的 `isOn`，两边是同一个键、同一份 `UserDefaults`，不会各说各话。
+    static let key = "callSelfTest"
+
+    /// 日志前缀。真机日志里搜这四个字就能把这一轮的所有诊断捞出来。
+    static let logPrefix = "[通话自检]"
+
+    /// 自检来电的 `task_id` 前缀。带上它的那条「播报」不走网关、不发任何帧、
+    /// 不上超时闹钟、不触发降级挂断——见 `AppModel.acceptReport`。
+    static let taskPrefix = "selftest-"
+
+    /// 非视图代码读开关。
+    static var isOn: Bool { UserDefaults.standard.bool(forKey: key) }
+
+    static func isSelfTestTask(_ taskID: String) -> Bool { taskID.hasPrefix(taskPrefix) }
+
+    /// 带毫秒的时间戳。**四个锚点全靠它**：answer action 收到、会话配置完成、
+    /// `fulfill()` 完成、`didActivate` 到达——这四件事的真实先后是这一轮要
+    /// 回答的问题之一，秒级精度看不出来。
+    static func stamp(_ date: Date = Date()) -> String { stamper.string(from: date) }
+
+    private static let stamper: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm:ss.SSS"
+        return f
+    }()
+}
+
+/// 自检的四个探针。
+enum CallSelfTestProbe: String, CaseIterable, Equatable {
+    /// **D**：接听那一刻、`action.fulfill()` **之前**，同步地把 `AVAudioSession`
+    /// 配成通话该用的样子。它自己不发声，改的是 A/B/C 的前置条件，所以排在
+    /// 最前面，也不归 `CallSelfTestPlan` 推（它跑在 `CXAnswerCallAction` 的
+    /// handler 里，比 `didActivate` 早）。
+    case d
+    /// **A**：App 当前那台 `AVAudioEngine` / `AVAudioPlayerNode`，也就是现在
+    /// 失败的那条路。**对照组**。
+    case a
+    /// **B**：`didActivate` **之后**才 new 出来的一台全新引擎。验的是
+    /// 「引擎必须在会话激活后才创建」这个假设。
+    case b
+    /// **C**：完全绕开 `AVAudioEngine`——写个 WAV 到临时目录，用
+    /// `AVAudioPlayer` 播。这条路和 `AVAudioEngine` 的 I/O 单元没有任何关系，
+    /// 是整个自检里信息量最大的一条。
+    case c
+
+    var letter: String { rawValue.uppercased() }
+
+    /// 播多少赫兹。三条发声探针各给一个能一耳朵分得开的频率，用户听到第几声
+    /// 就知道走到哪条路了；D 不发声。
+    var frequency: Double? {
+        switch self {
+        case .d: return nil
+        case .a: return 440
+        case .b: return 660
+        case .c: return 880
+        }
+    }
+
+    var what: String {
+        switch self {
+        case .d: return "fulfill 之前同步配好会话"
+        case .a: return "现有播放引擎，对照组"
+        case .b: return "didActivate 之后新建的引擎"
+        case .c: return "绕开 AVAudioEngine，WAV + AVAudioPlayer"
+        }
+    }
+}
+
+/// 三条发声探针的推进顺序。**纯状态机**，好在单测里把顺序和间隔钉死——
+/// 真机上跑歪了（比如两条探针叠在一起播）会让读数完全没法判读。
+struct CallSelfTestPlan: Equatable {
+    /// 一条探针播多久。1.5 秒和 `CallPlaybackWatchdog.silenceSeconds` 对齐：
+    /// 那是这个项目里已经验过的「正常链路上早该出声了」的时长。
+    static let probeSeconds: Double = 1.5
+    /// 两条探针之间空多久。留一小段静默，用户听得出这是三段而不是一段。
+    static let gapSeconds: Double = 0.3
+    /// 正弦波用 8k —— 和 `AudioIO.playFormat` 一致。探针 A 因此是真的
+    /// 「照现在这条路原样跑一遍」，不额外引入一次重采样。
+    static let sampleRate: Double = 8000
+    /// D 不在这里，理由见 `CallSelfTestProbe.d`。
+    static let order: [CallSelfTestProbe] = [.a, .b, .c]
+
+    private(set) var done = 0
+
+    /// 下一个探针，以及在它开始之前该等多久。跑完了给 `nil`。
+    /// 第一条不等（`didActivate` 刚到，就是该立刻开播）。
+    mutating func advance() -> (probe: CallSelfTestProbe, delay: Double)? {
+        guard done < Self.order.count else { return nil }
+        let probe = Self.order[done]
+        let delay = done == 0 ? 0 : Self.gapSeconds
+        done += 1
+        return (probe, delay)
+    }
+
+    var isFinished: Bool { done >= Self.order.count }
+}
+
+/// 自检用的正弦波。
+///
+/// **为什么必须自己算**：不依赖网络、不依赖 TTS、不依赖任何已排队的报告音频，
+/// 也不读任何资源文件——这样「没声音」就只可能是播放路径本身的问题，
+/// 排除掉了前六轮一直混在里面的那些变量。
+enum CallSelfTestTone {
+    /// 幅度留一截余量。满幅在混音器 8k → 48k 升采样之后容易削顶，
+    /// 削顶的失真会给「到底有没有出声」这个判断多加一层噪音。
+    static let amplitude: Double = 0.6
+
+    static func frameCount(sampleRate: Double, seconds: Double) -> Int {
+        guard sampleRate > 0, seconds > 0 else { return 0 }
+        return Int((sampleRate * seconds).rounded())
+    }
+
+    /// `AVAudioPlayerNode` 吃的那种 [-1, 1] 的 Float（探针 A、B 用）。
+    static func float32(frequency: Double, sampleRate: Double, seconds: Double) -> [Float] {
+        let count = frameCount(sampleRate: sampleRate, seconds: seconds)
+        guard count > 0, frequency > 0 else { return [] }
+        let step = 2 * Double.pi * frequency / sampleRate
+        return (0..<count).map { Float(sin(step * Double($0)) * amplitude) }
+    }
+
+    /// 同一段波形的 16 位版本（探针 C 写 WAV 用）。
+    static func int16(frequency: Double, sampleRate: Double, seconds: Double) -> [Int16] {
+        float32(frequency: frequency, sampleRate: sampleRate, seconds: seconds).map {
+            Int16(($0 * 32_767).rounded())
+        }
+    }
+}
+
+/// 最小的 canonical WAV：44 字节头 + 小端 PCM。
+///
+/// **为什么自己拼头而不用 `AVAudioFile`**：探针 C 的全部意义是「这条路和
+/// `AVAudioEngine` 的 I/O 单元没有任何关系」。用 `AVAudioFile` 写文件等于
+/// 又把 AVFoundation 的音频栈拉回来，也就验不到我们想验的那件事了。
+/// 44 字节照 RIFF 规范手写，每个字段都能被单测钉住。
+enum CallSelfTestWav {
+    static let headerBytes = 44
+    static let bitsPerSample = 16
+
+    static func data(samples: [Int16], sampleRate: Double, channels: Int = 1) -> Data {
+        var out = header(sampleCount: samples.count, sampleRate: sampleRate, channels: channels)
+        out.reserveCapacity(headerBytes + samples.count * 2)
+        for sample in samples {
+            let bits = UInt16(bitPattern: sample)
+            out.append(UInt8(bits & 0xFF))
+            out.append(UInt8(bits >> 8))
+        }
+        return out
+    }
+
+    static func header(sampleCount: Int, sampleRate: Double, channels: Int = 1) -> Data {
+        let blockAlign = channels * bitsPerSample / 8
+        let dataBytes = sampleCount * blockAlign
+        var out = Data()
+        func ascii(_ text: String) { out.append(contentsOf: Array(text.utf8)) }
+        func u32(_ value: Int) {
+            let v = UInt32(truncatingIfNeeded: value)
+            out.append(contentsOf: [
+                UInt8(v & 0xFF), UInt8((v >> 8) & 0xFF),
+                UInt8((v >> 16) & 0xFF), UInt8((v >> 24) & 0xFF),
+            ])
+        }
+        func u16(_ value: Int) {
+            let v = UInt16(truncatingIfNeeded: value)
+            out.append(contentsOf: [UInt8(v & 0xFF), UInt8(v >> 8)])
+        }
+        ascii("RIFF"); u32(36 + dataBytes); ascii("WAVE")
+        ascii("fmt "); u32(16); u16(1); u16(channels)
+        u32(Int(sampleRate)); u32(Int(sampleRate) * blockAlign)
+        u16(blockAlign); u16(bitsPerSample)
+        ascii("data"); u32(dataBytes)
+        return out
+    }
+}
+
+/// 帧数换算。**「硬件实际播出多少帧」是这整轮唯一算数的那个数**，
+/// 所以怎么算出来的必须能被单测钉住。
+enum CallSelfTestMath {
+    /// A/B：`player.lastRenderTime` → `player.playerTime(forNodeTime:)` 的
+    /// `sampleTime` 差值。
+    ///
+    /// **拿不到起点按 0 算**：`play()` 之后播放节点自己的时间线就是从 0 开始
+    /// 数的，而在渲染出第一块之前 `playerTime(forNodeTime:)` 会给 `nil`——
+    /// 那时候起点本来就是 0。**拿不到终点才是真的一帧都没走**。
+    static func playedFrames(startSampleTime: Int64?, endSampleTime: Int64?) -> Int {
+        guard let end = endSampleTime else { return 0 }
+        let start = startSampleTime ?? 0
+        return end > start ? Int(end - start) : 0
+    }
+
+    /// C：`AVAudioPlayer.currentTime`（秒）→ 播出帧数。
+    static func playedFrames(currentTime: Double, sampleRate: Double) -> Int {
+        guard currentTime > 0, sampleRate > 0 else { return 0 }
+        return Int((currentTime * sampleRate).rounded())
+    }
+}
+
+/// `NSError` 的三样一起打。
+///
+/// **只打 `localizedDescription` 等于什么都没说**：CoreAudio 那类
+/// `OSStatus` 错误的 description 全是一句「The operation couldn't be
+/// completed.」，真正认得出病因的是 domain 和 code（比如 `561017449`
+/// = `'!pri'`，优先级不够）。
+enum CallSelfTestFailure {
+    static func describe(_ error: Error) -> String {
+        let ns = error as NSError
+        return "domain=\(ns.domain) code=\(ns.code)「\(ns.localizedDescription)」"
+    }
+}
+
+/// 一条播放路径跑完之后的读数。
+struct CallSelfTestPlayback: Equatable {
+    /// 排进去多少帧。
+    var scheduledFrames = 0
+    /// **硬件实际播出多少帧**。A/B 来自 `.dataPlayedBack` 回调（项目里现有的
+    /// 算法，见 `PlaybackTally.playedFrames` 上的注释——那是唯一能问到硬件
+    /// 那一侧的回调），C 来自 `AVAudioPlayer.currentTime` 换算。
+    var playedFrames = 0
+    /// A/B 专有的第二个读数：`playerTime` 的 `sampleTime` 差值。
+    ///
+    /// **两套算法各读一遍是故意的**：`.dataPlayedBack` 只在整块播完时才回调
+    /// 一次，1.5 秒的窗口正好卡在边界上时会读成 0；`sampleTime` 差值则是
+    /// 边播边涨的。两个都是 0，才叫真的一帧都没出去。
+    var renderTimeFrames = 0
+    /// C 专有：播到一半时 `isPlaying` 是什么。`play()` 返回 `true` 之后当场
+    /// 就停掉是真会发生的，只看返回值看不出来。
+    var isPlayingMidway: Bool?
+    var error: String?
+
+    var soundedOut: Bool { playedFrames > 0 || renderTimeFrames > 0 }
+}
+
+/// 一条探针跑完之后写进日志的那一行。
+struct CallSelfTestResult: Equatable {
+    var probe: CallSelfTestProbe
+    /// 开始时间，`HH:mm:ss.SSS`。
+    var startedAt: String
+    var playback: CallSelfTestPlayback
+
+    var soundedOut: Bool { playback.soundedOut }
+
+    /// **四样缺一不可**：开始时间、有没有抛错、排进去多少帧、硬件实际播出
+    /// 多少帧。少任何一样，这一行在真机日志里就又说明不了任何事——前六轮
+    /// 反复栽在这上面。
+    func logLine() -> String {
+        var line = "探针 \(probe.letter)（\(probe.what)）\(startedAt) 起："
+            + "排进 \(playback.scheduledFrames) 帧，硬件实际播出 \(playback.playedFrames) 帧"
+        if probe != .c {
+            line += "（playerTime 差值 \(playback.renderTimeFrames) 帧）"
+        }
+        if let playing = playback.isPlayingMidway {
+            line += "，中途 isPlaying=\(playing)"
+        }
+        if let error = playback.error {
+            line += "；抛错 \(error)"
+        }
+        return line + (playback.soundedOut ? "——出声了" : "——一帧都没出去")
+    }
+}
+
+/// 三条路的出声组合各说明什么。
+///
+/// **这一行直接写进日志**：下一次真机往返回来只要搜到它，就不用再自己推
+/// 一遍——前六轮每次都是拿一堆散落的数字重新推，推错过不止一次。
+enum CallSelfTestConclusion {
+    static func read(a: Bool, b: Bool, c: Bool) -> String {
+        switch (a, b, c) {
+        case (true, _, _):
+            return "A 出声了 → 现有引擎在 CallKit 通话里本来就能播。"
+                + "那么之前那次哑掉的不是播放路径本身，回去查播报音频为什么没走到这台引擎上"
+                + "（看门狗、降级、stash 那几本账）"
+        case (false, true, _):
+            return "A 哑、B 出声 → 引擎必须在 didActivate 之后才创建。"
+                + "把通话内播报改成「接听后现建一台引擎、播完就扔」"
+        case (false, false, true):
+            return "A/B 都哑、只有 C 出声 → 通话内播放别再用 AVAudioEngine，"
+                + "改成落成文件用 AVAudioPlayer 播报"
+        case (false, false, false):
+            return "三条全哑 → 问题不在播放框架的选择上。"
+                + "回头看这几行里的 系统音量 / outputs / 别人在放音频 / 该让路提示，"
+                + "以及探针 D 那两行会话现场（配置到底生没生效）"
+        }
+    }
+}

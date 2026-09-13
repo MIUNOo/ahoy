@@ -1369,3 +1369,286 @@ final class LocalSpeechSessionPolicyTests: XCTestCase {
         XCTAssertTrue(LocalSpeechSessionPolicy.usesIndependentAudioSession)
     }
 }
+
+/// 通话内发声自检的纯逻辑（第七轮）。
+///
+/// **为什么这些非钉不可**：这一轮加的是**诊断**，而诊断本身读错了比没有更糟
+/// ——前六轮至少有两次是拿一堆散落的数字重新推、推错了才又烧掉一次真机往返。
+/// 真正碰 AVFoundation 的那半边（`CallSelfTestRunner`）在 CI 上跑不了，所以
+/// 波形、WAV 头、状态机、帧数换算、判读这五样全抽成了纯函数摆在
+/// `AudioPolicy.swift` 里，在这儿一条条钉死。
+final class CallSelfTestTests: XCTestCase {
+
+    // ── 探针的顺序和间隔 ────────────────────────────
+
+    /// D 不在这个状态机里：它跑在接听那一刻（`CXAnswerCallAction` 的 handler
+    /// 里），比 `didActivate` 早，改的是 A/B/C 的前置条件。
+    func testTheSoundingProbesRunAThenBThenCAndDIsNotOneOfThem() {
+        XCTAssertEqual(CallSelfTestPlan.order, [.a, .b, .c])
+        XCTAssertFalse(CallSelfTestPlan.order.contains(.d))
+    }
+
+    /// 第一条不等（`didActivate` 刚到，就是该立刻开播），后面两条之间留一段
+    /// 静默——不留的话三段音会连成一段，用户根本分不出走到哪条路了。
+    func testFirstProbeStartsAtOnceAndTheRestAreSpacedApart() {
+        var plan = CallSelfTestPlan()
+        let first = plan.advance()
+        XCTAssertEqual(first?.probe, .a)
+        XCTAssertEqual(first?.delay, 0)
+
+        let second = plan.advance()
+        XCTAssertEqual(second?.probe, .b)
+        XCTAssertEqual(second?.delay, CallSelfTestPlan.gapSeconds)
+
+        let third = plan.advance()
+        XCTAssertEqual(third?.probe, .c)
+        XCTAssertEqual(third?.delay, CallSelfTestPlan.gapSeconds)
+    }
+
+    /// 跑完就得停住。不停的话 `step()` 会无限递归地排下一条，通话里
+    /// 一直在响正弦波——比没声音还糟。
+    func testThePlanRunsOutAndStaysOut() {
+        var plan = CallSelfTestPlan()
+        for _ in CallSelfTestPlan.order { _ = plan.advance() }
+        XCTAssertTrue(plan.isFinished)
+        XCTAssertNil(plan.advance())
+        XCTAssertNil(plan.advance())
+    }
+
+    /// 三条发声探针各一个频率，用户听到第几声就知道走通的是哪条路；
+    /// D 不发声。
+    func testEachSoundingProbeHasItsOwnAudiblyDifferentTone() {
+        XCTAssertNil(CallSelfTestProbe.d.frequency)
+        XCTAssertEqual(CallSelfTestProbe.a.frequency, 440)
+        XCTAssertEqual(CallSelfTestProbe.b.frequency, 660)
+        XCTAssertEqual(CallSelfTestProbe.c.frequency, 880)
+        let tones = CallSelfTestPlan.order.compactMap(\.frequency)
+        XCTAssertEqual(Set(tones).count, tones.count, "两条探针撞同一个频率就听不出分别了")
+    }
+
+    // ── 正弦波 ──────────────────────────────────────
+
+    func testToneIsTheRightLengthAndStaysInsideTheRails() {
+        let samples = CallSelfTestTone.float32(
+            frequency: 440, sampleRate: CallSelfTestPlan.sampleRate,
+            seconds: CallSelfTestPlan.probeSeconds
+        )
+        XCTAssertEqual(samples.count, 12_000, "8000Hz × 1.5 秒")
+        XCTAssertEqual(samples.first ?? 1, 0, accuracy: 1e-6, "sin(0) = 0")
+        // 留余量是故意的：满幅在 8k → 48k 升采样之后容易削顶，而削顶的失真
+        // 会给「到底有没有出声」这个判断多加一层噪音。
+        let peak = samples.map { abs($0) }.max() ?? 0
+        XCTAssertLessThanOrEqual(Double(peak), CallSelfTestTone.amplitude + 1e-6)
+        XCTAssertGreaterThan(Double(peak), CallSelfTestTone.amplitude * 0.99)
+    }
+
+    /// 参数不像话时给空数组，别造出一个 0 帧或者负数长度的 buffer——
+    /// `AVAudioPCMBuffer` 在那种输入下的行为是「安静地什么都不做」。
+    func testToneRefusesNonsenseInput() {
+        XCTAssertTrue(CallSelfTestTone.float32(frequency: 440, sampleRate: 0, seconds: 1).isEmpty)
+        XCTAssertTrue(CallSelfTestTone.float32(frequency: 440, sampleRate: 8000, seconds: 0).isEmpty)
+        XCTAssertTrue(CallSelfTestTone.float32(frequency: 0, sampleRate: 8000, seconds: 1).isEmpty)
+        XCTAssertEqual(CallSelfTestTone.frameCount(sampleRate: 8000, seconds: -1), 0)
+    }
+
+    /// 探针 C 的 WAV 和 A/B 的 buffer 必须是**同一段波形**，不然三条探针
+    /// 听起来不一样，用户会以为是路径的差别。
+    func testTheInt16ToneIsTheSameWaveAsTheFloatOne() {
+        let floats = CallSelfTestTone.float32(frequency: 880, sampleRate: 8000, seconds: 0.01)
+        let ints = CallSelfTestTone.int16(frequency: 880, sampleRate: 8000, seconds: 0.01)
+        XCTAssertEqual(floats.count, ints.count)
+        for (float, int) in zip(floats, ints) {
+            XCTAssertEqual(Double(int), (Double(float) * 32_767).rounded(), accuracy: 1)
+        }
+    }
+
+    // ── WAV ─────────────────────────────────────────
+
+    private func u16(_ data: Data, _ offset: Int) -> Int {
+        Int(data[offset]) | Int(data[offset + 1]) << 8
+    }
+
+    private func u32(_ data: Data, _ offset: Int) -> Int {
+        Int(data[offset]) | Int(data[offset + 1]) << 8
+            | Int(data[offset + 2]) << 16 | Int(data[offset + 3]) << 24
+    }
+
+    private func ascii(_ data: Data, _ offset: Int) -> String {
+        String(decoding: data[offset..<(offset + 4)], as: UTF8.self)
+    }
+
+    /// 四个块标识写错任何一个，`AVAudioPlayer` 只会返回一个「格式不认识」的
+    /// 错误——而那时我们会以为是通话把它掐了，白烧一次真机往返。
+    func testTheWavHeaderIsExactlyFortyFourBytesAndSaysWhatItIs() {
+        let header = CallSelfTestWav.header(sampleCount: 100, sampleRate: 8000)
+        XCTAssertEqual(header.count, CallSelfTestWav.headerBytes)
+        XCTAssertEqual(ascii(header, 0), "RIFF")
+        XCTAssertEqual(ascii(header, 8), "WAVE")
+        XCTAssertEqual(ascii(header, 12), "fmt ")
+        XCTAssertEqual(ascii(header, 36), "data")
+    }
+
+    func testTheWavHeaderNumbersMatchTheSamples() {
+        let header = CallSelfTestWav.header(sampleCount: 100, sampleRate: 8000)
+        XCTAssertEqual(u32(header, 4), 36 + 200, "RIFF 块大小 = 36 + 数据字节数")
+        XCTAssertEqual(u32(header, 16), 16, "PCM 的 fmt 块固定 16 字节")
+        XCTAssertEqual(u16(header, 20), 1, "1 = 无压缩 PCM")
+        XCTAssertEqual(u16(header, 22), 1, "单声道")
+        XCTAssertEqual(u32(header, 24), 8000)
+        XCTAssertEqual(u32(header, 28), 16_000, "byteRate = 采样率 × 块对齐")
+        XCTAssertEqual(u16(header, 32), 2, "blockAlign = 声道数 × 2 字节")
+        XCTAssertEqual(u16(header, 34), 16)
+        XCTAssertEqual(u32(header, 40), 200, "data 块大小 = 100 个采样 × 2 字节")
+    }
+
+    /// 采样必须是**小端**：Apple 平台是小端，WAV 规范也是小端，字节序反了
+    /// 出来的是一段刺耳的噪音——那在真机上会被当成「有声音」误判。
+    func testWavDataIsHeaderPlusLittleEndianSamples() {
+        let file = CallSelfTestWav.data(samples: [0, 1, -2], sampleRate: 8000)
+        XCTAssertEqual(file.count, CallSelfTestWav.headerBytes + 6)
+        let body = CallSelfTestWav.headerBytes
+        XCTAssertEqual([file[body], file[body + 1]], [0x00, 0x00])
+        XCTAssertEqual([file[body + 2], file[body + 3]], [0x01, 0x00])
+        XCTAssertEqual([file[body + 4], file[body + 5]], [0xFE, 0xFF], "-2 的小端补码")
+    }
+
+    // ── 帧数换算 ────────────────────────────────────
+
+    /// **这条最容易读错，也最要紧**：`play()` 之后播放节点的时间线就是从 0
+    /// 开始数的，而在渲染出第一块之前 `playerTime(forNodeTime:)` 会给 `nil`。
+    /// 把「起点拿不到」当成「没出声」，会把一条其实通了的路误判成哑的。
+    func testAMissingStartSampleTimeCountsFromZeroInsteadOfReadingAsSilence() {
+        XCTAssertEqual(
+            CallSelfTestMath.playedFrames(startSampleTime: nil, endSampleTime: 12_000), 12_000
+        )
+        XCTAssertEqual(
+            CallSelfTestMath.playedFrames(startSampleTime: 400, endSampleTime: 12_400), 12_000
+        )
+    }
+
+    /// 终点拿不到（节点从头到尾没渲染过）才是真的一帧都没走。
+    func testAMissingOrBackwardsEndSampleTimeIsSilence() {
+        XCTAssertEqual(CallSelfTestMath.playedFrames(startSampleTime: 0, endSampleTime: nil), 0)
+        XCTAssertEqual(CallSelfTestMath.playedFrames(startSampleTime: nil, endSampleTime: nil), 0)
+        XCTAssertEqual(CallSelfTestMath.playedFrames(startSampleTime: 500, endSampleTime: 500), 0)
+        XCTAssertEqual(CallSelfTestMath.playedFrames(startSampleTime: 500, endSampleTime: 100), 0)
+    }
+
+    /// 探针 C 那条：`AVAudioPlayer.currentTime`（秒）→ 帧。
+    func testCurrentTimeBecomesFrames() {
+        XCTAssertEqual(CallSelfTestMath.playedFrames(currentTime: 1.5, sampleRate: 8000), 12_000)
+        XCTAssertEqual(CallSelfTestMath.playedFrames(currentTime: 0, sampleRate: 8000), 0)
+        XCTAssertEqual(CallSelfTestMath.playedFrames(currentTime: -1, sampleRate: 8000), 0)
+        XCTAssertEqual(CallSelfTestMath.playedFrames(currentTime: 1, sampleRate: 0), 0)
+    }
+
+    // ── 日志读法 ────────────────────────────────────
+
+    /// 只打 `localizedDescription` 的话，CoreAudio 那类错误全是一句
+    /// 「The operation couldn't be completed.」，等于什么都没说。
+    func testTheFailureLineCarriesDomainAndCodeNotJustTheDescription() {
+        let error = NSError(domain: NSOSStatusErrorDomain, code: 561_017_449)
+        let line = CallSelfTestFailure.describe(error)
+        XCTAssertTrue(line.contains(NSOSStatusErrorDomain))
+        XCTAssertTrue(line.contains("561017449"), "'!pri'（优先级不够）就靠这个码认出来")
+    }
+
+    /// 四样缺一不可：开始时间、抛没抛错、排进多少帧、硬件实际播出多少帧。
+    func testTheResultLineCallsOutTheSilentCaseInWords() {
+        let silent = CallSelfTestResult(
+            probe: .a, startedAt: "12:34:56.789",
+            playback: CallSelfTestPlayback(scheduledFrames: 12_000)
+        )
+        XCTAssertFalse(silent.soundedOut)
+        let line = silent.logLine()
+        XCTAssertTrue(line.contains("探针 A"))
+        XCTAssertTrue(line.contains("12:34:56.789"))
+        XCTAssertTrue(line.contains("排进 12000 帧"))
+        XCTAssertTrue(line.contains("硬件实际播出 0 帧"))
+        XCTAssertTrue(line.contains("一帧都没出去"))
+    }
+
+    /// 两套读数只要有一套非零就算出声了——`.dataPlayedBack` 只在整块播完时
+    /// 回调一次，1.5 秒的窗口正好卡在边界上时会读成 0。
+    func testEitherFrameCounterIsEnoughToProveSoundCameOut() {
+        let byCallback = CallSelfTestPlayback(playedFrames: 12_000)
+        let byRenderTime = CallSelfTestPlayback(renderTimeFrames: 11_800)
+        XCTAssertTrue(byCallback.soundedOut)
+        XCTAssertTrue(byRenderTime.soundedOut)
+        XCTAssertFalse(CallSelfTestPlayback(scheduledFrames: 12_000).soundedOut)
+    }
+
+    /// C 没有 `playerTime` 那个读数，但多一个 `isPlaying` 的中途采样——
+    /// `play()` 返回 true 之后当场就停掉是真会发生的。
+    func testProbeCReportsIsPlayingAndSkipsThePlayerTimeReading() {
+        let result = CallSelfTestResult(
+            probe: .c, startedAt: "00:00:01.000",
+            playback: CallSelfTestPlayback(
+                scheduledFrames: 12_000, playedFrames: 6_000, isPlayingMidway: true
+            )
+        )
+        let line = result.logLine()
+        XCTAssertTrue(line.contains("中途 isPlaying=true"))
+        XCTAssertFalse(line.contains("playerTime"), "C 走的不是 AVAudioPlayerNode，没有这个读数")
+    }
+
+    /// 抛了错也要照样把帧数打出来——「抛错了」和「没抛错但一帧没出去」
+    /// 是两种完全不同的病。
+    func testAThrownErrorIsAppendedInsteadOfReplacingTheNumbers() {
+        let result = CallSelfTestResult(
+            probe: .b, startedAt: "00:00:02.000",
+            playback: CallSelfTestPlayback(scheduledFrames: 12_000, error: "domain=X code=1「炸了」")
+        )
+        let line = result.logLine()
+        XCTAssertTrue(line.contains("排进 12000 帧"))
+        XCTAssertTrue(line.contains("抛错 domain=X code=1"))
+    }
+
+    // ── 判读表 ──────────────────────────────────────
+
+    /// 三条路的出声组合各对应一个**可执行的**下一步。这一行会被直接打进
+    /// 日志，读日志的人不用自己推。
+    func testTheFourConclusionsAreDistinctAndEachNamesANextStep() {
+        let onlyC = CallSelfTestConclusion.read(a: false, b: false, c: true)
+        XCTAssertTrue(onlyC.contains("AVAudioPlayer"))
+
+        let bWorks = CallSelfTestConclusion.read(a: false, b: true, c: true)
+        XCTAssertTrue(bWorks.contains("didActivate"))
+
+        let aWorks = CallSelfTestConclusion.read(a: true, b: true, c: true)
+        XCTAssertTrue(aWorks.contains("本来就能播"))
+
+        let allDead = CallSelfTestConclusion.read(a: false, b: false, c: false)
+        XCTAssertTrue(allDead.contains("探针 D"))
+
+        XCTAssertEqual(Set([onlyC, bWorks, aWorks, allDead]).count, 4)
+    }
+
+    /// A 通了就轮不到 B/C 说话：那说明播放路径本来是好的，病在别处。
+    func testAWorkingProbeADominatesWhateverBAndCSay() {
+        let expected = CallSelfTestConclusion.read(a: true, b: true, c: true)
+        XCTAssertEqual(CallSelfTestConclusion.read(a: true, b: false, c: false), expected)
+        XCTAssertEqual(CallSelfTestConclusion.read(a: true, b: false, c: true), expected)
+    }
+
+    // ── 开关和自检来电 ──────────────────────────────
+
+    /// 自检来电的 `task_id` 必须一眼认得出来：认不出的话
+    /// `report_accept` / `report_decline` 会带着一个服务端不认识的 id 发上去，
+    /// 而那条超时闹钟会在自检跑到一半时把电话收掉。
+    func testSelfTestTaskIDsAreRecognisableSoTheyNeverReachTheGateway() {
+        XCTAssertTrue(CallSelfTest.isSelfTestTask(CallSelfTest.taskPrefix + "AB12CD34"))
+        XCTAssertFalse(CallSelfTest.isSelfTestTask("158cb1eb42ee"))
+        XCTAssertFalse(CallSelfTest.isSelfTestTask(""))
+    }
+
+    /// 四个锚点（answer 收到 / 配置完成 / fulfill 完成 / didActivate 到达）
+    /// 的先后差常常只有几毫秒，秒级精度看不出来。
+    func testTheTimestampHasMillisecondResolution() {
+        let stamp = CallSelfTest.stamp()
+        XCTAssertNotNil(
+            stamp.range(of: #"^\d{2}:\d{2}:\d{2}\.\d{3}$"#, options: .regularExpression),
+            "锚点时间戳必须是 HH:mm:ss.SSS，拿到的是 \(stamp)"
+        )
+    }
+}

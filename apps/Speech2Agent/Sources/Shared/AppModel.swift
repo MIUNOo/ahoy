@@ -89,6 +89,9 @@ final class AppModel: ObservableObject {
     #if os(iOS)
     /// iOS 走 CallKit 报来电：锁屏全屏 UI、可穿透静音。
     let calls = CallProvider()
+    /// 通话内发声自检（第七轮，**默认关**）。开着的时候接听后只跑三条发声
+    /// 探针，不念播报、不挂电话；关着的时候一行都不会被执行。见 `CallSelfTest`。
+    let selfTest = CallSelfTestRunner()
     #endif
 
     /// 已收到的最大 transcript seq。断线重连时带回去补齐（`session_open.after_seq`）。
@@ -201,7 +204,16 @@ final class AppModel: ObservableObject {
         // CallKit 换过路由，复查一遍引擎——**不是**在这里才第一次起引擎。
         // 引擎在 App 启动时就跑着了，不然不在通话里的普通使用永远等不到
         // 这个回调（首次真机验收怀疑过就是卡在这条 gate 上）。
-        calls.onAudioSessionActivated = { [weak self] in self?.audio.handleCallKitActivation() }
+        calls.onAudioSessionActivated = { [weak self] in
+            guard let self else { return }
+            self.audio.handleCallKitActivation()
+            // 自检模式（默认关）：引擎照常复查/重绑之后，紧接着跑三条发声探针。
+            // **顺序不能反**——探针 A 是对照组，它要用的正是刚被
+            // `handleCallKitActivation()` 重绑过的那台引擎，也就是平时播报走的
+            // 那条路；抢在重绑之前跑，测的就不是同一样东西了。
+            guard CallSelfTest.isOn else { return }
+            self.selfTest.run(using: self.audio)
+        }
         // 系统把会话收回去了。**绝不 setActive(false)**，只把"就绪"的账改回去，
         // 让下一次 activateSession 真的去激活一次（见 AudioIO 那边的注释）。
         calls.onAudioSessionDeactivated = { [weak self] in self?.audio.handleCallKitDeactivation() }
@@ -531,6 +543,17 @@ final class AppModel: ObservableObject {
         // 冷启动那条路上 `start()` 已经调过，这里是幂等的。
         audio.start()
 
+        #if os(iOS)
+        // **自检来电到此为止**（第七轮，默认关）：不发 `report_accept`、不进
+        // `ReportHandoff`、不上那个 20 秒的超时闹钟——那三样每一样都会在自检
+        // 跑到一半时把电话收掉。接听之后就静静等 `didActivate`，三条探针在那儿
+        // 跑（见 `CallSelfTestRunner`），跑完通话自然保持着，用户自己按红键挂。
+        if CallSelfTest.isSelfTestTask(taskID) {
+            CallSelfTestRunner.log("接听的是自检来电 \(taskID)：只跑探针，不碰网关、不播报告")
+            return
+        }
+        #endif
+
         switch handoff.accept(taskID: taskID, connectionOpen: client.isOpen) {
         case .sendNow(let task):
             if client.send(.reportAccept(taskID: task)) {
@@ -613,6 +636,15 @@ final class AppModel: ObservableObject {
         // 用户在播报念到一半时按红键挂断，走的也是这条路（CXEndCallAction →
         // onDecline）。服务端那边这条播报的响铃早就被 accept 摘掉了，
         // report_decline 落空是无害的，但日志要说清是哪一种。
+        #if os(iOS)
+        // 自检来电挂断：只把铃和会话归属收干净，**不往网关发 report_decline**
+        // ——那个 task_id 服务端压根不认识。
+        if CallSelfTest.isSelfTestTask(taskID) {
+            CallSelfTestRunner.log("自检来电 \(taskID) 结束（用户挂断）")
+            clearRing(taskID: taskID, why: "自检来电结束")
+            return
+        }
+        #endif
         AppLog.info("稍后 / 挂断 \(taskID)（此刻状态 \(handoff.step)）")
         handoff.forget(taskID: taskID)
         reportVoiceTimeout?.cancel()
@@ -686,6 +718,34 @@ final class AppModel: ObservableObject {
     func setOnDuty(_ on: Bool) {
         audio.setKeepAlive(on)
     }
+
+    #if os(iOS)
+    /// 手动报一通**自检来电**（第七轮）。入口只在「通话内发声自检」开着时
+    /// 才出现在设置页里。
+    ///
+    /// **为什么需要它**：自检要验的是「接听之后通话里能不能出声」，而唯一
+    /// 合法的起播时机是 CallKit 的 `didActivate`——没有一通真的来电就走不到
+    /// 那儿。真实播报得先有一个跑完的 agent 任务，为了验一条音频链路去等一个
+    /// 任务跑完，往返成本太高。
+    ///
+    /// **走的是和真播报一模一样的那条路**：先 `prepareForCallKitCall()` 配
+    /// category，再 `reportNewIncomingCall`。不然自检验的就不是同一条链路了。
+    func ringSelfTestCall() {
+        MainThread.assertOnMain("ringSelfTestCall")
+        let taskID = CallSelfTest.taskPrefix + String(UUID().uuidString.prefix(8))
+        let report = IncomingReport(
+            sessionID: boundSession?.id ?? "", taskID: taskID,
+            text: "通话内发声自检：接听后会依次播 440 / 660 / 880 Hz 三段测试音",
+            kind: "done"
+        )
+        CallSelfTestRunner.log("手动触发自检来电 \(taskID)")
+        // App 内那条横幅也挂上：万一 CallKit 的全屏 UI 又没起来，还能从横幅
+        // 上按「接听」走同一条路（`acceptReport`）。
+        incomingReport = report
+        audio.prepareForCallKitCall()
+        calls.report(report, title: "通话内发声自检")
+    }
+    #endif
 
     #if DEBUG
     /// 联调后门（仅 DEBUG）：`-autoTalk <秒>` = 进会话后自动按住说话若干秒

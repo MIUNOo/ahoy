@@ -154,11 +154,17 @@ struct SessionView: View {
         // DragGesture(minimumDistance: 0) 在两个平台上都等于「按下 / 抬起」：
         // macOS 上是鼠标按下与松开，iOS 上是手指按下与抬起。用 Button 拿不到
         // 「还按着」这个状态，它只在抬起时才触发。
-        // 顺带记一笔真机日志里那行 `Gesture: System gesture gate timed out.`：
-        // 无害。它是 SwiftUI 的手势和系统边缘手势（底部 Home 条、控制中心
-        // 下拉）抢同一次触摸时，系统等对方让路等超时打的一行，按下/抬起
-        // 两相照常触发（日志里「按住说话」「松开」成对出现就是证据）。
-        // 不为它改任何逻辑——真要躲开只能把按钮从屏幕边缘挪走，不值当。
+        //
+        // **`onEnded` 不是一定会来的**，这是上一版在这儿判断错的地方。当时
+        // 看到真机日志里那行 `Gesture: System gesture gate timed out.`（我们
+        // 的手势和底部 Home 条抢同一次触摸）成对出现过「按住说话 / 松开」，
+        // 就当它无害、不为它改逻辑。但 SwiftUI 的手势**没有被取消这一相**：
+        // 抢输的那一次手势是被取消掉的，而取消不走 `onEnded`，什么回调都没有。
+        // 于是 `isTalking` 卡在 true、麦克风继续发帧、`talk_end` 永远不发
+        // ——用户从底部上滑退出 App 时蹭到这个按钮，就是「已经退出了它还在录」。
+        //
+        // 现在两头都堵：收尾另有 `AppModel.sceneChanged` 和那个看门狗兜着
+        // （见 `PttSafety`），按钮本身也往上挪开了那条手势带（下面的 bottomGuard）。
         Text(talkLabel)
             .font(.title3.weight(.semibold))
             .frame(maxWidth: .infinity, minHeight: 64)
@@ -175,5 +181,13 @@ struct SessionView: View {
                     .onChanged { _ in model.startTalking() }
                     .onEnded { _ in model.stopTalking() }
             )
+            #if os(iOS)
+            // 把按钮从底部那条系统手势带里挪出来。padding 加在 `.gesture`
+            // **之后**，所以多出来的这块空白不属于按钮、也不参与手势——它就是
+            // 一条缓冲带。数值和理由见 `PttSafety.bottomGuard`。
+            //
+            // 这轮只做这一点位置上的调整，不动面板的其它布局：重构是另一件事。
+            .padding(.bottom, PttSafety.bottomGuard)
+            #endif
     }
 }

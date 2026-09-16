@@ -931,6 +931,32 @@ async def run_session(conn: WsConnection) -> None:
     hub = event_hub()
     client = AppClient(conn, tasks, hub=hub)
     hub.add(client)
+    # **重复连接不踢旧的**（2026-09-17 定的，把理由写在这儿，免得下次又从头推）。
+    #
+    # 起因是一部 iPhone 上同时挂着两条 ESTABLISHED 的 WS（相隔 28 秒建立）：
+    # 退到后台的那条没断——iOS 这个 target 开着 `audio` 后台模式，进程不死、
+    # 连接也不断——用户重开 App 又连了一条。想踢掉旧的，先得回答"哪两条算
+    # 同一个客户端"，而这个问题现在没有答案：
+    #
+    # 1. **没有身份可依据**。`hello` 里那个 `device_token` 两个平台都传的是
+    #    nil（`GatewayClient.openSocket()` 写死 `deviceToken: nil`），它是留给
+    #    APNs 的坑，从来没填过。
+    # 2. **退而求其次按来源 IP 踢是错的**。本机联调的日常形态就是 Mac App 和
+    #    `scripts/ws-client.py` 同时连 127.0.0.1，按 IP 去重会把其中一个踢掉；
+    #    NAT 后面的局域网同理。
+    # 3. **"同一个 agent 会话"更不能当依据**：Mac 和 iPhone 同时看同一个会话
+    #    是明确支持的正常场景（菜单栏控制台那段注释还特意写了"逐条列，不按
+    #    设备去重"）。
+    #
+    # 而且一条挂着的旧连接本身并不会抢什么：播报是广播给所有能出声的连接、
+    # 谁先 `report_accept` 谁播，没人接的那条不影响别人。真正的代价在
+    # `CallSession._keep_asr_alive`——每条 App 连接都吊着一个 ASR 会话按实时
+    # 节奏喂静音，两条连接就是两份 ASR 音频时长在烧。那是另一件事（ASR 会话
+    # 该不该随空闲收起来），不该用"猜哪条是僵尸然后踢掉"来顺手解决。
+    #
+    # 现在只做一件事：把"此刻有几条连着"打进日志。之前这个数只能在 Mac 上
+    # 开菜单栏面板、或者去 lsof 里数，网关日志里一个字都没有。
+    clog.info("这条连接已入列", 在线连接数=len(hub.clients))
     try:
         # 握手之后的第一帧就是会话列表：App 首页要立刻有东西可显示，
         # 而不是先白一屏再等它自己去问。

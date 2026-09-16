@@ -736,6 +736,48 @@ final class AudioPolicyTests: XCTestCase {
         XCTAssertTrue(dead.contains("0 帧"))
         XCTAssertTrue(dead.contains("一帧都没发出去"))
     }
+
+    // ── 按住说话怎么收尾 ────────────────────────────
+
+    func testLeavingTheForegroundAlwaysReleasesTheMicrophone() {
+        // 这条钉的是本轮那个 bug：用户从底部上滑退出 App，蹭到了说话按钮，
+        // 手势被系统抢走 → SwiftUI 不给取消回调 → `onEnded` 不来 → 麦克风
+        // 再也关不上。离开前台的每一相都必须给出一个「松开」的理由。
+        XCTAssertNil(PttSafety.releaseReason(on: .active))
+        XCTAssertNotNil(PttSafety.releaseReason(on: .inactive))
+        XCTAssertNotNil(PttSafety.releaseReason(on: .background))
+    }
+
+    func testInactiveIsJudgedOppositelyFromDuty() {
+        // 同一个 `.inactive`，两条规则的结论**故意相反**：值班保活忽略它
+        // （抖一下就开关保活是噪音），麦克风必须认它（上滑退出的第一站就是
+        // inactive，晚一步就是一段用户不知情的录音）。代价不对称——误放
+        // 只是让用户再按一次，漏放就是这次的 bug。
+        XCTAssertEqual(ScenePhasePolicy.dutyIntent(for: .inactive, onDutyEnabled: true), .ignore)
+        XCTAssertNotNil(PttSafety.releaseReason(on: .inactive))
+    }
+
+    func testTheHoldWatchdogOnlyFiresWellBeyondRealSpeech() {
+        XCTAssertTrue(PttSafety.heldTooLong(PttSafety.maxHoldSeconds))
+        XCTAssertTrue(PttSafety.heldTooLong(PttSafety.maxHoldSeconds + 30))
+        // 一句真人说的指令撑死三四十秒，不能被拦腰截断。
+        XCTAssertFalse(PttSafety.heldTooLong(40))
+        XCTAssertFalse(PttSafety.heldTooLong(0))
+    }
+
+    func testTheClientGivesUpBeforeTheServerDoes() {
+        // 服务端那道闸是 `session.py` 的 MAX_PTT_SECONDS = 120 秒。客户端这道
+        // 必须更短：正常情况下由 App 自己收拾干净，日志里因果才清楚；服务端
+        // 那道留给「客户端已经彻底失联」。两个数写反的话，服务端那行
+        // warning 会在每次看门狗生效时都跟着响一遍，狼来了。
+        XCTAssertLessThan(PttSafety.maxHoldSeconds, 120)
+    }
+
+    func testTheTalkButtonIsLiftedClearOfTheHomeIndicatorStrip() {
+        // 按钮原本离屏幕物理底边只有 46pt（安全区 34 + 内边距 12），正落在
+        // 底部 Home 条那条手势带里。这个余量就是把它挪出去的那一下。
+        XCTAssertGreaterThanOrEqual(PttSafety.bottomGuard, 20)
+    }
 }
 
 /// 主线程约定（M7）。

@@ -443,6 +443,101 @@ class TestPushToTalk:
         assert tts.spoken == ["我听到你说：看下磁盘"]
 
 
+class TestPushToTalkWatchdog:
+    """客户端的 ``talk_end`` 丢了一次，服务端不能就这么一直录下去。
+
+    这是最后一道防线。按下和松开全由客户端说了算，而 App 那头的手势被系统
+    手势抢走时 SwiftUI 不给任何取消回调——真机上就是「从底部上滑退出 App，
+    蹭到了说话按钮，退出之后手机还在录、还在往网关送音频」。客户端那头怎么
+    修都可能再出别的 bug，所以服务端自己必须有个上限。
+    """
+
+    def _held(self, monkeypatch, *, limit: float = 0.05, grace: float = 0.02):
+        from voice_gateway import session as session_mod
+
+        monkeypatch.setattr(session_mod, "PTT_FLUSH_GRACE_SECONDS", grace)
+        asr, tts, conn = ScriptedAsr(), FakeTts(), ScriptedTransport()
+        session = _session(
+            conn,
+            asr=asr,
+            tts=tts,
+            vad=None,
+            greeting="",
+            ptt_endpoint_seconds=0.01,
+            max_ptt_seconds=limit,
+        )
+        return session, asr, tts, conn
+
+    async def test_holding_past_the_limit_counts_as_a_release(self, monkeypatch):
+        """按住不松超过上限：服务端自己当作松开，并且说清楚为什么。"""
+        session, _asr, _tts, conn = self._held(monkeypatch)
+        with capture_logs() as logs:
+            run = asyncio.create_task(session.run())
+            conn.push(TalkStart())
+            await asyncio.sleep(0.01)
+            assert session._ptt_active, "前提：按下了就该是按着的状态"
+            # 保活节拍器 100ms 一拍，那道闸挂在它上面，等够两三拍。
+            await asyncio.sleep(0.25)
+            assert not session._ptt_active
+            conn.close()
+            await run
+        overdue = [e for e in logs if "按住说话超过上限" in e["event"]]
+        assert overdue, "替他松手这件事必须留下痕迹"
+        # warning 不是 info：走到这儿说明客户端真丢了一帧，是 bug 的痕迹，
+        # 混在一堆 info 里等于没记。
+        assert overdue[0]["log_level"] == "warning"
+
+    async def test_what_was_said_before_the_watchdog_still_gets_acted_on(
+        self, monkeypatch
+    ):
+        """超时那条路走的是「当作松开」，不是「丢掉这一段」。
+
+        用户按住说完了话、客户端那一帧 talk_end 才丢的——把攒下的定稿扔掉
+        的话，他说的话就白说了，而他完全不知道发生过什么。
+        """
+        session, asr, tts, conn = self._held(monkeypatch)
+        run = asyncio.create_task(session.run())
+        conn.push(TalkStart())
+        await asyncio.sleep(0.01)
+        asr.push(Transcript(text="看下磁盘", definite=True))
+        await asyncio.sleep(0.3)
+        assert tts.spoken == ["我听到你说：看下磁盘"]
+        conn.close()
+        await run
+
+    async def test_audio_after_the_watchdog_goes_back_to_being_dropped(
+        self, monkeypatch
+    ):
+        """松开之后回声闸要重新合上——这才是「真的停下来了」。
+
+        只把标志位翻回去而音频照进 ASR 的话，这道闸等于没加。
+        """
+        session, asr, _tts, conn = self._held(monkeypatch)
+        run = asyncio.create_task(session.run())
+        conn.push(TalkStart())
+        await asyncio.sleep(0.25)
+        assert not session._ptt_active
+        conn.push(AudioIn(b"\x07" * BYTES_PER_FRAME))
+        await asyncio.sleep(0.05)
+        conn.close()
+        await run
+        assert [f for f in asr.fed if set(f) == {7}] == [], "松开之后的音频不该进 ASR"
+
+    async def test_a_normal_release_never_trips_the_watchdog(self, monkeypatch):
+        """正常按一下松一下，那行 warning 一次都不该出现。"""
+        session, _asr, _tts, conn = self._held(monkeypatch, limit=5.0)
+        with capture_logs() as logs:
+            run = asyncio.create_task(session.run())
+            conn.push(TalkStart())
+            await asyncio.sleep(0.01)
+            conn.push(TalkEnd())
+            await asyncio.sleep(0.25)
+            conn.close()
+            await run
+        assert not [e for e in logs if "按住说话超过上限" in e["event"]]
+        assert not session._ptt_active
+
+
 class TestAsrKeepAlive:
     """按住说话模式下，空闲期要一直往 ASR 喂静音。
 

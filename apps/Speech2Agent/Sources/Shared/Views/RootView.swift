@@ -55,6 +55,11 @@ struct RootView: View {
         // 只认 `.background` 和 `.active`，`.inactive` 一律不动
         // （规则和理由都在 `ScenePhasePolicy` 里，那边有单测钉着）。
         .onChange(of: scenePhase) { _, phase in
+            // **麦克风第一个收**：离开前台就把正按着的「按住说话」松掉。
+            // 放在最前面是因为这一步最急——晚一步就是一段用户以为自己没在
+            // 录的录音。不能指望按钮那个手势的 onEnded，它在手势被系统抢走
+            // 时根本不来（见 `PttSafety`）。
+            model.sceneChanged(to: phase)
             switch ScenePhasePolicy.dutyIntent(for: phase, onDutyEnabled: settings.onDuty) {
             case .hold: model.setOnDuty(true)
             case .release: model.setOnDuty(false)

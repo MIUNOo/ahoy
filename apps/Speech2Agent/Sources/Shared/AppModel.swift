@@ -155,6 +155,11 @@ final class AppModel: ObservableObject {
     /// 这一次按住说话是什么时候按下的。松开时用它算出「按了多少毫秒」，
     /// 和 `audio.talkTally` 一起打成一行可核对的账（见 `stopTalking()`）。
     private var talkStartedAt: Date?
+    /// 「按住了却一直没松开」的那个闹钟。松开时撤掉。
+    ///
+    /// 手势被系统抢走时 SwiftUI 不给任何回调（见 `PttSafety`），所以除了
+    /// 时间没有别的东西能拆穿「其实早就没人按着了」。
+    private var talkWatchdog: Task<Void, Never>?
     /// `start()` 跑过没有。见那里的注释。
     private var hasStarted = false
     #if DEBUG
@@ -535,10 +540,13 @@ final class AppModel: ObservableObject {
         asrPartial = ""
         client.send(.talkStart)
         AppLog.info("按住说话")
+        armTalkWatchdog()
     }
 
     func stopTalking() {
         guard isTalking else { return }
+        talkWatchdog?.cancel()
+        talkWatchdog = nil
         isTalking = false
         audio.isTalking = false
         client.send(.talkEnd)
@@ -548,6 +556,46 @@ final class AppModel: ObservableObject {
         let ms = talkStartedAt.map { Int(Date().timeIntervalSince($0) * 1000) } ?? 0
         talkStartedAt = nil
         AppLog.info(audio.talkTally.summary(milliseconds: ms))
+    }
+
+    /// 手势之外的那条收尾路径：不是用户抬的手，是我们替他松的。
+    ///
+    /// **为什么必须有第二条路**：按钮那个 `DragGesture` 被系统手势抢走时
+    /// 是被「取消」的，而 SwiftUI 的手势没有取消回调，`onEnded` 压根不来
+    /// （整套理由在 `PttSafety`）。只靠 `onEnded` 的话，用户从底部上滑退出
+    /// App 那一下如果蹭到了按钮，麦克风就再也关不上了——iOS 上还开着
+    /// `audio` 后台模式，进程不死、WS 不断，于是「已经退出了还在录」。
+    ///
+    /// 每一次强行松开都记一行 warn：这条路走到了就说明有个手势没收住，
+    /// 沉默地修好等于把下一个 bug 也一起藏了。
+    func forceStopTalking(why: String) {
+        guard isTalking else { return }
+        AppLog.warn("替用户松开「按住说话」：\(why)")
+        stopTalking()
+    }
+
+    /// 场景相位变了。**只管麦克风这一件事**，值班保活那条规则在
+    /// `ScenePhasePolicy` 里，两者故意分开——它们对 `.inactive` 的取舍正好
+    /// 相反，理由写在 `PttSafety.releaseReason` 上。
+    func sceneChanged(to phase: ScenePhase) {
+        guard let why = PttSafety.releaseReason(on: phase) else { return }
+        forceStopTalking(why: why)
+    }
+
+    /// 按下就上闹钟：按够 `PttSafety.maxHoldSeconds` 还没松，当作手势丢了。
+    ///
+    /// 这是「手势被吞」之外那些想不到的路的兜底（App 卡住、按钮被别的视图
+    /// 盖住、以后谁改坏了 `onEnded`）。真人按着说话不会超过这个数。
+    private func armTalkWatchdog() {
+        talkWatchdog?.cancel()
+        let armedAt = Date()
+        talkWatchdog = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(PttSafety.maxHoldSeconds))
+            guard !Task.isCancelled, let self, self.isTalking else { return }
+            let held = Date().timeIntervalSince(armedAt)
+            guard PttSafety.heldTooLong(held) else { return }
+            self.forceStopTalking(why: "按住 \(Int(held)) 秒还没松开，手势多半已经被系统吞了")
+        }
     }
 
     /// 重新给麦克风采集一轮机会。横幅上那个「重试」按钮，以及

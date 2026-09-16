@@ -63,6 +63,21 @@ PTT_FLUSH_GRACE_SECONDS = 0.8
 # 一起错位。
 PTT_KEEPALIVE_CHUNK_MS = 100
 
+# 一次「按住说话」最多按这么久，超了服务端自己当作松开。
+#
+# **这是最后一道防线，不是优化**。按下和松开都由客户端说了算（``talk_start`` /
+# ``talk_end`` 两帧），所以只要客户端那头的「松开」丢了一次——手势被系统手势
+# 抢走而 SwiftUI 不给取消回调、App 被切到后台、进程卡住——服务端就会一直以为
+# 用户还按着：``_ptt_active`` 为真，入向音频一路进 ASR，录音一路往 ``_captured``
+# 里堆，没有任何东西会让它停下来。客户端那头怎么修都可能再出别的 bug，这道闸
+# 必须在服务端自己这儿。
+#
+# **120 秒**：比客户端那道 90 秒的看门狗长（``PttSafety.maxHoldSeconds``），
+# 让正常情况下由客户端先收拾干净、日志里因果清楚；又远短于
+# ``MAX_CALL_SECONDS``（600 秒）——不然一次卡住就是十分钟的录音和十分钟的
+# ASR 音频时长。真人按住说一句话撑死三四十秒，120 秒不会误伤。
+MAX_PTT_SECONDS = 120.0
+
 Responder = Callable[[str], Awaitable[str | None]]
 DtmfHandler = Callable[[str], Awaitable[str | None]]
 # App 字幕回推用的钩子，SIP 路径不传（AudioSocket 没有文本信道）。
@@ -96,6 +111,7 @@ class CallSession:
         on_say_start: SayHook | None = None,
         on_say_end: Callable[[], Awaitable[None]] | None = None,
         ptt_endpoint_seconds: float = PTT_ENDPOINT_SILENCE_SECONDS,
+        max_ptt_seconds: float = MAX_PTT_SECONDS,
     ) -> None:
         self._dtmf_handler = dtmf_handler
         # App 路径的回推钩子。SIP 路径全为 None，下面每处调用都先判空。
@@ -106,6 +122,9 @@ class CallSession:
         # 「按住说话」是否正按着。松手补静音、以及日志里区分 PTT 发言和
         # 电话那种连续音频，都看它。
         self._ptt_active = False
+        # 这一次是什么时候按下的。只用来判那道超时闸，见 MAX_PTT_SECONDS。
+        self._ptt_started_at: float | None = None
+        self._max_ptt_seconds = max_ptt_seconds
         # 没有 VAD 就是「按住说话」模式（App 路径）：按钮是唯一的话筒开关，也是
         # 唯一的端点。两条规则都从这里派生：
         #   1. 没按着按钮时到达的音频一律丢弃。Mac / 手机上没有 AEC，扬声器里
@@ -385,6 +404,7 @@ class CallSession:
                     # 按钮按下即打断，不看 barge_in_enabled —— 那个开关是为了
                     # 压住 VAD 的回声误判，而按钮是物理事件，没有误判。
                     self._ptt_active = True
+                    self._ptt_started_at = time.monotonic()
                     self._last_activity = time.monotonic()
                     if self._ptt_dropped:
                         self._log.info("未按住期间丢弃的音频帧", t=self._t, frames=self._ptt_dropped)
@@ -408,16 +428,8 @@ class CallSession:
                     #
                     # 没按过 talk_start 的孤立 talk_end 仍然忽略。
                     if self._ptt_active:
-                        self._ptt_active = False
-                        self._last_activity = time.monotonic()
                         self._log.info("松开说话，等保活静音触发定稿", t=self._t)
-                        if self._ptt_mode:
-                            self._ptt_flush = asyncio.create_task(
-                                self._flush_ptt_after(
-                                    self._ptt_endpoint_seconds + PTT_FLUSH_GRACE_SECONDS
-                                ),
-                                name="ptt-flush",
-                            )
+                        self._end_ptt()
                     else:
                         self._log.debug("孤立的 talk_end，忽略", t=self._t)
 
@@ -600,6 +612,10 @@ class CallSession:
         try:
             while True:
                 await pacer.wait()
+                # 100ms 一拍，而且**不靠客户端送任何东西就会自己响**——全场
+                # 只有这一个这样的节拍器，所以那道「按住超时」的闸挂在这里
+                # 最稳：客户端彻底哑掉（连音频都不发了）时它照样到点。
+                self._release_ptt_if_overdue()
                 if self._ptt_active:
                     continue
                 await self._feed_asr(chunk)
@@ -623,6 +639,46 @@ class CallSession:
         parts = [*self._ptt_pending, tail]
         self._ptt_pending = []
         return "".join(part.strip() for part in parts if part.strip())
+
+    def _end_ptt(self) -> None:
+        """松手：按钮就是端点，攒着的定稿等尾巴到齐就行动。
+
+        两条路共用它——客户端送来的 ``talk_end``，以及那道超时闸替它松的手
+        （:meth:`_release_ptt_if_overdue`）。**必须是同一份实现**：超时那条路
+        走的如果是「丢掉这一段」而不是「当作松开」，用户按住说了半天、客户端
+        那一帧丢了，说过的话就白说了。日志那一行由调用方各打各的，两条路
+        在日志上要分得开。
+        """
+        self._ptt_active = False
+        self._ptt_started_at = None
+        self._last_activity = time.monotonic()
+        if self._ptt_mode:
+            self._ptt_flush = asyncio.create_task(
+                self._flush_ptt_after(
+                    self._ptt_endpoint_seconds + PTT_FLUSH_GRACE_SECONDS
+                ),
+                name="ptt-flush",
+            )
+
+    def _release_ptt_if_overdue(self) -> None:
+        """按太久了就替他松开。理由见 :data:`MAX_PTT_SECONDS`。
+
+        **这一行日志必须是 warning**：走到这里说明客户端的 ``talk_end`` 丢了
+        一次，是个真 bug 的痕迹。混在一堆 info 里的话，下次又是「只知道录了
+        很久，不知道为什么」。
+        """
+        if not self._ptt_active or self._ptt_started_at is None:
+            return
+        held = time.monotonic() - self._ptt_started_at
+        if held < self._max_ptt_seconds:
+            return
+        self._log.warning(
+            "按住说话超过上限，当作松开——客户端那一帧 talk_end 没来",
+            t=self._t,
+            按住秒数=round(held, 1),
+            上限秒数=self._max_ptt_seconds,
+        )
+        self._end_ptt()
 
     def _cancel_ptt_flush(self) -> None:
         if self._ptt_flush is not None and not self._ptt_flush.done():

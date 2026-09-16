@@ -908,6 +908,93 @@ class TestEventHub:
         assert fake.text_frames[0]["type"] == "session_list"
 
 
+class TestStatusFrame:
+    """Mac 控制台那条 ``status`` 帧：谁连着、连了多久（2026-09-16）。
+
+    这个问题只有服务端答得出来——``EventHub._clients`` 是纯进程内部状态，
+    在这条帧之前没有任何一条路把它拿出来；App 自己那条 WS 的状态只回答得了
+    「我连上了没」。
+    """
+
+    def _conn(self, port: int = 55123) -> FakeServerConn:
+        fake = FakeServerConn()
+        fake.remote_address = ("10.0.0.9", port)
+        return fake
+
+    def _client_on(self, hub: EventHub, fake: FakeServerConn) -> AppClient:
+        return AppClient(WsConnection(fake), FakeTasks(), hub=hub)
+
+    async def test_the_control_frame_answers_with_a_status_frame(self):
+        hub = EventHub(FakeTasks())
+        fake = self._conn()
+        client = self._client_on(hub, fake)
+        hub.add(client)
+        await client.handle_control({"type": "status"})
+        [frame] = fake.text_frames
+        assert frame["type"] == "status"
+        assert frame["count"] == 1
+        assert frame["clients"][0]["peer"] == "10.0.0.9:55123"
+
+    async def test_two_connections_from_one_device_are_both_listed(self):
+        """一台设备两条并发连接是真实发生过的事（同一部 iPhone 两个 CallSession）。
+
+        按设备去重会把「两条连着」显示成「一条」，而那正是控制台要如实
+        回答的问题。
+        """
+        hub = EventHub(FakeTasks())
+        first, second = self._conn(55123), self._conn(55124)
+        hub.add(self._client_on(hub, first))
+        hub.add(self._client_on(hub, second))
+        snapshot = hub.snapshot()
+        assert snapshot["count"] == 2
+        assert sorted(row["peer"] for row in snapshot["clients"]) == [
+            "10.0.0.9:55123",
+            "10.0.0.9:55124",
+        ]
+
+    async def test_rows_are_ordered_so_the_console_does_not_jitter(self):
+        """set 的迭代顺序不稳，控制台每 3 秒刷一次就会自己跳来跳去。"""
+        hub = EventHub(FakeTasks())
+        for port, age in ((55101, 10.0), (55102, 300.0), (55103, 60.0)):
+            client = self._client_on(hub, self._conn(port))
+            client.connected_at = 1000.0 - age
+            hub.add(client)
+        snapshot = hub.snapshot(now=1000.0)
+        assert [row["connected_seconds"] for row in snapshot["clients"]] == [300, 60, 10]
+
+    async def test_without_a_hub_it_still_reports_itself(self):
+        """回一个空列表的话，控制台会显示「没有客户端连着」——而问这句话的
+        人自己就连着。"""
+        fake = self._conn()
+        await _client(fake, FakeTasks()).handle_control({"type": "status"})
+        [frame] = fake.text_frames
+        assert frame["type"] == "status"
+        assert frame["count"] == 1
+        assert frame["clients"][0]["peer"] == "10.0.0.9:55123"
+
+    async def test_an_empty_gateway_says_zero_not_an_error(self):
+        assert EventHub(FakeTasks()).snapshot() == {"count": 0, "clients": []}
+
+    async def test_connected_seconds_counts_up_and_never_goes_negative(self):
+        client = _client(self._conn(), FakeTasks())
+        assert client.snapshot(client.connected_at + 42.9)["connected_seconds"] == 42
+        # 时钟往回走（不该发生，但那个 max(0, …) 就是为它留的）
+        assert client.snapshot(client.connected_at - 5)["connected_seconds"] == 0
+
+    async def test_the_bound_session_comes_along(self):
+        client = _client(self._conn(), FakeTasks())
+        assert client.snapshot()["agent_session_id"] is None
+        await client.bind(_session("s1"))
+        assert client.snapshot()["agent_session_id"] == "s1"
+
+    async def test_the_peer_is_remembered_not_read_back_off_a_dead_socket(self):
+        """连接一关 remote_address 就可能没了，而 status 问的正是这个值。"""
+        fake = self._conn()
+        client = _client(fake, FakeTasks())
+        fake.remote_address = None
+        assert client.snapshot()["peer"] == "10.0.0.9:55123"
+
+
 class TestGreetingWaitsForTheSessionPage:
     """「你好，我在」必须在用户**进了会话**之后才响。
 

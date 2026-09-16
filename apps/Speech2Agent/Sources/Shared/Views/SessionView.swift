@@ -14,7 +14,11 @@ struct SessionView: View {
             // 叠着显示，都不打断下面的 transcript 和按钮。
             // 「没授权」和「授权了但采集没起来」互斥（见 `TalkGate`），
             // 同一时刻最多只出现其中一条。
-            ConnectionBanner(status: model.connection, gatewayURL: model.settings.gatewayURL)
+            ConnectionBanner(
+                status: model.connection,
+                gatewayURL: model.settings.gatewayURL,
+                selfInflicted: model.gatewayBannerNote
+            )
             MicPermissionBanner(status: model.micAuthStatus)
             CaptureDeadBanner(
                 authorized: model.micAuthStatus == .authorized,

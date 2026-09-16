@@ -16,19 +16,33 @@ import UIKit
 struct ConnectionBanner: View {
     let status: GatewayClient.Status
     let gatewayURL: String
+    /// 「这次断线是我自己按出来的」——Mac 控制台按了启停/重启时，`AppModel`
+    /// 会把一句话放在这里（`GatewayConsole.note`）。
+    ///
+    /// **这条分叉不是锦上添花**：点「重启网关」必然会打断 App 自己那条 WS，
+    /// 而那一刻弹出来的红横幅和「网关自己崩了」长得一模一样，用户只能猜是不是
+    /// 自己按坏了。默认 nil；iOS 上永远是 nil（那边没有控制台，断线就是断线）。
+    var selfInflicted: String? = nil
 
     var body: some View {
-        if let text = status.banner(gatewayURL: gatewayURL) {
-            HStack(spacing: 8) {
-                Image(systemName: "wifi.slash")
-                Text(text).font(.caption)
-                Spacer()
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
-            .background(Color.red.opacity(0.85))
-            .foregroundStyle(.white)
+        if let text = selfInflicted {
+            // 橙色不是红色：这是「稍等一下」，不是「出事了」。
+            bar(icon: "arrow.clockwise", text: text, color: .orange)
+        } else if let text = status.banner(gatewayURL: gatewayURL) {
+            bar(icon: "wifi.slash", text: text, color: .red)
         }
+    }
+
+    private func bar(icon: String, text: String, color: Color) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: icon)
+            Text(text).font(.caption)
+            Spacer()
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(color.opacity(0.85))
+        .foregroundStyle(.white)
     }
 }
 

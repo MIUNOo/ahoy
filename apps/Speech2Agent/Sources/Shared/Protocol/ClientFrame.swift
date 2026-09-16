@@ -33,6 +33,13 @@ enum ClientFrame: Equatable {
     case reportAccept(taskID: String)
     /// 「稍后」。所有在线连接都拒了这次响铃才算失败。
     case reportDecline(taskID: String)
+    /// 问一句「这个网关上此刻谁连着」（Mac 控制台，2026-09-16）。服务端回一帧
+    /// `status`。**没有字段**——问题只有一个，答案全在回帧里。
+    ///
+    /// 走 WS 帧而不是新开一个 HTTP `GET /status`：连接已经在那儿、鉴权
+    /// （`hello`）也已经在那儿，加一条帧类型是最小改动；新端口要另外操心
+    /// 鉴权和 ATS 例外（理由写在 `docs/2026-09-16-Mac控制台方案.md`）。
+    case status
     /// 主动结束会话。服务端的读循环收到就 return。
     case bye
 
@@ -98,6 +105,8 @@ enum ClientFrame: Equatable {
             return ["type": .string("report_accept"), "task_id": .string(taskID)]
         case .reportDecline(let taskID):
             return ["type": .string("report_decline"), "task_id": .string(taskID)]
+        case .status:
+            return ["type": .string("status")]
         case .bye:
             return ["type": .string("bye")]
         }

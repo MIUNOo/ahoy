@@ -27,7 +27,24 @@ final class AppSettings: ObservableObject {
         static let token = "authToken"
         static let configured = "configured"
         static let onDuty = "onDuty"
+        static let repoRoot = "repoRoot"
     }
+
+    /// 仓库根目录。Mac 控制台拿它拼出 `scripts/gatewayctl.sh` 的绝对路径。
+    ///
+    /// **为什么必须是配置项，不能写死**：App 是从 `.app` bundle 里跑的，
+    /// `Process()` 只能吃绝对路径（`gatewayctl.sh` 自己靠 `${BASH_SOURCE[0]}`
+    /// 推 `REPO_ROOT`，前提是调用方给了真路径）；而这个路径因机器而异，
+    /// 写死进代码换台机器就失效，且失效方式是「按了没反应」。
+    ///
+    /// 默认值按「clone 在 `~/Projects/speech2agent`」这个最常见的摆法给，
+    /// 不对就去设置页改一次。**这是默认值，不是硬编码**——它从
+    /// `NSHomeDirectory()` 拼出来，不含任何一个人的用户名。
+    ///
+    /// iOS 上这个值没有意义（那边没有控制台，App 也起不了子进程），留着
+    /// 只是为了不给一个共享类型加一层 `#if`：一个没人读的字符串比两份
+    /// `init` 便宜。
+    static let defaultRepoRoot = NSHomeDirectory() + "/Projects/speech2agent"
 
     /// 默认值和 `.env.example` 的 `WS_PORT=8092` 对齐。
     ///
@@ -84,6 +101,18 @@ final class AppSettings: ObservableObject {
         didSet { defaults.set(onDuty, forKey: Key.onDuty) }
     }
 
+    /// 见 `defaultRepoRoot`。设置页里 macOS 才显示这一行。
+    @Published var repoRoot: String {
+        didSet { defaults.set(repoRoot, forKey: Key.repoRoot) }
+    }
+
+    /// `gatewayctl.sh` 的绝对路径。
+    var gatewayctlPath: String {
+        URL(fileURLWithPath: repoRoot)
+            .appendingPathComponent("scripts/gatewayctl.sh")
+            .path
+    }
+
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         gatewayURL = defaults.string(forKey: Key.gatewayURL) ?? Self.defaultGatewayURL
@@ -91,7 +120,85 @@ final class AppSettings: ObservableObject {
         configured = defaults.bool(forKey: Key.configured)
         // `bool(forKey:)` 对没写过的键返回 false，而这个开关要默认开。
         onDuty = defaults.object(forKey: Key.onDuty) as? Bool ?? true
+        repoRoot = defaults.string(forKey: Key.repoRoot) ?? Self.defaultRepoRoot
     }
 
     var url: URL? { URL(string: gatewayURL) }
 }
+
+#if os(macOS)
+/// `scripts/gatewayctl.sh` 的 `Process()` 封装（Mac 控制台，2026-09-16）。
+///
+/// **仓库里第一处 shell out**，所以把讲究都写在这儿：
+///
+/// - **只看退出码。** 脚本打印的是「运行中（launchd，登录自启）」这类给人
+///   读的中文，改一个字，任何字符串匹配都会静默失效——不报错，只是从此
+///   永远显示错的。`output` 只进日志，不参与任何判断。
+/// - **不需要 sudo。** `gatewayctl.sh` 操作的是 `gui/$(id -u)/<label>`，
+///   用户级 LaunchAgent，不是 root 的 LaunchDaemon。
+/// - **前提是 App 没沙盒。** `project.yml` 里 macOS target 的
+///   `ENABLE_APP_SANDBOX: NO` / `ENABLE_HARDENED_RUNTIME: NO`（`.pbxproj`
+///   同步确认），仓库里也没有 entitlements 文件。哪天为了上架把这两行改了，
+///   这条路当场失效，得改走 XPC / Helper Tool 那条更重的。
+enum GatewayCtl {
+    struct Outcome: Equatable, Sendable {
+        /// 脚本的退出码。**判断状态只看它。** -1 是我们自己给的：脚本压根
+        /// 没起来（路径不对、文件不在）。
+        let exitCode: Int32
+        /// stdout + stderr 合起来。只进日志。
+        let output: String
+    }
+
+    /// 跑一次 `gatewayctl.sh <action> ws`。
+    ///
+    /// `restart` 那一下要两三秒，绝不能压在主线程上——菜单栏面板会整个卡住，
+    /// 而用户刚按完按钮，卡住看起来就像没反应。所以整段挪到 detached 任务里。
+    @MainActor
+    static func run(_ action: String, settings: AppSettings) async -> Outcome {
+        let script = settings.gatewayctlPath
+        let repoRoot = settings.repoRoot
+        return await Task.detached(priority: .userInitiated) {
+            runBlocking(action: action, script: script, repoRoot: repoRoot)
+        }.value
+    }
+
+    private static func runBlocking(action: String, script: String, repoRoot: String) -> Outcome {
+        let process = Process()
+        // 走 `/bin/bash <脚本>` 而不是直接执行脚本本身。两个好处：脚本对
+        // bash 来说只是一份数据，不需要 +x 位；也绕开了「脚本文件带
+        // com.apple.quarantine 时首次执行可能弹 Gatekeeper」那一档事。
+        // `gatewayctl.sh` 用 `${BASH_SOURCE[0]}` 推 REPO_ROOT，这种调用法
+        // 照样对——传进去的就是绝对路径。
+        process.executableURL = URL(fileURLWithPath: "/bin/bash")
+        process.arguments = [script, action, "ws"]
+        process.currentDirectoryURL = URL(fileURLWithPath: repoRoot)
+        // PATH 显式给全。App 从 Finder 双击起来时环境极简，脚本里的
+        // launchctl / lsof / pgrep / ps 一个都找不到——而找不到的表现是
+        // 「退出码非 0」，和「网关没在跑」长得一模一样，极难排查。
+        var environment = ProcessInfo.processInfo.environment
+        environment["PATH"] = "/usr/bin:/bin:/usr/sbin:/sbin"
+        process.environment = environment
+
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = pipe
+        do {
+            try process.run()
+        } catch {
+            return Outcome(
+                exitCode: -1,
+                output: "起不来 \(script)：\(error.localizedDescription)（去设置页确认仓库路径）"
+            )
+        }
+        // **先读干净，再等它退出。** 反过来的话：管道缓冲区（64KB）满了脚本
+        // 会阻塞在 write 上，而我们阻塞在 waitUntilExit 上，两边互等，界面
+        // 永远停在「重启中」。`start` 失败时会 `tail -20` 日志，输出不小。
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        return Outcome(
+            exitCode: process.terminationStatus,
+            output: String(data: data, encoding: .utf8) ?? ""
+        )
+    }
+}
+#endif

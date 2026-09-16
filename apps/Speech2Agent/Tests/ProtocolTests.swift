@@ -2069,3 +2069,250 @@ final class CallSelfTestAOnlyTests: XCTestCase {
         defaults.removeObject(forKey: CallSelfTest.aOnlyKey)
     }
 }
+
+/// Mac 网关控制台（2026-09-16）：状态帧的编解码、连接时长的措辞、退出码到
+/// 状态的映射，以及最要紧的那一条——**「我主动重启」和「它自己崩了」怎么分**。
+///
+/// 为什么这几样值得单测：它们全是「错了也不报错，只是从此显示错的」那一类。
+/// 退出码判错 = 永远显示「已停止」；状态机漏一档 = 用户按完重启看见一条
+/// 和崩溃一模一样的红横幅；时长算错 = 一条刚连上的连接显示「连了 -3 小时」。
+final class GatewayConsoleTests: XCTestCase {
+
+    // ── 帧 ────────────────────────────────────────────
+
+    func testStatusRequestIsJustATypeField() throws {
+        // 服务端读的是 `elif kind == "status"`，除了 type 不看别的字段。
+        XCTAssertEqual(try ClientFrame.status.jsonString(), #"{"type":"status"}"#)
+    }
+
+    func testDecodeStatusFrameIsFlatLikeReport() throws {
+        let frame = ServerFrame.decode(#"""
+        {"type":"status","count":2,"clients":[
+          {"peer":"10.0.0.9:55123","agent_session_id":"s1","connected_seconds":95},
+          {"peer":"10.0.0.9:55124","agent_session_id":null,"connected_seconds":8}]}
+        """#)
+        guard case .status(let status)? = frame else {
+            return XCTFail("解不出 status：\(String(describing: frame))")
+        }
+        XCTAssertEqual(status.count, 2)
+        XCTAssertEqual(status.clients.map(\.peer), ["10.0.0.9:55123", "10.0.0.9:55124"])
+        XCTAssertEqual(status.clients[0].agentSessionID, "s1")
+        // 停在列表页的连接 agent_session_id 是 null，不该炸、也不该变成 "null"
+        XCTAssertEqual(status.clients[1].agentSessionID, "")
+        XCTAssertEqual(status.clients[1].connectedSeconds, 8)
+    }
+
+    func testAGatewayWithNobodyOnItIsZeroNotAnError() throws {
+        let frame = ServerFrame.decode(#"{"type":"status","count":0,"clients":[]}"#)
+        guard case .status(let status)? = frame else { return XCTFail("解不出 status") }
+        XCTAssertEqual(status.count, 0)
+        XCTAssertEqual(status.summary, "没有客户端连着")
+    }
+
+    func testMissingFieldsDoNotSinkTheWholeFrame() {
+        let status = GatewayStatus(json: [:])
+        XCTAssertEqual(status.count, 0)
+        XCTAssertTrue(status.clients.isEmpty)
+        let peer = GatewayPeer(json: [:])
+        XCTAssertEqual(peer.peer, "unknown")
+        XCTAssertEqual(peer.connectedSeconds, 0)
+    }
+
+    func testCountComesFromTheServerNotTheArrayLength() {
+        // 服务端数的是自己手上那个集合；clients 数组将来可能被截断。
+        let status = GatewayStatus(json: [
+            "count": .number(7),
+            "clients": .array([.object(["peer": .string("a:1")])]),
+        ])
+        XCTAssertEqual(status.count, 7)
+        XCTAssertEqual(status.clients.count, 1)
+        XCTAssertEqual(status.summary, "7 个客户端连着")
+    }
+
+    func testTwoConnectionsFromOneDeviceKeepSeparateRows() {
+        // 一部 iPhone 同时开两个 CallSession——真实发生过。IP 相同、端口不同，
+        // 拿整个 `IP:port` 当 id 才不会把两行撞成一行。
+        let first = GatewayPeer(peer: "100.64.0.1:55123")
+        let second = GatewayPeer(peer: "100.64.0.1:55124")
+        XCTAssertNotEqual(first.id, second.id)
+    }
+
+    // ── 连接时长 ──────────────────────────────────────
+
+    func testDurationLabelGetsCoarserAsItGetsLonger() {
+        func label(_ seconds: Int) -> String {
+            GatewayPeer(peer: "p", connectedSeconds: seconds).durationLabel
+        }
+        XCTAssertEqual(label(0), "0 秒")
+        XCTAssertEqual(label(59), "59 秒")
+        XCTAssertEqual(label(60), "1 分")
+        XCTAssertEqual(label(3599), "59 分")
+        XCTAssertEqual(label(3600), "1 小时 0 分")
+        XCTAssertEqual(label(9000), "2 小时 30 分")
+    }
+
+    func testANegativeDurationIsClampedNotShown() {
+        XCTAssertEqual(GatewayPeer(peer: "p", connectedSeconds: -3).durationLabel, "0 秒")
+    }
+
+    // ── 退出码 → 状态 ─────────────────────────────────
+
+    func testOnlyTheExitCodeDecidesTheState() {
+        // `gatewayctl.sh` 打印的是「运行中（launchd，登录自启）」这类中文，
+        // 脚本改一个字，任何字符串匹配都会**静默**失效。判据只能是退出码。
+        XCTAssertEqual(GatewayConsole.run(forExitCode: 0), .running)
+        XCTAssertEqual(GatewayConsole.run(forExitCode: 1), .stopped)
+        XCTAssertEqual(GatewayConsole.run(forExitCode: 127), .stopped)
+        // -1 是 `GatewayCtl` 自己给的：脚本压根没起来（路径填错了）。
+        XCTAssertEqual(GatewayConsole.run(forExitCode: -1), .stopped)
+    }
+
+    func testAFreshConsoleIsUnknownNotStopped() {
+        // 还没查过就说「已停止」，用户会以为网关挂了，然后去按一下本来不必按的启动。
+        let console = GatewayConsole()
+        XCTAssertEqual(console.run, .unknown)
+        XCTAssertEqual(console.statusLabel, "网关：查询中…")
+        XCTAssertNil(console.note)
+    }
+
+    // ── 「我主动重启」vs「它自己崩了」─────────────────
+
+    func testACrashSaysNothingExtraSoTheRedBannerStands() {
+        var console = GatewayConsole()
+        console.observed(exitCode: 1)
+        XCTAssertEqual(console.run, .stopped)
+        XCTAssertEqual(console.statusLabel, "网关：已停止")
+        // note 是 nil = 断线横幅照旧走那条红的「未连接网关」。
+        XCTAssertNil(console.note)
+    }
+
+    func testMyOwnRestartSaysSoFromTheMomentIPressIt() {
+        var console = GatewayConsole()
+        console.observed(exitCode: 0)
+        XCTAssertTrue(console.begin(.restart))
+        // 脚本还在跑、连接还没断——但横幅已经该改口了。
+        XCTAssertEqual(console.note, "网关重启中，稍等")
+        console.finished(exitCode: 0)
+        XCTAssertEqual(console.note, "网关已重启，正在重新连接…")
+        XCTAssertTrue(console.isWaitingForReconnect)
+        console.reconnected()
+        XCTAssertNil(console.note)
+        XCTAssertTrue(console.isIdle)
+    }
+
+    func testAStatusQueryIsIgnoredWhileIAmRestartingIt() {
+        // restart 中间必然有一段端口没人监听。照单全收的话，用户刚点完重启
+        // 就看见「网关：已停止」，然后手贱再点一次启动。
+        var console = GatewayConsole()
+        console.observed(exitCode: 0)
+        console.begin(.restart)
+        console.observed(exitCode: 1)
+        XCTAssertEqual(console.run, .running, "脚本还在跑，这一查不算数")
+        console.finished(exitCode: 0)
+        console.observed(exitCode: 1)
+        XCTAssertEqual(console.run, .running, "还在等重连，同样不算数")
+        console.reconnected()
+        console.observed(exitCode: 1)
+        XCTAssertEqual(console.run, .stopped, "回到 idle，这一查才是权威的")
+    }
+
+    func testStopDoesNotWaitForAReconnect() {
+        // 停了就是停了，没有什么连接会回来——挂在「正在重新连接…」上是错的。
+        var console = GatewayConsole()
+        console.observed(exitCode: 0)
+        console.begin(.stop)
+        console.finished(exitCode: 0)
+        XCTAssertTrue(console.isIdle)
+        XCTAssertFalse(console.isWaitingForReconnect)
+        XCTAssertEqual(console.run, .stopped)
+        XCTAssertNil(console.note)
+    }
+
+    func testAFailedActionSaysWhyAndGoesBackToIdle() {
+        var console = GatewayConsole()
+        console.begin(.start)
+        console.finished(exitCode: 1)
+        XCTAssertTrue(console.isIdle)
+        XCTAssertNil(console.note, "失败了就别再挂着「稍等」")
+        XCTAssertTrue((console.failure ?? "").contains("启动失败"))
+        XCTAssertTrue((console.failure ?? "").contains("1"), "退出码要说出来，不然无从查起")
+    }
+
+    func testASecondPressWhileBusyIsIgnored() {
+        var console = GatewayConsole()
+        XCTAssertTrue(console.begin(.restart))
+        XCTAssertFalse(console.begin(.restart), "上一次还没跑完，第二下不该再 fork 一个 bash 出去")
+        XCTAssertFalse(console.begin(.stop))
+    }
+
+    func testANewActionClearsTheLastFailure() {
+        var console = GatewayConsole()
+        console.begin(.start)
+        console.finished(exitCode: 1)
+        XCTAssertNotNil(console.failure)
+        console.begin(.start)
+        XCTAssertNil(console.failure, "重按一次，上一次的红字该先消失")
+    }
+
+    func testGivingUpWaitingEndsTheProgressAndSaysSo() {
+        // 连接要是再也回不来，横幅会永远停在「正在重新连接…」——一个永远
+        // 不结束的进度条比一条错误消息还糟。
+        var console = GatewayConsole()
+        console.begin(.restart)
+        console.finished(exitCode: 0)
+        console.gaveUpWaiting()
+        XCTAssertTrue(console.isIdle)
+        XCTAssertNil(console.note)
+        XCTAssertTrue((console.failure ?? "").contains("没能重新连上"))
+        // **不改成 stopped**：网关可能好好跑着，连不上的原因在别处（地址、token）。
+        XCTAssertEqual(console.run, .running)
+    }
+
+    func testReconnectingOnItsOwnIsNotMyRestartFinishing() {
+        // 网关自己崩了、launchd 又把它拉起来、连接自己回来了——这不该被
+        // 当成「我按的那次重启完成了」。
+        var console = GatewayConsole()
+        console.observed(exitCode: 0)
+        console.reconnected()
+        XCTAssertTrue(console.isIdle)
+        XCTAssertNil(console.failure)
+        XCTAssertEqual(console.run, .running)
+    }
+
+    // ── 按钮 ──────────────────────────────────────────
+
+    func testEveryButtonIsDeadWhileSomethingIsRunning() {
+        var console = GatewayConsole()
+        console.observed(exitCode: 0)
+        console.begin(.restart)
+        XCTAssertFalse(console.canStart)
+        XCTAssertFalse(console.canStop)
+        XCTAssertFalse(console.isIdle)
+    }
+
+    func testStartIsPointlessWhenItIsAlreadyRunning() {
+        var console = GatewayConsole()
+        console.observed(exitCode: 0)
+        XCTAssertFalse(console.canStart)
+        XCTAssertTrue(console.canStop)
+        console.observed(exitCode: 1)
+        XCTAssertTrue(console.canStart)
+        XCTAssertFalse(console.canStop)
+    }
+
+    func testBothButtonsLiveWhileTheStateIsUnknown() {
+        // 还没查出来之前不该把用户的路堵死。
+        let console = GatewayConsole()
+        XCTAssertTrue(console.canStart)
+        XCTAssertTrue(console.canStop)
+    }
+
+    func testTheActionNamesAreExactlyWhatTheScriptTakes() {
+        // `gatewayctl.sh [start|stop|restart] ws`——拼错的话表现是退出码 1
+        // 加一段 usage，看着和「网关没在跑」一模一样。
+        XCTAssertEqual(
+            GatewayConsole.Action.allCases.map(\.rawValue),
+            ["start", "stop", "restart"]
+        )
+    }
+}

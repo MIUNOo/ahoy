@@ -81,6 +81,24 @@ final class AppModel: ObservableObject {
     /// 进会话页 `startInput()` 装上之后回调会把它翻成 true。
     @Published var captureAlive = false
 
+    // ── Mac 网关控制台（2026-09-16）─────────────────────
+    /// 网关这个常驻进程在不在跑，以及我按下的那次启停走到哪了。
+    ///
+    /// **和 `connection` 是两回事，不能合并**——理由（以及"我主动重启"和
+    /// "它自己崩了"怎么分）都写在 `GatewayConsole` 的类型注释里。
+    @Published private(set) var console = GatewayConsole()
+    /// `status` 帧的最近一份快照：谁连着、连了多久。
+    ///
+    /// 两个平台共用一个字段，iOS 上只是没人读它——加 `#if` 的话 `handle(_:)`
+    /// 里那个 case 也得跟着分叉，为一个纯数据字段不值当。
+    @Published private(set) var gatewayStatus: GatewayStatus?
+    /// 「按完重启之后一直没连回来」的那个闹钟。
+    private var gatewayReconnectTimeout: Task<Void, Never>?
+
+    /// 断线横幅该不该改口。只有我自己按出来的那次断线才有值（见
+    /// `GatewayConsole.note`），网关自己崩了照旧是那条红的。
+    var gatewayBannerNote: String? { console.note }
+
     // ── 回拨播报（M6）──────────────────────────────────
     /// 正响着的那条播报。App 内那条「接听 / 稍后」横幅看它。
     @Published var incomingReport: IncomingReport?
@@ -240,8 +258,18 @@ final class AppModel: ObservableObject {
             .store(in: &cancellables)
     }
 
-    /// 连接状态变了。此刻只关心一件事：正在等播报的时候断了没有。
+    /// 连接状态变了。两件事：我按下的那次重启有没有把连接带回来；正在等
+    /// 播报的时候断了没有。
     private func connectionChanged(to status: GatewayClient.Status) {
+        // 「我按的那次启停，连接回来了」——横幅改回常态，闹钟撤掉，再查一遍
+        // 网关的真值（`finished` 那一下是按退出码乐观写进去的，不权威）。
+        if status == .connected, console.isWaitingForReconnect {
+            console.reconnected()
+            gatewayReconnectTimeout?.cancel()
+            gatewayReconnectTimeout = nil
+            AppLog.info("网关重启后连接已恢复")
+            Task { @MainActor [weak self] in await self?.refreshGateway() }
+        }
         guard handoff.taskID != nil else { return }
         switch status {
         case .connected, .connecting, .idle:
@@ -325,6 +353,73 @@ final class AppModel: ObservableObject {
             return
         }
         client.connect(url: url, token: settings.token)
+    }
+
+    // ── Mac 网关控制台（2026-09-16）─────────────────────
+
+    /// 查一遍网关的真实状态。菜单栏面板开着时每几秒调一次，按完启停也调一次。
+    func refreshGateway() async {
+        #if os(macOS)
+        // 「网关活不活」**必须独立查**，不能拿 `connection` 顶替：那个字段
+        // 只证明握手成功过一次，网关崩了之后它要滞后十几秒才翻脸。只看
+        // `gatewayctl.sh status ws` 的退出码，不碰它打印的中文。
+        let outcome = await GatewayCtl.run("status", settings: settings)
+        console.observed(exitCode: outcome.exitCode)
+        #endif
+        // 「谁连着」只有网关自己知道，走已经在那儿的这条 WS 问一帧。
+        //
+        // 连接不在就别问：`send` 会记一行警告，而面板开着时每几秒一次会把
+        // 日志刷成一片。而且这时候「几个客户端连着」本来就无从谈起——上一份
+        // 快照要清掉，不然网关已经停了，面板还理直气壮地显示「2 个客户端连着」。
+        if client.isOpen {
+            client.send(.status)
+        } else {
+            gatewayStatus = nil
+        }
+    }
+
+    /// 菜单栏上那三个按钮。
+    ///
+    /// **这是「我没在用」的表达方式**：网关由 launchd 常驻，关窗口、甚至退出
+    /// App 都不影响它接电话；要它真的闭嘴，就是按这里的停止——把原来那个
+    /// 隐性的常驻变成一次显式决定。
+    func controlGateway(_ action: GatewayConsole.Action) {
+        #if os(macOS)
+        guard console.begin(action) else {
+            AppLog.info("网关\(action.label)：上一个动作还没跑完，这一下忽略")
+            return
+        }
+        AppLog.info("控制台：\(action.label)网关")
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let outcome = await GatewayCtl.run(action.rawValue, settings: self.settings)
+            let tail = outcome.output.trimmingCharacters(in: .whitespacesAndNewlines)
+            AppLog.info("gatewayctl \(action.rawValue) ws 退出码 \(outcome.exitCode)：\(tail)")
+            self.console.finished(exitCode: outcome.exitCode)
+            self.armGatewayReconnectTimeout()
+            await self.refreshGateway()
+        }
+        #endif
+    }
+
+    /// 「按完启动/重启，等自己那条 WS 连回来」的兜底闹钟。
+    ///
+    /// 没有它的话，连接要是再也回不来（地址改了、token 不对、网关起来就崩），
+    /// 横幅会永远停在「正在重新连接…」——一个永远不结束的进度条比一条错误
+    /// 消息还糟。
+    private func armGatewayReconnectTimeout() {
+        gatewayReconnectTimeout?.cancel()
+        gatewayReconnectTimeout = nil
+        guard console.isWaitingForReconnect else { return }
+        gatewayReconnectTimeout = Task { @MainActor [weak self] in
+            // 30 秒是照着 `GatewayClient` 的退避封顶给的：比它短的话，会在
+            // 一次**正常**的退避等待中间误报「没连回来」。
+            try? await Task.sleep(nanoseconds: 30_000_000_000)
+            guard let self, !Task.isCancelled else { return }
+            self.console.gaveUpWaiting()
+            AppLog.warn("网关启停后 30 秒没能重连上")
+            await self.refreshGateway()
+        }
     }
 
     /// App 回到前台时调一次。见 `micAuthStatus` 上的注释：这是它唯一会变的
@@ -833,6 +928,9 @@ final class AppModel: ObservableObject {
             ring(report)
         case .reportTaken(let taskID, let reason):
             dismissRing(taskID: taskID, reason: reason)
+        case .status(let snapshot):
+            // 控制台问的那一帧回来了。不记日志：面板开着时每几秒一帧。
+            gatewayStatus = snapshot
         case .error(let message):
             serverError = message
             AppLog.warn("服务端 error：\(message)")

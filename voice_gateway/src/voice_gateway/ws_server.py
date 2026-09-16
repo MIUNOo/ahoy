@@ -20,6 +20,7 @@
   C→S        ``answer {request_id, choice}``         回答 agent 的多选提问
   C→S        ``report_accept {task_id}``             接听一条播报，在这条连接上念
   C→S        ``report_decline {task_id}``            「稍后」，这次响铃算没接
+  C→S        ``status``                             查这个网关进程此刻谁连着（Mac 控制台）
   C→S        ``bye``                                 主动结束会话
   S→C        ``asr_partial {text}`` / ``asr_final``  实时字幕
   S→C        ``say_start {text}`` / ``say_end``      agent 回复的文字版，随 TTS 音频同步
@@ -30,6 +31,7 @@
   S→C        ``task_event {task}``                   任务状态变化
   S→C        ``report {session_id, task_id, text, kind}`` 有播报要念，响铃
   S→C        ``report_taken {task_id, reason}``      别人接走了 / 超时 / 被拒，收铃
+  S→C        ``status {count, clients}``             状态快照，答上面那一帧
   S→C        ``error {message}``                     鉴权失败等，紧接着关连接
   =========  =====================================  ===================================
 
@@ -67,6 +69,7 @@ import ipaddress
 import json
 import signal
 import sys
+import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 
@@ -314,9 +317,23 @@ class AppClient:
         conn: WsConnection,
         tasks: TaskClient,
         broker: ReportBroker | None = None,
+        hub: EventHub | None = None,
     ) -> None:
         self._conn = conn
         self._tasks = tasks
+        # 扇出中心。**只为了答 status 帧**（"这个网关上还有谁连着"）——
+        # 那个问题只有 hub 答得出来，它才是持有全部连接的那一个。留成可选是
+        # 为了单测能不起 hub 就造一个 AppClient；没有 hub 时 status 只报自己。
+        self._hub = hub
+        # 连接的对端地址和建立时刻，给 Mac 控制台的 status 帧用。
+        #
+        # **在这里存一份，不是每次现取**：`WsConnection.peer` 读的是
+        # `ServerConnection.remote_address`，连接一关就可能拿不到了；而
+        # status 帧问的恰恰是"谁连着、连了多久"，值在连接建立那一刻就定了。
+        # 时钟用 monotonic：算的是时长，系统时间被改（NTP 校准、用户手调）
+        # 不该让一条连着的连接显示成"连了 -3 小时"。
+        self.peer = conn.peer
+        self.connected_at = time.monotonic()
         # 响铃与接听的会合点。默认拿进程内那一个 —— 分发器推的就是它。
         self._broker = broker if broker is not None else report_broker()
         # 念播报稿的入口，run_session 起好语音链路之后接上（CallSession.report）。
@@ -359,6 +376,38 @@ class AppClient:
         await self._conn.send_text(
             "session_list", sessions=[s.as_dict() for s in sessions]
         )
+
+    def snapshot(self, now: float | None = None) -> dict:
+        """这条连接在 status 帧里长什么样。
+
+        `peer` 是 ``IP:port``，**不是设备名**——目前没有任何字段能给出
+        「你的 iPhone」这种人话标签（``hello`` 里只有不可读的 ``device_token``）。
+        补一个 ``device_name`` 是另一件事，见
+        ``docs/2026-09-16-Mac控制台方案.md`` 的「已知缺口」。
+        """
+        now = time.monotonic() if now is None else now
+        return {
+            "peer": self.peer,
+            "agent_session_id": self.agent_session_id,
+            # 取整到秒，且不让它为负：控制台显示的是"连了多久"，
+            # 亚秒精度没人看，负数只会让人以为读错了。
+            "connected_seconds": max(0, int(now - self.connected_at)),
+        }
+
+    async def send_status(self) -> None:
+        """答一帧 ``status``：这个网关进程上此刻谁连着（Mac 控制台，2026-09-16）。
+
+        **为什么这个问题非得问服务端**：App 自己那条 WS 的状态只回答得了
+        「我连上了没」，回答不了「有没有别的设备也连着」——`EventHub._clients`
+        是纯进程内部状态，除了这条帧没有第二条路把它拿出来。
+        """
+        if self._hub is not None:
+            await self._conn.send_text("status", **self._hub.snapshot())
+            return
+        # 没接 hub（单测，或将来某个不走 run_session 的调用方）：至少如实
+        # 报自己这一条，别回一个空列表——那会让控制台显示"没有客户端连着"，
+        # 而问这句话的人自己就连着。
+        await self._conn.send_text("status", count=1, clients=[self.snapshot()])
 
     async def send_pending_permissions(self) -> None:
         """把此刻还挂着的权限请求补给刚连上来的这个 App。
@@ -594,6 +643,10 @@ class AppClient:
                 task_id = str(msg.get("task_id") or "")
                 log.info("App 拒接播报", task=task_id)
                 self._broker.decline(task_id, self)
+            elif kind == "status":
+                # 不打日志：Mac 控制台的面板开着时按秒来一帧，记下来只会把
+                # 日志刷成一片没有信息量的 status。
+                await self.send_status()
         except TaskServerError as exc:
             log.warning("控制帧处理失败", type=kind, error=str(exc))
             # 不关连接：这不是握手失败，是一次操作没成功。关掉的话用户会
@@ -698,6 +751,25 @@ class EventHub:
 
     def discard(self, client: AppClient) -> None:
         self._clients.discard(client)
+
+    def snapshot(self, now: float | None = None) -> dict:
+        """此刻谁连着。Mac 控制台那条 ``status`` 帧的全部内容。
+
+        **排序不是为了好看**：``self._clients`` 是个 set，迭代顺序由对象
+        地址决定，每查一次都可能换个次序——控制台每 3 秒刷一次，列表就会
+        自己跳来跳去，看着像连接在反复断开重连。按"连了多久"倒序（老的在
+        上面），同时长时再按 peer，两次查询之间就是稳的。
+
+        **不按设备去重**：一台设备完全可以同时开好几条连接（用户的 iPhone
+        真的这么干过：同一台手机两个 CallSession），去重会把"两条连着"显示
+        成"一条"，而那正是这个面板要如实回答的问题。
+        """
+        now = time.monotonic() if now is None else now
+        clients = sorted(
+            (client.snapshot(now) for client in self._clients),
+            key=lambda row: (-row["connected_seconds"], row["peer"]),
+        )
+        return {"count": len(clients), "clients": clients}
 
     def start(self) -> asyncio.Task:
         if self._task is None or self._task.done():
@@ -857,7 +929,7 @@ async def run_session(conn: WsConnection) -> None:
 
     tasks = TaskClient(settings.task_server_url)
     hub = event_hub()
-    client = AppClient(conn, tasks)
+    client = AppClient(conn, tasks, hub=hub)
     hub.add(client)
     try:
         # 握手之后的第一帧就是会话列表：App 首页要立刻有东西可显示，

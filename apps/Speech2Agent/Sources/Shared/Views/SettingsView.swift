@@ -74,6 +74,17 @@ struct SettingsView: View {
                 }
             }
             #endif
+            #if os(macOS)
+            // 控制台那三个启停按钮要靠它找到 gatewayctl.sh。iOS 上没有控制台，
+            // 这一行不显示（值也用不上，见 `AppSettings.defaultRepoRoot`）。
+            VStack(alignment: .leading, spacing: 6) {
+                Text("仓库路径").font(.caption).foregroundStyle(.secondary)
+                TextField(AppSettings.defaultRepoRoot, text: $settings.repoRoot)
+                    .textFieldStyle(.roundedBorder)
+                Text("菜单栏里启停网关要用它拼出 scripts/gatewayctl.sh 的绝对路径。填错了按钮会报「起不来」。")
+                    .font(.caption2).foregroundStyle(.secondary)
+            }
+            #endif
             if let path = AppLog.fileURL?.path {
                 Text("日志：\(path)").font(.caption2).foregroundStyle(.secondary)
                     .textSelection(.enabled)

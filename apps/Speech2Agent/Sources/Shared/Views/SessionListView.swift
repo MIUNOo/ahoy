@@ -15,7 +15,11 @@ struct SessionListView: View {
             // 网关没连上时列表天然是空的——这条横幅就是把「空」的原因
             // 从「还没有会话」里摘出来，不然验收时撞到的就是这个坑
             // （重连了一千多次，屏幕上什么都看不出来）。
-            ConnectionBanner(status: model.connection, gatewayURL: model.settings.gatewayURL)
+            ConnectionBanner(
+                status: model.connection,
+                gatewayURL: model.settings.gatewayURL,
+                selfInflicted: model.gatewayBannerNote
+            )
             NotificationPermissionBanner(authorized: model.alerts.authorized)
             list
         }

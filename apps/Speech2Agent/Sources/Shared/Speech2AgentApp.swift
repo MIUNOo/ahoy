@@ -71,6 +71,13 @@ struct Speech2AgentApp: App {
         } label: {
             Image(systemName: menuBarIcon)
         }
+        // `.window` 而不是默认的 `.menu`（2026-09-16 改）。这个下拉从「两行字 +
+        // 两个按钮」长成了一个小控制台，三件事逼着换样式：面板开着时要按秒
+        // 刷新网关状态（`.task` 在 NSMenu 里跑不跑是没保证的），一排启停按钮
+        // 要并排摆，连接明细要列成几行。顺带一提，`MenuBarPanel` 末尾那句
+        // `.padding(12).frame(width:)` 本来就只有 window 样式下才生效——
+        // 在 `.menu` 下它一直是句没人理的话。
+        .menuBarExtraStyle(.window)
         #else
         WindowGroup(id: "main") { root }
         #endif
@@ -85,8 +92,14 @@ struct Speech2AgentApp: App {
 }
 
 #if os(macOS)
-/// 菜单栏那个下拉。刻意只有几行：真要干活的人会打开主窗口，这里回答的是
-/// 「它连上了吗、有没有事等我」这两个问题。
+/// 菜单栏那个下拉 = **网关控制台**（2026-09-16 起）。
+///
+/// 原来它刻意只有几行，回答「它连上了吗、有没有事等我」。现在多回答一个
+/// 问题：**那个常驻的网关进程到底还在不在跑、谁连着它**——常驻的东西如果
+/// 看不见，用户就没法判断它是「正常值守」还是「早就挂了只是没人发现」。
+///
+/// 仍然刻意不长：连接明细就那么几行，真要干活的人会打开主窗口。日志尾部、
+/// 独立的详情窗口都明确不做（见方案文档的分档）。
 struct MenuBarPanel: View {
     @EnvironmentObject private var settings: AppSettings
     @EnvironmentObject private var model: AppModel
@@ -109,6 +122,8 @@ struct MenuBarPanel: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
             Divider()
+            gatewayConsole
+            Divider()
             Button("打开主窗口") {
                 NSApp.activate(ignoringOtherApps: true)
                 openWindow(id: "main")
@@ -116,7 +131,44 @@ struct MenuBarPanel: View {
             Button("退出") { NSApp.terminate(nil) }
         }
         .padding(12)
-        .frame(width: 240)
+        .frame(width: 280)
+        // **只在面板开着的时候查。** 每查一次就是 fork 一个 bash 出去跑
+        // launchctl/lsof，没人看的时候按秒烧这个纯属浪费。`.task` 随面板
+        // 关闭一起取消，所以这个循环的生命周期正好就是"用户在看"。
+        .task {
+            while !Task.isCancelled {
+                await model.refreshGateway()
+                try? await Task.sleep(nanoseconds: 3_000_000_000)
+            }
+        }
+    }
+
+    /// 网关那一块：状态一行、谁连着几行、三个按钮。
+    @ViewBuilder
+    private var gatewayConsole: some View {
+        Text(model.console.statusLabel).font(.caption.weight(.semibold))
+        if let status = model.gatewayStatus {
+            Text(status.summary).font(.caption2).foregroundStyle(.secondary)
+            // **逐条列，不按设备去重**：一台设备可以同时开好几条连接（用户的
+            // iPhone 真这么干过，同一台手机两个 CallSession），去重会把
+            // 「两条连着」显示成「一条」，而那正是这个面板要如实回答的问题。
+            ForEach(status.clients) { row in
+                Text("· \(row.peer)　连了 \(row.durationLabel)")
+                    .font(.caption2).foregroundStyle(.secondary)
+            }
+        }
+        if let failure = model.console.failure {
+            Text(failure).font(.caption2).foregroundStyle(.red)
+        }
+        HStack(spacing: 6) {
+            Button("启动") { model.controlGateway(.start) }
+                .disabled(!model.console.canStart)
+            Button("停止") { model.controlGateway(.stop) }
+                .disabled(!model.console.canStop)
+            Button("重启") { model.controlGateway(.restart) }
+                .disabled(!model.console.isIdle)
+        }
+        .controlSize(.small)
     }
 }
 #endif

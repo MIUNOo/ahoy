@@ -24,6 +24,8 @@ enum ServerFrame: Equatable {
     case report(IncomingReport)
     /// 铃收起来：别人接走了 / 超时 / 被拒。
     case reportTaken(taskID: String, reason: String)
+    /// 「这个网关上此刻谁连着」——答 C→S 的 `status`（Mac 控制台，2026-09-16）。
+    case status(GatewayStatus)
     case error(message: String)
     case unknown(type: String)
 
@@ -65,6 +67,10 @@ enum ServerFrame: Equatable {
             return .report(IncomingReport(json: root))
         case "report_taken":
             return .reportTaken(taskID: str("task_id"), reason: str("reason"))
+        case "status":
+            // 和 permission_request / report 一样是平铺的
+            // （`send_text("status", **snapshot)`），没有嵌一层 payload。
+            return .status(GatewayStatus(json: root))
         case "error":
             return .error(message: str("message"))
         default:

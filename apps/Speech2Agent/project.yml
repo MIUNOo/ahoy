@@ -43,6 +43,13 @@ targets:
         NSMicrophoneUsageDescription: 按住说话时录音，送到 voice-gateway 做识别。
         # 本机联调默认走 ws://127.0.0.1，明文。App Transport Security 默认
         # 拦 http/ws，只放开本地回环这一项，公网仍必须 wss。
+        #
+        # 这台 Mac 跑的就是 voice-gateway 本身，`AppSettings.defaultGatewayURL`
+        # 在 macOS 上写死 ws://127.0.0.1，占位提示也只给这一个例子（见
+        # `AppSettings.gatewayURLPlaceholder`）——没有「Mac App 连另一台
+        # Tailscale 上的网关」这个使用场景，所以不需要跟着 iOS 那边一起
+        # 把 ATS 开到 NSAllowsArbitraryLoads。如果以后真出现这种场景，
+        # 照 iOS target 那条注释的思路照抄一份即可。
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
         # 回拨的冷启动直达：Bark 通知 / 命令行 `open speech2agent://report?...`
@@ -82,9 +89,30 @@ targets:
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
         NSMicrophoneUsageDescription: 按住说话时录音，送到 voice-gateway 做识别。
+        # 之前这里只有 NSAllowsLocalNetworking: true——局域网 ws://192.168.x.x
+        # 能连，换成 Tailscale 地址却整条哑掉，网关日志里连一条握手记录都没有，
+        # 跟“网关没启动”“地址填错”长得一模一样，极难排查。根子在于
+        # NSAllowsLocalNetworking 只豁免 .local、链路本地地址，和 RFC1918
+        # 私网段（10/8、172.16/12、192.168/16）；Tailscale 用的
+        # 100.64.0.0/10 是 RFC6598「共享地址空间」，压根不是 RFC1918，不在
+        # 这条豁免的白名单里，MagicDNS 名字（*.ts.net）更是个正经公网域名。
+        # 于是包在手机这一侧就被 ATS 拦了，根本没发出去。
+        #
+        # 本想按 Apple 建议的窄口子来：给 ts.net 单独开一条
+        # NSExceptionDomains（NSIncludesSubdomains + 允许明文）。但
+        # NSExceptionDomains 是按域名匹配的机制，对裸 IP 地址不生效——
+        # 而用户手上现在两个地址都在用：MagicDNS 主机名和裸 Tailscale IP
+        # （100.64.0.1），后者以后大概率还会用（IP 没 DNS 稳，换网络/
+        # 重新登录 Tailscale 都可能变）。给 ts.net 开例外只能治一半病。
+        #
+        # 这个 App 不上架、不过 App Store 审核，只跟用户自己那台 Mac 的
+        # voice-gateway 说话，不是通用浏览器/SDK，换成全局
+        # NSAllowsArbitraryLoads 的代价可控，就不折腾「域名走例外、IP 走
+        # 全局」两套配置了。真要收紧到只认 MagicDNS 域名，再把这条换回
+        # NSExceptionDomains。
         NSAppTransportSecurity:
-          NSAllowsLocalNetworking: true
-        # iOS 14+ 的本地网络隐私：连的是同一个局域网里那台跑网关的 Mac，
+          NSAllowsArbitraryLoads: true
+        # iOS 14+ 的本地网络隐私：连的是同一个局域网（或 Tailscale 内网）里那台跑网关的 Mac，
         # 系统会为此弹一次「本地网络」授权。不给这条键，系统不弹权限框，
         # 直接静默不让连——症状跟网关没启动、地址填错一模一样，极难排查。
         NSLocalNetworkUsageDescription: 连接同一局域网（或 Tailscale 内网）里跑 voice-gateway 的 Mac。

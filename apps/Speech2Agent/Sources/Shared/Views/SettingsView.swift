@@ -25,7 +25,7 @@ struct SettingsView: View {
                     .autocorrectionDisabled()
                     #endif
                 #if os(iOS)
-                Text("填 Mac 的地址，如 ws://192.168.x.x:8092 或 Tailscale 的 ws://100.x.x.x:8092。")
+                Text("填 Mac 的地址，如 ws://192.168.x.x:8092 或 Tailscale 的 ws://你的Mac名.tailXXXX.ts.net:8092（MagicDNS 主机名，别填裸 IP，ATS 不放行）。")
                     .font(.caption2).foregroundStyle(.secondary)
                 #else
                 Text("本机联调用 ws://127.0.0.1:8092；手机走 Tailscale 时换成这台 Mac 的地址。")

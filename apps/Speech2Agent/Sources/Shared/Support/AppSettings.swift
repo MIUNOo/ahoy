@@ -43,9 +43,14 @@ final class AppSettings: ObservableObject {
 
     /// 设置页输入框的占位文字。跟 `defaultGatewayURL` 分开是因为 iOS 上
     /// 默认值是空的，但占位提示还是得给个能抄的例子。
+    ///
+    /// **别把 Tailscale 例子写成裸 IP**：iOS 这边的 ATS 例外只认
+    /// `ts.net` 这个域名（含子域），不认 IP 字面量（见 `project.yml` 里
+    /// iOS target 的 ATS 注释）。填 `ws://100.x.x.x:8092` 这种裸 IP 会被
+    /// ATS 拦掉、连接静默失败，得用 MagicDNS 主机名。
     static var gatewayURLPlaceholder: String {
         #if os(iOS)
-        "ws://192.168.x.x:8092 或 Tailscale 的 ws://100.x.x.x:8092"
+        "ws://192.168.x.x:8092 或 Tailscale 的 ws://你的Mac名.tailXXXX.ts.net:8092"
         #else
         defaultGatewayURL
         #endif

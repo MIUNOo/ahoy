@@ -703,6 +703,29 @@ final class AudioPolicyTests: XCTestCase {
         XCTAssertFalse(TalkGate.showsCaptureDeadBanner(authorized: true, captureAlive: true))
     }
 
+    // ── 服务端说「这条路彻底不通了」──────────────────
+
+    func testServerErrorBannerStaysDownForNothingAndBlanks() {
+        // 服务端偶尔会送一帧 message 为空的 error。挂一条空白的红杠只会让人
+        // 莫名其妙——比不挂还糟。
+        XCTAssertFalse(TalkGate.showsServerErrorBanner(nil))
+        XCTAssertFalse(TalkGate.showsServerErrorBanner(""))
+        XCTAssertFalse(TalkGate.showsServerErrorBanner("   \n\t "))
+    }
+
+    func testServerErrorBannerShowsARealMessage() {
+        // 2026-09-17 的形状：火山 ASR 的终身配额被烧光之后，App 这头「按住
+        // 说话」一切正常——按钮亮着、talk_start 照发、音频照送——就是**永远
+        // 不出字**，而真相只在网关日志里（那一晚 37 万行）。这条横幅就是把
+        // 那个真值摆到用户脸上。
+        //
+        // 文案是服务端给的中文人话（见 `asr.user_message_for`），不是 API 的
+        // 英文原文——「英文报错被 TTS 念出来」那笔技术债不许再多一条。
+        XCTAssertTrue(
+            TalkGate.showsServerErrorBanner("语音识别的额度用完了，去火山引擎控制台看一下余额。")
+        )
+    }
+
     // ── 按住说话的账 ────────────────────────────────
 
     func testTallyStartsAtZeroAndCountsFrames() {

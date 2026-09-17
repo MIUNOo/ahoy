@@ -697,6 +697,21 @@ enum TalkGate {
     static func showsCaptureDeadBanner(authorized: Bool, captureAlive: Bool) -> Bool {
         authorized && !captureAlive
     }
+
+    /// 服务端那条「这条路彻底不通了」的横幅要不要挂（`ServerErrorBanner`）。
+    ///
+    /// **为什么这条判断在这儿而不在视图里**：`StatusBanners.swift` 没进单测
+    /// 目标（只有 app 那两个 target 编它），规则写在视图里就等于没人钉。
+    /// `TalkGate` 三个 target 都编，所以横幅的显隐规矩一律放这儿。
+    ///
+    /// 空串算没有：服务端偶尔会送一帧 message 为空的 error，挂一条空白的
+    /// 红杠只会让人莫名其妙。全是空白也一样。
+    static func showsServerErrorBanner(_ message: String?) -> Bool {
+        guard let message else { return false }
+        // 不用 Foundation 的 trimmingCharacters —— 这个文件不该为一句判空
+        // 背上 Foundation。
+        return message.contains(where: { !$0.isWhitespace })
+    }
 }
 
 // ── 按住说话怎么收尾 ────────────────────────────────────

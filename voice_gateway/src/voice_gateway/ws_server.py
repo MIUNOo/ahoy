@@ -79,7 +79,12 @@ from websockets.asyncio.server import ServerConnection, serve
 
 from .__main__ import DEFAULT_GREETING, configure_logging
 from .announcer import AnnouncementDispatcher
-from .asr import AsrSession, Transcript, credentials_from_settings as asr_credentials
+from .asr import (
+    AsrFatalError,
+    AsrSession,
+    Transcript,
+    credentials_from_settings as asr_credentials,
+)
 from .config import settings
 from .constants import BYTES_PER_FRAME
 from .dialog import DialogRouter, render_announcement
@@ -949,10 +954,14 @@ async def run_session(conn: WsConnection) -> None:
     #    设备去重"）。
     #
     # 而且一条挂着的旧连接本身并不会抢什么：播报是广播给所有能出声的连接、
-    # 谁先 `report_accept` 谁播，没人接的那条不影响别人。真正的代价在
-    # `CallSession._keep_asr_alive`——每条 App 连接都吊着一个 ASR 会话按实时
-    # 节奏喂静音，两条连接就是两份 ASR 音频时长在烧。那是另一件事（ASR 会话
-    # 该不该随空闲收起来），不该用"猜哪条是僵尸然后踢掉"来顺手解决。
+    # 谁先 `report_accept` 谁播，没人接的那条不影响别人。
+    #
+    # **那笔"真正的代价"现在已经不存在了**（2026-09-18 补记）。写下上面这段
+    # 时，每条 App 连接都吊着一条常驻 ASR 会话、靠保活静音按 1:1 喂着，两条
+    # 连接就是两份音频时长在烧——而那正是同一天烧光用户终身配额的成因。当时
+    # 把它记成"另一件事（ASR 会话该不该随空闲收起来）"，那件事现在做完了：
+    # ASR 请求跟着一次「按住说话」走，空闲的连接不开任何会话。所以一条僵尸
+    # 连接如今真的不花钱了，就更没有理由去"猜哪条是僵尸然后踢掉"。
     #
     # 现在只做一件事：把"此刻有几条连着"打进日志。之前这个数只能在 Mac 上
     # 开菜单栏面板、或者去 lsof 里数，网关日志里一个字都没有。
@@ -964,11 +973,35 @@ async def run_session(conn: WsConnection) -> None:
         # 连上来的时候可能已经有东西在等人按了。不补这一发，模型会一直
         # 阻塞在那次调用上，而屏幕上什么都没有。
         await client.send_pending_permissions()
+
+        async def on_asr_fatal(error: AsrFatalError) -> None:
+            """ASR 撞上永久性错误（配额没了、鉴权不过）：立刻告诉用户。
+
+            **送的是中文人话，不是 `error.detail`**。仓库里已经有一笔技术债是
+            「英文 API 错误被 TTS 原样念出来」，这条新错误不许掉进同一个坑：
+            它只走 `error` 文本帧到 App 的横幅上，谁都不许把原文交给 say()。
+            """
+            clog.error(
+                "ASR 永久性错误，这条连接不再识别",
+                code=error.code,
+                detail=error.detail,
+            )
+            with contextlib.suppress(Exception):
+                await conn.send_text("error", message=error.user_message)
+
         async with (
             AsrSession(
                 asr_credentials(settings),
                 end_window_size_ms=settings.volc_asr_end_window_ms,
                 force_to_speech_time_ms=settings.volc_asr_force_to_speech_ms,
+                # App 这条路：空闲时**根本不开** ASR 请求，按下说话才开。
+                # 这两个 False 是这次配额事故的止血点，各堵一个静音来源：
+                # 一个是「连着就开会话然后靠保活静音吊着」，一个是
+                # `_catch_up` 按墙钟补静音（那是给会丢帧的 SIP 链路用的，
+                # App 自己按 20ms 送帧，不缺那一段）。
+                connect_on_enter=False,
+                pad_uplink=False,
+                on_fatal=on_asr_fatal,
             ) as asr,
             TtsClient(
                 tts_credentials(settings),

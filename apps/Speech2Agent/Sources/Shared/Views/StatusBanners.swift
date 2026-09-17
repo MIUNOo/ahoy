@@ -141,6 +141,37 @@ struct CaptureDeadBanner: View {
     }
 }
 
+/// 服务端说「这条路彻底不通了」时的提醒。
+///
+/// **为什么值得单独一条**：2026-09-17 用户的火山 ASR 终身音频配额被烧光，
+/// 服务端从此对每一片上行音频都回一句 `quota exceeded`。而 App 这头的表现是
+/// ——按住说话一切正常、按钮亮着、`talk_start` 照发、音频照送，就是**永远不
+/// 出字**。真相只存在于网关日志里（那一晚刷了 37 万行），用户在屏幕上看不到
+/// 任何线索，只会得出「语音又坏了」这个结论。
+///
+/// 红色、不带按钮：这不是点一下就能好的事（得去火山控制台充值），按钮给不出
+/// 有意义的动作，**文案本身就是行动指引**——所以服务端送来的必须是中文人话，
+/// 不是 API 的英文原文（见 `asr.user_message_for`）。
+struct ServerErrorBanner: View {
+    let message: String?
+
+    var body: some View {
+        // 显隐规矩在 `TalkGate` 里，那边三个 target 都编得到、也被单测钉着；
+        // 这个文件没进单测目标。
+        if let message, TalkGate.showsServerErrorBanner(message) {
+            HStack(spacing: 8) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                Text(message).font(.caption).lineLimit(3)
+                Spacer()
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(Color.red.opacity(0.85))
+            .foregroundStyle(.white)
+        }
+    }
+}
+
 /// 通知没授权时的提醒。M4 那套横幅的第三条。
 ///
 /// 为什么值得单独一条：回拨的整条链路都指望那声铃。通知被拒时 App 一切

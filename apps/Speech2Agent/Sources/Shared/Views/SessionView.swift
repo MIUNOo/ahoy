@@ -25,6 +25,10 @@ struct SessionView: View {
                 captureAlive: model.captureAlive,
                 onRetry: { model.retryCapture() }
             )
+            // 服务端的永久性故障（ASR 配额没了、鉴权不过）。会话页才是用户
+            // 按住说话的地方——这条挂在列表页的状态栏里等于没有，他正盯着
+            // 的是这一屏。
+            ServerErrorBanner(message: model.serverError)
             transcript
             Divider()
             controls

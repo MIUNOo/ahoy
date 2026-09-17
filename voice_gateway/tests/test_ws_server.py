@@ -19,7 +19,7 @@ import websockets
 from websockets.asyncio.server import serve
 
 from voice_gateway import ws_server
-from voice_gateway.asr import Transcript
+from voice_gateway.asr import AsrFatalError, Transcript
 from voice_gateway.constants import BYTES_PER_FRAME
 from voice_gateway.transport import AudioIn, DtmfIn, TalkEnd, TalkStart
 from voice_gateway.notifier import ReportBroker
@@ -1254,6 +1254,69 @@ class TestGreetingWaitsForTheSessionPage:
         )
         await ws_server.run_session(WsConnection(FakeServerConn()))
         assert spoken == [ws_server.DEFAULT_GREETING]
+
+    async def test_the_app_path_opens_no_idle_asr_request(self, monkeypatch):
+        """App 这条路上，ASR 会话不许跟着连接活一辈子。
+
+        这两个 False 就是 2026-09-17 那次配额事故的止血点，各堵一个静音来源：
+        `connect_on_enter` 堵的是「连上就开会话、然后靠保活静音吊着」，
+        `pad_uplink` 堵的是 `_catch_up` 按墙钟补静音（那是给会丢帧的 SIP
+        链路准备的，App 自己按 20ms 定时送帧，不缺那一段）。
+        """
+        tasks = FakeTasks([_session("s1")])
+        captured: dict = {}
+
+        class CapturingAsr:
+            def __init__(self, *a, **kw):
+                captured.update(kw)
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *exc):
+                return False
+
+        self._wire(monkeypatch, tasks, script=[])
+        monkeypatch.setattr(ws_server, "AsrSession", CapturingAsr)
+        await ws_server.run_session(WsConnection(FakeServerConn()))
+
+        assert captured["connect_on_enter"] is False
+        assert captured["pad_uplink"] is False
+
+    async def test_a_dead_asr_tells_the_user_in_chinese(self, monkeypatch):
+        """ASR 撞上永久性错误时，用户必须在 App 上看得见。
+
+        2026-09-17 那天用户看到的是「按住说话一切正常，就是永远不出字」——
+        真相全在网关日志里（37 万行），屏幕上一个字都没有。现在它走 `error`
+        文本帧，落到会话页顶上那条红横幅。
+        """
+        tasks = FakeTasks([_session("s1")])
+        captured: dict = {}
+
+        class CapturingAsr:
+            def __init__(self, *a, **kw):
+                captured.update(kw)
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *exc):
+                return False
+
+        self._wire(monkeypatch, tasks, script=[])
+        monkeypatch.setattr(ws_server, "AsrSession", CapturingAsr)
+        fake = FakeServerConn()
+        await ws_server.run_session(WsConnection(fake))
+
+        detail = '{"error":"quota exceeded for types: audio_duration_lifetime"}'
+        await captured["on_fatal"](AsrFatalError(45000292, detail))
+
+        errors = [f for f in fake.text_frames if f["type"] == "error"]
+        assert errors, "永久性错误没有送到 App"
+        assert "额度" in errors[0]["message"]
+        # 英文原文不许出现：仓库里已经有一笔「英文 API 错误被 TTS 原样念出来」
+        # 的技术债，这条新错误不许掉进同一个坑。
+        assert "quota" not in errors[0]["message"].lower()
 
     async def test_the_call_session_itself_no_longer_greets(self):
         """构造 CallSession 时 greeting 必须是空的，否则又会在起来那一刻念。"""

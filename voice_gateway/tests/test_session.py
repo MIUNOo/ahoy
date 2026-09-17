@@ -47,6 +47,18 @@ class FakeAsr:
         self._transcripts = transcripts or []
         self.fed: list[bytes] = []
         self.finished = False
+        # 「按下才开 ASR 请求」之后，一次按住说话 = 一条请求。这两个计数让
+        # 测试能直接问「此刻有没有请求开着」——空闲时必须是没有，那正是
+        # 2026-09-17 烧光配额那件事的判据。
+        self.utterances = 0
+        self.utterance_open = False
+
+    async def begin_utterance(self) -> None:
+        self.utterances += 1
+        self.utterance_open = True
+
+    async def end_utterance(self) -> None:
+        self.utterance_open = False
 
     async def feed(self, pcm: bytes) -> None:
         self.fed.append(pcm)
@@ -538,21 +550,27 @@ class TestPushToTalkWatchdog:
         assert not session._ptt_active
 
 
-class TestAsrKeepAlive:
-    """按住说话模式下，空闲期要一直往 ASR 喂静音。
+class TestAsrRequestLifecycle:
+    """一次「按住说话」= 一条 ASR 请求，空闲时什么都没有。
 
-    火山流式 ASR 一段时间收不到音频包就判会话结束（45000081）。电话链路
-    从接通起 Asterisk 就持续送帧（静音也送）所以从不触发；App 只在按住期间
-    发帧，从连上到第一次按下之间 ASR 一个包都收不到，几十秒后被掐 —— 用户
-    再说话是在往一个死会话里灌音频。
+    **这组测试守的是钱。** 这里以前是「空闲期一直往 ASR 喂静音」的保活：火山
+    流式 ASR 久不收包就判会话结束（45000081），所以只好按 1:1 的实时节奏喂
+    静音把会话吊着。代价是 App 只要连着就在烧火山的音频时长 —— 2026-09-17
+    把用户的**终身**配额烧光了：日志里「服务端已消化秒」最大 45236 秒
+    （12.6 小时），而真实说话累计只有百来秒；用户一度同时挂着两条连接，
+    就是两份时长在烧。
+
+    现在按下才开请求、松手就收。空闲时根本没有会话，45000081 那个老 bug
+    也就无从谈起 —— 不存在的会话不会超时。
     """
 
-    def _fast(self, monkeypatch, chunk_ms: int = 20):
+    def _fast(self, monkeypatch, tick_ms: int = 20):
         from voice_gateway import session as session_mod
 
-        monkeypatch.setattr(session_mod, "PTT_KEEPALIVE_CHUNK_MS", chunk_ms)
+        monkeypatch.setattr(session_mod, "PTT_TICK_MS", tick_ms)
 
-    async def test_idle_ptt_session_keeps_feeding_silence(self, monkeypatch):
+    async def test_an_idle_session_feeds_nothing_at_all(self, monkeypatch):
+        """这条就是那 45236 秒的墓志铭：没人按按钮，一个字节都不该出去。"""
         self._fast(monkeypatch)
         asr, conn = FakeAsr(), ScriptedTransport()
         session = _session(conn, asr=asr, vad=None, greeting="")
@@ -560,12 +578,10 @@ class TestAsrKeepAlive:
         await asyncio.sleep(0.15)
         conn.close()
         await run
-        assert len(asr.fed) >= 3, "空闲期没有持续喂静音，ASR 会话会被判超时"
-        assert set(b"".join(asr.fed)) == {0}, "喂的必须是静音"
+        assert asr.fed == [], f"空闲期还在往 ASR 喂东西：{len(asr.fed)} 片"
 
-    async def test_silence_is_paced_not_dumped(self, monkeypatch):
-        """一片一片按实时喂，不能攒成一大块。攒着灌会让服务端的音频时间轴
-        窜到墙钟前面，端点检测跟着错位。"""
+    async def test_an_idle_session_opens_no_request(self, monkeypatch):
+        """空闲时连请求都不该有——没有会话，自然没有可烧的时长。"""
         self._fast(monkeypatch)
         asr, conn = FakeAsr(), ScriptedTransport()
         session = _session(conn, asr=asr, vad=None, greeting="")
@@ -573,37 +589,78 @@ class TestAsrKeepAlive:
         await asyncio.sleep(0.15)
         conn.close()
         await run
-        # 每片都是 20ms（成帧后一帧），不是一整块
-        assert all(len(chunk) == BYTES_PER_FRAME for chunk in asr.fed)
+        assert asr.utterances == 0
+        assert asr.utterance_open is False
 
-    async def test_no_silence_while_the_button_is_held(self, monkeypatch):
-        """按住期间真实音频接管，保活必须闭嘴，否则两股音频叠在一起就是噪声。"""
+    async def test_pressing_opens_a_request(self, monkeypatch):
         self._fast(monkeypatch)
         asr, conn = FakeAsr(), ScriptedTransport()
-        session = _session(conn, asr=asr, vad=None, greeting="")
+        session = _session(
+            conn, asr=asr, vad=None, greeting="", ptt_endpoint_seconds=0.01
+        )
         run = asyncio.create_task(session.run())
         conn.push(TalkStart())
-        await asyncio.sleep(0.01)
-        held_from = len(asr.fed)
-        await asyncio.sleep(0.12)
-        held = asr.fed[held_from:]
-        assert held == [], f"按住期间还在喂保活静音：{len(held)} 片"
-
-        conn.push(TalkEnd())
-        await asyncio.sleep(0.08)
-        assert len(asr.fed) > held_from, "松手后保活没有接着喂"
+        await asyncio.sleep(0.03)
+        assert asr.utterances == 1
+        assert asr.utterance_open is True
         conn.close()
         await run
 
-    async def test_keepalive_silence_stays_out_of_the_recording(self, monkeypatch, tmp_path):
-        """录音里只该有用户真说过的话。掺进保活静音，回放的时间轴就全错了。"""
+    async def test_releasing_closes_the_request(self, monkeypatch):
+        """松手就收：不收的话空闲期又回到「吊着一条会话」那个烧钱的形状。"""
+        self._fast(monkeypatch)
+        asr, conn = FakeAsr(), ScriptedTransport()
+        session = _session(
+            conn, asr=asr, vad=None, greeting="", ptt_endpoint_seconds=0.01
+        )
+        run = asyncio.create_task(session.run())
+        conn.push(TalkStart())
+        await asyncio.sleep(0.03)
+        conn.push(TalkEnd())
+        await asyncio.sleep(0.06)
+        assert asr.utterance_open is False
+        conn.close()
+        await run
+
+    async def test_each_press_gets_its_own_request(self, monkeypatch):
+        self._fast(monkeypatch)
+        asr, conn = FakeAsr(), ScriptedTransport()
+        session = _session(
+            conn, asr=asr, vad=None, greeting="", ptt_endpoint_seconds=0.01
+        )
+        run = asyncio.create_task(session.run())
+        for _ in range(3):
+            conn.push(TalkStart())
+            await asyncio.sleep(0.03)
+            conn.push(TalkEnd())
+            await asyncio.sleep(0.05)
+        conn.close()
+        await run
+        assert asr.utterances == 3
+
+    async def test_a_lone_talk_end_opens_nothing(self, monkeypatch):
+        """没按过 talk_start 的孤立 talk_end 不该凭空开出一条请求来。"""
+        self._fast(monkeypatch)
+        asr, conn = FakeAsr(), ScriptedTransport()
+        session = _session(conn, asr=asr, vad=None, greeting="")
+        run = asyncio.create_task(session.run())
+        conn.push(TalkEnd())
+        await asyncio.sleep(0.05)
+        conn.close()
+        await run
+        assert asr.utterances == 0
+
+    async def test_the_recording_only_holds_what_the_user_said(
+        self, monkeypatch, tmp_path
+    ):
+        """录音里只该有用户真说过的话，时间轴才对得上。"""
         self._fast(monkeypatch)
         asr, conn = FakeAsr(), ScriptedTransport()
         session = _session(
             conn, asr=asr, vad=None, greeting="", recordings_dir=tmp_path
         )
         run = asyncio.create_task(session.run())
-        await asyncio.sleep(0.1)  # 空闲期，保活在喂
+        await asyncio.sleep(0.1)  # 空闲期，什么都不该发生
         conn.push(TalkStart())
         conn.push(AudioIn(b"\x07" * BYTES_PER_FRAME))
         await asyncio.sleep(0.02)
@@ -617,8 +674,11 @@ class TestAsrKeepAlive:
             pcm = f.readframes(f.getnframes())
         assert pcm == b"\x07" * BYTES_PER_FRAME
 
-    async def test_the_phone_path_gets_no_keepalive(self, monkeypatch):
-        """有 VAD 就是电话路径：Asterisk 一直在送帧，再喂就是凭空加噪。"""
+    async def test_the_phone_path_is_untouched(self, monkeypatch):
+        """电话路径没有按钮，也就没有按下/松手这回事。
+
+        SIP 那条链路目前仍是活的生产服务，不能被这次止血顺手改掉。
+        """
         self._fast(monkeypatch)
         asr, conn = FakeAsr(), ScriptedTransport()
         session = _session(conn, asr=asr, greeting="")  # 默认带 FakeVad
@@ -627,9 +687,10 @@ class TestAsrKeepAlive:
         conn.close()
         await run
         assert asr.fed == []
+        assert asr.utterances == 0
 
-    async def test_keepalive_stops_before_finish(self, monkeypatch):
-        """收工时保活要停干净。结束包之后再冒出音频包，服务端直接报错。"""
+    async def test_nothing_is_fed_after_finish(self, monkeypatch):
+        """收工时要停干净。结束包之后再冒出音频包，服务端直接报错。"""
         self._fast(monkeypatch)
 
         class WatchfulAsr(FakeAsr):

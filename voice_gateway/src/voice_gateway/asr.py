@@ -18,7 +18,7 @@ import asyncio
 import contextlib
 import time
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
 
 import structlog
@@ -45,7 +45,101 @@ ASR_RESOURCE_ID = "volc.bigasr.sauc.duration"
 
 # 一通电话里最多重建几次会话。设上限是为了在服务端持续拒绝时不至于疯狂重试，
 # 正常通话用不到一两次。
+#
+# **注意这道闸守的是什么**：它只在 :meth:`AsrSession._reconnect` 里起作用，
+# 而 `_reconnect()` 只在 `self._ws is None`（连接**真的断了**）时才被调用。
+# 服务端在一条**健康连接**上回的 ERROR_RESPONSE 帧（带内错误）压根不走这条路，
+# 所以它挡不住带内错误的疯狂重试 —— 那是下面 `_note_error` 那套的职责。
+# 2026-09-17 的配额事故就栽在这个缝里：日志里 371409 条 45000292，
+# 而「ASR 连接已断，重连」一条都没有。
 MAX_RECONNECTS = 10
+
+# 一条 ASR 请求上连续收到多少条带内错误就放弃。
+#
+# 这是**兜底**，不是主判据：主判据是下面的永久/临时分类，永久错误第一条就停。
+# 留这个数是因为分类表不可能穷尽火山的错误码 —— 万一某个没见过的码被判成
+# 临时的又一直重复，也必须有个东西让它停下来，而不是刷满硬盘。
+MAX_INBAND_ERRORS = 20
+
+# 松手之后等服务端吐最终结果的上限。
+#
+# 正常情况下发完带负序列号的结束包，服务端几十到几百毫秒就把最后一句定稿
+# 发回来然后关连接。等不到就别吊着 —— 上层 `_flush_ptt_after` 还有一道兜底，
+# 在这儿死等只会让下一次按下说话也跟着卡住。
+FINAL_RESULT_TIMEOUT = 2.0
+
+# 带内错误里**重试有意义**的那些。名单以外一律当永久，理由见 `is_permanent_error`。
+#
+# 45000081 "waiting next packet timeout, session has ended"：久不送音频包，
+# 服务端把会话判结束了。这是真·临时 —— 重建一条会话接着说就好，
+# 而且它正是 `session.py` 那套按住才开 ASR 请求要防的东西。
+TRANSIENT_ASR_ERRORS = frozenset({45000081})
+
+
+class AsrError(Exception):
+    pass
+
+
+class AsrFatalError(AsrError):
+    """服务端说的这个「不行」，再试一万次也还是不行。
+
+    配额耗尽、鉴权失败、资源 ID 不对都归这里。撞上它必须**立刻停**：
+    不再发一个字节、不再重连、并且把人话送到用户眼前。
+    """
+
+    def __init__(self, code: int | None, detail: str) -> None:
+        self.code = code
+        self.detail = detail
+        self.user_message = user_message_for(code, detail)
+        super().__init__(f"[{code}] {detail}")
+
+
+def is_permanent_error(code: int | None, detail: str = "") -> bool:
+    """这个带内错误还值不值得再试一次。
+
+    **拿不准就当永久**。两边的代价根本不对称：把永久错误当临时来重试，
+    代价是 2026-09-17 那一晚 —— 配额烧光、37 万条日志、73MB 文件，而且系统
+    看起来「在工作」其实什么都没在工作；反过来把临时错误误判成永久，代价只是
+    用户重按一次说话按钮。所以这个函数的默认答案是 True。
+
+    **哪些是有证据的**：45000081（空闲超时，代码里早有注释和实测）算临时；
+    45000292（``quota exceeded for types: audio_duration_lifetime``，这次事故
+    的原件）算永久。这两条踏实。
+
+    **哪些是推断的**：火山的码看起来是 45xxxxxx 归客户端（请求本身有问题，
+    重试不会变好）、55xxxxxx 归服务端（服务端自己的毛病，过会儿可能就好了）。
+    这套分段是从码的形状和现有处理推的，**没有拿到官方文档确认**（官方文档站
+    是 JS 渲染的，抓不到正文）。所以只把 55 段当临时，别的一律永久 ——
+    推错了也只是多停一次，不会再烧出一个十小时。
+    """
+    text = detail.lower()
+    # 文本兜底：配额这类字眼出现就是永久，哪怕换了个没见过的码。
+    if "quota" in text or "exceeded" in text:
+        return True
+    if code is None:
+        return True
+    if code in TRANSIENT_ASR_ERRORS:
+        return False
+    # 55xxxxxx = 服务端侧，推断为可重试（见上面「哪些是推断的」）。
+    if str(code).startswith("55"):
+        return False
+    return True
+
+
+def user_message_for(code: int | None, detail: str) -> str:
+    """把服务端的英文报错翻成一句能指导行动的人话。
+
+    **这句话是给人看的，不是给 TTS 念的**。仓库里已经有一笔技术债是「英文 API
+    错误被 TTS 原样念出来」（``runner.py`` 的 ``error=str(exc)`` 一路塞进播报
+    稿），别让这条新错误也掉进去：它只走 ``error`` 文本帧到 App 的横幅上，
+    谁都不许把 ``detail`` 交给 :meth:`CallSession.say`。
+    """
+    text = detail.lower()
+    if "quota" in text or "exceeded" in text:
+        return "语音识别的额度用完了，去火山引擎控制台看一下余额。充值之后重连就能接着用。"
+    if code in (45000001, 45000002) or "auth" in text or "token" in text:
+        return "语音识别没通过鉴权，检查一下火山引擎的 App ID 和 Access Token。"
+    return f"语音识别服务出错了（错误码 {code}），暂时听不了。日志里有详细原因。"
 
 # 上行分片时长。AudioSocket 的帧是 20ms，直接转发意味着每秒 50 次
 # gzip + websocket 发送；攒到 100ms 再发，次数降到 1/5，gzip 在大载荷上
@@ -65,10 +159,6 @@ class Transcript:
     @property
     def is_empty(self) -> bool:
         return not self.text.strip()
-
-
-class AsrError(Exception):
-    pass
 
 
 def _extract(payload: dict, emitted: set[tuple[int | None, int | None]]) -> list[Transcript]:
@@ -137,7 +227,20 @@ class AsrSession:
         connect_timeout: float = 10.0,
         end_window_size_ms: int = 800,
         force_to_speech_time_ms: int = 1000,
+        connect_on_enter: bool = True,
+        pad_uplink: bool = True,
+        on_fatal: Callable[[AsrFatalError], Awaitable[None]] | None = None,
     ) -> None:
+        # 进 `async with` 就连不连。
+        #
+        # 电话路径是 True：接通那一刻音频就开始流，会话本来就该在。
+        # App 路径传 False —— 空闲时**根本不该有 ASR 请求存在**，那正是这次
+        # 配额事故的病根（连着就烧）。那边靠 `begin_utterance()` 在按下说话
+        # 时才把请求开出来。
+        self._connect_on_enter = connect_on_enter
+        # 要不要按墙钟给上行补静音，见 :meth:`_catch_up`。
+        self._pad_uplink = pad_uplink
+        self._on_fatal = on_fatal
         self._creds = credentials
         self._uid = uid
         self._connect_timeout = connect_timeout
@@ -162,9 +265,28 @@ class AsrSession:
         # 发一个空载荷的结束包会被服务端判为异常，连接直接 1006 断开，
         # 定稿结果也就永远拿不到了。
         self._pending: bytes | None = None
+        # 这条请求是**我们自己收掉的**（松手了、空闲了），不是被服务端掐断的。
+        # 两者都表现为 `_ws is None`，但善后完全不同：前者下次按下重新开一条，
+        # 不算重连；后者才该走 `_reconnect()` 并计入 MAX_RECONNECTS。
+        #
+        # 初值跟着 `connect_on_enter` 走，**不能一律 True**：电话路径进门就连，
+        # 它那个 `_ws is None` 只可能是「被掐断了」，判成 idle 的话重连上限就
+        # 永远不会生效（这条被 test_gives_up_after_too_many_attempts 钉着）。
+        self._idle = not connect_on_enter
+        # 这一次按住说话里连开请求失败了几次。和 `_reconnects` 分开计：
+        # 那个管「一通电话里修断线」，这个管「这一句话开不出请求」，
+        # 每次按下清零，免得按十次说话就把重连额度用光。
+        self._open_failures = 0
+        # 撞上永久性错误后钉在这儿，谁再想发/重连都被它挡住。
+        self.fatal: AsrFatalError | None = None
+        # 每个错误码见过几次，用来降噪：同一个码只在第一次打一行，
+        # 剩下的攒成一个数收尾时报。2026-09-17 那晚同一条报错刷了 37 万行。
+        self._error_counts: dict[int | None, int] = {}
+        self._inband_errors = 0
 
     async def __aenter__(self) -> AsrSession:
-        await self.connect()
+        if self._connect_on_enter:
+            await self.connect()
         return self
 
     async def __aexit__(self, *_exc) -> None:
@@ -220,6 +342,9 @@ class AsrSession:
             )
         )
         log.info("ASR 会话已建立", end_window_ms=self._end_window_size_ms)
+        # 连上了就不再是「闲着」的状态。
+        self._idle = False
+        self._inband_errors = 0
         self._reader = asyncio.create_task(self._read_loop(), name="asr-reader")
 
     async def feed(self, pcm: bytes) -> None:
@@ -244,7 +369,12 @@ class AsrSession:
             if previous is None:
                 continue
             if self._ws is None:
-                await self._reconnect()
+                # 自己收掉的就重新开一条（不算重连，不消耗 MAX_RECONNECTS）；
+                # 被服务端掐断的才走重连那条路。
+                if self._idle:
+                    await self._open("续上一条 ASR 请求")
+                else:
+                    await self._reconnect()
                 if self._ws is None:
                     return
             await self._send_audio(previous, last=False)
@@ -264,6 +394,14 @@ class AsrSession:
 
         所以这里主动补：发现已送音频落后于真实经过的时间，就插入等量静音。
         """
+        # App/WS 路径关掉它（``pad_uplink=False``）。上面那段病历说的是
+        # **老 SIP 链路**：手机侧静音抑制 → 不说话就不发 RTP → Asterisk 没帧
+        # 给我们 → 服务端时间轴落后。App 这条路压根不是这个形状：麦克风 tap
+        # 只要按着就一直出样本，20ms 一帧原样送，没有谁会把静音省掉。在那条
+        # 路上补齐就是纯粹的浪费 —— 按墙钟往 ASR 灌静音，而每一毫秒都是钱。
+        # 这是这次配额事故的第二个静音来源，和 session 那个保活各烧各的。
+        if not self._pad_uplink:
+            return
         if self._first_audio_at is None or self._ws is None:
             return
 
@@ -279,12 +417,175 @@ class AsrSession:
                 await self._send_audio(previous, last=False)
             deficit_ms -= UPLINK_CHUNK_MS
 
+    # ── 一次「按住说话」= 一条 ASR 请求 ──────────────────
+
+    async def begin_utterance(self) -> None:
+        """用户按下说话：把 ASR 请求开出来。
+
+        **这是止血的那一刀**。在这之前，ASR 会话跟着 WS 连接活一辈子，空闲期
+        靠 `session.py` 的保活按 1:1 往里喂静音 —— App 只要连着就在烧钱，一条
+        连接一天能烧掉十几个小时的音频时长（2026-09-17 实测 45236 秒）。现在
+        空闲时**根本没有 ASR 请求**：不需要保活，自然也就没有可烧的东西。
+
+        顺带把 45000081（空闲太久被服务端判会话结束）这个老 bug 从根上消掉 ——
+        不存在的会话不会超时。按下到说出第一个字之间只有一次建连，代价是每句
+        多一次握手，换掉的是整条空闲期的账单。
+        """
+        if self._finished or self.fatal is not None:
+            return
+        if self._ws is not None:
+            # 上一条还开着（松手收尾还没跑完，或者用户连着按了两下）。
+            return
+        self._open_failures = 0
+        await self._open("按下说话")
+
+    async def end_utterance(self) -> None:
+        """用户松手：把这条 ASR 请求收干净，但**不结束整个结果流**。
+
+        和 :meth:`finish` 的区别是关键的一条：`finish()` 是「这通电话完了」，
+        它会往结果队列里放 None 把消费者收掉；这里只是「这句说完了」，消费者
+        还要接着听下一句，所以绝不能放 None。
+
+        发的是带负序列号的结束包 —— 服务端收到就立刻把最后一句定稿吐回来，
+        不用再等 end_window 那 800ms 静音。这正是那笔技术债说的「每句省约
+        800ms」。
+        """
+        if self._ws is None:
+            self._idle = True
+            return
+        # 压着的那片和缓冲区的尾巴一起当结束包。空载荷的结束包会被服务端判异常，
+        # 所以至少给两个字节（见 `_pending` 的说明）。
+        tail = (self._pending or b"") + bytes(self._buffer)
+        self._pending, self._buffer = None, bytearray()
+        with contextlib.suppress(websockets.WebSocketException, OSError):
+            await self._send_audio(tail or b"\x00\x00", last=True)
+        # 等读循环自己结束：服务端发完最终结果就关连接。等的是「结果到齐」，
+        # 不是一个拍脑袋的定时器。等不到也不能一直吊着，上层还有兜底。
+        if self._reader is not None and not self._reader.done():
+            with contextlib.suppress(
+                asyncio.TimeoutError, asyncio.CancelledError, Exception
+            ):
+                await asyncio.wait_for(
+                    asyncio.shield(self._reader), FINAL_RESULT_TIMEOUT
+                )
+        await self._teardown()
+        self._reset_connection_state()
+        self._idle = True
+
+    async def _open(self, reason: str) -> None:
+        """开一条新的 ASR 请求。
+
+        和 :meth:`_reconnect` 的区别：这是我们**主动**开的，不是在修一条断掉的
+        连接，所以不计入 MAX_RECONNECTS —— 否则按十次说话按钮就把重连额度用光了。
+        """
+        if self._finished or self.fatal is not None:
+            return
+        if self._open_failures >= MAX_RECONNECTS:
+            # 这一句已经试够了。不标 `_finished` —— 下次按下还可以从头再来，
+            # 但这一句不能在 `feed()` 里一片一片地无限重试下去。
+            return
+        self._reset_connection_state()
+        try:
+            await self.connect()
+        except AsrError as exc:
+            self._open_failures += 1
+            log.warning(
+                "ASR 开请求失败", 原因=reason, 第几次=self._open_failures, error=str(exc)
+            )
+            self._ws = None
+            return
+        self._open_failures = 0
+
+    def _reset_connection_state(self) -> None:
+        """把「一条 ASR 请求」的连接级状态清干净。
+
+        每条请求的音频时间轴都从 0 开始：序列号要重来、去重键留着会误伤新句子
+        （新句子的 start/end 也从 0 数）、补齐用的基准时刻也得重置。漏掉任何
+        一样，下一句话都会错得很安静。
+
+        **不碰 `_buffer` / `_pending`**：`feed()` 中途触发重开时，那两个里装的
+        是用户刚说的话，清掉就是把音频吞了。
+        """
+        self._sequence = 1
+        self._emitted.clear()
+        self._first_audio_at = None
+        self._sent_ms = 0
+
+    async def _teardown(self) -> None:
+        """停读循环、关连接。不动 `_finished`，所以结果流还能接着用。"""
+        if self._reader is not None and not self._reader.done():
+            self._reader.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self._reader
+        self._reader = None
+        if self._ws is not None:
+            with contextlib.suppress(websockets.WebSocketException, OSError):
+                await self._ws.close()
+            self._ws = None
+
+    # ── 带内错误 ────────────────────────────────────────
+
+    def _note_error(self, message) -> bool:
+        """记一条带内错误，并回答「这条请求还要不要继续」。
+
+        **这里就是 2026-09-17 那个洞**。原来这儿是 `log.warning` + `continue`：
+        服务端在一条**健康**连接上一条条回「配额没了」，我们一条条记下来、然后
+        接着把下一片音频送过去，来回刷了十个多小时 —— 371409 行日志、73MB。
+        MAX_RECONNECTS 那道闸全程没参与：它守的是 `_reconnect()`，而连接压根
+        没断过，一次重连都没发生。闸必须挂在**这条**路上。
+        """
+        code = message.error_code
+        detail = message.error_text()
+        self._inband_errors += 1
+        seen = self._error_counts.get(code, 0) + 1
+        self._error_counts[code] = seen
+
+        if is_permanent_error(code, detail):
+            self.fatal = AsrFatalError(code, detail)
+            # error 不是 warning：这条链路已经彻底停了，得有人去处理。
+            log.error(
+                "ASR 永久性错误，立刻停止识别",
+                detail=detail,
+                人话=self.fatal.user_message,
+            )
+            self._finished = True
+            return True
+
+        # 临时错误只在第一次打一行，重复的攒着收尾时报一个数 —— 降噪的全部秘诀。
+        if seen == 1:
+            log.warning("ASR 报错（判为临时，继续）", detail=detail)
+        if self._inband_errors >= MAX_INBAND_ERRORS:
+            # 分类表不可能穷尽火山的错误码。万一某个没见过的码被判成临时的
+            # 又一直重复，这道兜底让它停下来，而不是刷满硬盘。
+            self.fatal = AsrFatalError(code, detail)
+            log.error(
+                "ASR 带内错误太多，停止识别", 条数=self._inband_errors, detail=detail
+            )
+            self._finished = True
+            return True
+        return False
+
+    async def _announce_fatal(self) -> None:
+        """把永久错误捅到上层去，好让它变成用户屏幕上的一条横幅。
+
+        埋在日志里等于没有 —— 用户看到的只会是「按住说话没反应」。
+        """
+        if self._on_fatal is None or self.fatal is None:
+            return
+        try:
+            await self._on_fatal(self.fatal)
+        except Exception:
+            log.exception("ASR 永久错误回调失败")
+
     async def _reconnect(self) -> None:
         """服务端掐断后重建会话。
 
         实测服务端会在一段时间后主动关闭连接（1006）。不重连的话，那之后
         用户说什么都没人听 —— 电话还通着，但变成了聋子。
         """
+        if self.fatal is not None:
+            # 永久性错误之后不许再连。再连也是同一个「不行」。
+            return
         if self._reconnects >= MAX_RECONNECTS:
             log.warning("ASR 重连次数已达上限，放弃", attempts=self._reconnects)
             self._finished = True
@@ -371,7 +672,9 @@ class AsrSession:
                     continue
 
                 if message.is_error:
-                    log.warning("ASR 报错", detail=message.error_text())
+                    if self._note_error(message):
+                        await self._announce_fatal()
+                        break
                     continue
 
                 try:
@@ -412,6 +715,8 @@ class AsrSession:
                 收到响应=responses,
                 已收工=self._finished,
                 已上报定稿=len(self._emitted),
+                # 降噪之后重复的报错不再逐条打，这个数是它们唯一的去处。
+                报错条数=self._inband_errors,
             )
             # 只有真正收工时才结束结果流。中途断线要留着让重连后继续 ——
             # 否则重连了也没人收结果，等于白连。
@@ -419,14 +724,7 @@ class AsrSession:
                 await self._results.put(None)
 
     async def aclose(self) -> None:
-        if self._reader and not self._reader.done():
-            self._reader.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await self._reader
-        if self._ws is not None:
-            with contextlib.suppress(websockets.WebSocketException, OSError):
-                await self._ws.close()
-            self._ws = None
+        await self._teardown()
 
 
 def credentials_from_settings(settings) -> Credentials:

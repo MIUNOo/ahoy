@@ -39,9 +39,9 @@ from .volc_protocol import (
 
 log = structlog.get_logger(__name__)
 
-ASR_URL = "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel"
+ASR_URL = "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async"
 # 与控制台开通的「流式语音识别大模型 小时版」对应
-ASR_RESOURCE_ID = "volc.bigasr.sauc.duration"
+ASR_RESOURCE_ID = "volc.seedasr.sauc.duration"
 
 # 一通电话里最多重建几次会话。设上限是为了在服务端持续拒绝时不至于疯狂重试，
 # 正常通话用不到一两次。

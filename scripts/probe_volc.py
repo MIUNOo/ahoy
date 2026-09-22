@@ -41,8 +41,8 @@ from voice_gateway.volc_protocol import (  # noqa: E402
     parse,
 )
 
-ASR_URL = "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel"
-ASR_RESOURCE = "volc.bigasr.sauc.duration"
+ASR_URL = "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async"
+ASR_RESOURCE = "volc.seedasr.sauc.duration"
 TTS_URL = "wss://openspeech.bytedance.com/api/v3/tts/bidirection"
 TTS_RESOURCE = "volc.service_type.10029"
 

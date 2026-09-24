@@ -94,6 +94,19 @@ final class AppModel: ObservableObject {
     @Published private(set) var gatewayStatus: GatewayStatus?
     /// 「按完重启之后一直没连回来」的那个闹钟。
     private var gatewayReconnectTimeout: Task<Void, Never>?
+    /// task-server 健不健康（`GET :8091/health`）。nil = 还没查过。面板只在
+    /// 它是 false 时多一行警告（方案决策 3：开关不管它，但它不在时要说一声）。
+    @Published private(set) var taskServerHealthy: Bool?
+    /// 见过手机连上来没有（持久化）。面板「手机没连上」下面那句「还没配过对？」
+    /// 只在从没见过手机时出现——配过对的人看见它只会觉得啰嗦。
+    @Published private(set) var phoneEverSeen = UserDefaults.standard.bool(forKey: "phoneEverSeen")
+    #if os(macOS)
+    /// 面板关着时让菜单栏图标别过时的慢查询（见 `watchGatewayInBackground`）。
+    private var gatewayWatch: Task<Void, Never>?
+    /// `.env` 里的 TASK_SERVER_URL，按仓库路径缓存：面板开着时每 3 秒查一次
+    /// 健康，不值得每次都去读那个装着凭据的文件。
+    private var taskServerURLCache: (repoRoot: String, url: String)?
+    #endif
 
     /// 断线横幅该不该改口。只有我自己按出来的那次断线才有值（见
     /// `GatewayConsole.note`），网关自己崩了照旧是那条红的。
@@ -266,6 +279,9 @@ final class AppModel: ObservableObject {
     /// 连接状态变了。两件事：我按下的那次重启有没有把连接带回来；正在等
     /// 播报的时候断了没有。
     private func connectionChanged(to status: GatewayClient.Status) {
+        // Mac 自己那条 WS 连着 = 网关肯定在跑。菜单栏图标靠这一条保持新鲜，
+        // 不用为此 fork bash。
+        if status == .connected { console.observedOwnConnection() }
         // 「我按的那次启停，连接回来了」——横幅改回常态，闹钟撤掉，再查一遍
         // 网关的真值（`finished` 那一下是按退出码乐观写进去的，不权威）。
         if status == .connected, console.isWaitingForReconnect {
@@ -323,6 +339,9 @@ final class AppModel: ObservableObject {
         // 不响是最坏的结果。
         alerts.requestAuthorization()
         connect()
+        #if os(macOS)
+        watchGatewayInBackground()
+        #endif
         #if DEBUG
         scheduleAutoAcceptIfNeeded()
         #endif
@@ -370,6 +389,7 @@ final class AppModel: ObservableObject {
         // `gatewayctl.sh status ws` 的退出码，不碰它打印的中文。
         let outcome = await GatewayCtl.run("status", settings: settings)
         console.observed(exitCode: outcome.exitCode)
+        taskServerHealthy = await TaskServerHealth.check(baseURL: taskServerURL())
         #endif
         // 「谁连着」只有网关自己知道，走已经在那儿的这条 WS 问一帧。
         //
@@ -402,10 +422,56 @@ final class AppModel: ObservableObject {
             AppLog.info("gatewayctl \(action.rawValue) ws 退出码 \(outcome.exitCode)：\(tail)")
             self.console.finished(exitCode: outcome.exitCode)
             self.armGatewayReconnectTimeout()
+            if self.console.isWaitingForReconnect {
+                // 刚打开：别让自己那条 WS 还躺在退避里等（最长 30 秒），立刻连。
+                self.client.reconnectNow(reason: "网关已\(action.label)")
+            }
             await self.refreshGateway()
         }
         #endif
     }
+
+    #if os(macOS)
+    /// 面板关着时菜单栏图标也要跟着开关走。**只在自己那条 WS 断着时**每 30 秒
+    /// 跑一次 `gatewayctl.sh status ws`，区分「关了」和「崩了/正在起」；连着的
+    /// 时候不用查（连着 = 在跑，见 `connectionChanged`）。
+    private func watchGatewayInBackground() {
+        gatewayWatch?.cancel()
+        gatewayWatch = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                guard let self else { return }
+                if self.connection == .connected {
+                    self.console.observedOwnConnection()
+                } else {
+                    let outcome = await GatewayCtl.run("status", settings: self.settings)
+                    self.console.observed(exitCode: outcome.exitCode)
+                }
+                try? await Task.sleep(nanoseconds: 30_000_000_000)
+            }
+        }
+    }
+
+    private func taskServerURL() -> String {
+        if let cache = taskServerURLCache, cache.repoRoot == settings.repoRoot { return cache.url }
+        let env = PairingSource.readEnv(repoRoot: settings.repoRoot, keys: ["TASK_SERVER_URL"])
+        let url = env["TASK_SERVER_URL"].flatMap { $0.isEmpty ? nil : $0 } ?? TaskServerHealth.defaultURL
+        taskServerURLCache = (settings.repoRoot, url)
+        return url
+    }
+
+    /// 「显示配对码」按下去：问 Tailscale、读 `.env`，决定出不出码。
+    /// 日志里只记结论和主机名，**不记 token**。
+    func pairingOffer() async -> PairingOffer {
+        let offer = await PairingSource.offer(settings: settings)
+        switch offer {
+        case .ready(let link, let notes):
+            AppLog.info("显示配对码：\(link.host):\(link.port)（token 不记），提醒 \(notes.count) 条")
+        case .blocked(let title, _):
+            AppLog.info("配对码不出：\(title)")
+        }
+        return offer
+    }
+    #endif
 
     /// 「按完启动/重启，等自己那条 WS 连回来」的兜底闹钟。
     ///
@@ -979,9 +1045,18 @@ final class AppModel: ObservableObject {
         case .status(let snapshot):
             // 控制台问的那一帧回来了。不记日志：面板开着时每几秒一帧。
             gatewayStatus = snapshot
+            if !phoneEverSeen, !snapshot.phones.isEmpty {
+                phoneEverSeen = true
+                UserDefaults.standard.set(true, forKey: "phoneEverSeen")
+            }
         case .error(let message):
             serverError = message
             AppLog.warn("服务端 error：\(message)")
+        case .unauthorized:
+            // token 不对。停不停重试、界面怎么说，都是 `GatewayClient` 那一层
+            // 的事（它先看到这一帧）；这里不挂 serverError——那条红横幅说的
+            // 是「服务端出故障了」，而这是「配对失效了」，状态卡片会说。
+            AppLog.warn("服务端拒绝了 token（鉴权失败）")
         case .unknown:
             break
         }

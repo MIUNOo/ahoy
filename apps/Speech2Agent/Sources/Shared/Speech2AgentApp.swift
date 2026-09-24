@@ -62,8 +62,8 @@ struct Speech2AgentApp: App {
         .defaultSize(width: 760, height: 720)
 
         // 菜单栏图标：关了窗口之后这是唯一还看得见的入口，也是「它还在值班」
-        // 的唯一凭据。图标跟着状态走——有铃在响时换成带角标的，扫一眼就知道
-        // 有没有事等着。
+        // 的唯一凭据。图标跟着开关走——有铃在响时换成带角标的，扫一眼就知道
+        // 有没有事等着。面板本体在 `Views/Console/MenuBarPanel.swift`。
         MenuBarExtra {
             MenuBarPanel()
                 .environmentObject(settings)
@@ -84,91 +84,10 @@ struct Speech2AgentApp: App {
     }
 
     #if os(macOS)
+    /// 跟开关走（2026-09-24）：开 / 关 / 查询中各一个样子，有铃在响时优先。
+    /// 以前跟的是 Mac 自己那条 WS，那是个代理指标。规则在 `MenuBarIcon`。
     private var menuBarIcon: String {
-        if model.incomingReport != nil { return "bell.badge.fill" }
-        return model.connection == .connected ? "waveform.circle" : "waveform.circle.fill"
+        MenuBarIcon.name(ringing: model.incomingReport != nil, switchState: model.console.switchState)
     }
     #endif
 }
-
-#if os(macOS)
-/// 菜单栏那个下拉 = **网关控制台**（2026-09-16 起）。
-///
-/// 原来它刻意只有几行，回答「它连上了吗、有没有事等我」。现在多回答一个
-/// 问题：**那个常驻的网关进程到底还在不在跑、谁连着它**——常驻的东西如果
-/// 看不见，用户就没法判断它是「正常值守」还是「早就挂了只是没人发现」。
-///
-/// 仍然刻意不长：连接明细就那么几行，真要干活的人会打开主窗口。日志尾部、
-/// 独立的详情窗口都明确不做（见方案文档的分档）。
-struct MenuBarPanel: View {
-    @EnvironmentObject private var settings: AppSettings
-    @EnvironmentObject private var model: AppModel
-    @Environment(\.openWindow) private var openWindow
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(model.connection.label).font(.caption)
-            if let report = model.incomingReport {
-                Divider()
-                Text(report.title).font(.callout.weight(.semibold))
-                Text(report.preview).font(.caption).lineLimit(3)
-                HStack {
-                    Button("接听") { model.acceptReport(taskID: report.taskID) }
-                    Button("稍后") { model.declineReport(taskID: report.taskID) }
-                }
-            } else {
-                let waiting = model.sessions.filter(\.needsAttention).count
-                Text(waiting > 0 ? "\(waiting) 个会话在等你" : "没有等你的事")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            Divider()
-            gatewayConsole
-            Divider()
-            Button("打开主窗口") {
-                NSApp.activate(ignoringOtherApps: true)
-                openWindow(id: "main")
-            }
-            Button("退出") { NSApp.terminate(nil) }
-        }
-        .padding(12)
-        .frame(width: 280)
-        // **只在面板开着的时候查。** 每查一次就是 fork 一个 bash 出去跑
-        // launchctl/lsof，没人看的时候按秒烧这个纯属浪费。`.task` 随面板
-        // 关闭一起取消，所以这个循环的生命周期正好就是"用户在看"。
-        .task {
-            while !Task.isCancelled {
-                await model.refreshGateway()
-                try? await Task.sleep(nanoseconds: 3_000_000_000)
-            }
-        }
-    }
-
-    /// 网关那一块：状态一行、谁连着几行、三个按钮。
-    @ViewBuilder
-    private var gatewayConsole: some View {
-        Text(model.console.statusLabel).font(.caption.weight(.semibold))
-        if let status = model.gatewayStatus {
-            Text(status.summary).font(.caption2).foregroundStyle(.secondary)
-            // **逐条列，不按设备去重**：一台设备可以同时开好几条连接（用户的
-            // iPhone 真这么干过，同一台手机两个 CallSession），去重会把
-            // 「两条连着」显示成「一条」，而那正是这个面板要如实回答的问题。
-            ForEach(status.clients) { row in
-                Text("· \(row.peer)　连了 \(row.durationLabel)")
-                    .font(.caption2).foregroundStyle(.secondary)
-            }
-        }
-        if let failure = model.console.failure {
-            Text(failure).font(.caption2).foregroundStyle(.red)
-        }
-        HStack(spacing: 6) {
-            Button("启动") { model.controlGateway(.start) }
-                .disabled(!model.console.canStart)
-            Button("停止") { model.controlGateway(.stop) }
-                .disabled(!model.console.canStop)
-            Button("重启") { model.controlGateway(.restart) }
-                .disabled(!model.console.isIdle)
-        }
-        .controlSize(.small)
-    }
-}
-#endif

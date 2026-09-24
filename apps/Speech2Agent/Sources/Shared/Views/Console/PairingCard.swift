@@ -1,0 +1,104 @@
+#if os(macOS)
+import AppKit
+import SwiftUI
+
+/// 面板里的配对卡片：一个 `speech2agent://pair?...` 二维码，iPhone 用**系统
+/// 相机**扫（App 里不写扫码器、不要相机权限）。
+///
+/// 码里就是**能给 Claude Code 派活的凭据**，所以（方案「安全」一节）：
+///
+/// 1. 只在按「显示配对码」时生成，**2 分钟**或面板关掉就收起，不缓存图片；
+/// 2. **不提供「复制配对链接」**：剪贴板会经「通用剪贴板」同步到别的设备，
+///    还会被别的 App 读到；
+/// 3. 链接本身不以文字显示，token 更不显示。
+struct PairingCard: View {
+    enum Phase: Equatable {
+        case loading
+        case offer(PairingOffer)
+    }
+
+    /// 自动收起的时限。
+    static let lifetime: UInt64 = 120
+
+    let phase: Phase
+    let onDismiss: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            switch phase {
+            case .loading:
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text("正在问 Tailscale 这台 Mac 叫什么…").font(.callout)
+                }
+            case .offer(.blocked(let title, let detail)):
+                Label(title, systemImage: "exclamationmark.triangle.fill")
+                    .font(.callout.weight(.semibold)).foregroundStyle(.orange)
+                Text(detail).font(.caption).foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+            case .offer(.ready(let link, let notes)):
+                ready(link, notes: notes)
+            }
+            HStack {
+                Spacer()
+                Button("收起", action: onDismiss)
+            }
+        }
+        // 2 分钟后自动收起。`.task` 跟着卡片的生命周期走，提前收起就一起取消。
+        .task {
+            try? await Task.sleep(nanoseconds: Self.lifetime * 1_000_000_000)
+            if !Task.isCancelled { onDismiss() }
+        }
+    }
+
+    @ViewBuilder
+    private func ready(_ link: PairingLink, notes: [String]) -> some View {
+        Text("用 iPhone 相机扫这个码").font(.callout.weight(.semibold))
+        HStack {
+            Spacer()
+            QRImage(text: link.url.absoluteString)
+            Spacer()
+        }
+        VStack(alignment: .leading, spacing: 2) {
+            Text("Mac：\(link.host)").font(.caption)
+            Text("端口：\(String(link.port)) · 已包含连接密钥（不显示）").font(.caption)
+            Label("Tailscale 已登录", systemImage: "checkmark.circle.fill")
+                .font(.caption).foregroundStyle(.green)
+        }
+        ForEach(notes, id: \.self) { note in
+            Label(note, systemImage: "exclamationmark.triangle")
+                .font(.caption2).foregroundStyle(.orange)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        Text("这个码能给 Claude Code 派活，别截图外传。\n2 分钟后或关掉面板时自动收起。")
+            .font(.caption2).foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+/// 二维码本体。图片只在内存里、只活在这个视图上。
+private struct QRImage: View {
+    static let side: CGFloat = 180
+    let text: String
+    @State private var image: NSImage?
+
+    var body: some View {
+        Group {
+            if let image {
+                Image(nsImage: image)
+                    .interpolation(.none)
+                    .resizable()
+                    .frame(width: Self.side, height: Self.side)
+            } else {
+                Rectangle().fill(.quaternary).frame(width: Self.side, height: Self.side)
+            }
+        }
+        // 白底留静区：深色模式下黑底上的码，手机相机不认。
+        .padding(8)
+        .background(Color.white)
+        .clipShape(RoundedRectangle(cornerRadius: 6))
+        .task(id: text) { image = QRCode.image(for: text, side: Self.side) }
+    }
+}
+#endif

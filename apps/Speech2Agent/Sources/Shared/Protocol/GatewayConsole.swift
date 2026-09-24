@@ -1,0 +1,336 @@
+import Foundation
+
+// ── Mac 网关控制台（2026-09-16）────────────────────────────────
+//
+// 方案见 `docs/2026-09-16-Mac控制台方案.md`，2026-09-24 按
+// `docs/2026-09-24-面板重设计与自动配对方案.md` 加了大开关（`switchState`）、
+// 菜单栏图标、按平台认手机。以前住在 `Models.swift` 里（那时工程不许新建
+// 文件），前置条件解开后搬到这里。放在 Protocol 目录是为了编进单测 target：
+// 帧的解码、时长的措辞、"我主动重启"和"它自己崩了"的区分、开关长什么样，
+// 都是最该被测钉住的部分。
+
+/// `status` 帧里的一条连接：谁连着、连了多久、绑在哪个会话上。
+///
+/// 字段照服务端 `AppClient.snapshot()`。**`peer` 是 `IP:port`，不是设备名。**
+/// `platform` 是 `hello.platform`（2026-09-24 加）：`ios` / `macos`，老客户端
+/// 没有这个字段就是 nil。只要平台不要名字——iOS 16 起 `UIDevice.current.name`
+/// 只返回「iPhone」，要真名得申请 entitlement，名字字段拿不到有用的值。
+struct GatewayPeer: Identifiable, Equatable, Sendable {
+    var peer: String
+    /// ios / macos / nil（老客户端，没报）。
+    var platform: String?
+    /// 这条连接此刻绑在哪个 agent 会话上。停在列表页时是空的。
+    var agentSessionID: String
+    var connectedSeconds: Int
+
+    /// `IP:port` 里的端口每条连接都不同，拿它当 id 够唯一——**这一点是要紧
+    /// 的**：一台设备可以同时开好几条连接（用户的 iPhone 真这么干过，同一台
+    /// 手机两个 CallSession），用 IP 当 id 的话两行会撞成一行。
+    var id: String { peer }
+
+    init(json: [String: JSONValue]) {
+        peer = json["peer"]?.stringValue ?? "unknown"
+        let raw = json["platform"]?.stringValue ?? ""
+        platform = raw.isEmpty ? nil : raw
+        agentSessionID = json["agent_session_id"]?.stringValue ?? ""
+        connectedSeconds = json["connected_seconds"]?.intValue ?? 0
+    }
+
+    init(peer: String, platform: String? = nil, agentSessionID: String = "", connectedSeconds: Int = 0) {
+        self.peer = peer
+        self.platform = platform
+        self.agentSessionID = agentSessionID
+        self.connectedSeconds = connectedSeconds
+    }
+
+    /// 「连了多久」。菜单栏面板一行就那么宽，精确到秒没人看——超过一分钟
+    /// 就只报分钟，超过一小时就报小时+分钟。
+    var durationLabel: String {
+        let seconds = max(0, connectedSeconds)
+        if seconds < 60 { return "\(seconds) 秒" }
+        if seconds < 3600 { return "\(seconds / 60) 分" }
+        return "\(seconds / 3600) 小时 \(seconds % 3600 / 60) 分"
+    }
+
+    /// 对端是不是本机回环地址。`peer` 形如 `127.0.0.1:55123` / `::1:55123`。
+    var isLoopback: Bool {
+        peer.hasPrefix("127.") || peer.hasPrefix("::1") || peer.hasPrefix("[::1]")
+            || peer.hasPrefix("localhost")
+    }
+
+    /// 这条连接是不是手机。**Mac app 自己不算**——它连的是 127.0.0.1，以前
+    /// 「N 个客户端连着」把它也数进去，手机一台没连时照样说「1 个」。
+    ///
+    /// 报了平台就信平台；没报（老版本 App、`scripts/ws-client.py`）才退回
+    /// 按地址猜：回环地址是本机，别的算手机。
+    var isPhone: Bool {
+        if let platform { return platform == "ios" }
+        return !isLoopback
+    }
+}
+
+/// `status` 帧：这个网关进程上此刻谁连着。
+struct GatewayStatus: Equatable, Sendable {
+    var count: Int
+    var clients: [GatewayPeer]
+
+    init(json: [String: JSONValue]) {
+        let rows = (json["clients"]?.arrayValue ?? []).compactMap(\.objectValue)
+        clients = rows.map(GatewayPeer.init(json:))
+        // 服务端给的 count 优先：它数的是自己手上那个集合，而 clients 数组
+        // 将来可能被截断（连接多到一屏放不下时）。缺了才拿数组长度兜底。
+        count = json["count"]?.intValue ?? clients.count
+    }
+
+    init(count: Int, clients: [GatewayPeer]) {
+        self.count = count
+        self.clients = clients
+    }
+
+    var summary: String {
+        count == 0 ? "没有客户端连着" : "\(count) 个客户端连着"
+    }
+
+    /// 手机那几条连接。
+    var phones: [GatewayPeer] { clients.filter(\.isPhone) }
+
+    /// 面板「手机」一节那一句。**不出现数字**（和「等你处理」那几句的
+    /// 「N 个……」撞了结构，扫一眼只记得住数字）：连着就说连了多久（取连得
+    /// 最久的那条），没连就说没连。
+    var phoneLine: String? {
+        guard let longest = phones.max(by: { $0.connectedSeconds < $1.connectedSeconds }) else {
+            return nil
+        }
+        return "iPhone 已连上 · \(longest.durationLabel)"
+    }
+}
+
+/// 面板「等你处理」一节。权限和播报**分开说**：用户要的是「有几件什么事」，
+/// 不是一个总数（以前那句「N 个会话在等你」把两样混在一起）。
+enum AttentionSummary {
+    static func lines(for sessions: [AgentSessionInfo]) -> [String] {
+        let live = sessions.filter { !$0.archived }
+        let waiting = live.filter { $0.status == "waiting" || $0.pendingPermissions > 0 }.count
+        let unread = live.reduce(0) { $0 + max(0, $1.unreadReports) }
+        var lines: [String] = []
+        if waiting > 0 { lines.append("\(waiting) 个会话等你批准") }
+        if unread > 0 { lines.append("\(unread) 条播报还没听") }
+        return lines
+    }
+}
+
+/// Mac 控制台的状态机：网关这个常驻进程在不在跑，以及**我按下的那次启停
+/// 走到哪了**。
+///
+/// 两件事必须分开，这是整块功能里最容易做错的一处：
+///
+/// 1. **「网关活不活」≠「我这条 WS 连接活不活」。** `GatewayClient.status ==
+///    .connected` 只证明握手成功过一次；网关崩了之后 `URLSessionWebSocketTask`
+///    要等 `receive()` 抛异常才感知得到，中间有几秒到十几秒的滞后。所以
+///    `run` 的真值只能来自一次独立查询（`gatewayctl.sh status ws` 的**退出
+///    码**），不能拿连接状态顶替。
+/// 2. **自己重启自己会打断自己的连接。** 点「重启」，`launchctl kickstart -k`
+///    杀掉进程再拉起，App 自己那条 WS 必然断一次、重连一次，会话页会闪一条
+///    「未连接网关」的红横幅——和「网关自己崩了」长得一模一样。用户只能猜
+///    是不是自己按坏了。`phase` 就是用来把这两种断线分开的：只要它不是
+///    `.idle`，这次断线就是我按出来的，横幅换个说法（见 `note`）。
+///
+/// 只管状态和判断（能单测），真正的副作用——跑 `Process()`、发 `status`
+/// 帧、起闹钟——都交给 `AppModel`。和 `ReportHandoff` 同一个套路。
+struct GatewayConsole: Equatable {
+    /// 控制台上那三个按钮。`rawValue` 直接就是 `gatewayctl.sh` 的动作名。
+    enum Action: String, CaseIterable, Sendable {
+        case start
+        case stop
+        case restart
+
+        var label: String {
+            switch self {
+            case .start: return "启动"
+            case .stop: return "停止"
+            case .restart: return "重启"
+            }
+        }
+    }
+
+    /// 网关进程此刻在不在跑。**`unknown` 不等于 `stopped`**：还没查过就说
+    /// 「已停止」，用户会以为自己的网关挂了，然后去按一下本来不必按的启动。
+    enum Run: Equatable, Sendable {
+        case unknown
+        case running
+        case stopped
+    }
+
+    /// 「我正在动它」走到哪了。
+    enum Phase: Equatable, Sendable {
+        case idle
+        /// 脚本还在跑（`launchctl` 那一下要两三秒）。
+        case acting(Action)
+        /// 脚本跑完了，在等我自己那条 WS 重新连上来。
+        ///
+        /// 为什么要多这一档：脚本一退出就把状态清成 `.idle` 的话，接下来
+        /// 那几秒重连期间横幅又变回「未连接网关」的红色——用户刚按完重启
+        /// 就看见一条报错，正是这一档要避免的体验。
+        case waitingForReconnect(Action)
+    }
+
+    private(set) var run: Run = .unknown
+    private(set) var phase: Phase = .idle
+    /// 上一次操作失败了的话，这里是给人看的那句话。
+    private(set) var failure: String?
+
+    /// 退出码 → 状态。**只看退出码**：`gatewayctl.sh` 打印的是
+    /// 「运行中（launchd，登录自启）」这类给人读的中文，脚本改一个字，
+    /// 任何字符串匹配都会**静默**失效（不报错，只是从此永远显示错的）。
+    static func run(forExitCode code: Int32) -> Run {
+        code == 0 ? .running : .stopped
+    }
+
+    /// 查到了一次状态。
+    ///
+    /// **我正在动它的时候，查到什么都不算数**：`restart` 中间必然有一小段
+    /// 端口没人监听，这时的查询结果是「已停止」——照单全收的话，用户刚点
+    /// 完重启就看见「网关：已停止」，然后手贱再点一次启动。
+    mutating func observed(exitCode: Int32) {
+        guard phase == .idle else { return }
+        run = Self.run(forExitCode: exitCode)
+    }
+
+    /// 按下了一个按钮。返回 false = 上一个动作还没跑完，这一下不该再发。
+    @discardableResult
+    mutating func begin(_ action: Action) -> Bool {
+        guard phase == .idle else { return false }
+        phase = .acting(action)
+        failure = nil
+        return true
+    }
+
+    /// 脚本跑完了。
+    mutating func finished(exitCode: Int32) {
+        guard case .acting(let action) = phase else { return }
+        guard exitCode == 0 else {
+            phase = .idle
+            failure = "\(action.label)失败（退出码 \(exitCode)），日志在 ~/Library/Logs/speech2agent/"
+            return
+        }
+        failure = nil
+        switch action {
+        case .stop:
+            // 停成功了就是停了，没有什么要等的。
+            run = .stopped
+            phase = .idle
+        case .start, .restart:
+            // 乐观写一下：`gatewayctl.sh start` 自己会先确认 launchd 起来了
+            // 才退 0。不过这个值只顶到下一次 `observed()`，那才是权威的。
+            run = .running
+            phase = .waitingForReconnect(action)
+        }
+    }
+
+    /// 我那条 WS 连回来了。
+    mutating func reconnected() {
+        guard case .waitingForReconnect = phase else { return }
+        phase = .idle
+    }
+
+    /// 等太久了还没连回来。**不把 run 改成 stopped**：网关可能好好地跑着，
+    /// 连不上的原因在别处（地址改了、token 不对）。只说清楚"没连回来"。
+    mutating func gaveUpWaiting() {
+        guard case .waitingForReconnect(let action) = phase else { return }
+        phase = .idle
+        failure = "\(action.label)之后一直没能重新连上网关，检查设置页的地址和 token"
+    }
+
+    var isIdle: Bool { phase == .idle }
+
+    var isWaitingForReconnect: Bool {
+        if case .waitingForReconnect = phase { return true }
+        return false
+    }
+
+    /// 断线横幅那句话。**只有我自己按出来的那次断线才有值**——网关自己崩了
+    /// 照旧走原来那条红的（见 `ConnectionBanner`）。
+    var note: String? {
+        switch phase {
+        case .idle: return nil
+        case .acting(let action): return "网关\(action.label)中，稍等"
+        case .waitingForReconnect(let action): return "网关已\(action.label)，正在重新连接…"
+        }
+    }
+
+    /// 菜单栏面板上那一行。
+    var statusLabel: String {
+        if let note { return note }
+        switch run {
+        case .unknown: return "网关：查询中…"
+        case .running: return "网关：运行中"
+        case .stopped: return "网关：已停止"
+        }
+    }
+
+    /// 已经在跑了就没必要按「启动」；正在忙的时候三个都不给按。
+    var canStart: Bool { isIdle && run != .running }
+    var canStop: Bool { isIdle && run != .stopped }
+
+    // ── 大开关（2026-09-24）──────────────────────────────
+
+    /// 面板顶上那个大开关长什么样。视图只读它，不自己判断。
+    ///
+    /// 按下去之后开关**原地换成转圈 + 一句话**，不提前跳到目标位置：脚本
+    /// 要跑两三秒，开关先跳过去再因为失败跳回来，用户会以为自己没按上。
+    enum SwitchState: Equatable, Sendable {
+        case unknown
+        case on
+        case off
+        case busy(String)
+    }
+
+    var switchState: SwitchState {
+        switch phase {
+        case .acting(let action):
+            switch action {
+            case .start: return .busy("正在开…")
+            case .stop: return .busy("正在关…")
+            case .restart: return .busy("重启中…")
+            }
+        case .waitingForReconnect:
+            return .busy("已开，正在连上…")
+        case .idle:
+            switch run {
+            case .unknown: return .unknown
+            case .running: return .on
+            case .stopped: return .off
+            }
+        }
+    }
+
+    /// 开关旁边那句人话。**把关掉的代价写在开关旁边。**
+    var switchSentence: String {
+        switch switchState {
+        case .unknown: return "查询中…"
+        case .on: return "运行中 · 手机和回拨都靠它"
+        case .off: return "已关闭 · 手机连不上，干完活也不会回拨"
+        case .busy(let text): return text
+        }
+    }
+
+    /// Mac 自己那条 WS 连着 = 网关肯定在跑，不用再 fork 一个 bash 去查。
+    /// 面板关着时图标全靠这一条和一个 30 秒的慢查询保持新鲜。
+    mutating func observedOwnConnection() {
+        guard phase == .idle else { return }
+        run = .running
+    }
+}
+
+/// 菜单栏图标。**跟开关走，不跟 Mac 自己那条 WS 走**——后者是代理指标，
+/// 和「网关活不活」不是一回事（控制台方案风险 1）。
+enum MenuBarIcon {
+    static func name(ringing: Bool, switchState: GatewayConsole.SwitchState) -> String {
+        if ringing { return "bell.badge.fill" }
+        switch switchState {
+        case .on: return "waveform.circle.fill"
+        case .off: return "waveform.slash"
+        case .unknown, .busy: return "waveform.circle"
+        }
+    }
+}

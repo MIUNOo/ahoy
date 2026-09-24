@@ -126,7 +126,8 @@ final class GatewayClient: ObservableObject {
         send(.hello(
             token: token.isEmpty ? nil : token,
             deviceToken: nil,
-            openReport: openReportTask
+            openReport: openReportTask,
+            platform: ClientPlatform.current
         ))
         if let task = openReportTask {
             // **不在这里清**，理由见 `openReportTask` 的注释。

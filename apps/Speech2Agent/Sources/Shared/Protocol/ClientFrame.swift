@@ -13,7 +13,9 @@ enum ClientFrame: Equatable {
     /// 带一个空串反而在配了 token 的服务端上必然失败。
     /// `openReport` 是冷启动直达：Bark 通知点开、URL scheme 唤起时带上
     /// 「我是来听这条播报的」，服务端等同一次 `report_accept`。
-    case hello(token: String?, deviceToken: String?, openReport: String? = nil)
+    /// `platform` 是 `ios` / `macos`（2026-09-24），Mac 控制台靠它认出哪条
+    /// 连接是手机；不传就不带这个字段（服务端当老客户端）。
+    case hello(token: String?, deviceToken: String?, openReport: String? = nil, platform: String? = nil)
     /// 按住说话按下。服务端据此打断当前播报。
     case talkStart
     /// 松开。服务端把攒着的尾巴补一帧再判端点。
@@ -63,7 +65,7 @@ enum ClientFrame: Equatable {
 
     var payload: [String: JSONValue] {
         switch self {
-        case .hello(let token, let deviceToken, let openReport):
+        case .hello(let token, let deviceToken, let openReport, let platform):
             var fields: [String: JSONValue] = ["type": .string("hello")]
             if let token, !token.isEmpty { fields["token"] = .string(token) }
             if let deviceToken, !deviceToken.isEmpty {
@@ -72,6 +74,7 @@ enum ClientFrame: Equatable {
             if let openReport, !openReport.isEmpty {
                 fields["open_report"] = .object(["task_id": .string(openReport)])
             }
+            if let platform, !platform.isEmpty { fields["platform"] = .string(platform) }
             return fields
         case .talkStart:
             return ["type": .string("talk_start")]
@@ -111,6 +114,15 @@ enum ClientFrame: Equatable {
             return ["type": .string("bye")]
         }
     }
+}
+
+/// 本机是哪个平台，给 `hello.platform` 用。
+enum ClientPlatform {
+    #if os(iOS)
+    static let current = "ios"
+    #else
+    static let current = "macos"
+    #endif
 }
 
 /// 权限请求的三个答案。字符串必须和 `AppClient._permission` 的白名单一字不差，

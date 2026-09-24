@@ -27,7 +27,16 @@ enum ServerFrame: Equatable {
     /// 「这个网关上此刻谁连着」——答 C→S 的 `status`（Mac 控制台，2026-09-16）。
     case status(GatewayStatus)
     case error(message: String)
+    /// 握手时 token 不对：`error {code: "unauthorized"}`，服务端紧接着以 close
+    /// code 4003 关连接（2026-09-24）。单拆一个 case，因为客户端对它的反应和
+    /// 别的 error 完全不同——**停止自动重试**（见 `ConnectionFailure`）。
+    case unauthorized(message: String)
     case unknown(type: String)
+
+    /// 鉴权失败那帧 error 的 `code`。和服务端 `ws_server.ERROR_CODE_UNAUTHORIZED` 一字不差。
+    static let unauthorizedCode = "unauthorized"
+    /// 鉴权失败时服务端关连接用的 close code（`ws_server.CLOSE_UNAUTHORIZED`）。
+    static let unauthorizedCloseCode = 4003
 
     static func decode(_ text: String) -> ServerFrame? {
         guard let data = text.data(using: .utf8),
@@ -72,6 +81,9 @@ enum ServerFrame: Equatable {
             // （`send_text("status", **snapshot)`），没有嵌一层 payload。
             return .status(GatewayStatus(json: root))
         case "error":
+            if str("code") == unauthorizedCode {
+                return .unauthorized(message: str("message"))
+            }
             return .error(message: str("message"))
         default:
             return .unknown(type: type)

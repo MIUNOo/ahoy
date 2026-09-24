@@ -1,0 +1,150 @@
+import Foundation
+
+/// 手机连不上 Mac 的时候，**为什么**连不上（2026-09-24）。
+///
+/// 以前界面上只有一句「断线，30s 后重连（第 9 次）」外加一串 `ws://…:8092`，
+/// 用户分不清是 Mac 关着、Tailscale 没开，还是配对失效。这几种在网络层其实
+/// 分得开（方案「连不上的时候：区分原因」一节）：
+///
+/// | 情况 | 判据 |
+/// |---|---|
+/// | Mac 网关关着 | `URLError.cannotConnectToHost`（-1004）：TCP 被对端拒掉 |
+/// | iPhone 上 Tailscale 没开 | -1003 且 host 是 `*.ts.net`：MagicDNS 名字只有 Tailscale 的 DNS 答得上来 |
+/// | 找不到 Mac（局域网） | -1003 且 host 是局域网地址 |
+/// | Mac 睡了 / 断网 / Mac 上 Tailscale 没开 | -1001 超时（三个子原因分不开，合并说） |
+/// | token 不对 | close code 4003，或握手期 `error {code: "unauthorized"}` |
+/// | 手机没网 | -1009 |
+///
+/// 纯判断，只依赖 Foundation，编进单测 target。副作用（停不停重试）在
+/// `GatewayClient`，文案怎么摆在 iOS 的状态卡片。
+enum ConnectionFailure: Equatable, Sendable {
+    case macGatewayOff
+    case tailscaleOff
+    case macNotFound
+    case macUnreachable
+    case unauthorized
+    case phoneOffline
+    case other(String)
+
+    /// 一次断线归到哪一类。
+    ///
+    /// - `urlErrorCode`：`NSURLErrorDomain` 的错误码（不是这个域就传 nil）。
+    /// - `closeCode`：`URLSessionWebSocketTask.closeCode.rawValue`（没有就 nil / 0）。
+    /// - `sawUnauthorizedFrame`：这条连接上收到过 `error {code: "unauthorized"}`。
+    ///   close code 在 URLSession 那边偶尔拿不到（连接被系统先一步收掉），所以
+    ///   两样任一个看到都算数。
+    /// - `host`：连的是哪个主机，区分「Tailscale 没开」和「找不到 Mac」。
+    static func classify(
+        urlErrorCode: Int?,
+        closeCode: Int?,
+        sawUnauthorizedFrame: Bool,
+        host: String,
+        fallback: String
+    ) -> ConnectionFailure {
+        if sawUnauthorizedFrame || closeCode == ServerFrame.unauthorizedCloseCode {
+            return .unauthorized
+        }
+        switch urlErrorCode {
+        case NSURLErrorCannotConnectToHost:
+            return .macGatewayOff
+        case NSURLErrorCannotFindHost, NSURLErrorDNSLookupFailed:
+            return PairingLink.hostKind(host) == .tailnet ? .tailscaleOff : .macNotFound
+        case NSURLErrorTimedOut:
+            return .macUnreachable
+        case NSURLErrorNotConnectedToInternet, NSURLErrorDataNotAllowed:
+            return .phoneOffline
+        default:
+            return .other(fallback)
+        }
+    }
+
+    /// 要不要自动重试。**token 不对就停**：同一个 token 重试多少次都是同一个
+    /// 结果，以前的表现是每秒重连一次、界面在「已连接」和「断线」之间闪。
+    /// 等用户重新配对或手动点重试。
+    var retriesAutomatically: Bool { self != .unauthorized }
+
+    /// 状态卡片上的下一步按钮。
+    enum Action: Equatable, Sendable {
+        case retry
+        case repair
+    }
+
+    var action: Action { self == .unauthorized ? .repair : .retry }
+
+    /// 卡片标题（粗体那一句）。
+    var title: String {
+        switch self {
+        case .macGatewayOff: return "Mac 端没开"
+        case .tailscaleOff: return "Tailscale 没开"
+        case .macNotFound: return "找不到 Mac"
+        case .macUnreachable: return "Mac 没响应"
+        case .unauthorized: return "配对已失效"
+        case .phoneOffline: return "手机没联网"
+        case .other: return "连不上 Mac"
+        }
+    }
+
+    /// 标题下面那句人话。`macName` 是短名（`your-mac`）。
+    func detail(macName: String) -> String {
+        switch self {
+        case .macGatewayOff:
+            return "在 Mac 菜单栏打开网关，打开后这里会自己连上。"
+        case .tailscaleOff:
+            return "打开 iPhone 上的 Tailscale，连上之后这里会自己接上。"
+        case .macNotFound:
+            return "手机和 \(macName) 不在同一个 Wi-Fi 下？"
+        case .macUnreachable:
+            return "\(macName) 可能睡着了、断网了，或 Mac 上的 Tailscale 没开。"
+        case .unauthorized:
+            return "Mac 上的密钥换过了，在 Mac 菜单栏点「显示配对码」，重新扫一次。"
+        case .phoneOffline:
+            return "网络恢复后这里会自己连上。"
+        case .other(let why):
+            return why.isEmpty ? "正在重试。" : why
+        }
+    }
+}
+
+/// 重连退避（2026-09-24）：1、2、4…秒，**前台封顶 5 秒，后台封顶 30 秒**。
+///
+/// 前台就是用户正盯着看的时候，5 秒一次对一个被拒的端口只是一个 SYN，成本
+/// 可以忽略；「Mac 开了之后手机多久连上」前台最坏 5 秒。后台（值班模式下
+/// 进程还活着）才需要省电，保持以前的 30 秒。
+enum ReconnectBackoff {
+    static let foregroundCap = 5
+    static let backgroundCap = 30
+
+    static func delay(attempt: Int, foreground: Bool) -> Int {
+        let cap = foreground ? foregroundCap : backgroundCap
+        let exponent = min(max(attempt - 1, 0), 5)
+        return min(cap, 1 << exponent)
+    }
+}
+
+/// iOS 列表页顶上那张连接状态卡片该显示哪一种（替掉以前那条红横幅）。
+///
+/// 网关地址不再原样钉在文案里：配对之后用户没亲手填过地址，给他看一串
+/// `ws://…:8092` 没有帮助，主机的短名就够了。
+enum ConnectionCard: Equatable, Sendable {
+    /// 地址是空的：还没配对。
+    case notPaired
+    case connected(macName: String)
+    /// 正在连，而且还没失败过。
+    case connecting(macName: String)
+    /// 连不上。`retrying == false` 就是停手了（token 不对）。
+    case failed(ConnectionFailure, macName: String, retrying: Bool)
+
+    static func make(
+        gatewayURL: String,
+        isConnected: Bool,
+        isUnauthorized: Bool,
+        failure: ConnectionFailure?
+    ) -> ConnectionCard {
+        guard !gatewayURL.trimmingCharacters(in: .whitespaces).isEmpty else { return .notPaired }
+        let name = PairingLink.shortName(ofGatewayURL: gatewayURL) ?? "Mac"
+        if isConnected { return .connected(macName: name) }
+        if isUnauthorized { return .failed(.unauthorized, macName: name, retrying: false) }
+        guard let failure else { return .connecting(macName: name) }
+        return .failed(failure, macName: name, retrying: failure.retriesAutomatically)
+    }
+}

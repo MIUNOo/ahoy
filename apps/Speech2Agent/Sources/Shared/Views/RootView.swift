@@ -1,6 +1,7 @@
 import SwiftUI
 
-/// 首页 = 会话列表；点进去是会话页。设置页首启弹一次。
+/// 首页 = 会话列表；点进去是会话页。首启（没配对）时 iOS 弹配对引导页、
+/// Mac 弹设置页。
 struct RootView: View {
     @EnvironmentObject private var settings: AppSettings
     @EnvironmentObject private var model: AppModel
@@ -28,17 +29,18 @@ struct RootView: View {
             }
         }
         .sheet(isPresented: $showSettings) {
-            SettingsView(onSave: {
-                showSettings = false
-                // 首启这一次由 startIfNeeded() 负责连；已经起过了才需要重连
-                // （地址可能改了）。两个都调的话会开出两条 WS，服务端那边就是
-                // 两路会话、两个 ASR 连接，问候语也会说两遍。
-                if started {
-                    model.connect()
-                } else {
-                    startIfNeeded()
-                }
-            })
+            #if os(iOS)
+            // 首启是配对引导（扫 Mac 上的码），手填表单折在它下面。
+            PairingGuideView(onManualSave: saved)
+            #else
+            SettingsView(onSave: saved)
+            #endif
+        }
+        // 扫码唤起后的确认框。sheet 开着时由 sheet 里那一层弹（见 `PairingPrompts`）。
+        .pairingPrompts()
+        // 配好对了（扫码确认、或手填保存）：引导页收起。
+        .onChange(of: settings.configured) { _, configured in
+            if configured { showSettings = false }
         }
         .onAppear {
             AppLog.info("首页出现，已配置=\(settings.configured) 地址=\(settings.gatewayURL)")
@@ -77,6 +79,15 @@ struct RootView: View {
                 model.setOnDuty(newValue)
             }
         }
+    }
+
+    private func saved() {
+        showSettings = false
+        started = true
+        // 起过了就按新设置重连，没起过就起。两个都调的话会开出两条 WS，服务端
+        // 那边就是两路会话、两个 ASR 连接，问候语也会说两遍——所以只走
+        // `startOrReconnect` 这一个口子（扫码配对也可能已经先把 App 起起来了）。
+        model.startOrReconnect()
     }
 
     private func startIfNeeded() {

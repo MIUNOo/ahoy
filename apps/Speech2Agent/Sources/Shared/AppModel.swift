@@ -28,6 +28,8 @@ enum TranscriptItem: Identifiable, Equatable {
 final class AppModel: ObservableObject {
     let settings: AppSettings
     let client = GatewayClient()
+    /// 网络路径变化 → 立刻重连一次（见 `start()`）。
+    let network = NetworkWatcher()
     let audio = AudioIO()
     /// 终端里每条文字右边那个小喇叭（M7，用户明确要的）。走设备本地的
     /// `AVSpeechSynthesizer`，不碰 WS 协议、不走服务端 TTS —— 取舍写在
@@ -49,6 +51,13 @@ final class AppModel: ObservableObject {
     /// objectWillChange —— 视图直接读 `model.client.status` 是不会刷新的，
     /// 这个坑很安静。转发一份出来。
     @Published var connection: GatewayClient.Status = .idle
+    /// `client.lastFailure` 的镜像（同上一条的理由）：最近一次为什么没连上。
+    @Published private(set) var connectionFailure: ConnectionFailure?
+    /// 扫码唤起、等用户确认的那条配对链接（iOS）。**不静默改地址**：
+    /// `speech2agent://` 谁都能调，确认框写明要连哪台 Mac。
+    @Published var pendingPairing: PairingLink?
+    /// 扫到的码不合格（白名单外的地址、缺字段）时给用户看的那句话。
+    @Published var pairingError: String?
     /// 别的会话在等授权 —— 列表页上那个红点。
     @Published var attentionSessions: Set<String> = []
     /// 「终端该滚到底了」的节拍。会话页盯着它滚，不再盯 `items.count`。
@@ -204,6 +213,7 @@ final class AppModel: ObservableObject {
     init(settings: AppSettings) {
         self.settings = settings
         client.$status.assign(to: &$connection)
+        client.$lastFailure.assign(to: &$connectionFailure)
         client.onFrame = { [weak self] frame in self?.handle(frame) }
         client.onAudio = { [weak self] data in
             guard let self else { return }
@@ -295,7 +305,7 @@ final class AppModel: ObservableObject {
         switch status {
         case .connected, .connecting, .idle:
             return
-        case .waiting, .failed:
+        case .waiting, .failed, .unauthorized:
             guard let close = handoff.connectionLost() else { return }
             finish(close)
         }
@@ -339,6 +349,10 @@ final class AppModel: ObservableObject {
         // 不响是最坏的结果。
         alerts.requestAuthorization()
         connect()
+        // 网络一变（切 Wi-Fi、打开 Tailscale——它是个 VPN 接口）就立刻重连一次，
+        // 「Tailscale 没开」那张卡片的「打开之后这里自己接上」靠的就是这个。
+        network.onChange = { [weak self] in self?.client.reconnectSoon(reason: "网络变化") }
+        network.start()
         #if os(macOS)
         watchGatewayInBackground()
         #endif
@@ -372,11 +386,62 @@ final class AppModel: ObservableObject {
     #endif
 
     func connect() {
+        guard !settings.gatewayURL.isEmpty else {
+            // 还没配对（iOS 首启）。不是错误，状态卡片会说「还没和 Mac 配对」。
+            AppLog.info("没有网关地址，先不连")
+            return
+        }
         guard let url = settings.url else {
             AppLog.error("网关地址不合法：\(settings.gatewayURL)")
             return
         }
         client.connect(url: url, token: settings.token)
+    }
+
+    /// 设置改了 / 刚配好对：起过了就按新设置重连，没起过就起。
+    ///
+    /// 两条路合成一个口子，是因为「有没有起过」只有这里说得准——`RootView`
+    /// 自己那个 `started` 是视图状态，扫码配对可以绕过它先把 App 起起来。
+    func startOrReconnect() {
+        if hasStarted { connect() } else { start() }
+    }
+
+    // ── 配对（iOS，2026-09-24）──────────────────────────
+
+    /// 用户在确认框里点了「连接」。
+    func confirmPairing(_ link: PairingLink) {
+        pendingPairing = nil
+        settings.gatewayURL = link.gatewayURL
+        settings.token = link.token
+        settings.configured = true
+        AppLog.info("已配对 \(link.host):\(link.port)（token 不记）")
+        startOrReconnect()
+    }
+
+    func cancelPairing() {
+        pendingPairing = nil
+        AppLog.info("用户取消了配对")
+    }
+
+    /// 设置页「取消配对」：忘掉地址和 token，断开。
+    func unpair() {
+        client.disconnect()
+        settings.gatewayURL = ""
+        settings.token = ""
+        settings.configured = false
+        AppLog.info("已取消配对")
+    }
+
+    /// 状态卡片的「立即重试」：手动的，token 不对时也试（用户可能刚在 Mac 上
+    /// 把 token 改回来了）。
+    func retryConnection() {
+        guard hasStarted else { start(); return }
+        guard !client.isOpen else {
+            AppLog.info("连接还在，不用重试")
+            return
+        }
+        AppLog.info("用户点了立即重试")
+        connect()
     }
 
     // ── Mac 网关控制台（2026-09-16）─────────────────────
@@ -512,6 +577,9 @@ final class AppModel: ObservableObject {
         captureAlive = audio.isCapturing
         alerts.refreshAuthorization()
         audio.resumeForeground()
+        // 「打开 App 就连上」的关键：没有这一下，用户打开 App 可能恰好撞上
+        // 一段 30 秒的后台退避。幂等——连着就不动。
+        if hasStarted { client.reconnectSoon(reason: "回到前台") }
     }
 
     /// 连上（或重连上）之后：如果已经在某个会话里，带 after_seq 重新绑一次。
@@ -644,6 +712,15 @@ final class AppModel: ObservableObject {
     /// `ScenePhasePolicy` 里，两者故意分开——它们对 `.inactive` 的取舍正好
     /// 相反，理由写在 `PttSafety.releaseReason` 上。
     func sceneChanged(to phase: ScenePhase) {
+        #if os(iOS)
+        // 前台 5 秒、后台 30 秒的退避封顶（`ReconnectBackoff`）。`.inactive`
+        // 不算数（下拉通知中心也会 inactive 一下）。
+        switch phase {
+        case .active: client.isForeground = true
+        case .background: client.isForeground = false
+        default: break
+        }
+        #endif
         guard let why = PttSafety.releaseReason(on: phase) else { return }
         forceStopTalking(why: why)
     }
@@ -895,8 +972,13 @@ final class AppModel: ObservableObject {
     /// 直接发一帧 —— 那时 hello 早发过了，等重连才念就太晚了。
     func handleOpenURL(_ url: URL) {
         MainThread.assertOnMain("handleOpenURL")
+        if url.scheme == PairingLink.scheme, url.host == PairingLink.action {
+            handlePairingURL(url)
+            return
+        }
         guard url.scheme == "speech2agent", url.host == "report" else {
-            AppLog.warn("不认识的 URL：\(url.absoluteString)")
+            // **脱敏再记**：别的什么链接里带着 token 的话，原样写进 app.log 就落盘了。
+            AppLog.warn("不认识的 URL：\(PairingLink.redacted(url))")
             return
         }
         let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
@@ -920,6 +1002,26 @@ final class AppModel: ObservableObject {
             client.openReportTask = taskID
             if !sessionID.isEmpty { desiredSessionID = sessionID }
         }
+    }
+
+    /// `speech2agent://pair?...`：系统相机扫 Mac 上的配对码唤起。只解析、
+    /// 校验，**不改设置**——等用户在确认框里点「连接」（`confirmPairing`）。
+    private func handlePairingURL(_ url: URL) {
+        AppLog.info("收到配对链接：\(PairingLink.redacted(url))")
+        #if os(iOS)
+        switch PairingLink.parse(url) {
+        case .success(let link):
+            pairingError = nil
+            pendingPairing = link
+        case .failure(let failure):
+            AppLog.warn("配对链接不收：\(failure.message)")
+            pendingPairing = nil
+            pairingError = failure.message
+        }
+        #else
+        // Mac 自己连的是 127.0.0.1，没有「配对」这回事。
+        AppLog.info("Mac 上不处理配对链接")
+        #endif
     }
 
     /// 值班：退后台时保持音频会话，进程不死、WS 不断（iOS）。

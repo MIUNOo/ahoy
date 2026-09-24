@@ -12,37 +12,26 @@ struct SettingsView: View {
     /// 键名在 `CallSelfTest.aOnlyKey`。关着时自检照旧跑 D→A→B→C。
     @AppStorage(CallSelfTest.aOnlyKey) private var callSelfTestAOnly = false
     var onSave: () -> Void
+    #if os(iOS)
+    /// 已配对时，手填的两栏折起来（给排查用）。没配对时直接展开。
+    @State private var showManual = false
+    @State private var confirmUnpair = false
+    #endif
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             Text("连接设置").font(.title2).bold()
-            VStack(alignment: .leading, spacing: 6) {
-                Text("网关地址").font(.caption).foregroundStyle(.secondary)
-                TextField(AppSettings.gatewayURLPlaceholder, text: $settings.gatewayURL)
-                    .textFieldStyle(.roundedBorder)
-                    #if os(iOS)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    #endif
-                #if os(iOS)
-                Text("填 Mac 的地址，如 ws://192.168.x.x:8092 或 Tailscale 的 ws://你的Mac名.tailXXXX.ts.net:8092（MagicDNS 主机名，别填裸 IP，ATS 不放行）。")
-                    .font(.caption2).foregroundStyle(.secondary)
-                #else
-                Text("本机联调用 ws://127.0.0.1:8092；手机走 Tailscale 时换成这台 Mac 的地址。")
-                    .font(.caption2).foregroundStyle(.secondary)
-                #endif
+            #if os(iOS)
+            if let name = pairedName {
+                pairedRow(name)
+                DisclosureGroup("手动填写", isExpanded: $showManual) { manualFields }
+                    .font(.callout)
+            } else {
+                manualFields
             }
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Token").font(.caption).foregroundStyle(.secondary)
-                // 用 TextField 而不是 SecureField：这不是密码，是 .env 里的
-                // WS_AUTH_TOKEN，看得见才好核对（默认还是空的）。
-                TextField("对应 .env 的 WS_AUTH_TOKEN，留空表示不校验", text: $settings.token)
-                    .textFieldStyle(.roundedBorder)
-                    #if os(iOS)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    #endif
-            }
+            #else
+            manualFields
+            #endif
             #if os(iOS)
             VStack(alignment: .leading, spacing: 6) {
                 Toggle("值班：退到后台也保持连接，能接回拨", isOn: $settings.onDuty)
@@ -102,5 +91,60 @@ struct SettingsView: View {
         }
         .padding(20)
         .frame(minWidth: 420, minHeight: 320)
+    }
+
+    #if os(iOS)
+    /// 已配对的那台 Mac 的短名。地址是空的就是没配对。
+    private var pairedName: String? {
+        PairingLink.shortName(ofGatewayURL: settings.gatewayURL)
+    }
+
+    /// 「已配对：your-mac · 重新配对 / 取消配对」。
+    private func pairedRow(_ name: String) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("已配对：\(name)").font(.body.weight(.semibold))
+            Text("重新配对：在 Mac 菜单栏点「显示配对码」，用 iPhone 相机再扫一次，新的会替掉旧的。")
+                .font(.caption2).foregroundStyle(.secondary)
+            Button("取消配对", role: .destructive) { confirmUnpair = true }
+                .confirmationDialog("忘掉这台 Mac 的地址和密钥？", isPresented: $confirmUnpair) {
+                    Button("取消配对", role: .destructive) {
+                        model.unpair()
+                        dismiss()
+                    }
+                }
+        }
+    }
+    #endif
+
+    /// 网关地址 + token 两栏。
+    @ViewBuilder
+    private var manualFields: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("网关地址").font(.caption).foregroundStyle(.secondary)
+            TextField(AppSettings.gatewayURLPlaceholder, text: $settings.gatewayURL)
+                .textFieldStyle(.roundedBorder)
+                #if os(iOS)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                #endif
+            #if os(iOS)
+            Text("填 Mac 的地址，如 ws://192.168.x.x:8092 或 Tailscale 的 ws://你的Mac名.tailXXXX.ts.net:8092（MagicDNS 主机名，别填裸 IP，ATS 不放行）。")
+                .font(.caption2).foregroundStyle(.secondary)
+            #else
+            Text("本机联调用 ws://127.0.0.1:8092；手机走 Tailscale 时换成这台 Mac 的地址。")
+                .font(.caption2).foregroundStyle(.secondary)
+            #endif
+        }
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Token").font(.caption).foregroundStyle(.secondary)
+            // 用 TextField 而不是 SecureField：这不是密码，是 .env 里的
+            // WS_AUTH_TOKEN，看得见才好核对（默认还是空的）。
+            TextField("对应 .env 的 WS_AUTH_TOKEN，留空表示不校验", text: $settings.token)
+                .textFieldStyle(.roundedBorder)
+                #if os(iOS)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                #endif
+        }
     }
 }

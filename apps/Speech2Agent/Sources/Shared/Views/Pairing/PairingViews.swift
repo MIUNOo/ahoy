@@ -1,0 +1,158 @@
+import SwiftUI
+
+// ── iOS 的连接与配对界面（2026-09-24）─────────────────────────
+//
+// 方案见 `docs/2026-09-24-面板重设计与自动配对方案.md`「iOS：只管连接和配对」。
+// **会话页、按住说话区、会话列表的排布都不在这里**——那是「持续通话」产品
+// 形态讨论的范围，还没定；这里只动列表页顶上那条连接状态、首启和设置页的配对。
+
+/// 首启（没配对时）的引导页。替掉以前一上来就弹的「手填地址和 token」表单。
+struct PairingGuideView: View {
+    /// 「手动填写地址 ›」之后按了保存。
+    var onManualSave: () -> Void
+    @State private var manual = false
+
+    var body: some View {
+        NavigationStack {
+            VStack(alignment: .leading, spacing: 18) {
+                Text("连上你的 Mac").font(.largeTitle.bold())
+                VStack(alignment: .leading, spacing: 12) {
+                    step(1, "在 Mac 菜单栏点 Speech2Agent 图标")
+                    step(2, "点「显示配对码」")
+                    step(3, "用 iPhone 自带的相机扫那个码")
+                }
+                Text("扫完会自动回到这里，确认一下就连上了。")
+                    .font(.callout).foregroundStyle(.secondary)
+                Spacer()
+                Divider()
+                // 折叠起来的旧表单，给排查用。
+                Button("手动填写地址 ›") { manual = true }
+                    .font(.callout)
+            }
+            .padding(24)
+            .navigationDestination(isPresented: $manual) {
+                SettingsView(onSave: onManualSave)
+            }
+        }
+    }
+
+    private func step(_ number: Int, _ text: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Text("\(number).").font(.headline).monospacedDigit()
+            Text(text).font(.body)
+        }
+    }
+}
+
+/// 扫码唤起之后的确认框，以及「这个码不收」的提示。
+///
+/// **只挂在 `RootView` 上一处。** 模拟器上验过：引导页（sheet）开着时扫码，
+/// 根视图弹 alert 会先把 sheet 收掉再弹出来，正好是想要的；而 sheet 里再挂
+/// 一份的话，两层抢着弹，结果是 sheet 收了、alert 一个也没出来。
+struct PairingPrompts: ViewModifier {
+    @EnvironmentObject private var model: AppModel
+
+    func body(content: Content) -> some View {
+        content
+            .alert(
+                "连接到这台 Mac？",
+                isPresented: Binding(
+                    get: { model.pendingPairing != nil },
+                    // 两个按钮各自清 `pendingPairing`，这里不用再做什么。
+                    set: { _ in }
+                ),
+                presenting: model.pendingPairing
+            ) { link in
+                Button("取消", role: .cancel) { model.cancelPairing() }
+                Button("连接") { model.confirmPairing(link) }
+            } message: { link in
+                // **写明要连哪台 Mac**：`speech2agent://` 谁都能调，确认框是最后一道。
+                if let suffix = link.domainSuffix {
+                    Text("\(link.shortName)\n(\(suffix))")
+                } else {
+                    Text(link.shortName)
+                }
+            }
+            .alert(
+                "这个配对码不能用",
+                isPresented: Binding(
+                    get: { model.pairingError != nil },
+                    set: { if !$0 { model.pairingError = nil } }
+                )
+            ) {
+                Button("好") { model.pairingError = nil }
+            } message: {
+                Text(model.pairingError ?? "")
+            }
+    }
+}
+
+extension View {
+    func pairingPrompts() -> some View { modifier(PairingPrompts()) }
+}
+
+/// 列表页顶上那张连接状态卡片（iOS），替掉以前那条红横幅。文案按失败原因换
+/// （`ConnectionFailure`），网关地址只给短名。
+struct ConnectionStatusCard: View {
+    let card: ConnectionCard
+    var onRetry: () -> Void
+    var onPair: () -> Void
+
+    var body: some View {
+        switch card {
+        case .connected(let name):
+            // 连上了就一行，不占地方。
+            HStack(spacing: 6) {
+                Circle().fill(Color.green).frame(width: 8, height: 8)
+                Text("已连上 \(name)").font(.caption)
+                Spacer()
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 6)
+        case .connecting(let name):
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text("正在连 \(name)…").font(.callout)
+                Spacer()
+            }
+            .padding(14)
+            .background(Color.secondary.opacity(0.08))
+        case .notPaired:
+            box(
+                title: "还没和 Mac 配对",
+                detail: "在 Mac 菜单栏点 Speech2Agent 图标 →「显示配对码」，用相机扫一下。",
+                footer: nil,
+                button: ("怎么配对", onPair)
+            )
+        case .failed(let failure, let name, let retrying):
+            box(
+                title: failure.title,
+                detail: failure.detail(macName: name),
+                footer: retrying ? "正在等 \(name)…" : "已停止自动重试",
+                button: failure.action == .repair ? ("重新配对", onPair) : ("立即重试", onRetry)
+            )
+        }
+    }
+
+    private func box(title: String, detail: String, footer: String?, button: (String, () -> Void)) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                Circle().stroke(Color.orange, lineWidth: 1.5).frame(width: 8, height: 8)
+                Text(title).font(.callout.weight(.semibold))
+            }
+            Text(detail).font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack {
+                if let footer {
+                    Text(footer).font(.caption2).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button(button.0, action: button.1)
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+            }
+        }
+        .padding(14)
+        .background(Color.orange.opacity(0.1))
+    }
+}

@@ -5,9 +5,15 @@ import Foundation
 /// 只用 `URLSessionWebSocketTask`，不引任何三方库 —— 协议就是「文本帧是 JSON、
 /// 二进制帧是裸 PCM」，Starscream 那套能力一个都用不上。
 ///
-/// **断线重连**：指数退避 1→2→4…封顶 30 秒，重连后由 `onReady` 那一侧重发
+/// **断线重连**：指数退避 1→2→4…，iOS 前台封顶 5 秒、后台 30 秒（Mac 一律
+/// 30 秒，见 `isForeground`），重连后由 `onReady` 那一侧重发
 /// `hello` + `session_open{after_seq}`。补齐游标不放在这里：这一层不该知道
 /// 「transcript 收到哪了」，那是会话状态的事（见 `AppModel.resumeAfterConnect`）。
+///
+/// **token 不对就停手**（2026-09-24）：服务端回 `error {code: "unauthorized"}`
+/// 再以 close code 4003 关连接，看到任一个就置 `.unauthorized`、不再自动重试
+/// ——以前把那帧 error 当成「连上了」，退避清零，每秒重连一次永不停止。
+/// 为什么断的归类在 `ConnectionFailure`（`lastFailure`）。
 @MainActor
 final class GatewayClient: ObservableObject {
     enum Status: Equatable {
@@ -17,6 +23,8 @@ final class GatewayClient: ObservableObject {
         /// 断了，正在等第 n 次重连。
         case waiting(attempt: Int, seconds: Int)
         case failed(String)
+        /// token 不对，**已停止自动重试**。等重新配对（`connect`）或手动重试。
+        case unauthorized
 
         var label: String {
             switch self {
@@ -25,11 +33,24 @@ final class GatewayClient: ObservableObject {
             case .connected: return "已连接"
             case .waiting(let attempt, let seconds): return "断线，\(seconds)s 后重连（第 \(attempt) 次）"
             case .failed(let message): return "连接失败：\(message)"
+            case .unauthorized: return "token 不对，已停止重试"
             }
         }
     }
 
     @Published private(set) var status: Status = .idle
+    /// 最近一次断线的原因。连上了就清掉。状态卡片按它换文案。
+    @Published private(set) var lastFailure: ConnectionFailure?
+
+    /// 在不在前台：决定退避封顶 5 秒还是 30 秒（`ReconnectBackoff`）。
+    /// iOS 由 `AppModel` 跟着 scenePhase 改；Mac 上一直当后台——它连的是
+    /// 127.0.0.1，网关被开关关掉之后每 5 秒撞一次、日志一天上万行不值当，
+    /// 而打开开关时 `AppModel.controlGateway` 会直接 `reconnectNow`。
+    #if os(iOS)
+    var isForeground = true
+    #else
+    var isForeground = false
+    #endif
 
     /// 有没有一条已经开出去的 socket。
     ///
@@ -95,6 +116,16 @@ final class GatewayClient: ObservableObject {
         self.token = token
         stopped = false
         attempt = 0
+        lastFailure = nil
+        reconnectTask?.cancel()
+        reconnectTask = nil
+        if let old = socket {
+            // 换了地址 / token（重新配对）：旧连接不要了，别让它的断线回调
+            // 再排一次重连（`receiveLoop` 靠 `socket === task` 认这一点）。
+            socket = nil
+            receiveTask?.cancel()
+            old.cancel(with: .goingAway, reason: nil)
+        }
         openSocket()
     }
 
@@ -142,13 +173,22 @@ final class GatewayClient: ObservableObject {
     }
 
     private func receiveLoop(_ task: URLSessionWebSocketTask) async {
+        // 这条连接上收到过「token 不对」。那一帧**不算连上**：以前的判据是
+        // 「收到第一帧」，而鉴权失败时服务端回的第一帧恰恰就是它。
+        var sawUnauthorized = false
         while !Task.isCancelled {
             do {
                 let message = try await task.receive()
+                if case .string(let text) = message, case .unauthorized? = ServerFrame.decode(text) {
+                    sawUnauthorized = true
+                    handle(text: text)
+                    continue
+                }
                 if status != .connected {
                     // 收到第一帧才算真连上：服务端答话了，握手也就过了。
                     status = .connected
                     attempt = 0
+                    lastFailure = nil
                     AppLog.info("WS 已连接")
                     if let delivered = openReportTask {
                         // 这一刻才敢说"捎带的播报确实送到了"。不清的话每次
@@ -168,11 +208,44 @@ final class GatewayClient: ObservableObject {
                 }
             } catch {
                 guard !Task.isCancelled, socket === task else { return }
-                AppLog.warn("WS 断开：\(error.localizedDescription)")
+                let failure = Self.classify(error, task: task, sawUnauthorized: sawUnauthorized, host: url?.host ?? "")
+                lastFailure = failure
+                AppLog.warn("WS 断开：\(error.localizedDescription)（归类：\(failure.title)）")
+                guard failure.retriesAutomatically else {
+                    stopRetryingOnUnauthorized()
+                    return
+                }
                 scheduleReconnect()
                 return
             }
         }
+    }
+
+    private static func classify(
+        _ error: Error,
+        task: URLSessionWebSocketTask,
+        sawUnauthorized: Bool,
+        host: String
+    ) -> ConnectionFailure {
+        let ns = error as NSError
+        let close = task.closeCode.rawValue
+        return ConnectionFailure.classify(
+            urlErrorCode: ns.domain == NSURLErrorDomain ? ns.code : nil,
+            closeCode: close == 0 ? nil : close,
+            sawUnauthorizedFrame: sawUnauthorized,
+            host: host,
+            fallback: error.localizedDescription
+        )
+    }
+
+    /// 鉴权失败：收摊，不排重连。
+    private func stopRetryingOnUnauthorized() {
+        socket = nil
+        socketBox.set(nil)
+        reconnectTask?.cancel()
+        reconnectTask = nil
+        status = .unauthorized
+        AppLog.warn("WS 鉴权失败（token 不对），停止自动重试，等重新配对或手动重试")
     }
 
     private func handle(text: String) {
@@ -192,8 +265,8 @@ final class GatewayClient: ObservableObject {
         socket = nil
         socketBox.set(nil)
         attempt += 1
-        // 1、2、4、8、16、30、30…… 封顶 30 秒：再久用户就该以为 App 挂了。
-        let delay = min(30, Int(pow(2.0, Double(min(attempt - 1, 5)))))
+        // 1、2、4、5、5……（前台）/ 1、2、4、8、16、30、30……（后台）。
+        let delay = ReconnectBackoff.delay(attempt: attempt, foreground: isForeground)
         status = .waiting(attempt: attempt, seconds: delay)
         AppLog.info("WS 第 \(attempt) 次重连，\(delay)s 后")
         reconnectTask = Task { @MainActor [weak self] in
@@ -254,6 +327,16 @@ final class GatewayClient: ObservableObject {
         openSocket()
     }
 
+    /// **自动**触发的立即重连：回到前台、网络变化。和 `reconnectNow` 的区别
+    /// 只有一条——token 不对时不动（那要用户重新配对或手动点重试）。
+    func reconnectSoon(reason: String) {
+        guard status != .unauthorized else {
+            AppLog.info("token 不对，不自动重连（\(reason)）")
+            return
+        }
+        reconnectNow(reason: reason)
+    }
+
     /// 上行 PCM。可以从任何线程调（音频回调直接调这条）。
     nonisolated func sendAudio(_ data: Data) {
         socketBox.get()?.send(.data(data)) { _ in
@@ -264,6 +347,10 @@ final class GatewayClient: ObservableObject {
 }
 
 extension GatewayClient.Status {
+    /// 状态卡片（`ConnectionCard`）要的那两个布尔。
+    var isConnected: Bool { self == .connected }
+    var isUnauthorized: Bool { self == .unauthorized }
+
     /// 列表页、会话页顶部那条横幅的文案。已连接时是 nil——调用方拿 nil
     /// 当「不显示」的信号，不用在每个视图里再重复一遍 `== .connected` 的
     /// 判断。
@@ -282,6 +369,8 @@ extension GatewayClient.Status {
             return "未连接网关 \(gatewayURL)，第 \(attempt) 次重连"
         case .failed(let message):
             return "未连接网关 \(gatewayURL)：\(message)"
+        case .unauthorized:
+            return "网关拒绝了 token（配对已失效），已停止重试"
         }
     }
 }

@@ -5,21 +5,38 @@ import SwiftUI
 /// 数据来自握手后的 `session_list` 快照 + `session_event` 增量，不轮询。
 struct SessionListView: View {
     @EnvironmentObject private var model: AppModel
+    /// 状态卡片要跟着地址变（配对 / 取消配对），得直接观察它。
+    @EnvironmentObject private var settings: AppSettings
     @State private var showSettings = false
     @State private var showNewSession = false
     @State private var newWorkdir = ""
     @State private var openedSessionID: String?
+    @State private var showPairingGuide = false
 
     var body: some View {
         VStack(spacing: 0) {
             // 网关没连上时列表天然是空的——这条横幅就是把「空」的原因
             // 从「还没有会话」里摘出来，不然验收时撞到的就是这个坑
             // （重连了一千多次，屏幕上什么都看不出来）。
+            #if os(iOS)
+            // iOS：按失败原因说人话的状态卡片（`ConnectionFailure`）。
+            ConnectionStatusCard(
+                card: ConnectionCard.make(
+                    gatewayURL: settings.gatewayURL,
+                    isConnected: model.connection.isConnected,
+                    isUnauthorized: model.connection.isUnauthorized,
+                    failure: model.connectionFailure
+                ),
+                onRetry: { model.retryConnection() },
+                onPair: { showPairingGuide = true }
+            )
+            #else
             ConnectionBanner(
                 status: model.connection,
                 gatewayURL: model.settings.gatewayURL,
                 selfInflicted: model.gatewayBannerNote
             )
+            #endif
             NotificationPermissionBanner(authorized: model.alerts.authorized)
             list
         }
@@ -50,8 +67,19 @@ struct SessionListView: View {
             }
         }
         .sheet(isPresented: $showSettings) {
-            SettingsView(onSave: { model.connect() })
+            SettingsView(onSave: { model.startOrReconnect() })
         }
+        #if os(iOS)
+        .sheet(isPresented: $showPairingGuide) {
+            PairingGuideView(onManualSave: {
+                showPairingGuide = false
+                model.startOrReconnect()
+            })
+        }
+        .onChange(of: settings.configured) { _, configured in
+            if configured { showPairingGuide = false }
+        }
+        #endif
         .sheet(isPresented: $showNewSession) { newSessionSheet }
     }
 

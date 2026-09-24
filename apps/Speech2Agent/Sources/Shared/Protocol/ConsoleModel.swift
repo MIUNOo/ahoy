@@ -1,0 +1,234 @@
+import Foundation
+
+// ── Mac 主窗口的控制台首页（2026-09-24 第二轮）──────────────────
+//
+// 上一轮把大开关、手机、配对码都塞进了菜单栏下拉，那是误解了用户的意思：
+// 用户要的是 **Mac App 主窗口里一个专门的控制台**，打开 App 第一眼就是它
+// （Mac 主要当服务器用，平时在手机上说话）。菜单栏只留一行状态和一个
+// 「打开控制台」。
+//
+// 这里只放**纯判断**（编进单测 target）：侧栏有哪几项、时长怎么说、每一行
+// 服务状态显示什么、手机那一节说什么、配对码什么时候收。视图只读结果。
+// 状态本身仍是 `AppModel` 里那一份（`console` / `gatewayStatus` /
+// `taskServerHealthy` / `phoneEverSeen`），菜单栏和控制台共用，不复制。
+
+/// 主窗口左侧栏的两项。
+enum ConsoleSection: String, CaseIterable, Identifiable, Sendable {
+    case console
+    case sessions
+
+    /// 打开 App 默认选中控制台：这台 Mac 平时是当服务器用的。
+    static let initial: ConsoleSection = .console
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .console: return "控制台"
+        case .sessions: return "会话"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .console: return "switch.2"
+        case .sessions: return "bubble.left.and.bubble.right"
+        }
+    }
+}
+
+enum ConsoleText {
+    /// 「已运行 3 小时」「连了 12 分钟」里那个时长。精确到分钟就够，超过一天
+    /// 就不再报分钟。
+    static func duration(seconds: Int) -> String {
+        let s = max(0, seconds)
+        if s < 60 { return "不到 1 分钟" }
+        if s < 3600 { return "\(s / 60) 分钟" }
+        if s < 86_400 {
+            let hours = s / 3600, minutes = s % 3600 / 60
+            return minutes == 0 ? "\(hours) 小时" : "\(hours) 小时 \(minutes) 分钟"
+        }
+        let days = s / 86_400, hours = s % 86_400 / 3600
+        return hours == 0 ? "\(days) 天" : "\(days) 天 \(hours) 小时"
+    }
+
+    /// 大开关下面那一行：状态 + 已运行多久。时长拿不到（老网关、Mac 自己那条
+    /// WS 还没连上）就只说「运行中」，不编一个数。
+    static func gatewayLine(_ state: GatewayConsole.SwitchState, uptimeSeconds: Int?) -> String {
+        switch state {
+        case .unknown: return "查询中…"
+        case .off: return "已关闭"
+        case .busy(let text): return text
+        case .on:
+            guard let uptimeSeconds else { return "运行中" }
+            return "运行中 · 已运行 \(duration(seconds: uptimeSeconds))"
+        }
+    }
+
+    /// 状态行下面那句小字：**把关掉的代价写在开关旁边**。
+    static func gatewayCost(_ state: GatewayConsole.SwitchState) -> String? {
+        switch state {
+        case .on: return "手机和干完活的回拨都靠它"
+        case .off: return "手机连不上，干完活也不会回拨"
+        case .unknown, .busy: return nil
+        }
+    }
+
+    /// 出错时刻：今天的只报几点几分，更早的带上日期。
+    static func clock(_ date: Date, now: Date, calendar: Calendar = .current) -> String {
+        let formatter = DateFormatter()
+        formatter.calendar = calendar
+        formatter.timeZone = calendar.timeZone
+        formatter.locale = Locale(identifier: "zh_CN")
+        formatter.dateFormat = calendar.isDate(date, inSameDayAs: now) ? "HH:mm" : "M月d日 HH:mm"
+        return formatter.string(from: date)
+    }
+}
+
+/// 「服务状态」里的一行。**拿不到就是「未知」，绝不显示成「正常」。**
+struct ServiceHealth: Equatable, Sendable {
+    enum Tone: Equatable, Sendable {
+        case ok
+        case bad
+        case unknown
+    }
+
+    var tone: Tone
+    /// 「正常」「异常」「未知」。
+    var label: String
+    /// 跟在后面的补充（服务商、原因）。
+    var detail: String?
+
+    /// task-server：`GET /health`。nil = 还没查过。
+    static func taskServer(healthy: Bool?) -> ServiceHealth {
+        switch healthy {
+        case true?: return ServiceHealth(tone: .ok, label: "正常")
+        case false?: return ServiceHealth(tone: .bad, label: "异常", detail: "没在跑，网关开着也派不了活")
+        case nil: return ServiceHealth(tone: .unknown, label: "未知")
+        }
+    }
+
+    /// 语音识别：看网关 `status` 帧里的 `asr`。网关没开 / Mac 这边没连上 /
+    /// 老网关不报——都是「未知」。
+    static func asr(
+        _ report: AsrHealthReport?,
+        gateway: GatewayConsole.SwitchState,
+        now: Date = Date(),
+        calendar: Calendar = .current
+    ) -> ServiceHealth {
+        guard gateway == .on else {
+            return ServiceHealth(tone: .unknown, label: "未知", detail: gateway == .off ? "网关关着" : nil)
+        }
+        guard let report else { return ServiceHealth(tone: .unknown, label: "未知") }
+        let provider = report.provider
+        switch report.state {
+        case .ok:
+            return ServiceHealth(tone: .ok, label: "正常", detail: provider)
+        case .unknown:
+            return ServiceHealth(
+                tone: .unknown,
+                label: "未知",
+                detail: [provider, "网关启动后还没识别过"].compactMap { $0 }.joined(separator: " · ")
+            )
+        case .error:
+            var why = report.error ?? "最近一次识别出了永久性错误"
+            if let at = report.errorAt {
+                why += "（\(ConsoleText.clock(at, now: now, calendar: calendar))）"
+            }
+            return ServiceHealth(
+                tone: .bad,
+                label: "异常",
+                detail: [provider, why].compactMap { $0 }.joined(separator: " · ")
+            )
+        }
+    }
+}
+
+/// 控制台「手机」一节的头两行。
+struct PhoneSummary: Equatable, Sendable {
+    enum Tone: Equatable, Sendable {
+        case connected
+        case disconnected
+        case unknown
+    }
+
+    var tone: Tone
+    var headline: String
+    var hint: String?
+
+    static func make(
+        gateway: GatewayConsole.SwitchState,
+        status: GatewayStatus?,
+        phoneEverSeen: Bool
+    ) -> PhoneSummary {
+        switch gateway {
+        case .off:
+            return PhoneSummary(tone: .disconnected, headline: "网关关着，手机连不上", hint: "把上面的开关打开")
+        case .unknown, .busy:
+            return PhoneSummary(tone: .unknown, headline: "查询中…")
+        case .on:
+            break
+        }
+        guard let status else {
+            // 自己那条 WS 还没连上，问不了网关「谁连着」。
+            return PhoneSummary(tone: .unknown, headline: "Mac 这边还没连上网关，看不到手机")
+        }
+        if let longest = status.phones.max(by: { $0.connectedSeconds < $1.connectedSeconds }) {
+            return PhoneSummary(
+                tone: .connected,
+                headline: "iPhone 已连上 · \(ConsoleText.duration(seconds: longest.connectedSeconds))"
+            )
+        }
+        if phoneEverSeen {
+            return PhoneSummary(
+                tone: .disconnected,
+                headline: "已配对，但现在没连上",
+                hint: "在手机上打开 Speech2Agent 就会自己连上"
+            )
+        }
+        return PhoneSummary(
+            tone: .disconnected,
+            headline: "还没配过对",
+            hint: "点「显示配对码」，用 iPhone 相机扫"
+        )
+    }
+}
+
+/// 配对码什么时候收。码里就是能给 Claude Code 派活的凭据，**宁可多收**。
+enum PairingCodeGuard {
+    enum Event: Equatable, Sendable {
+        /// 侧栏切了一项。
+        case sectionChanged(to: ConsoleSection)
+        /// 主窗口失去焦点（切到别的 App、点了菜单栏）。
+        case windowResignedKey
+        /// 控制台这一页不在屏幕上了（窗口关了、页面换了）。
+        case disappeared
+        /// 2 分钟到了。
+        case expired
+        /// 用户点了「收起」。
+        case dismissed
+    }
+
+    /// 自动收起的时限（秒）。
+    static let lifetime: UInt64 = 120
+
+    /// 这件事发生之后码还能不能挂着。只有「切回的还是控制台」这一种可以。
+    static func keepsShowing(after event: Event) -> Bool {
+        if case .sectionChanged(to: .console) = event { return true }
+        return false
+    }
+}
+
+/// 菜单栏精简版那一行。开关状态 + 手机连没连上，**不带任何数字**。
+enum MenuBarSummary {
+    static func line(gateway: GatewayConsole.SwitchState, status: GatewayStatus?) -> String {
+        switch gateway {
+        case .unknown: return "网关 · 查询中…"
+        case .off: return "网关已关闭"
+        case .busy(let text): return "网关 · \(text)"
+        case .on:
+            guard let status else { return "网关运行中 · 手机状态未知" }
+            return status.phones.isEmpty ? "网关运行中 · 手机没连上" : "网关运行中 · iPhone 已连上"
+        }
+    }
+}

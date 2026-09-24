@@ -2,12 +2,13 @@
 import AppKit
 import SwiftUI
 
-/// 面板里的配对卡片：一个 `speech2agent://pair?...` 二维码，iPhone 用**系统
+/// 控制台里的配对卡片（2026-09-24 第二轮起住在主窗口控制台，不再在菜单栏）：一个 `speech2agent://pair?...` 二维码，iPhone 用**系统
 /// 相机**扫（App 里不写扫码器、不要相机权限）。
 ///
 /// 码里就是**能给 Claude Code 派活的凭据**，所以（方案「安全」一节）：
 ///
-/// 1. 只在按「显示配对码」时生成，**2 分钟**或面板关掉就收起，不缓存图片；
+/// 1. 只在按「显示配对码」时生成，**2 分钟**、切到「会话」、窗口失焦或关掉
+///    就收起（规则在 `PairingCodeGuard`），不缓存图片；
 /// 2. **不提供「复制配对链接」**：剪贴板会经「通用剪贴板」同步到别的设备，
 ///    还会被别的 App 读到；
 /// 3. 链接本身不以文字显示，token 更不显示。
@@ -17,10 +18,9 @@ struct PairingCard: View {
         case offer(PairingOffer)
     }
 
-    /// 自动收起的时限。
-    static let lifetime: UInt64 = 120
-
     let phase: Phase
+    /// 二维码边长。窗口里给大一点，手机隔着半米也扫得上。
+    var qrSide: CGFloat = 240
     let onDismiss: () -> Void
 
     var body: some View {
@@ -47,7 +47,7 @@ struct PairingCard: View {
         }
         // 2 分钟后自动收起。`.task` 跟着卡片的生命周期走，提前收起就一起取消。
         .task {
-            try? await Task.sleep(nanoseconds: Self.lifetime * 1_000_000_000)
+            try? await Task.sleep(nanoseconds: PairingCodeGuard.lifetime * 1_000_000_000)
             if !Task.isCancelled { onDismiss() }
         }
     }
@@ -57,7 +57,7 @@ struct PairingCard: View {
         Text("用 iPhone 相机扫这个码").font(.callout.weight(.semibold))
         HStack {
             Spacer()
-            QRImage(text: link.url.absoluteString)
+            QRImage(text: link.url.absoluteString, side: qrSide)
             Spacer()
         }
         VStack(alignment: .leading, spacing: 2) {
@@ -71,7 +71,7 @@ struct PairingCard: View {
                 .font(.caption2).foregroundStyle(.orange)
                 .fixedSize(horizontal: false, vertical: true)
         }
-        Text("这个码能给 Claude Code 派活，别截图外传。\n2 分钟后或关掉面板时自动收起。")
+        Text("这个码能给 Claude Code 派活，别截图外传。\n2 分钟后、切到别处或窗口失焦时自动收起。")
             .font(.caption2).foregroundStyle(.secondary)
             .fixedSize(horizontal: false, vertical: true)
     }
@@ -79,8 +79,8 @@ struct PairingCard: View {
 
 /// 二维码本体。图片只在内存里、只活在这个视图上。
 private struct QRImage: View {
-    static let side: CGFloat = 180
     let text: String
+    let side: CGFloat
     @State private var image: NSImage?
 
     var body: some View {
@@ -89,16 +89,16 @@ private struct QRImage: View {
                 Image(nsImage: image)
                     .interpolation(.none)
                     .resizable()
-                    .frame(width: Self.side, height: Self.side)
+                    .frame(width: side, height: side)
             } else {
-                Rectangle().fill(.quaternary).frame(width: Self.side, height: Self.side)
+                Rectangle().fill(.quaternary).frame(width: side, height: side)
             }
         }
         // 白底留静区：深色模式下黑底上的码，手机相机不认。
         .padding(8)
         .background(Color.white)
         .clipShape(RoundedRectangle(cornerRadius: 6))
-        .task(id: text) { image = QRCode.image(for: text, side: Self.side) }
+        .task(id: text) { image = QRCode.image(for: text, side: side) }
     }
 }
 #endif

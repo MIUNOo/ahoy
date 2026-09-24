@@ -69,10 +69,51 @@ struct GatewayPeer: Identifiable, Equatable, Sendable {
     }
 }
 
-/// `status` 帧：这个网关进程上此刻谁连着。
+/// `status` 帧里的 `asr`：这个网关进程上语音识别最近是好是坏（2026-09-24）。
+///
+/// 判据在服务端 `voice_gateway.asr.AsrHealth`：最近一次永久性错误（配额耗尽、
+/// 鉴权失败）之后还没正常回过话就是 `error`；正常回过话就是 `ok`；网关启动后
+/// 一次都没识别过就是 `unknown`——**不装成正常**。
+struct AsrHealthReport: Equatable, Sendable {
+    enum State: String, Sendable {
+        case ok
+        case error
+        case unknown
+    }
+
+    var state: State
+    /// 「豆包 2.0」这类标注。服务端从资源 ID 推不出来就是 nil，界面就不写。
+    var provider: String?
+    /// 永久错误的人话（服务端 `user_message_for` 给的），只在 `error` 时有。
+    var error: String?
+    /// 出错时刻（Unix 秒），只在 `error` 时有。
+    var errorAt: Date?
+
+    init?(json: [String: JSONValue]?) {
+        guard let json else { return nil }
+        // 认不出的 state 一律当 unknown：宁可说「未知」，也不说「正常」。
+        state = json["state"]?.stringValue.flatMap(State.init(rawValue:)) ?? .unknown
+        provider = json["provider"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 }
+        error = json["error"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 }
+        errorAt = json["error_at"]?.intValue.map { Date(timeIntervalSince1970: TimeInterval($0)) }
+    }
+
+    init(state: State, provider: String? = nil, error: String? = nil, errorAt: Date? = nil) {
+        self.state = state
+        self.provider = provider
+        self.error = error
+        self.errorAt = errorAt
+    }
+}
+
+/// `status` 帧：这个网关进程上此刻谁连着；2026-09-24 起还带网关跑了多久、
+/// 语音识别好不好（老网关不带这两样，对应字段就是 nil，控制台显示「未知」）。
 struct GatewayStatus: Equatable, Sendable {
     var count: Int
     var clients: [GatewayPeer]
+    /// 网关进程跑了多少秒。
+    var uptimeSeconds: Int?
+    var asr: AsrHealthReport?
 
     init(json: [String: JSONValue]) {
         let rows = (json["clients"]?.arrayValue ?? []).compactMap(\.objectValue)
@@ -80,11 +121,15 @@ struct GatewayStatus: Equatable, Sendable {
         // 服务端给的 count 优先：它数的是自己手上那个集合，而 clients 数组
         // 将来可能被截断（连接多到一屏放不下时）。缺了才拿数组长度兜底。
         count = json["count"]?.intValue ?? clients.count
+        uptimeSeconds = json["uptime_seconds"]?.intValue
+        asr = AsrHealthReport(json: json["asr"]?.objectValue)
     }
 
-    init(count: Int, clients: [GatewayPeer]) {
+    init(count: Int, clients: [GatewayPeer], uptimeSeconds: Int? = nil, asr: AsrHealthReport? = nil) {
         self.count = count
         self.clients = clients
+        self.uptimeSeconds = uptimeSeconds
+        self.asr = asr
     }
 
     var summary: String {
@@ -116,6 +161,17 @@ enum AttentionSummary {
         if waiting > 0 { lines.append("\(waiting) 个会话等你批准") }
         if unread > 0 { lines.append("\(unread) 条播报还没听") }
         return lines
+    }
+
+    /// 侧栏「会话」那一项上的数字：**有几个会话有事找你**（等批准，或有没听
+    /// 的播报）。按会话数，不按事件数——点进去看到的是会话列表，数字要和
+    /// 列表里亮着的行对得上。0 = 不挂。
+    static func sessionsNeedingYou(_ sessions: [AgentSessionInfo]) -> Int {
+        sessions.filter { session in
+            !session.archived
+                && (session.status == "waiting" || session.pendingPermissions > 0
+                    || session.unreadReports > 0)
+        }.count
     }
 }
 

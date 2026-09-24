@@ -12,6 +12,10 @@ struct SessionListView: View {
     @State private var newWorkdir = ""
     @State private var openedSessionID: String?
     @State private var showPairingGuide = false
+    #if os(macOS)
+    /// 从控制台被切过来时带着的那个会话（见 `MainNavigation.pendingSessionID`）。
+    @EnvironmentObject private var navigation: MainNavigation
+    #endif
 
     var body: some View {
         VStack(spacing: 0) {
@@ -50,6 +54,13 @@ struct SessionListView: View {
         .onChange(of: model.boundSession?.id) { _, id in
             if let id, openedSessionID != id { openedSessionID = id }
         }
+        #if os(macOS)
+        // 这一页是被「Mac 在控制台时被绑进某个会话」切出来的：上面那个
+        // onChange 在它出现之前就已经错过了，这里补推一次。
+        .onAppear {
+            if let id = navigation.takePendingSession() { openedSessionID = id }
+        }
+        #endif
         .safeAreaInset(edge: .bottom) { statusBar }
         .toolbar {
             ToolbarItem {

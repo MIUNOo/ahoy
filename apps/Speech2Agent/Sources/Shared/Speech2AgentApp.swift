@@ -25,6 +25,8 @@ struct Speech2AgentApp: App {
     @StateObject private var settings: AppSettings
     @StateObject private var model: AppModel
     #if os(macOS)
+    /// 主窗口侧栏选中哪一项。菜单栏的「打开控制台」要切它，所以放在 App 级。
+    @StateObject private var navigation = MainNavigation()
     @NSApplicationDelegateAdaptor(MacAppDelegate.self) private var appDelegate
     #endif
 
@@ -46,6 +48,9 @@ struct Speech2AgentApp: App {
         RootView()
             .environmentObject(settings)
             .environmentObject(model)
+            #if os(macOS)
+            .environmentObject(navigation)
+            #endif
             // 「出声」按钮散在终端的每一行里，一层层往下传参数不现实；
             // 而它是个独立的 ObservableObject（不是 AppModel 的 @Published），
             // 所以必须单独注入——挂在 AppModel 下面的话，视图读
@@ -56,27 +61,27 @@ struct Speech2AgentApp: App {
 
     var body: some Scene {
         #if os(macOS)
-        WindowGroup(id: "main") {
-            root.frame(minWidth: 620, minHeight: 520)
+        // 单实例的 `Window`，不是 `WindowGroup`（2026-09-24 第二轮）：主窗口首页
+        // 就是控制台，一台 Mac 一个就够。菜单栏「打开控制台」调 `openWindow(id:)`
+        // 时，`WindowGroup` 会每次新开一个窗口，`Window` 则是开着就带到前台。
+        Window("Speech2Agent", id: "main") {
+            root.frame(minWidth: 680, minHeight: 520)
         }
-        .defaultSize(width: 760, height: 720)
+        .defaultSize(width: 860, height: 680)
 
         // 菜单栏图标：关了窗口之后这是唯一还看得见的入口，也是「它还在值班」
-        // 的唯一凭据。图标跟着开关走——有铃在响时换成带角标的，扫一眼就知道
-        // 有没有事等着。面板本体在 `Views/Console/MenuBarPanel.swift`。
+        // 的唯一凭据。图标跟着开关走——有铃在响时换成带角标的。下拉是精简版
+        // （一行状态 + 打开控制台），见 `Views/Console/MenuBarPanel.swift`。
         MenuBarExtra {
             MenuBarPanel()
                 .environmentObject(settings)
                 .environmentObject(model)
+                .environmentObject(navigation)
         } label: {
             Image(systemName: menuBarIcon)
         }
-        // `.window` 而不是默认的 `.menu`（2026-09-16 改）。这个下拉从「两行字 +
-        // 两个按钮」长成了一个小控制台，三件事逼着换样式：面板开着时要按秒
-        // 刷新网关状态（`.task` 在 NSMenu 里跑不跑是没保证的），一排启停按钮
-        // 要并排摆，连接明细要列成几行。顺带一提，`MenuBarPanel` 末尾那句
-        // `.padding(12).frame(width:)` 本来就只有 window 样式下才生效——
-        // 在 `.menu` 下它一直是句没人理的话。
+        // `.window` 而不是默认的 `.menu`：面板开着时要按秒刷新那一行状态
+        // （`.task` 在 NSMenu 里跑不跑是没保证的），响铃时还要摆接听/稍后。
         .menuBarExtraStyle(.window)
         #else
         WindowGroup(id: "main") { root }

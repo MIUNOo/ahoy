@@ -29,6 +29,19 @@ enum PairingSource {
         }.value
     }
 
+    /// 控制台「地址」那一行：问一次 Tailscale、读 `.env` 里的端口。**只读
+    /// `WS_PORT`**，token 不碰。控制台出现时跑一次，不进轮询。
+    @MainActor
+    static func address(settings: AppSettings) async -> ConsoleAddress {
+        let repoRoot = settings.repoRoot
+        return await Task.detached(priority: .utility) {
+            PairingReadiness.address(
+                tailscale: probeTailscale(),
+                env: readEnv(repoRoot: repoRoot, keys: ["WS_PORT"])
+            )
+        }.value
+    }
+
     /// 读 `<repoRoot>/.env` 里指定的几个键。**只留要的键，不写日志**——
     /// 那个文件里还有别的凭据。文件不在就是空字典。
     static func readEnv(repoRoot: String, keys: Set<String>) -> [String: String] {

@@ -1,0 +1,265 @@
+#if os(macOS)
+import AppKit
+import SwiftUI
+
+/// Mac 主窗口首页 = **网关控制台**（2026-09-24 第二轮）。
+///
+/// 上一轮把这些塞进了菜单栏下拉，是误解了用户：用户要的是一个专门的界面，
+/// 打开 Mac App 第一眼就是它。从上到下三节，顺序就是信息层级：
+///
+/// 1. 网关：大开关 + 状态行（运行中 · 已运行多久）+ 关掉的代价；重启在「…」里
+/// 2. 手机：连没连上、连了多久 / 没连的原因、地址、显示配对码
+/// 3. 服务状态：任务服务、语音识别——拿不到就是「未知」，不装成「正常」
+///
+/// 状态全部来自 `AppModel`（和菜单栏共用一份），这里不存任何状态副本，只存
+/// 「码有没有在显示」和「地址问到了没有」这两样纯界面的东西。
+struct ConsoleView: View {
+    @EnvironmentObject private var settings: AppSettings
+    @EnvironmentObject private var model: AppModel
+    @EnvironmentObject private var navigation: MainNavigation
+    @State private var pairing: PairingCard.Phase?
+    @State private var address: ConsoleAddress?
+    @State private var window: NSWindow?
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 28) {
+                gatewaySection
+                phoneSection
+                servicesSection
+            }
+            .padding(.horizontal, 32)
+            .padding(.vertical, 28)
+            .frame(maxWidth: 560, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .navigationTitle("控制台")
+        .background(WindowReader(window: $window))
+        // 页面在屏幕上时才查。窗口在前台 3 秒一次；在后台（这台 Mac 当服务器
+        // 用，窗口可能一挂一整天）放慢到 15 秒——每次都要 fork 一个 bash。
+        .task {
+            while !Task.isCancelled {
+                await model.refreshGateway()
+                let seconds: UInt64 = NSApp.isActive ? 3 : 15
+                try? await Task.sleep(nanoseconds: seconds * 1_000_000_000)
+            }
+        }
+        // 地址：出现时问一次 Tailscale；网关刚打开时再问一次（开之前可能是
+        // Tailscale 没开，用户顺手一起开了）。
+        .task(id: model.console.switchState == .on) {
+            address = await PairingSource.address(settings: settings)
+        }
+        // ── 配对码什么时候收（规则在 `PairingCodeGuard`，单测钉着）──
+        .onDisappear { hidePairing(.disappeared) }
+        .onChange(of: navigation.section) { _, section in hidePairing(.sectionChanged(to: section)) }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { note in
+            if let window, (note.object as? NSWindow) === window { hidePairing(.windowResignedKey) }
+        }
+    }
+
+    // ── 1. 网关 ──────────────────────────────────────────
+
+    private var gatewaySection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .center, spacing: 16) {
+                Text("网关").font(.title2.weight(.semibold))
+                Spacer()
+                switchControl
+                moreMenu
+            }
+            HStack(spacing: 8) {
+                Circle().fill(dotColor).frame(width: 9, height: 9)
+                Text(ConsoleText.gatewayLine(model.console.switchState, uptimeSeconds: uptime))
+                    .font(.body)
+            }
+            if let cost = ConsoleText.gatewayCost(model.console.switchState) {
+                Text(cost).font(.callout).foregroundStyle(.secondary)
+            }
+            if let failure = model.console.failure {
+                Label(failure, systemImage: "xmark.octagon.fill")
+                    .font(.callout).foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(18)
+        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 12))
+    }
+
+    /// 网关跑了多久。只在开着、且拿到了这一帧时有。
+    private var uptime: Int? {
+        model.console.switchState == .on ? model.gatewayStatus?.uptimeSeconds : nil
+    }
+
+    /// 按下去之后**原地换成转圈**，脚本跑完、连接回来之后才换回开关
+    /// （`GatewayConsole.switchState`，单测钉着）。
+    @ViewBuilder
+    private var switchControl: some View {
+        switch model.console.switchState {
+        case .busy:
+            ProgressView().controlSize(.regular).frame(width: 60, height: 32)
+        case .unknown, .on, .off:
+            Toggle("网关开关", isOn: Binding(
+                get: { model.console.switchState == .on },
+                set: { model.controlGateway($0 ? .start : .stop) }
+            ))
+            .toggleStyle(.switch)
+            .controlSize(.large)
+            .labelsHidden()
+            .disabled(model.console.switchState == .unknown)
+        }
+    }
+
+    /// 重启和连接明细：给排查用，不和主开关抢位置。
+    private var moreMenu: some View {
+        Menu {
+            Button("重启网关") { model.controlGateway(.restart) }
+                .disabled(!model.console.isIdle || model.console.run != .running)
+            Divider()
+            // 逐条列，不按设备去重：一台设备可以同时开好几条连接。
+            Section("连接明细") {
+                if let status = model.gatewayStatus, !status.clients.isEmpty {
+                    ForEach(status.clients) { row in
+                        Text("\(platformLabel(row)) \(row.peer)　连了 \(ConsoleText.duration(seconds: row.connectedSeconds))")
+                    }
+                } else {
+                    Text("没有连接")
+                }
+            }
+        } label: {
+            Image(systemName: "ellipsis.circle")
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("更多")
+    }
+
+    private var dotColor: Color {
+        switch model.console.switchState {
+        case .on: return .green
+        case .off: return .secondary
+        case .unknown, .busy: return .orange
+        }
+    }
+
+    // ── 2. 手机 ──────────────────────────────────────────
+
+    private var phoneSection: some View {
+        let phone = PhoneSummary.make(
+            gateway: model.console.switchState,
+            status: model.gatewayStatus,
+            phoneEverSeen: model.phoneEverSeen
+        )
+        return VStack(alignment: .leading, spacing: 10) {
+            sectionTitle("手机")
+            Label {
+                Text(phone.headline)
+            } icon: {
+                Image(systemName: phone.tone == .connected ? "iphone" : "iphone.slash")
+                    .foregroundStyle(phone.tone == .connected ? Color.green : Color.secondary)
+            }
+            .font(.body)
+            if let hint = phone.hint {
+                Text(hint).font(.callout).foregroundStyle(.secondary)
+            }
+            addressRow
+            if let pairing {
+                PairingCard(phase: pairing, qrSide: 240, onDismiss: { hidePairing(.dismissed) })
+                    .padding(16)
+                    .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 12))
+            } else {
+                Button("显示配对码") { showPairing() }
+                    .controlSize(.large)
+            }
+        }
+    }
+
+    private var addressRow: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text("地址").foregroundStyle(.secondary).frame(width: 64, alignment: .leading)
+            switch address {
+            case nil:
+                Text("查询中…").foregroundStyle(.secondary)
+            case .ready(let text)?:
+                Text(text).textSelection(.enabled).font(.body.monospaced())
+            case .unavailable(let why)?:
+                Text("未知 · \(why)").foregroundStyle(.secondary)
+            }
+        }
+        .font(.callout)
+    }
+
+    // ── 3. 服务状态 ──────────────────────────────────────
+
+    private var servicesSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            sectionTitle("服务状态")
+            serviceRow("任务服务", ServiceHealth.taskServer(healthy: model.taskServerHealthy))
+            serviceRow(
+                "语音识别",
+                ServiceHealth.asr(model.gatewayStatus?.asr, gateway: model.console.switchState)
+            )
+        }
+    }
+
+    private func serviceRow(_ name: String, _ health: ServiceHealth) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(name).foregroundStyle(.secondary).frame(width: 64, alignment: .leading)
+            Circle().fill(color(health.tone)).frame(width: 8, height: 8)
+                .alignmentGuide(.firstTextBaseline) { $0[.bottom] - 1 }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(health.label).foregroundStyle(health.tone == .bad ? Color.red : Color.primary)
+                if let detail = health.detail {
+                    Text(detail).font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                }
+            }
+        }
+        .font(.callout)
+    }
+
+    private func color(_ tone: ServiceHealth.Tone) -> Color {
+        switch tone {
+        case .ok: return .green
+        case .bad: return .red
+        case .unknown: return .secondary.opacity(0.6)
+        }
+    }
+
+    private func sectionTitle(_ text: String) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(text).font(.headline).foregroundStyle(.secondary)
+            Divider()
+        }
+    }
+
+    private func platformLabel(_ row: GatewayPeer) -> String {
+        switch row.platform {
+        case "ios": return "iPhone"
+        case "macos": return "Mac"
+        default: return row.isLoopback ? "本机" : "?"
+        }
+    }
+
+    // ── 配对码 ───────────────────────────────────────────
+
+    private func showPairing() {
+        pairing = .loading
+        Task { @MainActor in
+            let offer = await model.pairingOffer()
+            // 等 Tailscale 的那半秒里可能已经切走 / 失焦 / 点了收起。
+            guard pairing == .loading else { return }
+            pairing = .offer(offer)
+            if case .ready(let link, _) = offer {
+                address = .ready("\(link.host):\(link.port)")
+            }
+        }
+    }
+
+    private func hidePairing(_ event: PairingCodeGuard.Event) {
+        guard pairing != nil, !PairingCodeGuard.keepsShowing(after: event) else { return }
+        pairing = nil
+    }
+}
+#endif

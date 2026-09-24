@@ -84,6 +84,12 @@ enum PairingOffer: Equatable, Sendable {
     case blocked(title: String, detail: String)
 }
 
+/// 控制台上那行地址。
+enum ConsoleAddress: Equatable, Sendable {
+    case ready(String)
+    case unavailable(String)
+}
+
 enum PairingReadiness {
     static let defaultPort = 8092
     /// `.env` 里要读的键。只这几个。
@@ -158,6 +164,30 @@ enum PairingReadiness {
             notes.append("Mac app 自己设置页里的 token 和 .env 不一样，Mac 这边会连不上网关。")
         }
         return .ready(PairingLink(host: me.dnsName, port: port, token: token), notes: notes)
+    }
+
+    /// 控制台「手机」一节那行「地址」：手机该连的 MagicDNS 名 + 端口。**不含
+    /// token**，所以可以常驻显示。拿不到就说为什么（显示成「未知」那一类）。
+    static func address(tailscale: TailscaleProbe, env: [String: String]) -> ConsoleAddress {
+        var port = defaultPort
+        if let raw = env["WS_PORT"], !raw.isEmpty {
+            guard let value = Int(raw), (1...65535).contains(value) else {
+                return .unavailable(".env 里的 WS_PORT 不对")
+            }
+            port = value
+        }
+        switch tailscale {
+        case .notInstalled:
+            return .unavailable("没装 Tailscale")
+        case .failed:
+            return .unavailable("读不到 Tailscale 的状态")
+        case .status(let me):
+            guard me.backendState == "Running" else { return .unavailable("Tailscale 没开") }
+            guard PairingLink.hostKind(me.dnsName) == .tailnet else {
+                return .unavailable("拿不到这台 Mac 的 Tailscale 名字")
+            }
+            return .ready("\(me.dnsName):\(port)")
+        }
     }
 
     private static func isLoopback(_ host: String) -> Bool {

@@ -1,0 +1,201 @@
+import XCTest
+
+/// 2026-09-24 第二轮：控制台从菜单栏挪进 Mac 主窗口首页。这里钉住首页上的
+/// 纯判断——侧栏、时长、服务状态、手机那一节、配对码什么时候收、菜单栏那一行。
+
+final class ConsoleSectionTests: XCTestCase {
+    func testTheConsoleIsTheDefaultAndComesFirst() {
+        XCTAssertEqual(ConsoleSection.initial, .console)
+        XCTAssertEqual(ConsoleSection.allCases, [.console, .sessions])
+        XCTAssertEqual(ConsoleSection.console.title, "控制台")
+        XCTAssertEqual(ConsoleSection.sessions.title, "会话")
+    }
+
+    /// 侧栏「会话」的数字按会话数，不按事件数；归档的不算。
+    func testTheSessionsBadgeCountsSessionsNotEvents() {
+        let sessions = [
+            AgentSessionInfo(json: ["id": .string("a"), "pending_permissions": .number(2), "unread_reports": .number(3)]),
+            AgentSessionInfo(json: ["id": .string("b"), "status": .string("waiting")]),
+            AgentSessionInfo(json: ["id": .string("c")]),
+            AgentSessionInfo(json: ["id": .string("d"), "unread_reports": .number(1), "archived": .bool(true)]),
+        ]
+        XCTAssertEqual(AttentionSummary.sessionsNeedingYou(sessions), 2)
+        XCTAssertEqual(AttentionSummary.sessionsNeedingYou([]), 0)
+    }
+}
+
+final class ConsoleTextTests: XCTestCase {
+    func testDurations() {
+        XCTAssertEqual(ConsoleText.duration(seconds: -5), "不到 1 分钟")
+        XCTAssertEqual(ConsoleText.duration(seconds: 59), "不到 1 分钟")
+        XCTAssertEqual(ConsoleText.duration(seconds: 12 * 60 + 30), "12 分钟")
+        XCTAssertEqual(ConsoleText.duration(seconds: 3 * 3600), "3 小时")
+        XCTAssertEqual(ConsoleText.duration(seconds: 3 * 3600 + 5 * 60), "3 小时 5 分钟")
+        XCTAssertEqual(ConsoleText.duration(seconds: 2 * 86_400 + 3 * 3600 + 59), "2 天 3 小时")
+        XCTAssertEqual(ConsoleText.duration(seconds: 86_400), "1 天")
+    }
+
+    func testTheGatewayLine() {
+        XCTAssertEqual(ConsoleText.gatewayLine(.on, uptimeSeconds: 3 * 3600), "运行中 · 已运行 3 小时")
+        // 拿不到时长就不编
+        XCTAssertEqual(ConsoleText.gatewayLine(.on, uptimeSeconds: nil), "运行中")
+        XCTAssertEqual(ConsoleText.gatewayLine(.off, uptimeSeconds: 100), "已关闭")
+        XCTAssertEqual(ConsoleText.gatewayLine(.busy("正在开…"), uptimeSeconds: nil), "正在开…")
+        XCTAssertEqual(ConsoleText.gatewayLine(.busy("正在关…"), uptimeSeconds: nil), "正在关…")
+        XCTAssertEqual(ConsoleText.gatewayLine(.unknown, uptimeSeconds: nil), "查询中…")
+    }
+
+    func testTheCostOfTurningItOffIsSpelledOut() {
+        XCTAssertEqual(ConsoleText.gatewayCost(.off), "手机连不上，干完活也不会回拨")
+        XCTAssertNotNil(ConsoleText.gatewayCost(.on))
+        XCTAssertNil(ConsoleText.gatewayCost(.unknown))
+    }
+
+    func testClockIsShortTodayAndDatedOtherwise() {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "Asia/Shanghai")!
+        let now = calendar.date(from: DateComponents(year: 2026, month: 9, day: 24, hour: 18))!
+        let today = calendar.date(from: DateComponents(year: 2026, month: 9, day: 24, hour: 14, minute: 32))!
+        let earlier = calendar.date(from: DateComponents(year: 2026, month: 9, day: 22, hour: 9, minute: 5))!
+        XCTAssertEqual(ConsoleText.clock(today, now: now, calendar: calendar), "14:32")
+        XCTAssertEqual(ConsoleText.clock(earlier, now: now, calendar: calendar), "9月22日 09:05")
+    }
+}
+
+final class ServiceHealthTests: XCTestCase {
+    func testTaskServer() {
+        XCTAssertEqual(ServiceHealth.taskServer(healthy: true).label, "正常")
+        XCTAssertEqual(ServiceHealth.taskServer(healthy: false).tone, .bad)
+        XCTAssertEqual(ServiceHealth.taskServer(healthy: false).label, "异常")
+        // 没查过不是正常
+        XCTAssertEqual(ServiceHealth.taskServer(healthy: nil), ServiceHealth(tone: .unknown, label: "未知"))
+    }
+
+    func testAsrOkShowsTheProvider() {
+        let health = ServiceHealth.asr(AsrHealthReport(state: .ok, provider: "豆包 2.0"), gateway: .on)
+        XCTAssertEqual(health, ServiceHealth(tone: .ok, label: "正常", detail: "豆包 2.0"))
+    }
+
+    func testAsrWithoutAKnownProviderShowsNone() {
+        let health = ServiceHealth.asr(AsrHealthReport(state: .ok, provider: nil), gateway: .on)
+        XCTAssertNil(health.detail)
+    }
+
+    func testAsrErrorCarriesTheHumanMessageAndTime() {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "Asia/Shanghai")!
+        let now = calendar.date(from: DateComponents(year: 2026, month: 9, day: 24, hour: 18))!
+        let at = calendar.date(from: DateComponents(year: 2026, month: 9, day: 24, hour: 14, minute: 32))!
+        let report = AsrHealthReport(state: .error, provider: "豆包 2.0", error: "语音识别的额度用完了。", errorAt: at)
+        let health = ServiceHealth.asr(report, gateway: .on, now: now, calendar: calendar)
+        XCTAssertEqual(health.tone, .bad)
+        XCTAssertEqual(health.label, "异常")
+        XCTAssertEqual(health.detail, "豆包 2.0 · 语音识别的额度用完了。（14:32）")
+    }
+
+    /// 拿不到就是「未知」，绝不是「正常」。
+    func testAnythingWeCannotSeeIsUnknown() {
+        XCTAssertEqual(ServiceHealth.asr(nil, gateway: .on).label, "未知")
+        XCTAssertEqual(ServiceHealth.asr(AsrHealthReport(state: .ok), gateway: .off).label, "未知")
+        XCTAssertEqual(ServiceHealth.asr(AsrHealthReport(state: .ok), gateway: .unknown).label, "未知")
+        XCTAssertEqual(ServiceHealth.asr(AsrHealthReport(state: .ok), gateway: .busy("正在开…")).label, "未知")
+        let untested = ServiceHealth.asr(AsrHealthReport(state: .unknown, provider: "豆包 2.0"), gateway: .on)
+        XCTAssertEqual(untested.tone, .unknown)
+        XCTAssertEqual(untested.detail, "豆包 2.0 · 网关启动后还没识别过")
+    }
+
+    func testTheStatusFrameDecodesUptimeAndAsr() throws {
+        let frame = try XCTUnwrap(ServerFrame.decode(#"""
+        {"type":"status","count":0,"clients":[],"uptime_seconds":10800,
+         "asr":{"state":"error","provider":"豆包 2.0","error":"额度用完了","error_at":1700000000}}
+        """#))
+        guard case .status(let status) = frame else { return XCTFail("\(frame)") }
+        XCTAssertEqual(status.uptimeSeconds, 10800)
+        XCTAssertEqual(status.asr?.state, .error)
+        XCTAssertEqual(status.asr?.provider, "豆包 2.0")
+        XCTAssertEqual(status.asr?.error, "额度用完了")
+        XCTAssertEqual(status.asr?.errorAt, Date(timeIntervalSince1970: 1_700_000_000))
+    }
+
+    /// 老网关不带这两样：对应字段是 nil，控制台显示「未知」。
+    func testAnOldGatewayHasNeither() throws {
+        let frame = try XCTUnwrap(ServerFrame.decode(#"{"type":"status","count":0,"clients":[]}"#))
+        guard case .status(let status) = frame else { return XCTFail("\(frame)") }
+        XCTAssertNil(status.uptimeSeconds)
+        XCTAssertNil(status.asr)
+    }
+
+    func testAnUnrecognisedAsrStateIsUnknown() {
+        let report = AsrHealthReport(json: ["state": .string("weird")])
+        XCTAssertEqual(report?.state, .unknown)
+    }
+}
+
+final class PhoneSummaryTests: XCTestCase {
+    private let phone = GatewayPeer(peer: "100.64.0.7:50000", platform: "ios", connectedSeconds: 12 * 60)
+    private let mac = GatewayPeer(peer: "127.0.0.1:50001", platform: "macos", connectedSeconds: 9999)
+
+    func testConnected() {
+        let status = GatewayStatus(count: 2, clients: [mac, phone])
+        let summary = PhoneSummary.make(gateway: .on, status: status, phoneEverSeen: true)
+        XCTAssertEqual(summary.tone, .connected)
+        XCTAssertEqual(summary.headline, "iPhone 已连上 · 12 分钟")
+    }
+
+    func testNeverPairedVersusPairedButAway() {
+        let status = GatewayStatus(count: 1, clients: [mac])
+        XCTAssertEqual(PhoneSummary.make(gateway: .on, status: status, phoneEverSeen: false).headline, "还没配过对")
+        XCTAssertEqual(PhoneSummary.make(gateway: .on, status: status, phoneEverSeen: true).headline, "已配对，但现在没连上")
+    }
+
+    func testOffAndUnknown() {
+        XCTAssertEqual(PhoneSummary.make(gateway: .off, status: nil, phoneEverSeen: true).headline, "网关关着，手机连不上")
+        XCTAssertEqual(PhoneSummary.make(gateway: .unknown, status: nil, phoneEverSeen: true).tone, .unknown)
+        XCTAssertEqual(PhoneSummary.make(gateway: .on, status: nil, phoneEverSeen: true).tone, .unknown)
+    }
+}
+
+final class PairingCodeGuardTests: XCTestCase {
+    func testOnlyStayingOnTheConsoleKeepsTheCode() {
+        XCTAssertTrue(PairingCodeGuard.keepsShowing(after: .sectionChanged(to: .console)))
+        XCTAssertFalse(PairingCodeGuard.keepsShowing(after: .sectionChanged(to: .sessions)))
+        XCTAssertFalse(PairingCodeGuard.keepsShowing(after: .windowResignedKey))
+        XCTAssertFalse(PairingCodeGuard.keepsShowing(after: .disappeared))
+        XCTAssertFalse(PairingCodeGuard.keepsShowing(after: .expired))
+        XCTAssertFalse(PairingCodeGuard.keepsShowing(after: .dismissed))
+    }
+
+    func testTwoMinutes() {
+        XCTAssertEqual(PairingCodeGuard.lifetime, 120)
+    }
+}
+
+final class MenuBarSummaryTests: XCTestCase {
+    func testOneLineNoNumbers() {
+        let phone = GatewayPeer(peer: "100.64.0.7:50000", platform: "ios")
+        let mac = GatewayPeer(peer: "127.0.0.1:50001", platform: "macos")
+        XCTAssertEqual(MenuBarSummary.line(gateway: .on, status: GatewayStatus(count: 2, clients: [phone, mac])), "网关运行中 · iPhone 已连上")
+        XCTAssertEqual(MenuBarSummary.line(gateway: .on, status: GatewayStatus(count: 1, clients: [mac])), "网关运行中 · 手机没连上")
+        XCTAssertEqual(MenuBarSummary.line(gateway: .on, status: nil), "网关运行中 · 手机状态未知")
+        XCTAssertEqual(MenuBarSummary.line(gateway: .off, status: nil), "网关已关闭")
+        XCTAssertEqual(MenuBarSummary.line(gateway: .busy("正在开…"), status: nil), "网关 · 正在开…")
+    }
+}
+
+final class ConsoleAddressTests: XCTestCase {
+    private func running(_ name: String = "your-mac.tailnet-name.ts.net") -> TailscaleProbe {
+        .status(TailscaleSelf(backendState: "Running", dnsName: name, magicDNSEnabled: true))
+    }
+
+    func testMagicDNSNameAndPort() {
+        XCTAssertEqual(PairingReadiness.address(tailscale: running(), env: [:]), .ready("your-mac.tailnet-name.ts.net:8092"))
+        XCTAssertEqual(PairingReadiness.address(tailscale: running(), env: ["WS_PORT": "9000"]), .ready("your-mac.tailnet-name.ts.net:9000"))
+    }
+
+    func testWhyItIsUnavailable() {
+        XCTAssertEqual(PairingReadiness.address(tailscale: .notInstalled, env: [:]), .unavailable("没装 Tailscale"))
+        let stopped = TailscaleProbe.status(TailscaleSelf(backendState: "Stopped", dnsName: "", magicDNSEnabled: true))
+        XCTAssertEqual(PairingReadiness.address(tailscale: stopped, env: [:]), .unavailable("Tailscale 没开"))
+        XCTAssertEqual(PairingReadiness.address(tailscale: running(), env: ["WS_PORT": "abc"]), .unavailable(".env 里的 WS_PORT 不对"))
+    }
+}

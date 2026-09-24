@@ -1,7 +1,8 @@
 import SwiftUI
 
-/// 首页 = 会话列表；点进去是会话页。首启（没配对）时 iOS 弹配对引导页、
-/// Mac 弹设置页。
+/// iOS：首页 = 会话列表；点进去是会话页。Mac（2026-09-24 第二轮）：左侧栏
+/// 「控制台」（默认）/「会话」，会话那一项下面就是原来的列表和会话页（见
+/// `MacMainView`）。首启（没配对）时 iOS 弹配对引导页、Mac 弹设置页。
 struct RootView: View {
     @EnvironmentObject private var settings: AppSettings
     @EnvironmentObject private var model: AppModel
@@ -14,8 +15,14 @@ struct RootView: View {
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
-        NavigationStack {
-            SessionListView()
+        Group {
+            #if os(macOS)
+            MacMainView()
+            #else
+            NavigationStack {
+                SessionListView()
+            }
+            #endif
         }
         // 「有一条播报要念给你听」。挂在最外层而不是列表页里：不管此刻在
         // 列表页还是会话页，这条铃都得看得见。

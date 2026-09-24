@@ -141,6 +141,71 @@ def user_message_for(code: int | None, detail: str) -> str:
         return "语音识别没通过鉴权，检查一下火山引擎的 App ID 和 Access Token。"
     return f"语音识别服务出错了（错误码 {code}），暂时听不了。日志里有详细原因。"
 
+def asr_provider_label(resource_id: str) -> str | None:
+    """从资源 ID 推出控制台上那个服务商标注（Mac 控制台「服务状态」，2026-09-24）。
+
+    **只认认得出的**：火山的资源 ID 里 ``seedasr`` 是豆包流式语音识别 2.0、
+    ``bigasr`` 是 1.0。认不出就返回 None，控制台就不写服务商——写错比不写糟。
+    """
+    rid = resource_id.lower()
+    if rid.startswith("volc.seedasr."):
+        return "豆包 2.0"
+    if rid.startswith("volc.bigasr."):
+        return "豆包 1.0"
+    return None
+
+
+class AsrHealth:
+    """这个网关进程里 ASR 最近是好是坏（Mac 控制台「服务状态」那一行）。
+
+    **只记两件事**：最近一次拿到正常响应的时刻、最近一次永久性错误（人话 + 时刻）。
+    谁更晚谁说了算——配额充上之后重新连上、识别出第一句，控制台就自己变回「正常」，
+    不用重启网关。一次都没用过就是「未知」，**不装成「正常」**：App 路径空闲时
+    根本不开 ASR 请求，没有证据说它好。
+
+    进程级单例（``ASR_HEALTH``）：它回答的是「这个网关的识别还能不能用」，
+    不是某一条连接的事。时刻用墙钟，因为要给人看（「14:32 出的错」）。
+    """
+
+    def __init__(self, resource_id: str = ASR_RESOURCE_ID) -> None:
+        self.provider = asr_provider_label(resource_id)
+        self.last_ok_at: float | None = None
+        self.last_error_at: float | None = None
+        self.last_error: str | None = None
+
+    def note_ok(self, now: float | None = None) -> None:
+        self.last_ok_at = time.time() if now is None else now
+
+    def note_fatal(self, error: AsrFatalError, now: float | None = None) -> None:
+        # 只存人话，不存 `detail`：这个值要原样送到控制台上给人看。
+        self.last_error = error.user_message
+        self.last_error_at = time.time() if now is None else now
+
+    @property
+    def state(self) -> str:
+        """``ok`` / ``error`` / ``unknown``。"""
+        if self.last_error_at is not None and (
+            self.last_ok_at is None or self.last_ok_at < self.last_error_at
+        ):
+            return "error"
+        if self.last_ok_at is not None:
+            return "ok"
+        return "unknown"
+
+    def snapshot(self) -> dict:
+        state = self.state
+        return {
+            "state": state,
+            "provider": self.provider,
+            # 只在此刻是坏的时才带上原因：已经恢复了还挂一句旧错误，
+            # 控制台上就是「正常」旁边写着「额度用完了」。
+            "error": self.last_error if state == "error" else None,
+            "error_at": int(self.last_error_at) if state == "error" and self.last_error_at else None,
+        }
+
+
+ASR_HEALTH = AsrHealth()
+
 # 上行分片时长。AudioSocket 的帧是 20ms，直接转发意味着每秒 50 次
 # gzip + websocket 发送；攒到 100ms 再发，次数降到 1/5，gzip 在大载荷上
 # 也更划算。代价是识别结果最多晚 80ms —— 相对于秒级的端点检测可以忽略。
@@ -230,6 +295,7 @@ class AsrSession:
         connect_on_enter: bool = True,
         pad_uplink: bool = True,
         on_fatal: Callable[[AsrFatalError], Awaitable[None]] | None = None,
+        health: AsrHealth | None = None,
     ) -> None:
         # 进 `async with` 就连不连。
         #
@@ -241,6 +307,8 @@ class AsrSession:
         # 要不要按墙钟给上行补静音，见 :meth:`_catch_up`。
         self._pad_uplink = pad_uplink
         self._on_fatal = on_fatal
+        # 控制台「语音识别 正常/异常」的记账处。默认记在进程级那一份上。
+        self._health = health if health is not None else ASR_HEALTH
         self._creds = credentials
         self._uid = uid
         self._connect_timeout = connect_timeout
@@ -542,6 +610,7 @@ class AsrSession:
 
         if is_permanent_error(code, detail):
             self.fatal = AsrFatalError(code, detail)
+            self._health.note_fatal(self.fatal)
             # error 不是 warning：这条链路已经彻底停了，得有人去处理。
             log.error(
                 "ASR 永久性错误，立刻停止识别",
@@ -558,6 +627,7 @@ class AsrSession:
             # 分类表不可能穷尽火山的错误码。万一某个没见过的码被判成临时的
             # 又一直重复，这道兜底让它停下来，而不是刷满硬盘。
             self.fatal = AsrFatalError(code, detail)
+            self._health.note_fatal(self.fatal)
             log.error(
                 "ASR 带内错误太多，停止识别", 条数=self._inband_errors, detail=detail
             )
@@ -681,6 +751,9 @@ class AsrSession:
                     payload = message.json()
                 except ProtocolError:
                     continue
+
+                # 服务端正常回话了：识别这条路此刻是通的。
+                self._health.note_ok()
 
                 now = time.monotonic()
                 if now - last_report >= 5.0:

@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import struct
 
 import pytest
@@ -23,7 +24,9 @@ from structlog.testing import capture_logs
 from voice_gateway.asr import (
     MAX_INBAND_ERRORS,
     AsrFatalError,
+    AsrHealth,
     AsrSession,
+    asr_provider_label,
     is_permanent_error,
     user_message_for,
 )
@@ -227,3 +230,72 @@ class TestTransientErrorsStillHaveACeiling:
 
         first = [e for e in logs if "判为临时" in e["event"]]
         assert len(first) == 1
+
+
+class TestHealthForTheConsole:
+    """Mac 控制台「语音识别 正常/异常」的判据（2026-09-24）。"""
+
+    def test_never_used_is_unknown_not_ok(self):
+        """App 路径空闲时不开 ASR 请求，没证据说它好，就不说它好。"""
+        assert AsrHealth().snapshot()["state"] == "unknown"
+
+    def test_a_permanent_error_makes_it_an_error_with_the_human_message(self):
+        health = AsrHealth()
+        health.note_ok(now=100.0)
+        health.note_fatal(AsrFatalError(45000292, QUOTA_DETAIL), now=200.0)
+        snap = health.snapshot()
+        assert snap["state"] == "error"
+        assert "额度" in snap["error"]
+        assert "quota" not in snap["error"].lower()
+        assert snap["error_at"] == 200
+
+    def test_a_later_success_clears_it(self):
+        """充值之后重新连上、识别出一句，控制台自己变回正常，不用重启网关。"""
+        health = AsrHealth()
+        health.note_fatal(AsrFatalError(45000292, QUOTA_DETAIL), now=200.0)
+        health.note_ok(now=300.0)
+        snap = health.snapshot()
+        assert snap["state"] == "ok"
+        # 恢复了就不再挂着旧错误
+        assert snap["error"] is None
+        assert snap["error_at"] is None
+
+    def test_the_provider_comes_from_the_resource_id(self):
+        assert asr_provider_label("volc.seedasr.sauc.duration") == "豆包 2.0"
+        assert asr_provider_label("volc.seedasr.sauc.concurrent") == "豆包 2.0"
+        assert asr_provider_label("volc.bigasr.sauc.duration") == "豆包 1.0"
+        # 认不出就不写，不瞎猜
+        assert asr_provider_label("something.else") is None
+        assert AsrHealth("something.else").snapshot()["provider"] is None
+
+    async def test_the_read_loop_records_a_permanent_error(self):
+        health = AsrHealth()
+        session = AsrSession(Credentials("a", "b", "c"), health=health)
+        session._ws = FeedingSocket([error_frame(45000292, QUOTA_DETAIL)])
+        await asyncio.wait_for(session._read_loop(), timeout=1.0)
+        assert health.state == "error"
+
+    async def test_the_inband_error_cap_also_counts_as_an_error(self):
+        health = AsrHealth()
+        session = AsrSession(Credentials("a", "b", "c"), health=health)
+        session._ws = FeedingSocket(
+            [error_frame(55000031, "server busy")] * (MAX_INBAND_ERRORS + 5)
+        )
+        await asyncio.wait_for(session._read_loop(), timeout=1.0)
+        assert health.state == "error"
+
+    async def test_a_normal_response_records_ok(self):
+        health = AsrHealth()
+        session = AsrSession(Credentials("a", "b", "c"), health=health)
+        # FULL_SERVER_RESPONSE：头 + 序列号 + 长度 + JSON（不压缩）
+        body = b'{"result": {"text": ""}}'
+        frame = (
+            bytes([0x11, (MessageType.FULL_SERVER_RESPONSE << 4) | 0x01, 0x10, 0x00])
+            + struct.pack(">i", 1)
+            + struct.pack(">I", len(body))
+            + body
+        )
+        session._ws = FeedingSocket([frame])
+        with contextlib.suppress(asyncio.TimeoutError):
+            await asyncio.wait_for(session._read_loop(), timeout=0.2)
+        assert health.state == "ok"

@@ -19,7 +19,7 @@ import websockets
 from websockets.asyncio.server import serve
 
 from voice_gateway import ws_server
-from voice_gateway.asr import AsrFatalError, Transcript
+from voice_gateway.asr import AsrFatalError, AsrHealth, Transcript
 from voice_gateway.constants import BYTES_PER_FRAME
 from voice_gateway.transport import AudioIn, DtmfIn, TalkEnd, TalkStart
 from voice_gateway.notifier import ReportBroker
@@ -1070,6 +1070,59 @@ class TestStatusFrame:
         client = _client(fake, FakeTasks())
         fake.remote_address = None
         assert client.snapshot()["peer"] == "10.0.0.9:55123"
+
+
+class TestStatusFrameHealth:
+    """``status`` 帧多带的两样：网关跑了多久、识别服务是好是坏（Mac 控制台首页，
+    2026-09-24）。老客户端只读 count / clients，多出来的键不碍事。"""
+
+    def _conn(self) -> FakeServerConn:
+        fake = FakeServerConn()
+        fake.remote_address = ("10.0.0.9", 55123)
+        return fake
+
+    async def test_uptime_counts_from_process_start(self, monkeypatch):
+        monkeypatch.setattr(ws_server, "PROCESS_STARTED_AT", 1000.0)
+        assert ws_server.gateway_health(now=1000.0 + 3 * 3600 + 0.7)["uptime_seconds"] == 10800
+        # 时钟不会往回走，但万一：不报负数
+        assert ws_server.gateway_health(now=990.0)["uptime_seconds"] == 0
+
+    async def test_the_frame_carries_uptime_and_asr(self, monkeypatch):
+        monkeypatch.setattr(ws_server, "ASR_HEALTH", AsrHealth())
+        hub = EventHub(FakeTasks())
+        fake = self._conn()
+        hub.add(AppClient(WsConnection(fake), FakeTasks(), hub=hub))
+        await hub.clients.copy().pop().handle_control({"type": "status"})
+        [frame] = fake.text_frames
+        assert frame["count"] == 1
+        assert isinstance(frame["uptime_seconds"], int)
+        assert frame["asr"] == {
+            "state": "unknown",
+            "provider": "豆包 2.0",
+            "error": None,
+            "error_at": None,
+        }
+
+    async def test_the_hubless_path_carries_them_too(self, monkeypatch):
+        monkeypatch.setattr(ws_server, "ASR_HEALTH", AsrHealth())
+        fake = self._conn()
+        await _client(fake, FakeTasks()).handle_control({"type": "status"})
+        [frame] = fake.text_frames
+        assert "uptime_seconds" in frame
+        assert frame["asr"]["state"] == "unknown"
+
+    async def test_a_permanent_asr_error_shows_up_in_the_frame(self, monkeypatch):
+        health = AsrHealth()
+        health.note_fatal(AsrFatalError(45000292, "quota exceeded"), now=1_700_000_000.0)
+        monkeypatch.setattr(ws_server, "ASR_HEALTH", health)
+        fake = self._conn()
+        await _client(fake, FakeTasks()).handle_control({"type": "status"})
+        [frame] = fake.text_frames
+        assert frame["asr"]["state"] == "error"
+        assert "额度" in frame["asr"]["error"]
+        # 送出去的是人话，英文原文不出门
+        assert "quota" not in frame["asr"]["error"]
+        assert frame["asr"]["error_at"] == 1_700_000_000
 
 
 class TestGreetingWaitsForTheSessionPage:

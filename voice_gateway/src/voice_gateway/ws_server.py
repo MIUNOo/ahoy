@@ -93,6 +93,7 @@ from websockets.asyncio.server import ServerConnection, serve
 from .__main__ import DEFAULT_GREETING, configure_logging
 from .announcer import AnnouncementDispatcher
 from .asr import (
+    ASR_HEALTH,
     AsrFatalError,
     AsrSession,
     Transcript,
@@ -451,12 +452,14 @@ class AppClient:
         是纯进程内部状态，除了这条帧没有第二条路把它拿出来。
         """
         if self._hub is not None:
-            await self._conn.send_text("status", **self._hub.snapshot())
+            await self._conn.send_text("status", **self._hub.snapshot(), **gateway_health())
             return
         # 没接 hub（单测，或将来某个不走 run_session 的调用方）：至少如实
         # 报自己这一条，别回一个空列表——那会让控制台显示"没有客户端连着"，
         # 而问这句话的人自己就连着。
-        await self._conn.send_text("status", count=1, clients=[self.snapshot()])
+        await self._conn.send_text(
+            "status", count=1, clients=[self.snapshot()], **gateway_health()
+        )
 
     async def send_pending_permissions(self) -> None:
         """把此刻还挂着的权限请求补给刚连上来的这个 App。
@@ -860,6 +863,28 @@ class EventHub:
             except Exception:
                 # 一个连接炸了不该连累其它连接收不到事件
                 log.exception("推送事件失败", type=event.type)
+
+
+# 这个网关进程是什么时候起来的。模块在进程启动时导入，拿导入时刻当「启动
+# 时刻」足够准（差的是毫秒级）。用 monotonic：墙钟被 NTP 拨一下，控制台上
+# 「已运行 3 小时」不该跟着跳。
+PROCESS_STARTED_AT = time.monotonic()
+
+
+def gateway_health(now: float | None = None) -> dict:
+    """``status`` 帧里除「谁连着」以外的那部分（Mac 控制台首页，2026-09-24）。
+
+    - ``uptime_seconds``：网关进程跑了多久。**给秒数不给启动时刻**——Mac 那边
+      拿自己的时钟去减一个服务端时刻，两边时钟一差就是负数。
+    - ``asr``：识别服务最近是好是坏，见 :class:`voice_gateway.asr.AsrHealth`。
+
+    老客户端不认这两个键，照旧只读 ``count`` / ``clients``。
+    """
+    now = time.monotonic() if now is None else now
+    return {
+        "uptime_seconds": max(0, int(now - PROCESS_STARTED_AT)),
+        "asr": ASR_HEALTH.snapshot(),
+    }
 
 
 # 进程内唯一的事件扇出。

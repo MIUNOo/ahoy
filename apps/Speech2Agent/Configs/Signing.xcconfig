@@ -1,0 +1,3 @@
+// 进仓库。只做一件事：可选地引入本机的 Local.xcconfig（不进仓库）。
+// `#include?` 带问号 = 文件不存在就当没这行，新 clone 下来照样能编模拟器。
+#include? "Local.xcconfig"

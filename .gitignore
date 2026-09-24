@@ -1,4 +1,8 @@
 .env
+# .env 的各种备份（.env.bak-*、.env.env.bak-* 之类）一律不进仓库，里面有密钥；
+# 只有不含密钥的模板 .env.example 例外。
+.env.*
+!.env.example
 data/
 *.db
 *.sqlite3
@@ -17,3 +21,6 @@ build/
 # Xcode
 xcuserdata/
 DerivedData/
+
+# 本机签名配置（DEVELOPMENT_TEAM），从 Configs/Local.xcconfig.example 复制而来。永远不提交。
+apps/Speech2Agent/Configs/Local.xcconfig

@@ -7,28 +7,23 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
-		A1D0AUD0P0L1C0Y0B001 /* AudioPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1D0AUD0P0L1C0Y0F1E0 /* AudioPolicy.swift */; };
-		A1D0AUD0P0L1C0Y0B002 /* AudioPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1D0AUD0P0L1C0Y0F1E0 /* AudioPolicy.swift */; };
-		A1D0AUD0P0L1C0Y0B003 /* AudioPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1D0AUD0P0L1C0Y0F1E0 /* AudioPolicy.swift */; };
-		A1D0L0CALSPEECHB001 /* LocalSpeech.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1D0L0CALSPEECH0F1E0 /* LocalSpeech.swift */; };
-		A1D0L0CALSPEECHB002 /* LocalSpeech.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1D0L0CALSPEECH0F1E0 /* LocalSpeech.swift */; };
-		A1D0REP0RTH0FB001 /* ReportHandoff.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1D0REP0RTH0F0F1E0 /* ReportHandoff.swift */; };
-		A1D0REP0RTH0FB002 /* ReportHandoff.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1D0REP0RTH0F0F1E0 /* ReportHandoff.swift */; };
-		A1D0REP0RTH0FB003 /* ReportHandoff.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1D0REP0RTH0F0F1E0 /* ReportHandoff.swift */; };
-		A1D0MA1NTHREADB001 /* MainThread.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1D0MA1NTHREAD0F1E0 /* MainThread.swift */; };
-		A1D0MA1NTHREADB002 /* MainThread.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1D0MA1NTHREAD0F1E0 /* MainThread.swift */; };
-		A1D0MA1NTHREADB003 /* MainThread.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1D0MA1NTHREAD0F1E0 /* MainThread.swift */; };
 		0219F2614F5CDC7C6A460FE6 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 39FC0F568B60D6003BC9DCBD /* SettingsView.swift */; };
 		04EDD3F828985796779ADFF1 /* GatewayClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9D9B76238220EAB7F8CBDD7F /* GatewayClient.swift */; };
 		0E2829AC5A01B4D76ED1320D /* ProtocolTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CF47C5798915795BCA7F85E9 /* ProtocolTests.swift */; };
+		113F739AE4ECD553EFB5CD6A /* MainThread.swift in Sources */ = {isa = PBXBuildFile; fileRef = 668443A9559FCE941019002F /* MainThread.swift */; };
 		12D421A9F9A9D151609D982F /* ClientFrame.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4695B7022AECE71D15C56167 /* ClientFrame.swift */; };
 		13F40324F5074CC8B239F296 /* GatewayClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9D9B76238220EAB7F8CBDD7F /* GatewayClient.swift */; };
 		146F6E4A74DFA0700ABDED3D /* Speech2AgentApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 31D5BB3C505D765F6844F113 /* Speech2AgentApp.swift */; };
 		1981CCA646A8B8858EC9E5EC /* CallProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB73AA07F4DAF4601B0ED2DF /* CallProvider.swift */; };
+		1BC0DA9D3853C03C55DB6F69 /* AudioPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA0B13857F2536F225D2C847 /* AudioPolicy.swift */; };
 		22A2979A21B8901505C85613 /* TranscriptRowView.swift in Sources */ = {isa = PBXBuildFile; fileRef = DBC6F2D5476F5227F3DAC3BF /* TranscriptRowView.swift */; };
 		249544651AD27E671145B830 /* JSONValue.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AC7A4BA33A1349427897DB6 /* JSONValue.swift */; };
+		27C13E6DE59C7183CB43C89D /* ReportHandoff.swift in Sources */ = {isa = PBXBuildFile; fileRef = CF2E08828AF8B87A1DFB6DA1 /* ReportHandoff.swift */; };
+		2BDAFEB016DA27D122448721 /* AudioPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA0B13857F2536F225D2C847 /* AudioPolicy.swift */; };
+		3ABBD89892159FD283C597DC /* AudioPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA0B13857F2536F225D2C847 /* AudioPolicy.swift */; };
 		465E06359928EF6FAC100C16 /* Models.swift in Sources */ = {isa = PBXBuildFile; fileRef = E451EF7C13F2284AD09A0468 /* Models.swift */; };
 		4BB6C16B3BABA9A84E17D222 /* TerminalLine.swift in Sources */ = {isa = PBXBuildFile; fileRef = E2CC79BDE81F265D7806D928 /* TerminalLine.swift */; };
+		561D7BD5BA771B4FC9D47C58 /* LocalSpeech.swift in Sources */ = {isa = PBXBuildFile; fileRef = 59FBFA39421E16C35E4FC3D4 /* LocalSpeech.swift */; };
 		59820B2E4B1053BE37723F54 /* ServerFrame.swift in Sources */ = {isa = PBXBuildFile; fileRef = 75FBBC81187142A967B1BDDA /* ServerFrame.swift */; };
 		659B5ADD0A4EF44A17EAE131 /* TerminalLine.swift in Sources */ = {isa = PBXBuildFile; fileRef = E2CC79BDE81F265D7806D928 /* TerminalLine.swift */; };
 		66F9F1E0E878EEBFC73343DA /* AppLog.swift in Sources */ = {isa = PBXBuildFile; fileRef = C952A82ADE79A47704308E31 /* AppLog.swift */; };
@@ -46,12 +41,16 @@
 		88969E931BCCCDFF9D60E67F /* RootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 98B8B42BC3F11DE58A90282A /* RootView.swift */; };
 		95358C608BEE2A540966C050 /* SessionListView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D46339EE1DF6EB6DB42EDA15 /* SessionListView.swift */; };
 		96ABF9962232D46D40F9E7DE /* SessionListView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D46339EE1DF6EB6DB42EDA15 /* SessionListView.swift */; };
+		9C0F0F05F67559AA443B34C4 /* MainThread.swift in Sources */ = {isa = PBXBuildFile; fileRef = 668443A9559FCE941019002F /* MainThread.swift */; };
 		9D16887D751ABEAFEEBA3E46 /* AppSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = C5E222988857FA6D3E6BD18D /* AppSettings.swift */; };
 		9FA3A15022B546FC2DB24C70 /* SessionView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1ACAE302F88A63E92A0AB420 /* SessionView.swift */; };
 		A0AA22809884A13E2CAA4165 /* ServerFrame.swift in Sources */ = {isa = PBXBuildFile; fileRef = 75FBBC81187142A967B1BDDA /* ServerFrame.swift */; };
 		A37EF4374E3BF6F2DFC26F16 /* CallProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB73AA07F4DAF4601B0ED2DF /* CallProvider.swift */; };
 		AC9C5875C2B0671154F66838 /* ReportAlerts.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4FCBA32B7A2B60A3BF45A714 /* ReportAlerts.swift */; };
+		B081DBE45EBA54A9A22304D1 /* ReportHandoff.swift in Sources */ = {isa = PBXBuildFile; fileRef = CF2E08828AF8B87A1DFB6DA1 /* ReportHandoff.swift */; };
 		B09D0E1B7AED29DDC7F6EAB7 /* TerminalLine.swift in Sources */ = {isa = PBXBuildFile; fileRef = E2CC79BDE81F265D7806D928 /* TerminalLine.swift */; };
+		BD0BB25576FCC110D24909B7 /* ReportHandoff.swift in Sources */ = {isa = PBXBuildFile; fileRef = CF2E08828AF8B87A1DFB6DA1 /* ReportHandoff.swift */; };
+		C2898D0E07000A147283DEAE /* MainThread.swift in Sources */ = {isa = PBXBuildFile; fileRef = 668443A9559FCE941019002F /* MainThread.swift */; };
 		CC488B8736E1E0197C3C0C9D /* StatusBanners.swift in Sources */ = {isa = PBXBuildFile; fileRef = D3D1A3AEEA40E1EEC9D64A51 /* StatusBanners.swift */; };
 		D0B2522C411FD88D5C2FAE7A /* AppSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = C5E222988857FA6D3E6BD18D /* AppSettings.swift */; };
 		D46025F80A6610CE886A445E /* Models.swift in Sources */ = {isa = PBXBuildFile; fileRef = E451EF7C13F2284AD09A0468 /* Models.swift */; };
@@ -59,25 +58,25 @@
 		E1B4025138DEC70679878B0B /* Models.swift in Sources */ = {isa = PBXBuildFile; fileRef = E451EF7C13F2284AD09A0468 /* Models.swift */; };
 		E61848166DE1F29FE7620594 /* AppModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15DEE1D77FE1C15130D90B7E /* AppModel.swift */; };
 		EFCCC0571CC3E4303E23D0FB /* ServerFrame.swift in Sources */ = {isa = PBXBuildFile; fileRef = 75FBBC81187142A967B1BDDA /* ServerFrame.swift */; };
+		F51FF7D986F54EB6F8EE9B3B /* LocalSpeech.swift in Sources */ = {isa = PBXBuildFile; fileRef = 59FBFA39421E16C35E4FC3D4 /* LocalSpeech.swift */; };
 		FCC26B055D155D181520E2D5 /* ReportAlerts.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4FCBA32B7A2B60A3BF45A714 /* ReportAlerts.swift */; };
 		FDBF9A82C4F1CA99E4EA5DD0 /* AppModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15DEE1D77FE1C15130D90B7E /* AppModel.swift */; };
 		FDFB2129F32ECE35C7BF9483 /* AudioIO.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1BAD3E7E13C084515D4099C8 /* AudioIO.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
-		A1D0AUD0P0L1C0Y0F1E0 /* AudioPolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioPolicy.swift; sourceTree = "<group>"; };
-		A1D0L0CALSPEECH0F1E0 /* LocalSpeech.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalSpeech.swift; sourceTree = "<group>"; };
-		A1D0REP0RTH0F0F1E0 /* ReportHandoff.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReportHandoff.swift; sourceTree = "<group>"; };
-		A1D0MA1NTHREAD0F1E0 /* MainThread.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MainThread.swift; sourceTree = "<group>"; };
 		15DEE1D77FE1C15130D90B7E /* AppModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppModel.swift; sourceTree = "<group>"; };
 		1ACAE302F88A63E92A0AB420 /* SessionView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionView.swift; sourceTree = "<group>"; };
 		1BAD3E7E13C084515D4099C8 /* AudioIO.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioIO.swift; sourceTree = "<group>"; };
 		31D5BB3C505D765F6844F113 /* Speech2AgentApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Speech2AgentApp.swift; sourceTree = "<group>"; };
 		39FC0F568B60D6003BC9DCBD /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
+		425EFB5B6059DB2EEFAEC201 /* Signing.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Signing.xcconfig; sourceTree = "<group>"; };
 		4695B7022AECE71D15C56167 /* ClientFrame.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClientFrame.swift; sourceTree = "<group>"; };
 		4C3420AAB61E6E433B20DFD2 /* Speech2AgentTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = Speech2AgentTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		4FCBA32B7A2B60A3BF45A714 /* ReportAlerts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReportAlerts.swift; sourceTree = "<group>"; };
+		59FBFA39421E16C35E4FC3D4 /* LocalSpeech.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalSpeech.swift; sourceTree = "<group>"; };
 		5AC7A4BA33A1349427897DB6 /* JSONValue.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JSONValue.swift; sourceTree = "<group>"; };
+		668443A9559FCE941019002F /* MainThread.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MainThread.swift; sourceTree = "<group>"; };
 		75FBBC81187142A967B1BDDA /* ServerFrame.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ServerFrame.swift; sourceTree = "<group>"; };
 		98B8B42BC3F11DE58A90282A /* RootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RootView.swift; sourceTree = "<group>"; };
 		9D9B76238220EAB7F8CBDD7F /* GatewayClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GatewayClient.swift; sourceTree = "<group>"; };
@@ -86,6 +85,8 @@
 		BF485372F9F4D82307E6CDB3 /* Speech2Agent-iOS.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = "Speech2Agent-iOS.app"; sourceTree = BUILT_PRODUCTS_DIR; };
 		C5E222988857FA6D3E6BD18D /* AppSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppSettings.swift; sourceTree = "<group>"; };
 		C952A82ADE79A47704308E31 /* AppLog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppLog.swift; sourceTree = "<group>"; };
+		CA0B13857F2536F225D2C847 /* AudioPolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioPolicy.swift; sourceTree = "<group>"; };
+		CF2E08828AF8B87A1DFB6DA1 /* ReportHandoff.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReportHandoff.swift; sourceTree = "<group>"; };
 		CF47C5798915795BCA7F85E9 /* ProtocolTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProtocolTests.swift; sourceTree = "<group>"; };
 		D3D1A3AEEA40E1EEC9D64A51 /* StatusBanners.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StatusBanners.swift; sourceTree = "<group>"; };
 		D46339EE1DF6EB6DB42EDA15 /* SessionListView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionListView.swift; sourceTree = "<group>"; };
@@ -117,8 +118,8 @@
 				4695B7022AECE71D15C56167 /* ClientFrame.swift */,
 				5AC7A4BA33A1349427897DB6 /* JSONValue.swift */,
 				E451EF7C13F2284AD09A0468 /* Models.swift */,
+				CF2E08828AF8B87A1DFB6DA1 /* ReportHandoff.swift */,
 				75FBBC81187142A967B1BDDA /* ServerFrame.swift */,
-				A1D0REP0RTH0F0F1E0 /* ReportHandoff.swift */,
 				E2CC79BDE81F265D7806D928 /* TerminalLine.swift */,
 			);
 			path = Protocol;
@@ -140,6 +141,7 @@
 		92AFFC1313FD08E58655B4CB = {
 			isa = PBXGroup;
 			children = (
+				B5155378658206081E37774D /* Configs */,
 				5D2E1F3B82AA357C94563993 /* Sources */,
 				61D3FB82738C8A18103B7822 /* Tests */,
 				9BEE2B8FF443E7C0CB955786 /* Products */,
@@ -156,13 +158,21 @@
 			name = Products;
 			sourceTree = "<group>";
 		};
+		B5155378658206081E37774D /* Configs */ = {
+			isa = PBXGroup;
+			children = (
+				425EFB5B6059DB2EEFAEC201 /* Signing.xcconfig */,
+			);
+			path = Configs;
+			sourceTree = "<group>";
+		};
 		BBAE4428A2CCEF28A954430F /* Support */ = {
 			isa = PBXGroup;
 			children = (
 				C952A82ADE79A47704308E31 /* AppLog.swift */,
 				C5E222988857FA6D3E6BD18D /* AppSettings.swift */,
 				BB73AA07F4DAF4601B0ED2DF /* CallProvider.swift */,
-				A1D0MA1NTHREAD0F1E0 /* MainThread.swift */,
+				668443A9559FCE941019002F /* MainThread.swift */,
 				4FCBA32B7A2B60A3BF45A714 /* ReportAlerts.swift */,
 			);
 			path = Support;
@@ -179,9 +189,9 @@
 		D3B49E4B1D3AA33DF19B27CF /* Audio */ = {
 			isa = PBXGroup;
 			children = (
-				A1D0AUD0P0L1C0Y0F1E0 /* AudioPolicy.swift */,
-				A1D0L0CALSPEECH0F1E0 /* LocalSpeech.swift */,
 				1BAD3E7E13C084515D4099C8 /* AudioIO.swift */,
+				CA0B13857F2536F225D2C847 /* AudioPolicy.swift */,
+				59FBFA39421E16C35E4FC3D4 /* LocalSpeech.swift */,
 			);
 			path = Audio;
 			sourceTree = "<group>";
@@ -268,7 +278,6 @@
 						ProvisioningStyle = Manual;
 					};
 					402AF43CFFEA9CA142E02A31 = {
-						DevelopmentTeam = "";
 						ProvisioningStyle = Automatic;
 					};
 					8499F56B94639D510CA2D8A8 = {
@@ -307,16 +316,16 @@
 				FDBF9A82C4F1CA99E4EA5DD0 /* AppModel.swift in Sources */,
 				9D16887D751ABEAFEEBA3E46 /* AppSettings.swift in Sources */,
 				76655AE4047B94495D47F52E /* AudioIO.swift in Sources */,
-				A1D0AUD0P0L1C0Y0B001 /* AudioPolicy.swift in Sources */,
+				2BDAFEB016DA27D122448721 /* AudioPolicy.swift in Sources */,
 				1981CCA646A8B8858EC9E5EC /* CallProvider.swift in Sources */,
 				6FBE709F41A986B1E099F3B2 /* ClientFrame.swift in Sources */,
 				13F40324F5074CC8B239F296 /* GatewayClient.swift in Sources */,
 				77FF0137A68CAFD0F21BD718 /* JSONValue.swift in Sources */,
+				F51FF7D986F54EB6F8EE9B3B /* LocalSpeech.swift in Sources */,
+				113F739AE4ECD553EFB5CD6A /* MainThread.swift in Sources */,
 				465E06359928EF6FAC100C16 /* Models.swift in Sources */,
-				A1D0L0CALSPEECHB001 /* LocalSpeech.swift in Sources */,
-				A1D0REP0RTH0FB001 /* ReportHandoff.swift in Sources */,
-				A1D0MA1NTHREADB001 /* MainThread.swift in Sources */,
 				FCC26B055D155D181520E2D5 /* ReportAlerts.swift in Sources */,
+				B081DBE45EBA54A9A22304D1 /* ReportHandoff.swift in Sources */,
 				88969E931BCCCDFF9D60E67F /* RootView.swift in Sources */,
 				A0AA22809884A13E2CAA4165 /* ServerFrame.swift in Sources */,
 				95358C608BEE2A540966C050 /* SessionListView.swift in Sources */,
@@ -333,13 +342,13 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				A1D0AUD0P0L1C0Y0B003 /* AudioPolicy.swift in Sources */,
+				3ABBD89892159FD283C597DC /* AudioPolicy.swift in Sources */,
 				7451B832704DBC5AB5E50AE7 /* ClientFrame.swift in Sources */,
 				249544651AD27E671145B830 /* JSONValue.swift in Sources */,
+				9C0F0F05F67559AA443B34C4 /* MainThread.swift in Sources */,
 				E1B4025138DEC70679878B0B /* Models.swift in Sources */,
-				A1D0REP0RTH0FB003 /* ReportHandoff.swift in Sources */,
-				A1D0MA1NTHREADB003 /* MainThread.swift in Sources */,
 				0E2829AC5A01B4D76ED1320D /* ProtocolTests.swift in Sources */,
+				27C13E6DE59C7183CB43C89D /* ReportHandoff.swift in Sources */,
 				59820B2E4B1053BE37723F54 /* ServerFrame.swift in Sources */,
 				B09D0E1B7AED29DDC7F6EAB7 /* TerminalLine.swift in Sources */,
 			);
@@ -353,16 +362,16 @@
 				E61848166DE1F29FE7620594 /* AppModel.swift in Sources */,
 				D0B2522C411FD88D5C2FAE7A /* AppSettings.swift in Sources */,
 				FDFB2129F32ECE35C7BF9483 /* AudioIO.swift in Sources */,
-				A1D0AUD0P0L1C0Y0B002 /* AudioPolicy.swift in Sources */,
+				1BC0DA9D3853C03C55DB6F69 /* AudioPolicy.swift in Sources */,
 				A37EF4374E3BF6F2DFC26F16 /* CallProvider.swift in Sources */,
 				12D421A9F9A9D151609D982F /* ClientFrame.swift in Sources */,
 				04EDD3F828985796779ADFF1 /* GatewayClient.swift in Sources */,
 				6C59E24314BD34F81E73F9E4 /* JSONValue.swift in Sources */,
+				561D7BD5BA771B4FC9D47C58 /* LocalSpeech.swift in Sources */,
+				C2898D0E07000A147283DEAE /* MainThread.swift in Sources */,
 				D46025F80A6610CE886A445E /* Models.swift in Sources */,
-				A1D0L0CALSPEECHB002 /* LocalSpeech.swift in Sources */,
-				A1D0REP0RTH0FB002 /* ReportHandoff.swift in Sources */,
-				A1D0MA1NTHREADB002 /* MainThread.swift in Sources */,
 				AC9C5875C2B0671154F66838 /* ReportAlerts.swift in Sources */,
+				BD0BB25576FCC110D24909B7 /* ReportHandoff.swift in Sources */,
 				68FD85FD83D9A5E00EAD15EF /* RootView.swift in Sources */,
 				EFCCC0571CC3E4303E23D0FB /* ServerFrame.swift in Sources */,
 				96ABF9962232D46D40F9E7DE /* SessionListView.swift in Sources */,
@@ -380,11 +389,11 @@
 /* Begin XCBuildConfiguration section */
 		00522A8D9ACD8F428E77B5BE /* Release */ = {
 			isa = XCBuildConfiguration;
+			baseConfigurationReference = 425EFB5B6059DB2EEFAEC201 /* Signing.xcconfig */;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CODE_SIGN_STYLE = Automatic;
-				DEVELOPMENT_TEAM = "";
 				INFOPLIST_FILE = Sources/iOS/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
@@ -456,11 +465,11 @@
 		};
 		B0A3DBEFF85290F3E3CB4AC9 /* Debug */ = {
 			isa = XCBuildConfiguration;
+			baseConfigurationReference = 425EFB5B6059DB2EEFAEC201 /* Signing.xcconfig */;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CODE_SIGN_STYLE = Automatic;
-				DEVELOPMENT_TEAM = "";
 				INFOPLIST_FILE = Sources/iOS/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",

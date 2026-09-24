@@ -13,7 +13,7 @@ macOS 与 iOS 两个 target 共用 `Sources/Shared` 下的同一份源码，平�
 
 ```sh
 brew install xcodegen
-cd apps/Speech2Agent && xcodegen generate       # 改了 project.yml 之后跑
+cd apps/Speech2Agent && xcodegen generate       # 随便跑：改了 project.yml、新建/删了文件之后都跑
 
 export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer   # xcode-select 指向 CommandLineTools
 xcodebuild -scheme Speech2Agent      -destination 'platform=macOS' build
@@ -40,7 +40,11 @@ tail -f ~/Library/Logs/speech2agent/app.log          # App 自己的日志
   还停在列表页时就推音频下来），日志里是「音频引擎就绪（播放 8000Hz…）」；
   采集那一半要进会话页才装，那时才会出现「音频输入就绪，输入 48000→8000」。
   拆开的理由：装麦克风 tap 要把引擎停一次再起，那一停会把排着的播放音频丢掉。
-- **iOS 真机**：`project.yml` 里 `DEVELOPMENT_TEAM` 故意留空（免费 Apple ID 的
-  Team ID 因人而异，写死换台机器就编不过）。在 Xcode 里打开工程 →
-  选 `Speech2Agent-iOS` target → Signing & Capabilities → 勾 Automatically
-  manage signing → Team 里选自己的 "(Personal Team)"。模拟器编译不需要这一步。
+- **iOS 真机**：Team 不写在 `project.yml` 里（免费 Apple ID 的 Team ID
+  因人而异，写死换台机器就编不过），而是放在不进仓库的
+  `Configs/Local.xcconfig`。新机器第一次：
+  `cd apps/Speech2Agent/Configs && cp Local.xcconfig.example Local.xcconfig`，
+  把里面的 `DEVELOPMENT_TEAM =` 填上自己的 Team ID（Xcode → Settings →
+  Accounts 里看）。**不要**在 Xcode 的 Signing 面板里选 Team——那样会写进
+  pbxproj，下次 `xcodegen generate` 又冲掉，还会盖住 xcconfig。
+  `Configs/Local.xcconfig` 永远不提交（已在 `.gitignore` 里）。模拟器编译不需要这一步。

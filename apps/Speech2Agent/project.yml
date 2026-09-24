@@ -170,19 +170,23 @@ targets:
         UIBackgroundModes:
           - audio
           - voip
+    configFiles:
+      Debug: Configs/Signing.xcconfig
+      Release: Configs/Signing.xcconfig
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.speech2agent.ios
         TARGETED_DEVICE_FAMILY: "1"
-        # 故意留空的 DEVELOPMENT_TEAM：免费 Apple ID 的 Team ID 因人而异，
-        # 写死在仓库里换台机器就编不过。Xcode 里选一次即可，见下方说明：
-        #   打开 Speech2Agent.xcodeproj → 选 Speech2Agent-iOS target →
-        #   Signing & Capabilities → 勾 Automatically manage signing →
-        #   Team 下拉里选自己的 "(Personal Team)"。
+        # DEVELOPMENT_TEAM 不写在这里：免费 Apple ID 的 Team ID 因人而异，写死在仓库里
+        # 换台机器就编不过。它来自上面挂的 Configs/Signing.xcconfig，后者用
+        # `#include?` 可选引入不进仓库的 Configs/Local.xcconfig。第一次在本机：
+        #   cd apps/Speech2Agent/Configs && cp Local.xcconfig.example Local.xcconfig
+        # 然后填一个值：DEVELOPMENT_TEAM = <你的 Team ID>。
+        # 不要在 Xcode 的 Signing 面板里选 Team——那样 Xcode 会把值写进 pbxproj 的
+        # target 设置，下次 xcodegen generate 又冲掉，而且会盖住 xcconfig。
         # 模拟器编译不需要签名（CODE_SIGNING_ALLOWED 对模拟器默认为 NO），
-        # 所以 CI/CLI 上 generic/platform=iOS Simulator 照样能过。
+        # 所以没有 Local.xcconfig 时 generic/platform=iOS Simulator 照样能过。
         CODE_SIGN_STYLE: Automatic
-        DEVELOPMENT_TEAM: ""
 
   # ── 单元测试：只测协议编解码 ───────────────────────────
   Speech2AgentTests:

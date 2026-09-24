@@ -34,6 +34,7 @@ from voice_gateway.ws_server import (
     EventHub,
     WsConnection,
     WsProtocolError,
+    WsUnauthorized,
     WsTransport,
     _handle,
     _notifiers,
@@ -90,12 +91,18 @@ class FakeServerConn:
         return [m for m in self.sent if isinstance(m, bytes)]
 
 
-def _hello(token: str | None = None, device_token: str | None = None) -> str:
+def _hello(
+    token: str | None = None,
+    device_token: str | None = None,
+    platform: object = None,
+) -> str:
     msg: dict = {"type": "hello"}
     if token is not None:
         msg["token"] = token
     if device_token is not None:
         msg["device_token"] = device_token
+    if platform is not None:
+        msg["platform"] = platform
     return json.dumps(msg)
 
 
@@ -143,6 +150,41 @@ class TestHandshake:
         conn = WsConnection(FakeServerConn([_hello(token="s", device_token="")]))
         await conn.handshake("s")
         assert conn.device_token is None
+
+    async def test_wrong_token_is_its_own_kind_of_failure(self):
+        """客户端据此停止重试，所以它得和「帧格式不对」分得开。"""
+        conn = WsConnection(FakeServerConn([_hello(token="nope")]))
+        with pytest.raises(WsUnauthorized):
+            await conn.handshake("secret")
+
+    async def test_a_malformed_hello_is_not_unauthorized(self):
+        conn = WsConnection(FakeServerConn([json.dumps({"type": "talk_start"})]))
+        with pytest.raises(WsProtocolError) as info:
+            await conn.handshake("secret")
+        assert not isinstance(info.value, WsUnauthorized)
+
+    async def test_captures_platform(self):
+        conn = WsConnection(FakeServerConn([_hello(token="s", platform="ios")]))
+        await conn.handshake("s")
+        assert conn.platform == "ios"
+
+    async def test_platform_is_lowercased(self):
+        conn = WsConnection(FakeServerConn([_hello(platform="macOS")]))
+        await conn.handshake("")
+        assert conn.platform == "macos"
+
+    async def test_old_clients_have_no_platform(self):
+        conn = WsConnection(FakeServerConn([_hello()]))
+        await conn.handshake("")
+        assert conn.platform is None
+
+    @pytest.mark.parametrize(
+        "raw", ["", 42, "ios; rm -rf", "x" * 17, "ïos", ["ios"], {"a": 1}]
+    )
+    async def test_junk_platform_becomes_none(self, raw):
+        conn = WsConnection(FakeServerConn([_hello(platform=raw)]))
+        await conn.handshake("")
+        assert conn.platform is None
 
     async def test_first_frame_must_be_hello(self):
         conn = WsConnection(FakeServerConn([json.dumps({"type": "talk_start"})]))
@@ -359,16 +401,35 @@ class TestServerRoundTrip:
         try:
             async with websockets.connect(url) as client:
                 await client.send(_hello(token="wrong"))
-                frame = await asyncio.wait_for(client.recv(), 5)
-                assert json.loads(frame)["type"] == "error"
+                frame = json.loads(await asyncio.wait_for(client.recv(), 5))
+                assert frame["type"] == "error"
+                # 客户端靠这两样之一判「鉴权失败，别重试」
+                assert frame["code"] == "unauthorized"
+                with pytest.raises(websockets.ConnectionClosed):
+                    await asyncio.wait_for(client.recv(), 5)
+                assert client.close_code == 4003
+        finally:
+            server.close()
+            await server.wait_closed()
+
+        assert not ran, "握手没过却开了会话"
+
+    async def test_a_malformed_handshake_is_closed_as_retryable(self, monkeypatch):
+        """不是 token 的问题（首帧不对）：4001、error 不带 code——客户端照常重试。"""
+        monkeypatch.setattr(ws_server.settings, "ws_auth_token", "secret")
+        server, url = await self._serve(_handle)
+        try:
+            async with websockets.connect(url) as client:
+                await client.send(json.dumps({"type": "talk_start"}))
+                frame = json.loads(await asyncio.wait_for(client.recv(), 5))
+                assert frame["type"] == "error"
+                assert "code" not in frame
                 with pytest.raises(websockets.ConnectionClosed):
                     await asyncio.wait_for(client.recv(), 5)
                 assert client.close_code == 4001
         finally:
             server.close()
             await server.wait_closed()
-
-        assert not ran, "握手没过却开了会话"
 
     async def test_a_dying_session_says_why_before_closing(self, monkeypatch):
         """会话炸了要说一声。最常见的是火山凭据不对，光断线查不出来。"""
@@ -986,6 +1047,22 @@ class TestStatusFrame:
         assert client.snapshot()["agent_session_id"] is None
         await client.bind(_session("s1"))
         assert client.snapshot()["agent_session_id"] == "s1"
+
+    async def test_the_platform_from_hello_comes_along(self):
+        """控制台靠它把手机和 Mac app 自己分开。"""
+        fake = FakeServerConn([_hello(platform="ios")])
+        fake.remote_address = ("100.64.0.7", 50000)
+        conn = WsConnection(fake)
+        await conn.handshake("")
+        hub = EventHub(FakeTasks())
+        hub.add(AppClient(conn, FakeTasks(), hub=hub))
+        [row] = hub.snapshot()["clients"]
+        assert row["platform"] == "ios"
+
+    async def test_an_old_client_reports_a_null_platform(self):
+        client = _client(self._conn(), FakeTasks())
+        assert "platform" in client.snapshot()
+        assert client.snapshot()["platform"] is None
 
     async def test_the_peer_is_remembered_not_read_back_off_a_dead_socket(self):
         """连接一关 remote_address 就可能没了，而 status 问的正是这个值。"""

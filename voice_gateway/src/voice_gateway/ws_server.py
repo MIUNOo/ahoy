@@ -11,7 +11,7 @@
   =========  =====================================  ===================================
   方向       消息                                   语义
   =========  =====================================  ===================================
-  C→S        ``hello {token, device_token?}``        鉴权 + 上报 APNs 设备令牌（M4 才用）
+  C→S        ``hello {token, platform?, device_token?}`` 鉴权 + 报平台（ios/macos）+ APNs 令牌（M4 才用）
   C→S        ``talk_start`` / ``talk_end``           按住说话按钮按下 / 松开
   C→S        ``hotkey {key}``                        1/2/3/5/0 等热键，等价于电话按键
   C→S        ``session_open {session_id, after_seq}`` 绑定这条连接的当前 agent 会话
@@ -31,12 +31,25 @@
   S→C        ``task_event {task}``                   任务状态变化
   S→C        ``report {session_id, task_id, text, kind}`` 有播报要念，响铃
   S→C        ``report_taken {task_id, reason}``      别人接走了 / 超时 / 被拒，收铃
-  S→C        ``status {count, clients}``             状态快照，答上面那一帧
-  S→C        ``error {message}``                     鉴权失败等，紧接着关连接
+  S→C        ``status {count, clients}``             状态快照，答上面那一帧（每行带 platform）
+  S→C        ``error {message, code?}``              出错；``code=unauthorized`` 是 token 不对，紧接着关连接
   =========  =====================================  ===================================
 
 ``hello`` 还可以带 ``open_report {task_id, session_id?}``：Bark 通知点开、
 URL scheme 冷启动那条路，等同于连上之后立刻 ``report_accept``。
+
+``hello.platform``（2026-09-24）：``"ios"`` / ``"macos"``，存进 :class:`AppClient`，
+``status`` 帧的每一行原样带出。Mac 控制台靠它回答「**手机**连上没」——
+Mac app 自己也连着 127.0.0.1，不认平台就会把自己数成「1 个客户端」。
+老客户端不带这个字段，那一行的 ``platform`` 就是 ``null``。
+
+**握手失败的两种关法**（客户端据此决定要不要重试）：
+
+- **token 不对** → 先回 ``error {code: "unauthorized", message}``，再以 close code
+  :data:`CLOSE_UNAUTHORIZED`（4003）关。客户端看到二者之一就**停止自动重试**：
+  同一个 token 重试多少次都是同一个结果。
+- 其他握手失败（超时、首帧不是 hello、不是 JSON）→ ``error {message}``（不带
+  ``code``）+ close code :data:`CLOSE_HANDSHAKE_FAILED`（4001），照常重试。
 
 **回拨（M6）**：任务有结果时，本进程的
 :class:`~voice_gateway.announcer.AnnouncementDispatcher` 把 ``report`` 推给
@@ -128,6 +141,31 @@ class WsProtocolError(Exception):
     """收到不符合协议的帧。"""
 
 
+class WsUnauthorized(WsProtocolError):
+    """握手帧格式对，但 token 不对。和其他协议错误分开，是因为客户端对它
+    的处理不同：这个**不该重试**（见模块文档「握手失败的两种关法」）。"""
+
+
+# 握手失败的 close code。4000-4999 是 RFC 6455 留给应用自定义的段。
+CLOSE_HANDSHAKE_FAILED = 4001
+# 4003 对着 HTTP 403 取的号，好记。客户端的 `ConnectionFailure` 按它判「鉴权失败」。
+CLOSE_UNAUTHORIZED = 4003
+# 鉴权失败那帧 error 的 code 字段。close code 在 URLSession 那边偶尔拿不到
+# （连接被系统先一步收掉），所以帧里也带一份，客户端任一个看到都算数。
+ERROR_CODE_UNAUTHORIZED = "unauthorized"
+
+
+def _platform(raw: object) -> str | None:
+    """``hello.platform``：只收短小写字母串，别的一律当没带。
+
+    不做白名单（``ios`` / ``macos`` 之外将来可能有 ``watchos``），但也不能
+    原样收任意字符串——它会进 status 帧、进日志。
+    """
+    if isinstance(raw, str) and 0 < len(raw) <= 16 and raw.isascii() and raw.isalpha():
+        return raw.lower()
+    return None
+
+
 def _text_frame(type_: str, **fields: object) -> str:
     return json.dumps({"type": type_, **fields}, ensure_ascii=False)
 
@@ -164,6 +202,8 @@ class WsConnection:
         # 冷启动直达：Bark 通知或 URL scheme 唤起 App 时，hello 会带上
         # 「我是来听这条播报的」。等同一次 report_accept，见 run_session。
         self.open_report: str | None = None
+        # hello.platform：ios / macos / None（老客户端）。
+        self.platform: str | None = None
 
     @property
     def peer(self) -> str:
@@ -195,11 +235,12 @@ class WsConnection:
         if not isinstance(msg, dict) or msg.get("type") != "hello":
             raise WsProtocolError(f"期待 hello 帧，收到 {msg.get('type')!r}")
         if expected_token and msg.get("token") != expected_token:
-            raise WsProtocolError("token 不匹配")
+            raise WsUnauthorized("token 不匹配")
 
         token = msg.get("device_token")
         self.device_token = token if isinstance(token, str) and token else None
         self.open_report = _open_report_task(msg.get("open_report"))
+        self.platform = _platform(msg.get("platform"))
 
     async def messages(self) -> AsyncIterator[str | bytes]:
         """迭代握手之后的所有帧，直到对端关闭连接。"""
@@ -338,6 +379,7 @@ class AppClient:
         # 时钟用 monotonic：算的是时长，系统时间被改（NTP 校准、用户手调）
         # 不该让一条连着的连接显示成"连了 -3 小时"。
         self.peer = conn.peer
+        self.platform = conn.platform
         self.connected_at = time.monotonic()
         # 响铃与接听的会合点。默认拿进程内那一个 —— 分发器推的就是它。
         self._broker = broker if broker is not None else report_broker()
@@ -393,6 +435,8 @@ class AppClient:
         now = time.monotonic() if now is None else now
         return {
             "peer": self.peer,
+            # ios / macos / None。控制台据此认出哪条是手机（Mac app 自己不算）。
+            "platform": self.platform,
             "agent_session_id": self.agent_session_id,
             # 取整到秒，且不让它为负：控制台显示的是"连了多久"，
             # 亚秒精度没人看，负数只会让人以为读错了。
@@ -1123,14 +1167,28 @@ async def _handle(ws: ServerConnection) -> None:
     log.info("WS 连接建立", peer=conn.peer)
     try:
         await conn.handshake(settings.ws_auth_token)
+    except WsUnauthorized as exc:
+        # 不打对端发来的 token：日志里只说「不对」，不说「是什么」。
+        log.warning("WS 鉴权失败", peer=conn.peer, error=str(exc))
+        with contextlib.suppress(Exception):
+            await conn.send_text(
+                "error", message=str(exc), code=ERROR_CODE_UNAUTHORIZED
+            )
+            await ws.close(code=CLOSE_UNAUTHORIZED, reason="unauthorized")
+        return
     except WsProtocolError as exc:
         log.warning("WS 握手失败", peer=conn.peer, error=str(exc))
         with contextlib.suppress(Exception):
             await conn.send_text("error", message=str(exc))
-            await ws.close(code=4001, reason="handshake failed")
+            await ws.close(code=CLOSE_HANDSHAKE_FAILED, reason="handshake failed")
         return
 
-    log.info("WS 握手通过", peer=conn.peer, 带设备令牌=bool(conn.device_token))
+    log.info(
+        "WS 握手通过",
+        peer=conn.peer,
+        platform=conn.platform,
+        带设备令牌=bool(conn.device_token),
+    )
     try:
         await run_session(conn)
     except Exception as exc:

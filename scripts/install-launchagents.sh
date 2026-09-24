@@ -69,6 +69,8 @@ uninstall() {
         local label
         label="$(label_of "$svc")"
         launchctl bootout "$GUI/$label" 2>/dev/null || true
+        # 清掉 gatewayctl stop 留下的 disable 记录，别让它在 launchd 数据库里挂着。
+        launchctl enable "$GUI/$label" 2>/dev/null || true
         rm -f "$AGENT_DIR/$label.plist"
         echo "  已移除 $label"
     done
@@ -143,6 +145,9 @@ install_one() {
     write_plist "$label" "$@"
     # 已经装过就先收掉，否则 bootstrap 会报 "service already loaded"
     launchctl bootout "$GUI/$label" 2>/dev/null || true
+    # 被 `gatewayctl.sh stop` 关过的服务是 disabled 的，不 enable 的话 bootstrap
+    # 报「Service is disabled」。重装就是想让它跑，所以先 enable。
+    launchctl enable "$GUI/$label"
     launchctl bootstrap "$GUI" "$AGENT_DIR/$label.plist"
     echo "  已装 $label"
 }

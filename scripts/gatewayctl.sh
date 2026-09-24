@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 两个网关进程的启停控制。
 #
-#   gatewayctl.sh [start|stop|restart|status] [sip|ws|all]
+#   gatewayctl.sh [--dry-run] [start|stop|restart|status] [sip|ws|all]
 #
 #   sip（默认）  com.speech2agent.gateway    python -m voice_gateway            :8090
 #   ws           com.speech2agent.wsgateway  python -m voice_gateway.ws_server  :8092
@@ -14,7 +14,34 @@
 # 装了对应的 LaunchAgent 就一切交给 launchd —— 这条对两个服务同样成立。
 # 两套机制不能并存：手工 kill 掉进程后 launchd 的 KeepAlive 会立刻把它拉起来，
 # 表现为「关不掉」；而手工 start 又会和托管的实例抢同一个端口。
+#
+# **stop 是「一直关到你再打开」**（2026-09-24，面板重设计方案决策 2）：托管的
+# 服务 stop 时先 `launchctl disable` 再 `bootout`，disable 记在 launchd 自己的
+# 数据库里，**重启、重新登录都不会再把它拉起来**；start 时先 `enable` 再起。
+# 以前只 bootout，plist 还在，下次登录网关悄悄复活——开关没做到说到做到。
+# `install-launchagents.sh` 重装时也会先 enable（装就是想让它跑）。
+#
+# **--dry-run**（或环境变量 GATEWAYCTL_DRY_RUN=1）：会改状态的 launchctl 命令
+# （enable / disable / bootout / bootstrap / kickstart）和 kill 只打印、不执行，
+# 只读的查询（print / print-disabled / ps / lsof）照常跑。用来在一台正在用的
+# 机器上核对「stop / start 到底会执行什么」，而不真把网关关掉：
+#   scripts/gatewayctl.sh --dry-run stop ws
 set -uo pipefail
+
+DRY_RUN="${GATEWAYCTL_DRY_RUN:-0}"
+if [[ "${1:-}" == "--dry-run" ]]; then
+    DRY_RUN=1
+    shift
+fi
+
+# 会改状态的命令一律经过它。dry-run 时只打印，并当作成功。
+act() {
+    if [[ "$DRY_RUN" == 1 ]]; then
+        echo "[dry-run] $*"
+        return 0
+    fi
+    "$@"
+}
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 VENV="${GATEWAY_VENV:-$REPO_ROOT/.venv}"
@@ -67,6 +94,14 @@ launchd_running() {
     launchctl print "$GUI/$SVC_LABEL" 2>/dev/null | grep -qE 'state = running'
 }
 
+# 被 `launchctl disable` 过（也就是被 stop 关掉、等人再打开）。
+# print-disabled 的行长这样：`"com.speech2agent.wsgateway" => disabled`
+# （老系统上是 `=> true`），两种都认。
+launchd_disabled() {
+    launchctl print-disabled "$GUI" 2>/dev/null \
+        | grep -qE "\"${SVC_LABEL//./\\.}\"[[:space:]]*=>[[:space:]]*(disabled|true)"
+}
+
 running_pid() {
     [[ -f "$SVC_PIDFILE" ]] || return 1
     local pid
@@ -84,8 +119,15 @@ listening() {
 
 start() {
     if managed_by_launchd; then
-        launchctl kickstart "$GUI/$SVC_LABEL" 2>/dev/null \
-            || launchctl bootstrap "$GUI" "$SVC_PLIST"
+        # 先 enable：被 stop 关掉的服务是 disabled 的，不 enable 的话 bootstrap
+        # 会报「Service is disabled」起不来。没被 disable 过时 enable 是空操作。
+        act launchctl enable "$GUI/$SVC_LABEL"
+        act launchctl kickstart "$GUI/$SVC_LABEL" 2>/dev/null \
+            || act launchctl bootstrap "$GUI" "$SVC_PLIST"
+        if [[ "$DRY_RUN" == 1 ]]; then
+            echo "[dry-run] $SVC_DESC 将被打开（launchd，之后登录也会自启）"
+            return 0
+        fi
         sleep 2
         if launchd_running; then
             echo "$SVC_DESC 已启动（launchd）"
@@ -99,6 +141,11 @@ start() {
 
     if pid="$(running_pid)"; then
         echo "$SVC_DESC 已在运行（pid ${pid}）"
+        return 0
+    fi
+
+    if [[ "$DRY_RUN" == 1 ]]; then
+        echo "[dry-run] 没装 LaunchAgent：会用 nohup 直接起 $SVC_MODULE"
         return 0
     fi
 
@@ -127,10 +174,18 @@ start() {
 
 stop() {
     if managed_by_launchd; then
-        # bootout 是「停下并卸载」，KeepAlive 不会再把它拉起来。
-        # 想保留托管只是重启，用 restart。
-        launchctl bootout "$GUI/$SVC_LABEL" 2>/dev/null
-        echo "$SVC_DESC 已停止（launchd，已卸载；重装跑 install-launchagents.sh）"
+        # disable：记进 launchd 的数据库，重启 / 重新登录都不再自启，直到 start。
+        # bootout：停下并卸载，KeepAlive 不会再把它拉起来。
+        # 顺序是先 disable 后 bootout——反过来的话两步之间若恰好碰上登录，
+        # 服务会被 RunAtLoad 拉起来一次。想保留托管只是重启，用 restart。
+        act launchctl disable "$GUI/$SVC_LABEL"
+        act launchctl bootout "$GUI/$SVC_LABEL" 2>/dev/null
+        echo "$SVC_DESC 已关闭（launchd；重启后也保持关闭，打开用 start）"
+        return 0
+    fi
+
+    if [[ "$DRY_RUN" == 1 ]]; then
+        echo "[dry-run] 没装 LaunchAgent：会按 pid 文件 / 进程名结束 $SVC_DESC"
         return 0
     fi
 
@@ -160,7 +215,11 @@ status() {
                 || echo "警告：服务在但 $SVC_PORT 没监听"
             return 0
         fi
-        echo "未运行（LaunchAgent 已装但没起来），日志 $SVC_LOGFILE"
+        if launchd_disabled; then
+            echo "已关闭（被 stop 关掉的，重启后也不会自启；打开用 start）"
+        else
+            echo "未运行（LaunchAgent 已装但没起来），日志 $SVC_LOGFILE"
+        fi
         return 1
     fi
 
@@ -177,7 +236,12 @@ status() {
 
 restart() {
     if managed_by_launchd; then
-        launchctl kickstart -k "$GUI/$SVC_LABEL" && echo "$SVC_DESC 已重启（launchd）"
+        # 关着的服务不给「重启」偷偷打开：那是 start 的事。
+        if launchd_disabled; then
+            echo "$SVC_DESC 是关着的，要打开用 start" >&2
+            return 1
+        fi
+        act launchctl kickstart -k "$GUI/$SVC_LABEL" && echo "$SVC_DESC 已重启（launchd）"
     else
         stop
         start
@@ -186,7 +250,8 @@ restart() {
 
 usage() {
     cat >&2 <<'USAGE'
-用法: gatewayctl.sh [start|stop|restart|status] [sip|ws|all]
+用法: gatewayctl.sh [--dry-run] [start|stop|restart|status] [sip|ws|all]
+  stop 会一直关到下次 start（重启也不自启）；--dry-run 只打印要执行的 launchctl
   sip  SIP 网关（默认）  com.speech2agent.gateway    :8090
   ws   WS 网关           com.speech2agent.wsgateway  :8092  原生 App 走这条
   all  两个一起

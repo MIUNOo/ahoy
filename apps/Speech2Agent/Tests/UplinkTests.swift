@@ -139,3 +139,48 @@ final class UplinkTests: XCTestCase {
         XCTAssertEqual(flow, CaptureFlow())
     }
 }
+
+/// 纯播放引擎在役时，采集只许走 AVCaptureSession（2026-09-28）。
+///
+/// 真机 DEBUG 撞上 `Rig.inputNodeIfAllowed` 那道 assert 的形状：兜底断流 →
+/// 重起 → `stopCaptureSessionFallback()` 把路由翻回 `.audioEngine` → 新的采集
+/// 会话起不来 → 回前台 `repair()` → `installInputIfPossible()` 掉进正路读
+/// `currentInputFormat()`。模拟器上用 `-fakeCaptureFile` 复现过，这里把判定钉住。
+final class EngineInputAccessPolicyTests: XCTestCase {
+    func testPureRigNeverTouchesInputWhateverTheRouteSays() {
+        // 重起空档 / 重起失败之后路由写着 `.audioEngine`——正是撒谎的那一刻。
+        XCTAssertFalse(EngineInputAccessPolicy.mayTouchEngineInput(rigIsPure: true, captureRoute: .audioEngine))
+        XCTAssertFalse(EngineInputAccessPolicy.mayTouchEngineInput(rigIsPure: true, captureRoute: .captureSession))
+    }
+
+    func testOrdinaryRigTouchesInputOnlyWhenCaptureIsOnTheEngine() {
+        XCTAssertTrue(EngineInputAccessPolicy.mayTouchEngineInput(rigIsPure: false, captureRoute: .audioEngine))
+        XCTAssertFalse(EngineInputAccessPolicy.mayTouchEngineInput(rigIsPure: false, captureRoute: .captureSession))
+    }
+
+    func testPureRigPlansCaptureSessionOnlyEvenIfHopelessWasCleared() {
+        // 老代码在兜底起不来时会把 hopeless 清成 false 再走正路——纯播放引擎
+        // 在役时这两个值都不许把它带回正路。
+        XCTAssertEqual(EngineInputAccessPolicy.plan(rigIsPure: true, engineInputHopeless: true), .captureSessionOnly)
+        XCTAssertEqual(EngineInputAccessPolicy.plan(rigIsPure: true, engineInputHopeless: false), .captureSessionOnly)
+    }
+
+    func testOrdinaryRigKeepsTheOldFallbackThenEngineOrder() {
+        XCTAssertEqual(
+            EngineInputAccessPolicy.plan(rigIsPure: false, engineInputHopeless: true), .captureSessionThenEngine
+        )
+        XCTAssertEqual(EngineInputAccessPolicy.plan(rigIsPure: false, engineInputHopeless: false), .engine)
+    }
+
+    /// `rebuildEngine()` 不传 `pure` 时按这条定：兜底重起失败后（hopeless 还在、
+    /// 路由已经翻回 `.audioEngine`）换出来的仍是纯播放引擎；媒体服务复位先清
+    /// hopeless、先 `dropInput()`，才落回普通引擎。
+    func testRebuildKeepsPurityUntilMediaServicesReset() {
+        XCTAssertTrue(PurePlaybackEnginePolicy.shouldSwitchToPure(
+            currentRigIsPure: false, engineInputHopeless: true, captureRoute: .audioEngine
+        ))
+        XCTAssertFalse(PurePlaybackEnginePolicy.shouldSwitchToPure(
+            currentRigIsPure: false, engineInputHopeless: false, captureRoute: .audioEngine
+        ))
+    }
+}

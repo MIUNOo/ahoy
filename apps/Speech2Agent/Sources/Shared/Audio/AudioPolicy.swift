@@ -216,6 +216,50 @@ enum PurePlaybackEnginePolicy {
     }
 }
 
+// ── 纯播放引擎在役时，采集只许走 AVCaptureSession（2026-09-28）──────────
+
+/// 纯播放引擎在役时，谁都不许碰 `inputNode`——包括「兜底采集死了，回头试试
+/// 引擎 tap」这种回退。
+///
+/// **为什么要单独立规矩**（iPhone 15 真机 DEBUG 撞上
+/// `Rig.inputNodeIfAllowed` 那道 `assertionFailure`）：`08143d3` 给兜底采集
+/// 加了「断流就拆了重起」。重起要先 `stopCaptureSessionFallback()`，那一下会把
+/// `captureRoute` 翻回 `.audioEngine`；新的 `AVCaptureSession` 起不来（通话
+/// 刚挂、会话还在被打断）就停在这个状态：路由写着「引擎」、手上却是一台
+/// 纯播放引擎、采集没活着。接下来任何一次 `repair()` / 回前台 / 按住说话 /
+/// 引擎重配都会走进老代码——`installInputIfPossible()` 先试兜底、再失败、
+/// 把 `engineInputHopeless` 清成 false、掉进正路读 `currentInputFormat()`；
+/// 或者 `handleConfigurationChange` 看见 `.audioEngine` 直接读格式。两条都
+/// 落在纯播放引擎的 `inputNode` 上。
+///
+/// 规矩：**判据是「手上这台是不是纯播放引擎」，不是 `captureRoute`**——
+/// 后者在重起的空档里会撒谎。纯播放引擎在役 = 采集只剩 `AVCaptureSession`
+/// 这一条路；兜底起不来就老实报「没采集」，等下一轮再试兜底。唯一能推翻这个
+/// 结论的是媒体服务复位（它会先把引擎整个换成一台普通的）。
+enum EngineInputAccessPolicy {
+    /// 这一刻可不可以读/摘当前引擎 `inputNode` 上的东西（读输入格式、摘 tap）。
+    static func mayTouchEngineInput(rigIsPure: Bool, captureRoute: CaptureRoute) -> Bool {
+        !rigIsPure && captureRoute == .audioEngine
+    }
+
+    /// 要装麦克风时走哪条路。
+    enum Plan: Equatable {
+        /// 纯播放引擎在役：只试 `AVCaptureSession`，起不来就放弃这一轮，
+        /// **绝不回退引擎 tap**。
+        case captureSessionOnly
+        /// 普通引擎，但上一轮已经判过引擎输入没救：先试兜底，兜底起不来
+        /// 才退回正路重试（这台引擎没被封，读 `inputNode` 是允许的）。
+        case captureSessionThenEngine
+        /// 正路：引擎 tap（读格式 → 重试/换实例 → 必要时落兜底）。
+        case engine
+    }
+
+    static func plan(rigIsPure: Bool, engineInputHopeless: Bool) -> Plan {
+        if rigIsPure { return .captureSessionOnly }
+        return engineInputHopeless ? .captureSessionThenEngine : .engine
+    }
+}
+
 // ── 引擎实例的生死 ──────────────────────────────────────
 
 /// 此刻该不该造引擎，造出来的是哪一种。

@@ -735,8 +735,17 @@ final class AudioIO: @unchecked Sendable {
     /// `ensurePureRigIfNeeded`）。第六轮新增——采集一旦确定走
     /// `AVCaptureSession` 兜底，播放这台引擎也该整个换成一台从没被问过
     /// `inputNode` 的干净实例。
+    ///
+    /// `pure` 不传（2026-09-28 改）：**按此刻的采集状态自己定**——兜底在役或
+    /// 引擎输入已判死刑，就还换一台纯播放引擎。以前默认是 false，于是
+    /// 「降级后重新绑定」这类跟采集无关的换实例会悄悄把纯播放引擎换回一台
+    /// 普通引擎，之后的代码就又可以去读它的 `inputNode` 了。只有媒体服务复位
+    /// 那条路（先清 `engineInputHopeless`、先 `dropInput()`）会自然落回普通引擎。
     @discardableResult
-    private func rebuildEngine(reason: String, pure: Bool = false) -> Rig? {
+    private func rebuildEngine(reason: String, pure: Bool? = nil) -> Rig? {
+        let pure = pure ?? PurePlaybackEnginePolicy.shouldSwitchToPure(
+            currentRigIsPure: false, engineInputHopeless: engineInputHopeless, captureRoute: captureRoute
+        )
         // **通话期间不许换实例**（第五轮）：旧实例带走的是正在播的那一整句。
         //
         // **第九轮起 `isDidActivate` 恒为假**，这条闸从此没有例外：`didActivate`
@@ -752,7 +761,9 @@ final class AudioIO: @unchecked Sendable {
         AppLog.warn("整个重建 AVAudioEngine 实例（\(reason)）——reset() 拆不掉 I/O 单元，换实例才是唯一出路")
         if let old = rig {
             // 先摘 tap 再停：反过来的话 tap 回调可能正踩在一个正在拆的图上。
-            if captureRoute == .audioEngine, hasInput.withLock({ $0 }) {
+            if hasInput.withLock({ $0 }), EngineInputAccessPolicy.mayTouchEngineInput(
+                rigIsPure: old.neverTouchInput, captureRoute: captureRoute
+            ) {
                 old.inputNodeIfAllowed(context: "rebuildEngine 换实例前摘 tap")?.removeTap(onBus: 0)
             }
             old.player.stop()
@@ -1523,9 +1534,19 @@ final class AudioIO: @unchecked Sendable {
             // 是纯播放引擎，那一句会被 `inputNodeIfAllowed` 拦下并留一行
             // error（DEBUG 下还会 assert），而这条重配通知在兜底模式下几乎
             // 每次路由抖动都会来一趟，天天触发这道保险毫无必要。
-            if captureRoute == .captureSession {
-                // 碰它只会把一条正在好好收音的路拆掉。
-                AppLog.info("引擎重配（在跑=\(isEngineRunning)），采集走的是 AVCaptureSession，不动它")
+            //
+            // **判据是「能不能碰引擎输入」，不只是 `captureRoute`**（2026-09-28）：
+            // 兜底断流重起失败、或连着重起放弃之后，`captureRoute` 会停在
+            // `.audioEngine`，手上却还是纯播放引擎——光看路由就又读进它的
+            // `inputNode` 了。
+            if !EngineInputAccessPolicy.mayTouchEngineInput(
+                rigIsPure: rig?.neverTouchInput ?? false, captureRoute: captureRoute
+            ) {
+                // 碰它只会把一条正在好好收音的路拆掉（或者读一台纯播放引擎的 inputNode）。
+                AppLog.info(
+                    "引擎重配（在跑=\(isEngineRunning)），采集不在引擎上"
+                    + "（路=\(captureRoute) 纯播放=\(rig?.neverTouchInput ?? false)），不读输入格式"
+                )
             } else {
                 let now = currentInputFormat()
                 // 只在输入格式真的变了时才重装 tap。无条件重装的话，重装本身
@@ -1728,11 +1749,40 @@ final class AudioIO: @unchecked Sendable {
         activateSession(reason: "装麦克风前")
 
         #if os(iOS)
-        // 上一轮已经判过死刑了，别再从头烧 5 秒重试走同一条死路。
-        if engineInputHopeless {
+        switch EngineInputAccessPolicy.plan(
+            rigIsPure: rig?.neverTouchInput ?? false, engineInputHopeless: engineInputHopeless
+        ) {
+        case .captureSessionOnly:
+            // **纯播放引擎在役：采集只剩兜底这一条路**（2026-09-28，真机 DEBUG
+            // 撞上 `inputNodeIfAllowed` 那道 assert 定的案，见
+            // `EngineInputAccessPolicy`）。以前这里和下面那个分支是同一段：兜底
+            // 起不来就把 `engineInputHopeless` 清掉、掉进正路读
+            // `currentInputFormat()`——手上是纯播放引擎，读的正是它的 `inputNode`。
+            // 兜底断流重起失败 / 连着重起放弃之后，回前台、按住说话、任何一次
+            // `repair()` 都会走到这儿。
+            if captureGaveUp {
+                // 断流连着重起 5 次都没用，已经停手了；只有用户按下/点「重试」
+                // （`startInput()` 清掉这个标记）才再来。`repair()` 那几条路
+                // 不许绕过这个限速。
+                AppLog.info("兜底采集上一轮已停手，这次不自动重起（等按住说话或点「重试」）")
+                return
+            }
+            if startCaptureSessionFallback(reason: "纯播放引擎在役，采集只走 AVCaptureSession") { return }
+            inputGaveUp = true
+            AppLog.warn(
+                "兜底采集这次起不来，而播放是纯播放引擎（第 \(rigGeneration) 代）——"
+                + "不回退引擎 tap、不读 inputNode；这一轮先只做播放，"
+                + "按住说话 / 点「重试」/ 回前台 / 换路由会再试兜底。" + captureDiagnostics()
+            )
+            return
+        case .captureSessionThenEngine:
+            // 上一轮已经判过死刑了，别再从头烧 5 秒重试走同一条死路。
             if startCaptureSessionFallback(reason: "上一轮已认定引擎输入拿不到") { return }
-            // 兜底也起不来（没有采集设备之类），那就退回去正常走一遍重试。
+            // 兜底也起不来（没有采集设备之类），而手上这台不是纯播放引擎，
+            // 那就退回去正常走一遍重试。
             engineInputHopeless = false
+        case .engine:
+            break
         }
         #endif
 
@@ -2013,8 +2063,12 @@ final class AudioIO: @unchecked Sendable {
         if hasInput.withLock({ $0 }) {
             // **要按路走**：兜底那条根本没在 `inputNode` 上装 tap，去摘它等于
             // 白白碰一次 `inputNode`（那个属性本身就会重配音频图）。
-            if captureRoute == .audioEngine {
-                rig?.inputNodeIfAllowed(context: "dropInput")?.removeTap(onBus: 0)
+            // 纯播放引擎上从来没装过 tap（它出生前采集就已经在兜底上了），
+            // 哪怕 `captureRoute` 在重起空档里写着 `.audioEngine` 也不去摘。
+            if let rig, EngineInputAccessPolicy.mayTouchEngineInput(
+                rigIsPure: rig.neverTouchInput, captureRoute: captureRoute
+            ) {
+                rig.inputNodeIfAllowed(context: "dropInput")?.removeTap(onBus: 0)
             }
             setCaptureAlive(false)
         }
@@ -2045,7 +2099,11 @@ final class AudioIO: @unchecked Sendable {
     #if os(iOS)
     /// 兜底采集会话。`nil` = 没在用（正路好着，或者这台机器上根本起不来）。
     /// 只在 `queue` 上读写。
-    private var captureSession: AVCaptureSession?
+    ///
+    /// 类型是 `CaptureSourceHandle` 而不是 `AVCaptureSession`：巡查/重起只要
+    /// 「在不在跑、有没有被打断、停掉它」这三样，DEBUG 下的假采集源
+    /// （`-fakeCaptureFile`）也能顶上，模拟器上才走得到「兜底 + 纯播放引擎」。
+    private var captureSession: CaptureSourceHandle?
 
     /// 采集回调的落点。
     ///
@@ -2111,6 +2169,11 @@ final class AudioIO: @unchecked Sendable {
             ensurePureRigIfNeeded(reason: reason)
             return true
         }
+        #if DEBUG
+        if let path = Self.fakeCapturePath, !path.isEmpty {
+            return startFakeCaptureSource(path: path, reason: reason)
+        }
+        #endif
         guard let device = AVCaptureDevice.default(for: .audio) else {
             AppLog.error("兜底采集也起不来：AVCaptureDevice 那边一个音频设备都没有（\(reason)）")
             return false
@@ -2139,12 +2202,19 @@ final class AudioIO: @unchecked Sendable {
             AppLog.error("兜底采集也起不来：startRunning() 之后仍然没在跑（\(reason)）")
             return false
         }
-        captureSession = session
+        installCaptureObservers(for: session)
+        adoptCaptureSource(session, deviceName: device.localizedName, reason: reason)
+        return true
+    }
+
+    /// 一个已经在跑的兜底采集源到手之后的全部记账。真的 `AVCaptureSession`
+    /// 和 DEBUG 的假采集源都从这里过，两条路的状态一模一样。
+    private func adoptCaptureSource(_ source: CaptureSourceHandle, deviceName: String, reason: String) {
+        captureSession = source
         captureRoute = .captureSession
         engineInputHopeless = true
         captureFlow.withLock { $0.reset() }
         captureStartedAt = ProcessInfo.processInfo.systemUptime
-        installCaptureObservers(for: session)
         startCaptureHealthTimer()
         // 转换器等第一个 sample buffer 到了再按真实格式建——采集栈给什么格式
         // 事先不好说（多半是 48kHz Int16，但耳机/蓝牙上会变）。
@@ -2152,11 +2222,10 @@ final class AudioIO: @unchecked Sendable {
         installedInputFormat = nil
         setCaptureAlive(true)
         AppLog.info(
-            "引擎输入拿不到，采集改走 AVCaptureSession（\(reason)，设备：\(device.localizedName)）；"
+            "引擎输入拿不到，采集改走 AVCaptureSession（\(reason)，设备：\(deviceName)）；"
             + "播放仍旧走 AVAudioEngine，上层无感"
         )
         ensurePureRigIfNeeded(reason: reason)
-        return true
     }
 
     private func stopCaptureSessionFallback() {
@@ -2339,6 +2408,12 @@ final class AudioIO: @unchecked Sendable {
             AppLog.warn("兜底采集：sample buffer 拷不出 PCM（status=\(status)）")
             return
         }
+        captureFallbackPCM(pcm)
+    }
+
+    /// 兜底采集源给的一块 PCM 并回上行流水线。**在 `captureCallbackQueue` 上调。**
+    private func captureFallbackPCM(_ pcm: AVAudioPCMBuffer) {
+        let format = pcm.format
         // 转换器按第一块（以及每次格式变化）现建。换耳机时格式会变，
         // 不跟着换的话重采样比例就错了，出来的是快放或慢放。
         if converter?.inputFormat != format {
@@ -2396,6 +2471,113 @@ final class AudioIO: @unchecked Sendable {
             AppLog.warn("联调后门：麦克风换成录音文件 \(path)（\(describe(format))，\(all.frameLength) 帧，循环喂）")
         } catch {
             AppLog.error("联调后门：录音文件读不了（\(path)）：\(error.localizedDescription)")
+        }
+    }
+    #endif
+
+    // ── 联调后门：假的兜底采集源（DEBUG，iOS）─────────────────
+    #if DEBUG && os(iOS)
+    /// `-fakeCaptureFile <wav 路径>`：兜底采集那一步不开 `AVCaptureSession`，
+    /// 换成一个按实时节奏（20ms 一块）循环喂这段录音的假采集源。
+    ///
+    /// **和 `-fakeMicFile` 的区别**：那个在 `installInputIfPossible()` 第一句
+    /// 就短路了，走不到引擎、兜底、纯播放引擎那一整套；这个只替换「采集栈给
+    /// 音频块」这一小段——前面照样读 0Hz、换两次实例、落兜底、换纯播放引擎，
+    /// 后面照样每秒巡查、断流重起、放弃。模拟器上 `AVCaptureSession` 起不来
+    /// （`startRunning()` 之后仍然没在跑），不靠它就永远到不了纯播放引擎那个状态。
+    static let fakeCapturePath = UserDefaults.standard.string(forKey: "fakeCaptureFile")
+    /// `-fakeCaptureStallAfter <秒>`：假采集源起来这么多秒后不再出块，但
+    /// `isRunning` 仍然为真——真机上「通话挂断后 AVCaptureSession 在跑、却一块
+    /// 音频都不给」的形状。0 = 不断流。
+    static let fakeCaptureStallAfter = UserDefaults.standard.double(forKey: "fakeCaptureStallAfter")
+    /// `-fakeCaptureRestartFails YES`：第一次之后再起兜底一律失败——真机上
+    /// 「会话还被打断着，startRunning() 之后仍然没在跑」的形状。
+    static let fakeCaptureRestartFails = UserDefaults.standard.bool(forKey: "fakeCaptureRestartFails")
+    /// 起过几次假采集源。只在 `queue` 上读写。
+    private var fakeCaptureStarts = 0
+
+    private final class FakeCaptureSource: CaptureSourceHandle {
+        private let timer: DispatchSourceTimer
+        private let running = OSAllocatedUnfairLock(initialState: true)
+        var isRunning: Bool { running.withLock { $0 } }
+        var isInterrupted: Bool { false }
+
+        init(
+            buffer all: AVAudioPCMBuffer, stallAfter: TimeInterval, queue: DispatchQueue,
+            deliver: @escaping (AVAudioPCMBuffer) -> Void
+        ) {
+            let format = all.format
+            let chunk = AVAudioFrameCount(format.sampleRate * 0.02)
+            let startedAt = ProcessInfo.processInfo.systemUptime
+            var cursor: AVAudioFrameCount = 0
+            var stallLogged = false
+            timer = DispatchSource.makeTimerSource(queue: queue)
+            timer.schedule(deadline: .now(), repeating: .milliseconds(20), leeway: .milliseconds(2))
+            timer.setEventHandler {
+                if stallAfter > 0, ProcessInfo.processInfo.systemUptime - startedAt > stallAfter {
+                    if !stallLogged {
+                        stallLogged = true
+                        AppLog.warn("联调后门：假采集源起来 \(stallAfter) 秒了，从现在起不再出块（isRunning 仍为真）")
+                    }
+                    return
+                }
+                let n = min(chunk, all.frameLength - cursor)
+                guard let piece = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: n),
+                      let src = all.floatChannelData, let dst = piece.floatChannelData else { return }
+                piece.frameLength = n
+                for ch in 0..<Int(format.channelCount) {
+                    dst[ch].update(from: src[ch].advanced(by: Int(cursor)), count: Int(n))
+                }
+                cursor = (cursor + n) % all.frameLength
+                deliver(piece)
+            }
+            timer.resume()
+        }
+
+        func stopRunning() {
+            guard running.withLock({ state -> Bool in
+                defer { state = false }
+                return state
+            }) else { return }
+            timer.cancel()
+        }
+    }
+
+    /// 起一个假采集源顶替 `AVCaptureSession`。**只在 `queue` 上调。**
+    private func startFakeCaptureSource(path: String, reason: String) -> Bool {
+        fakeCaptureStarts += 1
+        if Self.fakeCaptureRestartFails, fakeCaptureStarts > 1 {
+            AppLog.error(
+                "兜底采集也起不来：startRunning() 之后仍然没在跑（\(reason)）"
+                + "——联调后门 -fakeCaptureRestartFails 模拟的，第 \(fakeCaptureStarts) 次起"
+            )
+            return false
+        }
+        do {
+            let file = try AVAudioFile(forReading: URL(fileURLWithPath: path))
+            guard let all = AVAudioPCMBuffer(
+                pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(file.length)
+            ) else { return false }
+            try file.read(into: all)
+            guard all.frameLength > 0 else { return false }
+            let source = FakeCaptureSource(
+                buffer: all, stallAfter: Self.fakeCaptureStallAfter, queue: captureCallbackQueue
+            ) { [weak self] piece in
+                guard let self else { return }
+                // 和真采集源一样：先记账（判死活用），再过 isTalking 那道闸。
+                self.captureFlow.withLock { $0.note(at: ProcessInfo.processInfo.systemUptime) }
+                guard self.isTalking else { return }
+                self.captureFallbackPCM(piece)
+            }
+            AppLog.warn(
+                "联调后门：兜底采集换成假采集源 \(path)（第 \(fakeCaptureStarts) 次起，"
+                + "断流于 \(Self.fakeCaptureStallAfter) 秒后，之后重起失败=\(Self.fakeCaptureRestartFails)）"
+            )
+            adoptCaptureSource(source, deviceName: "联调假采集源", reason: reason)
+            return true
+        } catch {
+            AppLog.error("联调后门：假采集源的录音文件读不了（\(path)）：\(error.localizedDescription)")
+            return false
         }
     }
     #endif
@@ -3336,4 +3518,19 @@ final class CallFilePlayback: @unchecked Sendable {
         pump()
     }
 }
+#endif
+
+#if os(iOS)
+/// 兜底采集源在 `AudioIO` 眼里的样子：巡查/重起只要这三样。
+///
+/// 真的是 `AVCaptureSession`（它本来就有这三个成员，扩展一行就对上）；
+/// DEBUG 下 `-fakeCaptureFile` 换成 `AudioIO.FakeCaptureSource`，模拟器上才
+/// 走得到「兜底 + 纯播放引擎」那整套状态。
+protocol CaptureSourceHandle: AnyObject {
+    var isRunning: Bool { get }
+    var isInterrupted: Bool { get }
+    func stopRunning()
+}
+
+extension AVCaptureSession: CaptureSourceHandle {}
 #endif

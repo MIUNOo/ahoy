@@ -792,8 +792,30 @@ class TaskStore:
             row = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
         return _row_to_task(row)
 
-    def mark_announced(self, task_id: str) -> Task:
-        return self.update_fields(task_id, announced=True)
+    def mark_announced(self, task_id: str, *, expect_status: str | None = None) -> Task:
+        """销账。``expect_status`` 给了的话，任务此刻不在这个状态就不销。
+
+        条件和写入在同一条 UPDATE 里，不会出现「查的时候还是 needs_confirm、
+        写的时候已经 done」的窗口。
+        """
+        if expect_status is None:
+            return self.update_fields(task_id, announced=True)
+        with self._write() as conn:
+            cur = conn.execute(
+                "UPDATE tasks SET announced = 1 WHERE id = ? AND status = ?",
+                (task_id, expect_status),
+            )
+            row = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
+        if row is None:
+            raise TaskNotFound(task_id)
+        if cur.rowcount == 0:
+            log.info(
+                "念的那一轮已经过去了，不销账",
+                task=task_id,
+                念的是=expect_status,
+                现在是=row["status"],
+            )
+        return _row_to_task(row)
 
     def append_event(self, task_id: str, kind: str, payload: dict) -> TranscriptEvent:
         """往会话的 transcript 尾巴上追一条事件。

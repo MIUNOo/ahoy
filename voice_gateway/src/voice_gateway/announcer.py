@@ -18,12 +18,24 @@ M6 之后这条理由更强了：**两个网关进程**（launchd 的 SIP 网关
 120 秒的冷却短）自动轮转，所以 App 离线时 SIP 进程下一轮就能接手，
 不会把任务锁死在某个进程里。没配 ``owner`` 时完全不认领——单进程部署
 （M6 之前的形态）行为一字不变。
+
+**持续通话里抢占**（2026-09-28 晚，真机「汇报没在通话里念、后来又打进来」）：
+用户就在 App 的通话上时，SIP 进程照样在轮询、照样先一步认领，然后去拨一个
+根本没注册的分机（``Allocation failed``）——租约 90 秒，这 90 秒里 App 这边
+认领不到，结果要么晚一分半才念、要么通话已经挂了只好改成来电。所以
+``preempt`` 返回真的时候（``ws_server`` 接的是「有连接正在持续通话」）认领带
+``preempt``，把别人的租约直接拿过来。
+
+**冷却按「任务 × 状态」记**：同一个任务先念过一次「要你批准」、接着做完了，
+「做完了」是新的一条播报，不该被上一条的 120 秒冷却挡住（真机上正是这样
+晚了两分钟，给了 SIP 进程抢走它的机会）。
 """
 
 from __future__ import annotations
 
 import asyncio
 import time
+from collections.abc import Callable
 
 import structlog
 
@@ -62,6 +74,7 @@ class AnnouncementDispatcher:
         poll_interval: float = POLL_INTERVAL_SECONDS,
         cooldown: float = RETRY_COOLDOWN_SECONDS,
         claim_ttl: float = CLAIM_TTL_SECONDS,
+        preempt: Callable[[PendingAnnouncement], bool] | None = None,
     ) -> None:
         self._tasks = tasks
         self._notifiers = list(notifiers)
@@ -69,7 +82,9 @@ class AnnouncementDispatcher:
         self._poll_interval = poll_interval
         self._cooldown = cooldown
         self._claim_ttl = claim_ttl
-        self._last_attempt: dict[str, float] = {}
+        self._preempt = preempt
+        # 键是 (task_id, status)：见模块文档「冷却按任务 × 状态记」。
+        self._last_attempt: dict[tuple[str, str], float] = {}
 
     async def run_forever(self) -> None:
         log.info(
@@ -123,13 +138,14 @@ class AnnouncementDispatcher:
             channels = [n for n in live if n.wants(item)]
             if not channels:
                 continue
-            last = self._last_attempt.get(item.task_id)
+            key = (item.task_id, item.status)
+            last = self._last_attempt.get(key)
             if last is not None and time.monotonic() - last < self._cooldown:
                 continue
             if not await self._claim(item):
                 continue
 
-            self._last_attempt[item.task_id] = time.monotonic()
+            self._last_attempt[key] = time.monotonic()
             for channel in channels:
                 try:
                     delivered = await channel.notify(item)
@@ -158,10 +174,21 @@ class AnnouncementDispatcher:
         """
         if not self._owner:
             return True
+        preempt = False
+        if self._preempt is not None:
+            try:
+                preempt = bool(self._preempt(item))
+            except Exception:
+                log.exception("抢占判断失败，按普通认领处理", task=item.task_id)
         try:
-            granted = await self._tasks.claim_announcement(
-                item.task_id, owner=self._owner, ttl=self._claim_ttl
-            )
+            if preempt:
+                granted = await self._tasks.claim_announcement(
+                    item.task_id, owner=self._owner, ttl=self._claim_ttl, preempt=True
+                )
+            else:
+                granted = await self._tasks.claim_announcement(
+                    item.task_id, owner=self._owner, ttl=self._claim_ttl
+                )
         except TaskServerError as exc:
             log.warning("认领播报失败，仍按可播报处理", task=item.task_id, error=str(exc))
             return True

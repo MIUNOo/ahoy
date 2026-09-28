@@ -39,6 +39,27 @@ from .summarize import PLAN_SPEECH_MAX_CHARS, to_speech
 
 log = structlog.get_logger(__name__)
 
+# ``/health`` 里的能力清单（2026-09-28 晚）。
+#
+# **为什么要它**：task-server 由 launchd 常驻，拉代码不会让它自己换新——
+# 真机上就出过「网关已经会发 ``POST /sessions/{id}/cancel``、常驻的
+# task-server 还是三天前起的那个」，按住打断一路 404，没人知道为什么。
+# 网关和 Mac 控制台看这张表判断「任务服务是旧版，需要重启」。
+#
+# 规矩：**加了调用方要依赖的新接口 / 新语义，就往这里加一个名字**，不删旧的。
+# 名字说的是能力，不是版本号——调用方关心的是「能不能打断」，不是「是不是 v7」。
+CAPABILITIES: tuple[str, ...] = (
+    # POST /tasks/{id}/cancel、POST /sessions/{id}/cancel（按住打断）
+    "cancel",
+    # POST /announcements/{id}/claim 的 preempt：持续通话里的连接抢下别人的租约
+    "claim_preempt",
+    # POST /tasks/{id}/announced?status=…：只销念的那一轮，状态已经变了就不销
+    "announced_status",
+)
+
+# 进程启动时刻（墙钟）。和 CAPABILITIES 一起回答「这个进程是什么时候的代码」。
+STARTED_AT = time.time()
+
 
 class ActiveProject:
     """当前在哪个项目上干活。
@@ -140,6 +161,10 @@ class AnnounceClaim(BaseModel):
 
     owner: str = Field(min_length=1, max_length=64)
     ttl: float = Field(default=90.0, gt=0, le=600)
+    # 抢占：别人的租约还没到期也拿过来（2026-09-28 晚）。只给「用户此刻就在
+    # App 的持续通话里」用——那时这条播报就该在通话里当场念，SIP 进程那边
+    # 拿着租约去拨一个没注册的分机，只会让它晚 90 秒、甚至改成来电。
+    preempt: bool = False
 
 
 class AnnounceClaimResult(BaseModel):
@@ -164,10 +189,12 @@ class AnnounceClaims:
             return None
         return held[0]
 
-    def claim(self, task_id: str, owner: str, ttl: float) -> bool:
+    def claim(self, task_id: str, owner: str, ttl: float, *, preempt: bool = False) -> bool:
         current = self.owner(task_id)
-        if current is not None and current != owner:
+        if current is not None and current != owner and not preempt:
             return False
+        if current is not None and current != owner:
+            log.info("播报租约被抢占", task=task_id, 原持有=current, 新持有=owner)
         # 同一个 owner 再来是续租：它还在负责这一条（比如正等着 App 接听），
         # 不该在租约到期的那一刻被自己的下一轮判为"抢不到"。
         self._held[task_id] = (owner, self._clock() + ttl)
@@ -389,6 +416,10 @@ def create_app(
         running = executor.active_tasks
         return {
             "ok": True,
+            # 调用方靠它判断「这个常驻进程是不是旧代码、要不要重启」。
+            "capabilities": list(CAPABILITIES),
+            "started_at": int(STARTED_AT),
+            "uptime_seconds": max(0, int(time.time() - STARTED_AT)),
             "active": len(store.list_active()),
             "current": [t.id for t in running],
             "sessions": len(store.list_sessions()),
@@ -835,9 +866,16 @@ def create_app(
         return [TaskView.of(t) for t in store.pending_announcements()]
 
     @app.post("/tasks/{task_id}/announced", response_model=TaskView)
-    async def mark_announced(task_id: str) -> TaskView:
+    async def mark_announced(task_id: str, status: str | None = None) -> TaskView:
+        """销账：这一轮的播报已经念给人听了。
+
+        ``status``（可选，2026-09-28 晚）：念的是哪一轮。任务此刻已经不在这个
+        状态了就**不销**——真机上一条「要你批准」念了 34 秒，念到一半用户在
+        屏幕上点了拒绝、任务接着跑完落 done，念完那一下销账把 done 的汇报也
+        一并吞了，那条结果再也没念。不带 ``status`` 的老调用照旧无条件销。
+        """
         _get(task_id)
-        return TaskView.of(store.mark_announced(task_id))
+        return TaskView.of(store.mark_announced(task_id, expect_status=status))
 
     @app.post("/tasks/{task_id}/announce-attempted", response_model=TaskView)
     async def record_attempt(task_id: str) -> TaskView:
@@ -865,7 +903,7 @@ def create_app(
         进程。
         """
         _get(task_id)
-        granted = claims.claim(task_id, payload.owner, payload.ttl)
+        granted = claims.claim(task_id, payload.owner, payload.ttl, preempt=payload.preempt)
         return AnnounceClaimResult(
             granted=granted, owner=claims.owner(task_id) or payload.owner
         )

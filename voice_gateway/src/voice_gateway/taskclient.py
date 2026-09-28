@@ -22,7 +22,31 @@ log = structlog.get_logger(__name__)
 
 
 class TaskServerError(Exception):
-    pass
+    """task-server 调用失败。``status_code`` 是 HTTP 状态码；连不上时是 None。"""
+
+    def __init__(self, message: str, *, status_code: int | None = None) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+
+
+# 按住打断停任务失败时给 App 横幅的人话（2026-09-28 晚）。
+#
+# 404 单独说：那几乎一定是常驻的 task-server 还是没有取消接口的旧代码（真机上
+# 就是这样——进程三天前起的，接口是今天才加的），重启一下就好，而用户自己
+# 能在 Mac 控制台上点。
+INTERRUPT_NEEDS_RESTART = "打断没成功：任务服务需要重启（在 Mac 控制台的 … 菜单里）。"
+INTERRUPT_UNREACHABLE = "打断没成功：连不上任务服务，看看 Mac 上它还在不在跑。"
+INTERRUPT_FAILED = "打断没成功：任务服务没能停下正在做的事，稍后再按一次。"
+
+
+def interrupt_failure_message(exc: BaseException) -> str:
+    """「按住打断：停任务失败」→ 一句中文人话。不把英文原文交给用户。"""
+    if isinstance(exc, TaskServerError):
+        if exc.status_code == 404:
+            return INTERRUPT_NEEDS_RESTART
+        if exc.status_code is None:
+            return INTERRUPT_UNREACHABLE
+    return INTERRUPT_FAILED
 
 
 def _json(text: str) -> dict:
@@ -175,7 +199,10 @@ class TaskClient:
         except httpx.HTTPError as exc:
             raise TaskServerError(f"POST {path} 失败：{exc}") from exc
         if response.status_code >= 400:
-            raise TaskServerError(f"POST {path} 返回 {response.status_code}：{response.text[:200]}")
+            raise TaskServerError(
+                f"POST {path} 返回 {response.status_code}：{response.text[:200]}",
+                status_code=response.status_code,
+            )
         return response.json()
 
     async def _get(self, path: str) -> object:
@@ -184,7 +211,10 @@ class TaskClient:
         except httpx.HTTPError as exc:
             raise TaskServerError(f"GET {path} 失败：{exc}") from exc
         if response.status_code >= 400:
-            raise TaskServerError(f"GET {path} 返回 {response.status_code}：{response.text[:200]}")
+            raise TaskServerError(
+                f"GET {path} 返回 {response.status_code}：{response.text[:200]}",
+                status_code=response.status_code,
+            )
         return response.json()
 
     async def _patch(self, path: str, **kwargs) -> dict:
@@ -194,7 +224,8 @@ class TaskClient:
             raise TaskServerError(f"PATCH {path} 失败：{exc}") from exc
         if response.status_code >= 400:
             raise TaskServerError(
-                f"PATCH {path} 返回 {response.status_code}：{response.text[:200]}"
+                f"PATCH {path} 返回 {response.status_code}：{response.text[:200]}",
+                status_code=response.status_code,
             )
         return response.json()
 
@@ -205,7 +236,8 @@ class TaskClient:
             raise TaskServerError(f"DELETE {path} 失败：{exc}") from exc
         if response.status_code >= 400:
             raise TaskServerError(
-                f"DELETE {path} 返回 {response.status_code}：{response.text[:200]}"
+                f"DELETE {path} 返回 {response.status_code}：{response.text[:200]}",
+                status_code=response.status_code,
             )
         return response.json()
 
@@ -435,21 +467,29 @@ class TaskClient:
             return ""
         return data.get("plan_speech") or data.get("plan_text") or ""
 
-    async def mark_announced(self, task_id: str) -> None:
-        await self._post(f"/tasks/{task_id}/announced")
+    async def mark_announced(self, task_id: str, *, status: str | None = None) -> None:
+        """销账。``status``：念的是哪一轮——任务已经不在这个状态了服务端就不销
+        （念一条「要你批准」的途中任务被批掉、跑完了，done 的汇报不能被一并吞掉）。
+        老 task-server 不认这个参数，照旧无条件销。"""
+        if status:
+            await self._post(f"/tasks/{task_id}/announced", params={"status": status})
+        else:
+            await self._post(f"/tasks/{task_id}/announced")
 
     async def record_announce_attempt(self, task_id: str) -> None:
         await self._post(f"/tasks/{task_id}/announce-attempted")
 
     async def claim_announcement(
-        self, task_id: str, *, owner: str, ttl: float = 90.0
+        self, task_id: str, *, owner: str, ttl: float = 90.0, preempt: bool = False
     ) -> bool:
         """认领这一条播报：本轮由本进程负责通知用户。
 
         双入口期有两个网关进程在轮询同一个队列，没有这一步它们会同时通知
         （手机响两次）。返回 False 表示别人正拿着，本轮跳过这一条。
         """
-        data = await self._post(
-            f"/announcements/{task_id}/claim", json={"owner": owner, "ttl": ttl}
-        )
+        payload: dict[str, Any] = {"owner": owner, "ttl": ttl}
+        if preempt:
+            # 抢占（持续通话里当场念）。老 task-server 不认这个键，当普通认领处理。
+            payload["preempt"] = True
+        data = await self._post(f"/announcements/{task_id}/claim", json=payload)
         return bool(data.get("granted"))

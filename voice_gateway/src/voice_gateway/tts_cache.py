@@ -49,7 +49,7 @@ CALL_GREETING = "在呢，你说。"
 def _fixed_phrases() -> frozenset[str]:
     # 延迟导入：dialog / __main__ 反过来也会用到本模块的东西时不成环。
     from .__main__ import DEFAULT_GREETING
-    from .dialog import HOTKEY_HELP, REPORT_DONE
+    from .dialog import APP_DECISION_HELP, HOTKEY_HELP, REPORT_DONE, WAITING_IGNORES_VOICE
 
     return frozenset(
         {
@@ -58,6 +58,8 @@ def _fixed_phrases() -> frozenset[str]:
             CALL_GREETING,
             REPORT_DONE,
             HOTKEY_HELP,
+            APP_DECISION_HELP,
+            WAITING_IGNORES_VOICE,
             # dialog.py
             "好的，有需要再打给我。",
             "现在没有需要确认的任务。",
@@ -86,10 +88,10 @@ def _fixed_phrases() -> frozenset[str]:
 
 
 def _fixed_suffixes() -> tuple[str, ...]:
-    from .dialog import HOTKEY_HELP, REPORT_DONE
+    from .dialog import APP_DECISION_HELP, HOTKEY_HELP, REPORT_DONE
 
     # 顺序无所谓：split_fixed 会反复剥，直到尾巴不再是其中任何一个。
-    return (REPORT_DONE, HOTKEY_HELP)
+    return (REPORT_DONE, HOTKEY_HELP, APP_DECISION_HELP)
 
 
 FIXED_PHRASES: frozenset[str] = frozenset()

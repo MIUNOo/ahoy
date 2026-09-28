@@ -740,7 +740,7 @@ class _FakeTasksForOpening:
             raise TaskServerError("连不上")
         return [self._task, *self._queue]
 
-    async def mark_announced(self, task_id):
+    async def mark_announced(self, task_id, *, status=None):
         if task_id in self.fail_marks:
             from voice_gateway.taskclient import TaskServerError
 

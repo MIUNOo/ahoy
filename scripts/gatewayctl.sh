@@ -1,11 +1,18 @@
 #!/usr/bin/env bash
 # 两个网关进程的启停控制。
 #
-#   gatewayctl.sh [--dry-run] [start|stop|restart|status] [sip|ws|all]
+#   gatewayctl.sh [--dry-run] [start|stop|restart|status] [sip|ws|task|all]
 #
-#   sip（默认）  com.speech2agent.gateway    python -m voice_gateway            :8090
-#   ws           com.speech2agent.wsgateway  python -m voice_gateway.ws_server  :8092
-#   all          两个一起
+#   sip（默认）  com.speech2agent.gateway     python -m voice_gateway            :8090
+#   ws           com.speech2agent.wsgateway   python -m voice_gateway.ws_server  :8092
+#   task         com.speech2agent.taskserver  python -m task_server              :8091
+#   all          sip + ws（**不含 task**：all 一直是「两个网关」，别让老调用顺手
+#                把正在跑的任务也停了）
+#
+# task 是 2026-09-28 晚加的：常驻的 task-server 不会随拉代码换新，真机上就出过
+# 「网关已经会调取消接口、task-server 还是三天前的进程」——Mac 控制台「…」菜单
+# 里的「重启任务服务」走 `restart task`。重启会打断正在跑的任务（进程一死，
+# 执行中的 agent 跟着没了；重启后 recover_orphans 把它们记成中断）。
 #
 # 不写服务名就是 sip。这是为了向后兼容：phone.sh 和 README 里到处是
 # `gatewayctl.sh status` 这种不带参数的调用，它们说的都是老的那个 SIP 网关，
@@ -69,8 +76,16 @@ select_service() {
             SVC_DESC="WS 网关"
             SVC_PORT_DESC="App WebSocket"
             ;;
+        task|taskserver)
+            SVC_LABEL=com.speech2agent.taskserver
+            SVC_MODULE=task_server
+            SVC_PORT=8091
+            SVC_PIDFILE="${TMPDIR:-/tmp}/speech2agent-taskserver.pid"
+            SVC_DESC="任务服务"
+            SVC_PORT_DESC="task-server HTTP"
+            ;;
         *)
-            echo "未知服务：${1}（可选 sip / ws / all）" >&2
+            echo "未知服务：${1}（可选 sip / ws / task / all）" >&2
             return 1
             ;;
     esac
@@ -250,11 +265,12 @@ restart() {
 
 usage() {
     cat >&2 <<'USAGE'
-用法: gatewayctl.sh [--dry-run] [start|stop|restart|status] [sip|ws|all]
+用法: gatewayctl.sh [--dry-run] [start|stop|restart|status] [sip|ws|task|all]
   stop 会一直关到下次 start（重启也不自启）；--dry-run 只打印要执行的 launchctl
-  sip  SIP 网关（默认）  com.speech2agent.gateway    :8090
-  ws   WS 网关           com.speech2agent.wsgateway  :8092  原生 App 走这条
-  all  两个一起
+  sip   SIP 网关（默认）  com.speech2agent.gateway     :8090
+  ws    WS 网关           com.speech2agent.wsgateway   :8092  原生 App 走这条
+  task  任务服务          com.speech2agent.taskserver  :8091  重启会打断正在跑的任务
+  all   sip + ws（不含 task）
 USAGE
 }
 
@@ -270,6 +286,7 @@ case "$TARGET" in
     all)          SERVICES="sip ws" ;;
     sip|gateway)  SERVICES="sip" ;;
     ws)           SERVICES="ws" ;;
+    task|taskserver) SERVICES="task" ;;
     *)            usage; exit 1 ;;
 esac
 

@@ -540,7 +540,7 @@ class FakeTasks:
                 return item
         raise TaskServerError(f"没有任务 {task_id}")
 
-    async def mark_announced(self, task_id):
+    async def mark_announced(self, task_id, *, status=None):
         self.marked.append(task_id)
 
     async def decide_permission(self, request_id, decision):
@@ -1640,8 +1640,9 @@ class TestPlayedReportsAreFullScripts:
             _announcement(status="needs_confirm", text="要我 curl 一下吗？")
         )
         assert "要我 curl 一下吗？" in spoken[0]
-        assert "按 1" in spoken[0] and "批准" in spoken[0]
-        assert "否决" in spoken[0]
+        # App 路径只说决定用的三个键（2026-09-28 晚）：批准只认按键。
+        assert "按 1 批准，按 2 拒绝，按 5 以后都自动批准。" in spoken[0]
+        assert "听进度" not in spoken[0]
         assert spoken[0].endswith("汇报完毕。")
 
 
@@ -1972,3 +1973,63 @@ class TestTalkInterruptFrame:
     async def test_interrupt_without_a_session_does_nothing(self):
         client = _client(FakeServerConn(), FakeTasks())
         await client.interrupt_agent()  # 不抛
+
+
+class TestCallStateCarriesAutoApprove:
+    """通话状态栏在等批准时显示「自动批准已开」（2026-09-28 晚）。"""
+
+    async def test_active_call_state_says_whether_auto_is_on(self):
+        class Tasks(FakeTasks):
+            async def auto_enabled(self):
+                return True
+
+        fake = FakeServerConn()
+        notify = ws_server._call_state_notifier(WsConnection(fake), Tasks())
+        await notify(True, "waiting")
+        assert fake.text_frames == [
+            {"type": "call_state", "active": True, "phase": "waiting", "auto_approve": True}
+        ]
+
+    async def test_unknown_auto_state_is_left_out_not_made_up(self):
+        class Tasks(FakeTasks):
+            async def auto_enabled(self):
+                raise TaskServerError("连不上")
+
+        fake = FakeServerConn()
+        notify = ws_server._call_state_notifier(WsConnection(fake), Tasks())
+        await notify(True, "listening")
+        await notify(False, "listening")
+        assert fake.text_frames == [
+            {"type": "call_state", "active": True, "phase": "listening"},
+            {"type": "call_state", "active": False, "phase": "listening"},
+        ]
+
+    async def test_the_protocol_table_lists_waiting(self):
+        doc = ws_server.__doc__ or ""
+        assert "waiting" in doc and "auto_approve" in doc
+
+
+class TestInCallPreempt:
+    def test_only_a_connection_that_can_speak_and_is_in_a_call_counts(self):
+        class C:
+            def __init__(self, can, call):
+                self.can_report, self.in_call = can, call
+
+        assert ws_server.in_call_now([C(True, True)]) is True
+        assert ws_server.in_call_now([C(True, False), C(False, True)]) is False
+        assert ws_server.in_call_now([]) is False
+
+
+class TestPlayReportSettlesOnlyTheRoundItRead:
+    async def test_mark_carries_the_status_that_was_read(self):
+        seen: list[tuple[str, str | None]] = []
+
+        class Tasks(FakeTasks):
+            async def mark_announced(self, task_id, *, status=None):
+                seen.append((task_id, status))
+
+        fake = FakeServerConn()
+        tasks = Tasks([_session("s1")])
+        client, _spoken = _report_client(fake, tasks)
+        await client.play_report(_announcement(status="needs_confirm", text="要我删吗？"))
+        assert seen == [("t-1", "needs_confirm")]

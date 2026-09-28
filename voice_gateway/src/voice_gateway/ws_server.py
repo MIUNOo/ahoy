@@ -34,7 +34,7 @@
   S→C        ``report {session_id, task_id, text, kind}`` 有播报要念，响铃
   S→C        ``report_taken {task_id, reason}``      别人接走了 / 超时 / 被拒，收铃
   S→C        ``status {count, clients, usage}``      状态快照，答上面那一帧（每行带 platform；usage 是今日花费）
-  S→C        ``call_state {active, phase}``          持续通话状态：phase = listening / thinking / speaking / working
+  S→C        ``call_state {active, phase, auto_approve?}`` 持续通话状态：phase = listening / thinking / speaking / working / waiting；auto_approve = 自动批准开着没（查不到就不带）
   S→C        ``error {message, code?}``              出错；``code=unauthorized`` 是 token 不对，紧接着关连接
   =========  =====================================  ===================================
 
@@ -65,8 +65,12 @@ silero-vad 当门（:mod:`voice_gateway.gate`）：有人声才开一条 ASR 请
 
 **agent 干活时关语音，按住才能打断（2026-09-28 用户拍板）**：通话里门还看绑着
 的 agent 会话的状态——任务在跑（``running``）门关着，Mac 不开 ASR、不花钱，
-旁边的说话也不会被当成指令；任务停下来等你（``waiting``：批准 / 选项 / 计划）
-门打开，直接开口回答；空闲时开。这时 ``call_state.phase`` 是 ``working``。
+旁边的说话也不会被当成指令；空闲时开。这时 ``call_state.phase`` 是 ``working``。
+**任务停下来等你（``waiting``：批准 / 选项 / 计划）门也关着**（2026-09-28 晚，
+推翻了早些时候「等你时门打开、开口说批准」）：``phase`` 是 ``waiting``，决定只认
+拨号键 1 / 2 / 5（``hotkey``）、屏幕上的权限按钮和自动模式；这条连接的
+DialogRouter 也不再把说出口的话当成批准 / 否决（``voice_decisions=False``）。
+念「要你批准」时末尾是「按 1 批准，按 2 拒绝，按 5 以后都自动批准。」
 要插话发 ``talk_interrupt``（通话里、通话外都认）：服务端先
 ``POST /sessions/{id}/cancel`` 停掉当前任务（task-server 用 Agent SDK 的
 ``interrupt()`` 让模型停在当前这一步，会话保持可继续、不回拨），再停掉正在
@@ -129,7 +133,8 @@ from .constants import BYTES_PER_FRAME
 from .tts_cache import CALL_GREETING, CachedTts
 from .usage import process_ledger
 from .vad import VoiceActivityDetector
-from .dialog import DialogRouter, render_announcement
+from .dialog import APP_DECISION_HELP, DialogRouter, render_announcement
+from .gate import AGENT_WAITING
 from .notifier import BarkNotifier, ReportBroker, WsNotifier
 from .registry import CallContext
 from .session import CallSession
@@ -696,7 +701,9 @@ class AppClient:
 
         async def mark() -> None:
             nonlocal marked
-            await self._tasks.mark_announced(item.task_id)
+            # 带上念的是哪一轮：念一条「要你批准」的途中任务被批掉、跑完了，
+            # 服务端就不销——done 的那条汇报还得念（2026-09-28 晚真机丢过一条）。
+            await self._tasks.mark_announced(item.task_id, status=item.status)
             marked = True
 
         # 用和电话回拨（__main__._opening）同一份规则拼稿子：结尾要有「汇报
@@ -704,7 +711,7 @@ class AppClient:
         # 提示——App 的热键排是同一套数字，念法不必分家。这里没有
         # DialogRouter.pending 可传，退化成只用 item.announcement 当 prompt
         # 的空壳（同一份退化规则，见 dialog.resolve_decision）。
-        script = render_announcement(item)
+        script = render_announcement(item, confirm_help=APP_DECISION_HELP)
         if not (item.announcement or "").strip() or not script.strip():
             # **这条以前是静默的**：稿子被上游清洗成空串时，用户那头的表现是
             # 「接了电话一声不吭」（或者只听见一句「汇报完毕」）——和「TTS 挂了」
@@ -1029,7 +1036,15 @@ def app_dispatcher(hub: EventHub, tasks: TaskClient) -> AnnouncementDispatcher:
             ),
         ],
         owner="app",
+        # 有连接正在持续通话：这条播报就该在通话里当场念，别人的租约直接拿过来
+        # （见 announcer 模块文档「持续通话里抢占」）。
+        preempt=lambda _item: in_call_now(hub.clients),
     )
+
+
+def in_call_now(clients) -> bool:
+    """有没有哪条能出声的连接此刻正在持续通话里。"""
+    return any(c.can_report and c.in_call for c in clients)
 
 
 def _notifiers(conn: WsConnection):
@@ -1047,9 +1062,22 @@ def _notifiers(conn: WsConnection):
     return on_asr, on_say_start, on_say_end
 
 
-def _call_state_notifier(conn: WsConnection):
+def _call_state_notifier(conn: WsConnection, tasks: TaskClient | None = None):
+    """``call_state`` 帧。通话中顺带报自动批准开着没（``auto_approve``）：
+
+    App 状态栏在等批准时要显示「自动批准已开」的小标记，而 App 自己没有地方
+    读这个开关。每次状态变化问一次 task-server（本机 GET，状态栏一次通话里
+    也就变几十次）；问不到就不带这个键，App 那边就不显示标记——不编一个值。
+    """
+
     async def on_call_state(active: bool, phase: str) -> None:
-        await conn.send_text("call_state", active=active, phase=phase)
+        fields: dict[str, object] = {"active": active, "phase": phase}
+        if active and tasks is not None:
+            try:
+                fields["auto_approve"] = await tasks.auto_enabled()
+            except TaskServerError as exc:
+                log.debug("查不到自动批准开关，call_state 不带它", error=str(exc))
+        await conn.send_text("call_state", **fields)
 
     return on_call_state
 
@@ -1112,6 +1140,8 @@ def _make_session(
     *,
     agent_state=None,
     on_interrupt=None,
+    tasks: TaskClient | None = None,
+    dtmf_handler=None,
 ) -> CallSession:
     on_asr, on_say_start, on_say_end = _notifiers(conn)
     return CallSession(
@@ -1123,7 +1153,7 @@ def _make_session(
         # 没有需要靠声学去猜的东西。电话链路照旧。
         vad=None,
         responder=router,
-        dtmf_handler=router.handle_dtmf,
+        dtmf_handler=dtmf_handler or router.handle_dtmf,
         # **不在这里问候**。CallSession 一起来就念的话，那一刻 App 还停在
         # 会话列表页 —— 二进制帧到了没人放，用户从头到尾没听见「你好，我在」。
         # 语义上这句话属于「进了会话」，所以挪到第一次 session_open 绑定成功
@@ -1140,7 +1170,7 @@ def _make_session(
         call_preroll_ms=settings.call_preroll_ms,
         call_hangover_ms=settings.call_hangover_ms,
         call_unmute_guard_ms=settings.call_unmute_guard_ms,
-        on_call_state=_call_state_notifier(conn),
+        on_call_state=_call_state_notifier(conn, tasks),
         on_notice=_uplink_notifier(conn),
         # 按住打断（2026-09-28）：门看绑着的会话在不在干活；打断时停掉它。
         agent_state=agent_state,
@@ -1254,11 +1284,25 @@ async def run_session(conn: WsConnection) -> None:
                 usage=ledger,
                 on_budget=budget_notice,
             )
-            router = DialogRouter(tasks, context.caller_number)
+            # voice_decisions=False：App 这条路上批准 / 否决只认按键和屏幕按钮，
+            # 说出口的话不再被当成批准（2026-09-28 晚，见 dialog.DialogRouter）。
+            router = DialogRouter(tasks, context.caller_number, voice_decisions=False)
+            router.awaiting_decision = lambda: client.agent_status == AGENT_WAITING
+
+            async def handle_dtmf(digit: str) -> str | None:
+                reply = await router.handle_dtmf(digit)
+                # 按了 5（或者 1 / 2 让状态变了）：状态栏的「自动批准已开」跟上。
+                # 状态本身会随 session 事件变，这里只补「状态没变、开关变了」那一种。
+                await session.refresh_call_state()
+                return reply
+
             async def interrupt_agent() -> None:
                 # 派活对准的是 router 那个会话（没 session_open 就派活时服务端
                 # 替它选的也在那儿），绑定的优先。
                 await client.interrupt_agent(client.agent_session_id or router.agent_session_id)
+                # 停成功了（失败会抛，到不了这里）：松手后那句是新指令，别被
+                # 「还在等批准」挡掉。
+                router.note_interrupted()
 
             session = _make_session(
                 conn,
@@ -1269,6 +1313,8 @@ async def run_session(conn: WsConnection) -> None:
                 on_control=client.handle_control,
                 agent_state=lambda: client.agent_status,
                 on_interrupt=interrupt_agent,
+                tasks=tasks,
+                dtmf_handler=handle_dtmf,
             )
             client.on_agent_status = session.agent_state_changed
             # 问候语的任务。留着引用有两个用处：不留的话 asyncio 只持弱引用，

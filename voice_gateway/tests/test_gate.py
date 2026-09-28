@@ -137,10 +137,11 @@ class TestVoiceGateRule:
 
         assert voice_gate_open("running", speaking=False) is False
 
-    def test_waiting_for_you_opens(self):
+    def test_waiting_for_you_closes(self):
+        """2026-09-28 晚推翻了「等你时门打开」：决定只认按键和屏幕按钮。"""
         from voice_gateway.gate import voice_gate_open
 
-        assert voice_gate_open("waiting", speaking=False) is True
+        assert voice_gate_open("waiting", speaking=False) is False
 
     def test_agent_speaking_closes_whatever_the_state(self):
         from voice_gateway.gate import voice_gate_open

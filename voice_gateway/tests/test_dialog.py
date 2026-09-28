@@ -464,3 +464,93 @@ class TestAgentSessionBinding:
         await router("再改一行")
         assert client.dispatched_sessions == [None, "s7"]
         assert told == ["s7"]
+
+
+class TestAppPathOnlyKeysDecide:
+    """App 路径（2026-09-28 晚）：批准只认按键 / 屏幕按钮 / 自动模式，
+    说出口的话不再被当成批准，也不在等批准时派成新任务。"""
+
+    async def test_saying_approve_does_not_approve(self):
+        client = FakeClient(waiting=["t-1"])
+        router = DialogRouter(client, "app", voice_decisions=False)
+        await router.arm()
+        await router("批准。")
+        assert client.approved == [] and client.denied == []
+
+    async def test_saying_anything_while_waiting_is_not_dispatched(self):
+        """真机：「批准。」「嗯。」被派成两个新任务，排在等批准的那个后面。"""
+        from voice_gateway.dialog import WAITING_IGNORES_VOICE
+
+        client = FakeClient(waiting=["t-1"])
+        router = DialogRouter(client, "app", voice_decisions=False)
+        router.awaiting_decision = lambda: True
+        for text in ("批准。", "嗯。", "帮我看看日志"):
+            assert await router(text) == WAITING_IGNORES_VOICE
+        assert client.dispatched == []
+        assert client.approved == []
+
+    async def test_after_a_successful_interrupt_the_next_sentence_is_dispatched(self):
+        client = FakeClient(waiting=["t-1"])
+        router = DialogRouter(client, "app", voice_decisions=False)
+        router.awaiting_decision = lambda: True
+        router.note_interrupted()
+        await router("改成用 Go 写")
+        assert client.dispatched == [("改成用 Go 写", "app")]
+        # 只放行这一句
+        assert await router("再加个测试") != "收到，完成之后回拨给你。"
+        assert len(client.dispatched) == 1
+
+    async def test_status_still_works_while_waiting(self):
+        client = FakeClient(waiting=["t-1"])
+        router = DialogRouter(client, "app", voice_decisions=False)
+        router.awaiting_decision = lambda: True
+        await router("现在进度怎么样")
+        assert client.status_calls == 1
+
+    async def test_dialpad_still_approves(self):
+        client = FakeClient(waiting=["t-1"])
+        router = DialogRouter(client, "app", voice_decisions=False)
+        await router.handle_dtmf("1")
+        assert client.approved == ["t-1"]
+
+    async def test_dialpad_refreshes_a_stale_decision_first(self):
+        """屏幕按钮先把 t-1 批掉了，手上的 pending 过期；按 1 该批的是新的 t-2。"""
+        client = FakeClient(waiting=["t-1"])
+        router = DialogRouter(client, "app", voice_decisions=False)
+        await router.arm()
+        client._waiting = ["t-2"]
+        await router.handle_dtmf("1")
+        assert client.approved == ["t-2"]
+
+    async def test_phone_path_keeps_voice_approval(self):
+        """SIP 电话那条老路不变：没有屏幕按钮，「可以」仍能放行。"""
+        client = FakeClient(waiting=["t-1"])
+        router = DialogRouter(client, "1000")
+        await router.arm()
+        await router("可以")
+        assert client.approved == ["t-1"]
+
+
+class TestAppDecisionPrompt:
+    def test_confirm_prompt_ends_with_the_three_keys(self):
+        from voice_gateway.dialog import APP_DECISION_HELP, render_announcement
+        from voice_gateway.taskclient import PendingAnnouncement
+
+        item = PendingAnnouncement(
+            task_id="t-1", status="needs_confirm", announcement="要我删掉它吗？", instruction="x"
+        )
+        script = render_announcement(item, confirm_help=APP_DECISION_HELP)
+        assert APP_DECISION_HELP == "按 1 批准，按 2 拒绝，按 5 以后都自动批准。"
+        assert script == "要我删掉它吗？ 按 1 批准，按 2 拒绝，按 5 以后都自动批准。 汇报完毕。"
+
+    def test_the_key_sentence_is_a_cached_tail(self):
+        from voice_gateway.dialog import APP_DECISION_HELP, WAITING_IGNORES_VOICE
+        from voice_gateway.tts_cache import is_fixed, split_fixed
+
+        parts = split_fixed(f"要我删掉它吗？ {APP_DECISION_HELP} 汇报完毕。")
+        assert parts == [
+            ("要我删掉它吗？", False),
+            (APP_DECISION_HELP, True),
+            ("汇报完毕。", True),
+        ]
+        assert is_fixed(WAITING_IGNORES_VOICE)

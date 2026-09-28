@@ -166,3 +166,35 @@ def test_dry_run_via_environment(env):
     assert result.returncode == 0
     assert "[dry-run]" in result.stdout
     assert mutating(env) == []
+
+
+# ── 任务服务（2026-09-28 晚：Mac 控制台「重启任务服务」）──────────────
+
+TASK_LABEL = "com.speech2agent.taskserver"
+
+
+@pytest.fixture
+def task_env(env):
+    agents = Path(env["HOME"]) / "Library" / "LaunchAgents"
+    (agents / f"{TASK_LABEL}.plist").write_text("<plist/>")
+    return env
+
+
+def test_restart_task_kickstarts_the_task_server(task_env):
+    result = run(task_env, "restart", "task")
+    assert result.returncode == 0, result.stderr
+    assert mutating(task_env) == [f"kickstart -k {gui(TASK_LABEL)}"]
+    assert "任务服务" in result.stdout
+
+
+def test_dry_run_restart_task(task_env):
+    result = run(task_env, "--dry-run", "restart", "task")
+    assert result.returncode == 0
+    assert f"[dry-run] launchctl kickstart -k {gui(TASK_LABEL)}" in result.stdout
+    assert mutating(task_env) == []
+
+
+def test_all_still_means_the_two_gateways_only(task_env):
+    """all 一直是「两个网关」：老调用不该顺手把正在跑的任务也停了。"""
+    result = run(task_env, "--dry-run", "stop", "all")
+    assert TASK_LABEL not in result.stdout

@@ -552,3 +552,57 @@ class TestSseFrame:
         """SSE 靠换行分帧，data 里混进真换行就是把一条事件劈成两半。"""
         frame = sse_frame(Event(seq=1, type="transcript", data={"text": "第一行\n第二行"}))
         assert frame.decode("utf-8").count("\n") == 4  # id / event / data / 空行
+
+
+class TestHealthSaysWhatThisProcessCanDo:
+    """常驻进程是不是旧代码（2026-09-28 晚：task-server 三天没重启，打断一路 404）。"""
+
+    def test_capabilities_include_cancel(self, client):
+        body = client.get("/health").json()
+        assert "cancel" in body["capabilities"]
+        assert "claim_preempt" in body["capabilities"]
+        assert body["started_at"] > 0
+        assert body["uptime_seconds"] >= 0
+
+    def test_the_busy_fields_the_console_reads_are_still_there(self, client):
+        body = client.get("/health").json()
+        assert "active" in body and "running_sessions" in body
+
+
+class TestClaimPreempt:
+    def test_preempt_takes_over_someone_elses_lease(self, client, store, workspace):
+        task = _make_task(store, workspace)
+        url = f"/announcements/{task.id}/claim"
+        assert client.post(url, json={"owner": "sip"}).json()["granted"] is True
+        assert client.post(url, json={"owner": "app"}).json()["granted"] is False
+        taken = client.post(url, json={"owner": "app", "preempt": True}).json()
+        assert taken == {"granted": True, "owner": "app"}
+        assert client.post(url, json={"owner": "sip"}).json()["granted"] is False
+
+
+class TestAnnouncedOnlySettlesTheRoundThatWasRead:
+    def test_a_status_that_moved_on_is_not_settled(self, client, store, workspace):
+        """念「要你批准」的途中任务被批掉、跑完了：done 的汇报不能被一并吞掉。"""
+        task = _make_task(store, workspace)
+        store.transition(task.id, TaskStatus.RUNNING)
+        store.transition(task.id, TaskStatus.NEEDS_CONFIRM)
+        store.transition(task.id, TaskStatus.RUNNING)
+        store.transition(task.id, TaskStatus.DONE, announcement="做完了。")
+        response = client.post(f"/tasks/{task.id}/announced", params={"status": "needs_confirm"})
+        assert response.status_code == 200
+        assert store.get(task.id).announced is False
+        assert [t.id for t in store.pending_announcements()] == [task.id]
+
+    def test_the_matching_status_is_settled(self, client, store, workspace):
+        task = _make_task(store, workspace)
+        store.transition(task.id, TaskStatus.RUNNING)
+        store.transition(task.id, TaskStatus.DONE, announcement="做完了。")
+        client.post(f"/tasks/{task.id}/announced", params={"status": "done"})
+        assert store.get(task.id).announced is True
+
+    def test_without_status_it_settles_as_before(self, client, store, workspace):
+        task = _make_task(store, workspace)
+        store.transition(task.id, TaskStatus.RUNNING)
+        store.transition(task.id, TaskStatus.DONE, announcement="做完了。")
+        client.post(f"/tasks/{task.id}/announced")
+        assert store.get(task.id).announced is True

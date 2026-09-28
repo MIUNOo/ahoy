@@ -32,16 +32,20 @@ class FakeTasks:
         self.marked: list[str] = []
         self.attempts: list[str] = []
         self.claims: list[tuple[str, str]] = []
+        self.preempts: list[bool] = []
         # 认领接口的答复。None = 一律准；否则按 task_id 查表。
         self.claim_answers: dict[str, bool] | None = None
         self.claim_fails = False
         self._fail = fail
         self._attempt_fail = attempt_fail
 
-    async def claim_announcement(self, task_id, *, owner, ttl=90.0):
+    async def claim_announcement(self, task_id, *, owner, ttl=90.0, preempt=False):
         if self.claim_fails:
             raise TaskServerError("认领不了")
         self.claims.append((task_id, owner))
+        self.preempts.append(preempt)
+        if preempt:
+            return True
         if self.claim_answers is None:
             return True
         return self.claim_answers.get(task_id, True)
@@ -51,7 +55,7 @@ class FakeTasks:
             raise TaskServerError("连不上")
         return self.pending
 
-    async def mark_announced(self, task_id):
+    async def mark_announced(self, task_id, *, status=None):
         self.marked.append(task_id)
 
     async def record_announce_attempt(self, task_id):
@@ -61,16 +65,26 @@ class FakeTasks:
 
 
 class FakeAri:
-    def __init__(self, *, fail: bool = False, busy: bool = False, channels_fail=False) -> None:
+    def __init__(
+        self, *, fail: bool = False, busy: bool = False, channels_fail=False,
+        endpoint: str | None = "online",
+    ) -> None:
         self.calls: list[tuple[str, tuple[str, ...]]] = []
         self._fail = fail
         self._busy = busy
         self._channels_fail = channels_fail
+        # 分机注册状态。None = 查询失败。
+        self._endpoint = endpoint
 
     async def active_channels(self):
         if self._channels_fail:
             raise AriError("查不到")
         return [{"id": "chan-x"}] if self._busy else []
+
+    async def endpoint_state(self, technology, resource):
+        if self._endpoint is None:
+            raise AriError("查不到分机")
+        return self._endpoint
 
     async def originate(self, endpoint, *, app_args=(), caller_id=None, **_kw):
         if self._fail:
@@ -671,3 +685,103 @@ class TestInCallPlaysDirectly:
         assert calling.played == ["t-9"]
         assert calling.reports == [], "用户就在电话上，不响铃"
         assert idle.reports == [] and idle.played == []
+
+
+# ── 2026-09-28 晚：通话中的汇报当场念，别被冷却和别的进程的租约挡住 ──────
+
+
+class TestCooldownIsPerStatus:
+    async def test_done_right_after_the_approval_prompt_is_not_cooled_down(self):
+        """真机：念完「要你批准」40 秒后任务做完了，done 的汇报被同一个任务的
+        120 秒冷却挡了两分钟，期间被 SIP 进程抢走。"""
+        target = FakeTarget()
+        target.in_call = True
+        tasks = FakeTasks([_item("t-1", status="needs_confirm")])
+        dispatcher = AnnouncementDispatcher(tasks, [_ws(tasks, [target])], cooldown=120.0)
+        assert await dispatcher.run_once() == 1
+        tasks.pending = [_item("t-1", status="done", announcement="做完了。")]
+        assert await dispatcher.run_once() == 1
+        assert target.played == ["t-1", "t-1"]
+
+    async def test_the_same_status_is_still_cooled_down(self):
+        target = FakeTarget(play_ok=False)
+        target.in_call = True
+        tasks = FakeTasks([_item("t-1", status="done")])
+        dispatcher = AnnouncementDispatcher(tasks, [_ws(tasks, [target])], cooldown=120.0)
+        await dispatcher.run_once()
+        await dispatcher.run_once()
+        assert target.played == ["t-1"]
+
+
+class TestPreemptInCall:
+    async def test_in_call_claims_with_preempt(self):
+        """SIP 进程拿着租约（去拨一个没注册的分机）时，通话里的这条照样当场念。"""
+        target = FakeTarget()
+        target.in_call = True
+        tasks = FakeTasks([_item("t-1")])
+        tasks.claim_answers = {"t-1": False}  # 别人拿着
+        dispatcher = AnnouncementDispatcher(
+            tasks, [_ws(tasks, [target])], owner="app", preempt=lambda _i: True
+        )
+        assert await dispatcher.run_once() == 1
+        assert tasks.preempts == [True]
+        assert target.played == ["t-1"] and target.reports == [], "不响铃，当场念"
+
+    async def test_not_in_call_respects_the_other_lease(self):
+        target = FakeTarget()
+        tasks = FakeTasks([_item("t-1")])
+        tasks.claim_answers = {"t-1": False}
+        dispatcher = AnnouncementDispatcher(
+            tasks, [_ws(tasks, [target])], owner="app", preempt=lambda _i: False
+        )
+        assert await dispatcher.run_once() == 0
+        assert tasks.preempts == [False]
+        assert target.reports == [] and target.played == []
+
+    async def test_a_broken_preempt_probe_falls_back_to_a_plain_claim(self):
+        def boom(_item):
+            raise RuntimeError("炸了")
+
+        tasks = FakeTasks([_item("t-1")])
+        target = FakeTarget()
+        target.in_call = True
+        dispatcher = AnnouncementDispatcher(tasks, [_ws(tasks, [target])], owner="app", preempt=boom)
+        assert await dispatcher.run_once() == 1
+        assert tasks.preempts == [False]
+
+
+class TestInCallQueuesBehindSpeech:
+    async def test_a_report_waits_for_the_current_sentence_then_plays(self):
+        """agent 正在说别的：排队念完再说，不丢、不改成来电。"""
+        gate = asyncio.Event()
+        order: list[str] = []
+
+        class SpeakingTarget(FakeTarget):
+            async def play_report(self, item):
+                await gate.wait()
+                order.append(item.task_id)
+                return True
+
+        target = SpeakingTarget()
+        target.in_call = True
+        tasks = FakeTasks([_item("t-1")])
+        dispatcher = AnnouncementDispatcher(tasks, [_ws(tasks, [target])])
+        run = asyncio.create_task(dispatcher.run_once())
+        await asyncio.sleep(0.02)
+        assert order == [] and target.reports == []
+        gate.set()
+        assert await run == 1
+        assert order == ["t-1"] and target.reports == []
+
+
+class TestSipSkipsAnUnregisteredPhone:
+    async def test_offline_extension_is_not_ready(self):
+        """分机没注册：别认领、别拨（拨了只会 Allocation failed，还占 90 秒租约）。"""
+        tasks, ari = FakeTasks([_item()]), FakeAri(endpoint="offline")
+        assert await _dispatcher(tasks, ari, owner="sip").run_once() == 0
+        assert ari.calls == [] and tasks.claims == []
+
+    @pytest.mark.parametrize("endpoint", ["online", "unknown", None])
+    async def test_online_unknown_or_unqueryable_still_dials(self, endpoint):
+        tasks, ari = FakeTasks([_item()]), FakeAri(endpoint=endpoint)
+        assert await _dispatcher(tasks, ari).run_once() == 1

@@ -129,6 +129,19 @@ class AriClient:
         """当前所有活跃通道。回拨前用它判断线路是否空闲。"""
         return (await self._request("GET", "/channels")).json()
 
+    async def endpoint_state(self, technology: str, resource: str) -> str:
+        """分机此刻的注册状态：``online`` / ``offline`` / ``unknown``。
+
+        回拨前看一眼：软电话没注册（``offline``）时拨出去只会换回一句
+        ``Allocation failed``，还白白占掉那条播报 90 秒的认领租约。
+        """
+        data = (
+            await self._request(
+                "GET", f"/endpoints/{_esc(technology)}/{_esc(resource)}"
+            )
+        ).json()
+        return str(data.get("state") or "unknown") if isinstance(data, dict) else "unknown"
+
     async def set_channel_var(self, channel_id: str, name: str, value: str) -> None:
         await self._request(
             "POST",

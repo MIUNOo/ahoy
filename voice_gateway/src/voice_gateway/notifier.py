@@ -413,6 +413,19 @@ class SipNotifier:
         if channels:
             log.debug("线路忙，本轮不回拨", channels=len(channels))
             return False
+        # 分机没注册就别认领、别拨（2026-09-28 晚）。以前照拨不误：每条播报
+        # 都先被这个进程认领走、拨一次 ``Allocation failed``，90 秒租约里 App
+        # 那边念不了——用户正在 App 的持续通话里，汇报却晚了一分半、甚至挂断
+        # 之后才改成来电打进来。只认 ``offline``：``unknown``（没开 qualify）
+        # 和查询失败都照旧放行，别因为查不到状态就把电话这条路整个关了。
+        try:
+            state = await self._ari.endpoint_state("PJSIP", self._extension)
+        except AriError as exc:
+            log.debug("查不到分机注册状态，照旧可拨", error=str(exc))
+            return True
+        if state == "offline":
+            log.debug("分机没注册，本轮不回拨", extension=self._extension)
+            return False
         return True
 
     def wants(self, item: PendingAnnouncement) -> bool:

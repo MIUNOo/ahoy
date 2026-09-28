@@ -41,6 +41,7 @@ from .transport import (
     TalkStart,
     Transport,
 )
+from .taskclient import interrupt_failure_message
 from .tts import TtsClient
 from .tts_cache import TtsBudgetExceeded
 from .uplink import NO_AUDIO_MESSAGE, CallUplinkStats, UtteranceTally
@@ -104,6 +105,10 @@ PHASE_SPEAKING = "speaking"    # agent 在说
 # agent 在干活，语音门关着（2026-09-28）。App 状态栏写「agent 在干活 · 语音已关」，
 # 右边按钮变成橙色「按住打断」。
 PHASE_WORKING = "working"
+# 任务停下来等你决定，语音门同样关着（2026-09-28 晚）：只认拨号键 1 / 2 / 5 和
+# 屏幕按钮。App 状态栏写「等你批准 · 按 1 批准 2 拒绝」。老 App 不认这一档，
+# 会当成「在听你说」。
+PHASE_WAITING = "waiting"
 
 Responder = Callable[[str], Awaitable[str | None]]
 # (是否在持续通话中, 阶段)
@@ -604,7 +609,7 @@ class CallSession:
         if not self._call_active:
             self._press_talk()
             return
-        # 持续通话里：门要是开着（任务在等你、你正说着一句），那句照常收尾；
+        # 持续通话里：门要是开着（agent 闲着、你正说着一句），那句照常收尾；
         # 门关上并且要求先安静一下——松手之后别立刻被余音又顶开。
         gate = self._gate
         if gate is not None and gate.force_close() and self._ptt_active:
@@ -618,9 +623,10 @@ class CallSession:
         assert self._on_interrupt is not None
         try:
             await self._on_interrupt()
-        except Exception:
+        except Exception as exc:
             self._log.exception("按住打断：停任务失败", t=self._t)
-            await self._notify("没能停下正在做的事，你说的话会排在它后面。")
+            # 横幅上说人话：404 = 任务服务还是没有取消接口的旧进程，要重启。
+            await self._notify(interrupt_failure_message(exc))
 
     async def _release_call_ptt(self, how: str) -> None:
         """持续通话里「按住打断」松开（或超时被替它松开）：这一句收尾，门回到规则表。"""
@@ -993,19 +999,25 @@ class CallSession:
         if self._ptt_active:
             # 正按着「按住打断」说话，或者门开着在收一句：那就是在听。
             return PHASE_LISTENING
-        if not voice_gate_open(self._agent_state_now(), speaking=False):
-            return PHASE_WORKING
+        agent = self._agent_state_now()
+        if not voice_gate_open(agent, speaking=False):
+            return PHASE_WAITING if agent == AGENT_WAITING else PHASE_WORKING
         return PHASE_LISTENING
 
-    async def _publish_call_state(self) -> None:
+    async def refresh_call_state(self) -> None:
+        """通话状态没变也再发一帧（按了 5 开关自动批准之后，状态栏那个小标记要跟上）。"""
+        if self._call_active:
+            await self._publish_call_state(force=True)
+
+    async def _publish_call_state(self, *, force: bool = False) -> None:
         """告诉 App 通话状态变了（状态栏：在听你说 / 在想 / agent 在说）。
 
-        只在变化时发；不在通话里时只发一次「结束了」，之后不再刷。
+        只在变化时发（``force`` 除外）；不在通话里时只发一次「结束了」，之后不再刷。
         """
         if self._on_call_state is None:
             return
         state = (self._call_active, self._phase() if self._call_active else PHASE_LISTENING)
-        if state == self._published_state:
+        if state == self._published_state and not force:
             return
         if not self._call_active and self._published_state is None:
             return

@@ -90,6 +90,16 @@ HOTKEY_HELP = (
     "按 1 批准，2 否决，3 听进度，4 切换 plan 模式，5 开关自动批准，0 重听，星号挂断。"
 )
 
+# App（持续通话 / 会话页）上念「要你批准」时末尾的按键提示（2026-09-28 晚）。
+# App 这条路上批准**只认按键**（见 DialogRouter 的 voice_decisions），所以
+# 提示只说决定用的那三个键，不念 3/4/0/星号那一整张表。固定句，进 TTS 缓存。
+APP_DECISION_HELP = "按 1 批准，按 2 拒绝，按 5 以后都自动批准。"
+
+# App 路径上任务在等你决定时说出口的话（2026-09-28 晚）：不派活、不当批准，
+# 告诉用户该怎么做。持续通话里门关着到不了这里；按住说话（老 App、或者打断
+# 没成功时）才会走到。固定句，进 TTS 缓存。
+WAITING_IGNORES_VOICE = "有个任务在等你批准，说话不算数：按 1 批准，按 2 拒绝；想换件事就按住打断再说。"
+
 # 汇报的结束语。电话里没有进度条，用户分不清"念完了"和"线路断了" ——
 # 反馈里那句"有的时候在汇报中途就结束"，有一部分其实是正常念完的短汇报。
 REPORT_DONE = "汇报完毕。"
@@ -119,7 +129,7 @@ WAITING_KIND = {
 }
 
 
-def _decision_text(decision: PendingDecision) -> str:
+def _decision_text(decision: PendingDecision, *, confirm_help: str = HOTKEY_HELP) -> str:
     if decision.kind == "choice":
         if not decision.options:
             # 正常的 choice 决策服务端至少会给一个选项——options 为空说明
@@ -134,11 +144,14 @@ def _decision_text(decision: PendingDecision) -> str:
         return f"{decision.prompt} {keys}，按 0 重听。"
     if decision.kind == "plan":
         return f"计划好了。{decision.prompt} 按 1 批准执行，按 7 听完整计划，按 2 否决。"
-    # confirm：1/2 就是通用意义上的批准/否决，没有专属措辞，念通用按键表即可。
-    return f"{decision.prompt} {HOTKEY_HELP}"
+    # confirm：1/2 就是通用意义上的批准/否决，没有专属措辞，念通用按键表即可
+    # （App 路径换成只说决定键的 APP_DECISION_HELP）。
+    return f"{decision.prompt} {confirm_help}"
 
 
-def decision_announcement(decision: PendingDecision, *, sign_off: bool = True) -> str:
+def decision_announcement(
+    decision: PendingDecision, *, sign_off: bool = True, confirm_help: str = HOTKEY_HELP
+) -> str:
     """把一个待决策拼成能念的播报稿。
 
     每个数字的含义都逐个念出来，不用 HOTKEY_HELP 那种固定串 —— 按键含义
@@ -153,7 +166,7 @@ def decision_announcement(decision: PendingDecision, *, sign_off: bool = True) -
     ``sign_off=False`` 给呼入开场白用：那句话不是一段汇报（不封锁指令），
     后面还要接别的内容，中间插一句"汇报完毕"会让用户以为可以挂了。
     """
-    text = _decision_text(decision)
+    text = _decision_text(decision, confirm_help=confirm_help)
     return finish_report(text) if sign_off else text
 
 
@@ -186,8 +199,12 @@ def render_announcement(
     *,
     pending: PendingDecision | None = None,
     sign_off: bool = True,
+    confirm_help: str = HOTKEY_HELP,
 ) -> str:
     """一条待播报项该念的完整稿子——电话回拨和 App 回拨共用这一份规则。
+
+    ``confirm_help``：「要你批准」末尾念哪句按键提示。App 路径传
+    :data:`APP_DECISION_HELP`（批准只认按键，只说 1 / 2 / 5）。
 
     M6 验收暴露的坑就在这里：WS 回拨（``ws_server.AppClient.play_report``）
     原来直接把 ``item.announcement`` 原文念出去，电话那边
@@ -202,7 +219,7 @@ def render_announcement(
     decision = resolve_decision(item, pending)
     if decision is None:
         return finish_report(item.announcement) if sign_off else item.announcement
-    return decision_announcement(decision, sign_off=sign_off)
+    return decision_announcement(decision, sign_off=sign_off, confirm_help=confirm_help)
 
 
 def waiting_notice(
@@ -294,9 +311,29 @@ class DialogRouter:
         client: TaskClient,
         caller_id: str,
         agent_session_id: str | None = None,
+        *,
+        voice_decisions: bool = True,
     ) -> None:
         self._client = client
         self._caller_id = caller_id
+        # 说出口的话能不能当成批准 / 否决（2026-09-28 晚）。
+        #
+        # **App 路径关掉**（ws_server 传 False）：等你批准时语音门本来就关着，
+        # 决定只认拨号键、屏幕按钮和自动模式——真机上说的「批准。」被当成新
+        # 指令派了出去、排在等批准的任务后面，那种事不许再有。关掉之后说的
+        # 话一律按原来的规则走（问进度 / 挂断 / 派活），不再去猜是不是批准。
+        #
+        # SIP 电话那条老路保持原样（默认 True）：电话上没有屏幕按钮，
+        # 「可以」「不行」仍是它的一种决定方式。
+        self._voice_decisions = voice_decisions
+        # 「这条连接绑着的会话此刻在等你决定吗」（ws_server 接 AppClient.agent_status）。
+        # 在等的话说出口的话**不派活**：派出去也只会排在那个等批准的任务后面，
+        # 用户点完批准之后才一条条冒出来——真机上「批准。」「嗯。」就是这么
+        # 变成两个任务的。只在 voice_decisions=False（App）时生效。
+        self.awaiting_decision: Callable[[], bool] | None = None
+        # 刚按住打断、取消已经发出去了：下一句是新指令，照派不误——那一刻
+        # task-server 的会话状态可能还没从 waiting 翻过来（事件流晚几百毫秒）。
+        self._interrupted = False
         # 绑定的 agent 会话变了就喊一声。App 没发过 session_open 就直接派活时，
         # 会话是服务端替它选的——不回一帧告诉它绑到了哪个，App 的终端页就不知道
         # 该订哪条 transcript。
@@ -363,6 +400,11 @@ class DialogRouter:
         按键表随当前挂着的决策改写：没有多选问题时 1 是批准，choice 挂着
         时 1234 临时变成选项。
         """
+        if not self._voice_decisions:
+            # App 路径：屏幕上的批准按钮也能把请求批掉，手上这份 pending 可能
+            # 早就过期了（拿着它按 1 只会换回一个 409 和「后台服务连不上」）。
+            # 按键前重新问一次服务端，一次本机 GET。
+            await self.arm()
         kind = self.pending.kind if self.pending else None
         intent = hotkeys_for(kind).get(digit)
         if intent is None:
@@ -389,7 +431,8 @@ class DialogRouter:
         return await self._dispatch(Decision(intent, choice_index=choice_index))
 
     async def __call__(self, text: str) -> str | None:
-        decision = classify(text, awaiting_confirmation=self.pending_task_id is not None)
+        awaiting = self._voice_decisions and self.pending_task_id is not None
+        decision = classify(text, awaiting_confirmation=awaiting)
         log.info("意图", intent=decision.intent.name, text=text[:60])
         return await self._dispatch(decision)
 
@@ -523,6 +566,10 @@ class DialogRouter:
 
         if not decision.instruction:
             return None
+        interrupted, self._interrupted = self._interrupted, False
+        if not self._voice_decisions and not interrupted and self._is_awaiting_decision():
+            log.info("任务在等你决定，这句话不派活", text=decision.instruction[:40])
+            return WAITING_IGNORES_VOICE
         reply = await self._client.dispatch(
             decision.instruction, self._caller_id, self.agent_session_id
         )
@@ -533,6 +580,19 @@ class DialogRouter:
             if self.on_agent_session is not None:
                 await self.on_agent_session(reply.agent_session_id)
         return reply.spoken
+
+    def note_interrupted(self) -> None:
+        """按住打断停任务成功了：下一句话是新指令，不因「还在等批准」被挡。"""
+        self._interrupted = True
+
+    def _is_awaiting_decision(self) -> bool:
+        if self.awaiting_decision is None:
+            return False
+        try:
+            return bool(self.awaiting_decision())
+        except Exception:
+            log.exception("awaiting_decision 钩子失败，按没在等处理")
+            return False
 
     def expect_confirmation(self, task_id: str) -> None:
         """告知路由器现在有个任务在等口头放行。

@@ -9,6 +9,7 @@
 /* Begin PBXBuildFile section */
 		0219F2614F5CDC7C6A460FE6 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 39FC0F568B60D6003BC9DCBD /* SettingsView.swift */; };
 		04EDD3F828985796779ADFF1 /* GatewayClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9D9B76238220EAB7F8CBDD7F /* GatewayClient.swift */; };
+		0B327EF426125D691BB82C6D /* SpendTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9FB8F32818231AD241998E5F /* SpendTests.swift */; };
 		0E2829AC5A01B4D76ED1320D /* ProtocolTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CF47C5798915795BCA7F85E9 /* ProtocolTests.swift */; };
 		113F739AE4ECD553EFB5CD6A /* MainThread.swift in Sources */ = {isa = PBXBuildFile; fileRef = 668443A9559FCE941019002F /* MainThread.swift */; };
 		12D421A9F9A9D151609D982F /* ClientFrame.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4695B7022AECE71D15C56167 /* ClientFrame.swift */; };
@@ -121,6 +122,7 @@
 		98B8B42BC3F11DE58A90282A /* RootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RootView.swift; sourceTree = "<group>"; };
 		9D9B76238220EAB7F8CBDD7F /* GatewayClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GatewayClient.swift; sourceTree = "<group>"; };
 		9E1096B04EA1C6DDD23D01ED /* ConnectionFailure.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnectionFailure.swift; sourceTree = "<group>"; };
+		9FB8F32818231AD241998E5F /* SpendTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpendTests.swift; sourceTree = "<group>"; };
 		BB73AA07F4DAF4601B0ED2DF /* CallProvider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CallProvider.swift; sourceTree = "<group>"; };
 		BD0383D58158255E9B5B60B2 /* Speech2Agent.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Speech2Agent.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		BF485372F9F4D82307E6CDB3 /* Speech2Agent-iOS.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = "Speech2Agent-iOS.app"; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -166,6 +168,7 @@
 				C1E727FEA826D375F0374767 /* ConsoleHomeTests.swift */,
 				9697AAA64008234F872A0B79 /* ConsolePairingTests.swift */,
 				CF47C5798915795BCA7F85E9 /* ProtocolTests.swift */,
+				9FB8F32818231AD241998E5F /* SpendTests.swift */,
 			);
 			path = Tests;
 			sourceTree = "<group>";
@@ -448,6 +451,7 @@
 				0E2829AC5A01B4D76ED1320D /* ProtocolTests.swift in Sources */,
 				27C13E6DE59C7183CB43C89D /* ReportHandoff.swift in Sources */,
 				59820B2E4B1053BE37723F54 /* ServerFrame.swift in Sources */,
+				0B327EF426125D691BB82C6D /* SpendTests.swift in Sources */,
 				B09D0E1B7AED29DDC7F6EAB7 /* TerminalLine.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

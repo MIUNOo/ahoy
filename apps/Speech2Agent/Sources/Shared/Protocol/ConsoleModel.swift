@@ -144,6 +144,51 @@ struct ServiceHealth: Equatable, Sendable {
     }
 }
 
+extension ServiceHealth {
+    /// 今日花费：「≈ ¥0.42」+「识别 3 分 12 秒 · 合成 1840 字」（2026-09-28）。
+    ///
+    /// 接近上限（服务端 `near_cap`，默认 80%）时整行变红并说清是哪一项快到了；
+    /// 到了上限说「已停用」。网关没开 / 老网关不报 → 「未知」，不编一个 ¥0。
+    static func spend(_ usage: UsageReport?, gateway: GatewayConsole.SwitchState) -> ServiceHealth {
+        guard gateway == .on else {
+            return ServiceHealth(tone: .unknown, label: "未知", detail: gateway == .off ? "网关关着" : nil)
+        }
+        guard let usage else { return ServiceHealth(tone: .unknown, label: "未知") }
+        let label = "今日 ≈ ¥" + String(format: "%.2f", usage.estimatedYuan)
+        var parts = [
+            "识别 \(ConsoleText.speechDuration(seconds: usage.asrSeconds))",
+            "合成 \(usage.ttsChars) 字",
+        ]
+        if usage.asrBlocked || usage.ttsBlocked {
+            var blocked: [String] = []
+            if usage.asrBlocked { blocked.append("识别") }
+            if usage.ttsBlocked { blocked.append("合成") }
+            parts.append("\(blocked.joined(separator: "、"))已到今日上限，已停用，明天自动恢复")
+            return ServiceHealth(tone: .bad, label: label, detail: parts.joined(separator: " · "))
+        }
+        if usage.nearCap {
+            parts.append("接近今日上限（识别 \(ConsoleText.speechDuration(seconds: usage.asrCapSeconds)) / 合成 \(usage.ttsCapChars) 字）")
+            return ServiceHealth(tone: .bad, label: label, detail: parts.joined(separator: " · "))
+        }
+        return ServiceHealth(tone: .ok, label: label, detail: parts.joined(separator: " · "))
+    }
+}
+
+extension ConsoleText {
+    /// 「3 分 12 秒」「45 秒」「1 小时 5 分」。花费那一行按秒计价，比 `duration`
+    /// 精确到秒。
+    static func speechDuration(seconds: Int) -> String {
+        let s = max(0, seconds)
+        if s < 60 { return "\(s) 秒" }
+        if s < 3600 {
+            let m = s / 60, r = s % 60
+            return r == 0 ? "\(m) 分" : "\(m) 分 \(r) 秒"
+        }
+        let h = s / 3600, m = s % 3600 / 60
+        return m == 0 ? "\(h) 小时" : "\(h) 小时 \(m) 分"
+    }
+}
+
 /// 控制台「手机」一节的头两行。
 struct PhoneSummary: Equatable, Sendable {
     enum Tone: Equatable, Sendable {

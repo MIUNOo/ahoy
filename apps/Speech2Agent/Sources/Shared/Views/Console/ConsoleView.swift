@@ -199,6 +199,10 @@ struct ConsoleView: View {
                 "语音识别",
                 ServiceHealth.asr(model.gatewayStatus?.asr, gateway: model.console.switchState)
             )
+            serviceRow(
+                "今日花费",
+                ServiceHealth.spend(model.gatewayStatus?.usage, gateway: model.console.switchState)
+            )
         }
     }
 

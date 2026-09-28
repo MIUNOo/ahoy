@@ -106,6 +106,47 @@ struct AsrHealthReport: Equatable, Sendable {
     }
 }
 
+/// `status` 帧里的 `usage`：今天（网关所在 Mac 的本地自然日）在火山上用了多少、
+/// 估算花了多少钱（2026-09-28）。计数和上限在服务端 `voice_gateway.usage`。
+struct UsageReport: Equatable, Sendable {
+    var asrSeconds: Int
+    var ttsChars: Int
+    var estimatedYuan: Double
+    /// 上限，0 = 不设。
+    var asrCapSeconds: Int
+    var ttsCapChars: Int
+    var nearCap: Bool
+    var asrBlocked: Bool
+    var ttsBlocked: Bool
+
+    init?(json: [String: JSONValue]?) {
+        guard let json else { return nil }
+        asrSeconds = json["asr_seconds"]?.intValue ?? 0
+        ttsChars = json["tts_chars"]?.intValue ?? 0
+        estimatedYuan = json["estimated_yuan"]?.doubleValue ?? 0
+        asrCapSeconds = json["asr_cap_seconds"]?.intValue ?? 0
+        ttsCapChars = json["tts_cap_chars"]?.intValue ?? 0
+        nearCap = json["near_cap"]?.boolValue ?? false
+        asrBlocked = json["asr_blocked"]?.boolValue ?? false
+        ttsBlocked = json["tts_blocked"]?.boolValue ?? false
+    }
+
+    init(
+        asrSeconds: Int, ttsChars: Int, estimatedYuan: Double,
+        asrCapSeconds: Int = 3600, ttsCapChars: Int = 20000,
+        nearCap: Bool = false, asrBlocked: Bool = false, ttsBlocked: Bool = false
+    ) {
+        self.asrSeconds = asrSeconds
+        self.ttsChars = ttsChars
+        self.estimatedYuan = estimatedYuan
+        self.asrCapSeconds = asrCapSeconds
+        self.ttsCapChars = ttsCapChars
+        self.nearCap = nearCap
+        self.asrBlocked = asrBlocked
+        self.ttsBlocked = ttsBlocked
+    }
+}
+
 /// `status` 帧：这个网关进程上此刻谁连着；2026-09-24 起还带网关跑了多久、
 /// 语音识别好不好（老网关不带这两样，对应字段就是 nil，控制台显示「未知」）。
 struct GatewayStatus: Equatable, Sendable {
@@ -114,6 +155,8 @@ struct GatewayStatus: Equatable, Sendable {
     /// 网关进程跑了多少秒。
     var uptimeSeconds: Int?
     var asr: AsrHealthReport?
+    /// 今日花费（2026-09-28）。老网关不带就是 nil，控制台显示「未知」。
+    var usage: UsageReport?
 
     init(json: [String: JSONValue]) {
         let rows = (json["clients"]?.arrayValue ?? []).compactMap(\.objectValue)
@@ -123,13 +166,18 @@ struct GatewayStatus: Equatable, Sendable {
         count = json["count"]?.intValue ?? clients.count
         uptimeSeconds = json["uptime_seconds"]?.intValue
         asr = AsrHealthReport(json: json["asr"]?.objectValue)
+        usage = UsageReport(json: json["usage"]?.objectValue)
     }
 
-    init(count: Int, clients: [GatewayPeer], uptimeSeconds: Int? = nil, asr: AsrHealthReport? = nil) {
+    init(
+        count: Int, clients: [GatewayPeer], uptimeSeconds: Int? = nil,
+        asr: AsrHealthReport? = nil, usage: UsageReport? = nil
+    ) {
         self.count = count
         self.clients = clients
         self.uptimeSeconds = uptimeSeconds
         self.asr = asr
+        self.usage = usage
     }
 
     var summary: String {

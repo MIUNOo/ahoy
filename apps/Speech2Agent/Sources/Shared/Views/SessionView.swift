@@ -89,6 +89,14 @@ struct SessionView: View {
         VStack(spacing: 10) {
             captions
             hotkeys
+            // 麦克风上行的实时账（2026-09-28）：只在按住 / 通话时出现的一行灰色
+            // 小字。「已送出 0 帧」或「峰值 全是 0」就是采集断了，不用翻日志。
+            if !model.uplinkMeter.isEmpty {
+                Text(model.uplinkMeter)
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
             #if os(iOS)
             // 2026-09-28：两个同级按钮左右并排、一样大——「通话派活」和「按住说话」。
             // 通话中上方多一条状态栏，左边变红色「挂断」，右边灰掉。

@@ -802,12 +802,40 @@ enum PttSafety {
 /// 音频那半边在 CI 上跑不起来。
 struct TalkTally: Equatable {
     private(set) var frames = 0
+    /// 送出去的帧里最响的一个采样（16bit 绝对值，0–32768）。2026-09-28 加的：
+    /// 持续通话里 App 送出了 254 帧、服务端却一句人声都没听见——光有帧数分不出
+    /// 「帧是真声音」还是「帧是填充的静音」，峰值一眼就分得开。
+    private(set) var peak = 0
+
+    /// 峰值不超过这个数就当「数字静音」：真麦克风在安静房间里也有几十个 LSB 的
+    /// 底噪，全 0 或只差一两个 LSB 说明采集那头送的是填充出来的空帧。
+    /// 和网关 `uplink.DIGITAL_SILENCE_PEAK` 同一个数。
+    static let digitalSilencePeak = 2
 
     /// 按下说话时清零。
-    mutating func reset() { frames = 0 }
+    mutating func reset() { frames = 0; peak = 0 }
 
-    /// 实时线程上每吐一批帧记一次。
-    mutating func add(_ count: Int) { frames += count }
+    /// 实时线程上每吐一批帧记一次。`peak` 是这一批里最响的采样。
+    mutating func add(_ count: Int, peak batchPeak: Int = 0) {
+        frames += count
+        peak = max(peak, batchPeak)
+    }
+
+    /// 帧发了，但全是（接近）零——麦克风没在真收音。
+    var isDigitalSilence: Bool { frames > 0 && peak <= Self.digitalSilencePeak }
+
+    /// 峰值换成 dBFS 的文字（满幅 = 0 dBFS）。全 0 写「全是 0」，负无穷没人看得懂。
+    static func dbfsText(_ peak: Int) -> String {
+        guard peak > 0 else { return "全是 0" }
+        // 取整成 Int 再打：`%.0f` 会把 -0.4 打成「-0」。
+        let db = Int((20 * log10(Double(min(peak, 32767)) / 32767)).rounded())
+        return "\(db) dBFS"
+    }
+
+    /// 会话页上那行小字：「已送出 123 帧 · 峰值 -31 dBFS」。
+    var meterText: String {
+        frames == 0 ? "已送出 0 帧" : "已送出 \(frames) 帧 · 峰值 \(Self.dbfsText(peak))"
+    }
 
     /// 松开时打的那一行。
     ///
@@ -817,7 +845,93 @@ struct TalkTally: Equatable {
     func summary(milliseconds: Int) -> String {
         let expected = milliseconds / 20
         let line = "松开，本次发出 \(frames) 帧 / \(milliseconds) 毫秒（20ms 一帧，该有约 \(expected) 帧）"
-        return frames == 0 ? line + "——一帧都没发出去，采集这条路是断的" : line
+        if frames == 0 { return line + "——一帧都没发出去，采集这条路是断的" }
+        if isDigitalSilence { return line + "，峰值 \(Self.dbfsText(peak))——帧是发了，但全是静音，麦克风没在真收音" }
+        return line + "，峰值 \(Self.dbfsText(peak))"
+    }
+}
+
+// ── 采集还在不在流（2026-09-28）──────────────────────────
+
+/// `AVCaptureSession` 兜底采集的健康判定：此刻该不该把它拆了重起。
+///
+/// **为什么要它**：iPhone 15 真机上，一通 CallKit 通话挂断之后系统连发了两次
+/// `AVAudioSession` 打断（began，没有 ended）。我们自己把会话重新激活、把播放
+/// 引擎拉起来了，可 `AVCaptureSession` 从此一块音频都不再给——而
+/// `captureAlive` 记的是「兜底起来过」，一直是 true。于是「按住说话」按钮照亮、
+/// `talk_start` 照发、松开时日志写着「本次发出 0 帧」，连按两次都一样。
+///
+/// 判据不靠通知（打断结束那条通知可能根本不来），靠**音频块到没到**：兜底
+/// 采集不管按没按住都一直在出块（大约 20ms 一块），超过 `stallSeconds` 一块都
+/// 没来就是断了。纯函数，单测直接数。
+enum CaptureFlowPolicy {
+    /// 多久没来一块音频算断流。正常 20ms 一块，1 秒已经是 50 倍余量。
+    static let stallSeconds: TimeInterval = 1.0
+    /// 刚起来（或刚重启）的宽限期：startRunning 返回到第一块到达要几十到几百毫秒。
+    static let startupGraceSeconds: TimeInterval = 1.5
+    /// 两次重启至少隔这么久——系统真在打断（来了一通真电话）时别原地打转。
+    static let minRestartInterval: TimeInterval = 3.0
+    /// 连着重启这么多次还是没块，就不再自动试了（等用户下一次按下再来一轮）。
+    static let maxRestartsInARow = 5
+
+    enum Action: Equatable {
+        case healthy
+        /// 还在宽限期 / 离上次重启太近，先等等。
+        case wait
+        /// 拆了重起。参数是写进日志的原因。
+        case restart(String)
+        /// 连着试了好几次都不行，别再自动试了。
+        case giveUp(String)
+    }
+
+    /// - Parameters:
+    ///   - running: `AVCaptureSession.isRunning`
+    ///   - interrupted: `AVCaptureSession.isInterrupted`
+    ///   - sinceLastBuffer: 离上一块音频多少秒；nil = 这一代会话一块都没来过
+    ///   - sinceStart: 这一代会话起来了多少秒
+    ///   - sinceLastRestart: 离上一次我们自己重启多少秒；nil = 没重启过
+    ///   - restartsInARow: 连着重启了几次（来过一块就清零）
+    ///   - urgent: 用户此刻正按下说话——不等宽限，也不管「离上次重启太近」
+    static func decide(
+        running: Bool, interrupted: Bool,
+        sinceLastBuffer: TimeInterval?, sinceStart: TimeInterval,
+        sinceLastRestart: TimeInterval?, restartsInARow: Int,
+        urgent: Bool = false
+    ) -> Action {
+        let fresh = sinceLastBuffer.map { $0 <= stallSeconds } ?? false
+        if running && !interrupted && fresh { return .healthy }
+        // 刚起来还没出第一块：给它一点时间。
+        if running && !interrupted && sinceStart < startupGraceSeconds && !urgent { return .wait }
+        let why: String
+        if !running {
+            why = "采集会话停了（isRunning=false）"
+        } else if interrupted {
+            why = "采集会话被系统打断后一直没恢复"
+        } else if let age = sinceLastBuffer {
+            why = String(format: "采集会话在跑，但 %.1f 秒没来过一块音频", age)
+        } else {
+            why = String(format: "采集会话起来 %.1f 秒了，一块音频都没来过", sinceStart)
+        }
+        if restartsInARow >= maxRestartsInARow && !urgent {
+            return .giveUp(why + "；已经连着重启 \(restartsInARow) 次都没用")
+        }
+        if let since = sinceLastRestart, since < minRestartInterval, !urgent { return .wait }
+        return .restart(why)
+    }
+}
+
+/// 持续通话开始 5 秒后那次体检的结论（`AppModel.armCallCaptureCheck`）。
+enum CallUplinkVerdict: Equatable {
+    case ok
+    /// 一帧都没送出去：采集断了。
+    case noFrames
+    /// 帧在送，但全是（接近）零：采集在出空块，麦克风没在真收音。
+    case digitalSilence
+
+    static func judge(_ tally: TalkTally) -> CallUplinkVerdict {
+        if tally.frames == 0 { return .noFrames }
+        if tally.isDigitalSilence { return .digitalSilence }
+        return .ok
     }
 }
 
@@ -1532,5 +1646,23 @@ struct CallSelfTestEngineIdentity: Equatable {
             + "纯播放引擎=\(pure)，创建于 \(createdAt)（didActivate "
             + (bornBeforeActivation ? "之前 \(gap) 秒" : "之后 \(gap) 秒")
             + "），采集此刻走 \(captureRoute)"
+    }
+}
+
+/// 兜底采集的流水账：上一块音频什么时候到的、这一代会话一共来了几块。
+/// 采集回调线程上 `note`，`AudioIO` 的队列上读。时间用 `systemUptime`（单调）。
+struct CaptureFlow: Equatable {
+    private(set) var lastBufferAt: TimeInterval?
+    private(set) var buffers = 0
+
+    mutating func note(at time: TimeInterval) {
+        lastBufferAt = time
+        buffers += 1
+    }
+
+    /// 新起一代采集会话时清零。
+    mutating func reset() {
+        lastBufferAt = nil
+        buffers = 0
     }
 }

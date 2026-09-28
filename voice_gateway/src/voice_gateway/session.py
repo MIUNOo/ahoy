@@ -42,7 +42,12 @@ from .transport import (
 )
 from .tts import TtsClient
 from .tts_cache import TtsBudgetExceeded
+from .uplink import NO_AUDIO_MESSAGE, CallUplinkStats, UtteranceTally
 from .vad import VadEvent, VoiceActivityDetector
+
+# 持续通话开始后多久做一次「上行体检」：到点把收到多少帧、峰值多少、VAD 最高
+# 几分打一行。一帧都没有 / 全是数字静音的话再给 App 送一句人话。
+CALL_UPLINK_CHECK_SECONDS = 5.0
 
 log = structlog.get_logger(__name__)
 
@@ -135,6 +140,7 @@ class CallSession:
         call_hangover_ms: int = 800,
         call_unmute_guard_ms: int = 600,
         on_call_state: CallStateHook | None = None,
+        on_notice: Callable[[str], Awaitable[None]] | None = None,
     ) -> None:
         # ── 持续通话（2026-09-28）──────────────────────────
         # 只在按住说话模式（WS）下可用：同一条连接收到 call_start 就切进来，
@@ -154,6 +160,16 @@ class CallSession:
         self._acting = 0
         self._published_state: tuple[bool, str] | None = None
         self._call_tasks: list[asyncio.Task] = []
+        # ── 上行的账（2026-09-28，iPhone「语音没被识别」之后加的）────────
+        # 这一句（按住一次 / 开门到关门一次）从 App 收到多少、送进 ASR 多少。
+        self._utt: UtteranceTally | None = None
+        # 这一句的 ASR 请求开出来没有。按住说话改成**收到第一帧音频才开**：
+        # 一帧都没来就不开，省掉一次必然报 `fail to resample` 的空请求。
+        self._utt_opened = False
+        # 这一通持续通话的上行账。
+        self._call_stats: CallUplinkStats | None = None
+        # 给 App 送一句人话（ws_server 接成 error 帧，横幅上显示）。
+        self._on_notice = on_notice
         self._dtmf_handler = dtmf_handler
         # App 路径的回推钩子。SIP 路径全为 None，下面每处调用都先判空。
         self._on_asr = on_asr
@@ -447,6 +463,12 @@ class CallSession:
                         if self._ptt_dropped == 1:
                             self._log.info("未按住时收到音频，丢弃", t=self._t)
                         continue
+                    if self._ptt_mode and self._utt is not None:
+                        self._utt.note_in(event.pcm)
+                        if not self._utt_opened:
+                            # 第一帧音频到了才开 ASR 请求（见 `_utt_opened`）。
+                            self._utt_opened = True
+                            await self._begin_utterance()
                     self._captured.extend(event.pcm)
                     self._handle_vad(event.pcm)
                     await self._feed_asr(event.pcm)
@@ -483,9 +505,11 @@ class CallSession:
                         "按住说话", t=self._t, 正在播放=self.player.is_playing
                     )
                     self.player.interrupt()
-                    # 按下才开 ASR 请求。这一句是整件事的支点：空闲时没有会话，
-                    # 也就没有任何东西在烧 ASR 音频时长。
-                    await self._begin_utterance()
+                    # 按下才开 ASR 请求——而且要等**第一帧音频真的到了**才开
+                    # （2026-09-28）。空闲时没有会话，按下了但 App 一帧都没送
+                    # 上来时也没有：那样的空请求只会换回一句 `fail to resample`。
+                    self._utt = UtteranceTally()
+                    self._utt_opened = False
                 elif isinstance(event, TalkEnd):
                     # 松手就是端点，而且现在是**说给服务端听的**端点：收 ASR
                     # 请求时发的是带负序列号的结束包，服务端收到就把最后一句
@@ -498,7 +522,7 @@ class CallSession:
                     if self._ptt_active:
                         self._log.info("松开说话，收掉这条 ASR 请求", t=self._t)
                         self._end_ptt()
-                        self._close_utterance_soon()
+                        await self._finish_utterance("按住说话")
                     else:
                         self._log.debug("孤立的 talk_end，忽略", t=self._t)
 
@@ -673,6 +697,8 @@ class CallSession:
 
     async def _feed_asr(self, pcm: bytes) -> None:
         """往 ASR 送一段音频。所有写者都走这里，序号才不会被写乱。"""
+        if self._utt is not None:
+            self._utt.note_fed(pcm)
         async with self._asr_feeding:
             await self._asr.feed(pcm)
 
@@ -689,7 +715,37 @@ class CallSession:
         async with self._asr_feeding:
             await self._asr.begin_utterance()
 
-    def _close_utterance_soon(self) -> None:
+    async def _finish_utterance(self, how: str) -> None:
+        """一句话说完了（松手 / 门关了 / 挂断时说到一半）：收掉这条 ASR 请求。
+
+        **一帧音频都没收到就不去收**——那条请求压根没开（见 `_utt_opened`），
+        也就没有空的结束包要发。改成记一条响亮的 warning，再给 App 送一句
+        人话：问题在手机的采集那头，不在识别。
+        """
+        tally, self._utt = self._utt, None
+        opened, self._utt_opened = self._utt_opened, False
+        if tally is not None and (tally.empty or not opened):
+            self._log.warning(
+                "这一句一帧音频都没收到，App 那边没采到声音；没开 ASR 请求",
+                t=self._t,
+                方式=how,
+                **tally.log_fields(),
+            )
+            await self._notify(NO_AUDIO_MESSAGE)
+            return
+        self._close_utterance_soon(tally, how)
+
+    async def _notify(self, message: str) -> None:
+        if self._on_notice is None:
+            return
+        try:
+            await self._on_notice(message)
+        except Exception:
+            self._log.exception("on_notice 钩子失败")
+
+    def _close_utterance_soon(
+        self, tally: UtteranceTally | None = None, how: str = ""
+    ) -> None:
         """松手：把收 ASR 请求这件事挪到后台去做。
 
         **不能在读事件的循环里直接 await**：收尾要等服务端把最后一句定稿吐
@@ -699,10 +755,12 @@ class CallSession:
         if not self._ptt_mode:
             return
         self._ptt_close = asyncio.create_task(
-            self._close_utterance(), name="ptt-close"
+            self._close_utterance(tally, how), name="ptt-close"
         )
 
-    async def _close_utterance(self) -> None:
+    async def _close_utterance(
+        self, tally: UtteranceTally | None = None, how: str = ""
+    ) -> None:
         async with self._asr_feeding:
             try:
                 await self._asr.end_utterance()
@@ -710,6 +768,10 @@ class CallSession:
                 # 收不干净不该拖垮通话：下次按下会重新开一条。但必须留痕，
                 # 否则表现就是"偶尔有一句没反应"，查无可查。
                 self._log.exception("收 ASR 请求失败", t=self._t)
+        if tally is not None:
+            # 每条 ASR 请求收尾一行账：App 送了多少、火山吃了多少秒。
+            # 和 App 那边「松开，本次发出 N 帧」对着看，断在哪一段一眼可见。
+            self._log.info("这一句收尾", t=self._t, 方式=how, **tally.log_fields())
 
     async def _await_utterance_close(self) -> None:
         task, self._ptt_close = self._ptt_close, None
@@ -863,7 +925,7 @@ class CallSession:
             # 正按着说话时切进通话：当作松手，已经说的那段照常处理。
             self._log.info("按住说话中切进通话，当作松手", t=self._t)
             self._end_ptt()
-            self._close_utterance_soon()
+            await self._finish_utterance("按住说话中切进通话")
         if self._call_vad is None:
             self._call_vad = self._call_vad_factory()
         else:
@@ -872,8 +934,12 @@ class CallSession:
             preroll_ms=self._call_preroll_ms, hangover_ms=self._call_hangover_ms
         )
         self._call_active = True
+        self._call_stats = CallUplinkStats()
         self._last_activity = time.monotonic()
         self._log.info("进入持续通话", t=self._t, 应一声=greet)
+        self._call_tasks.append(
+            asyncio.create_task(self._check_call_uplink(), name="call-uplink-check")
+        )
         await self._publish_call_state()
         if greet and self._call_greeting:
             self._call_tasks.append(
@@ -887,9 +953,14 @@ class CallSession:
         if gate is not None and gate.force_close() and self._ptt_active:
             # 说到一半挂了：说过的那段照常处理，不白说。
             self._end_ptt()
-            self._close_utterance_soon()
+            await self._finish_utterance("挂断时说到一半")
         self._call_active = False
-        self._log.info("退出持续通话", t=self._t, 原因=reason)
+        stats, self._call_stats = self._call_stats, None
+        fields = stats.log_fields() if stats is not None else {}
+        if stats is not None and stats.frames_in == 0:
+            self._log.warning("退出持续通话", t=self._t, 原因=reason, **fields)
+        else:
+            self._log.info("退出持续通话", t=self._t, 原因=reason, **fields)
         await self._publish_call_state()
 
     async def _call_audio(self, pcm: bytes) -> None:
@@ -899,12 +970,14 @@ class CallSession:
             return
         for _ in vad.feed(pcm):
             pass
+        if self._call_stats is not None:
+            self._call_stats.note_in(pcm, getattr(vad, "last_probability", None))
         if gate.is_open and not self._ptt_active:
             # 按住超时的闸（MAX_PTT_SECONDS）替它松了手：门也得跟着关，
             # 并且要先等到一段安静才许再开，不然一直有人声（电视）就一直烧。
             self._log.warning("持续通话里一句话太长，强制收尾", t=self._t)
             gate.force_close()
-            self._close_utterance_soon()
+            await self._finish_utterance("持续通话·超时强制收尾")
             await self._publish_call_state()
             return
         for step in gate.feed(pcm, voiced=vad.is_speaking, muted=self._agent_speaking()):
@@ -916,17 +989,46 @@ class CallSession:
                 # 上一句还在等尾巴定稿时又开口：当作同一句话的续。
                 self._cancel_ptt_flush()
                 self._log.info("听到人声，开一条识别请求", t=self._t)
+                self._utt = UtteranceTally()
+                self._utt_opened = True
+                if self._call_stats is not None:
+                    self._call_stats.utterances += 1
                 await self._begin_utterance()
                 await self._publish_call_state()
             elif step.action is GateAction.FEED:
+                if self._utt is not None:
+                    self._utt.note_in(step.pcm)
                 self._captured.extend(step.pcm)
                 await self._feed_asr(step.pcm)
             elif step.action is GateAction.CLOSE:
                 if self._ptt_active:
                     self._log.info("停顿够久了，收掉这条识别请求", t=self._t)
                     self._end_ptt()
-                    self._close_utterance_soon()
+                    await self._finish_utterance("持续通话")
                 await self._publish_call_state()
+
+    async def _check_call_uplink(self) -> None:
+        """进入持续通话 N 秒后做一次上行体检，打一行账。
+
+        一帧都没收到、或者收到的全是数字静音，就是「说什么都没反应」的
+        根因，必须响亮地说出来（warning + 给 App 一句人话），而不是让用户
+        对着电话干说二十秒、日志里一个字都没有——2026-09-28 真机上就是这样。
+        """
+        await asyncio.sleep(CALL_UPLINK_CHECK_SECONDS)
+        stats = self._call_stats
+        if not self._call_active or stats is None or stats.checked:
+            return
+        stats.checked = True
+        verdict = stats.verdict()
+        fields = stats.log_fields()
+        if stats.frames_in == 0:
+            self._log.warning("持续通话上行体检：一帧音频都没收到", t=self._t, **fields)
+            await self._notify("通话里没收到手机的声音（麦克风一帧都没送上来）。挂断重拨试试。")
+        elif verdict.startswith("收到了音频但全是数字静音"):
+            self._log.warning("持续通话上行体检：收到的全是静音", t=self._t, **fields)
+            await self._notify("通话里收到的全是静音，手机的麦克风像是被别的东西占着。挂断重拨试试。")
+        else:
+            self._log.info("持续通话上行体检", t=self._t, **fields)
 
     # ── 收尾 ────────────────────────────────────────────
 

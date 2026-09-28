@@ -159,6 +159,11 @@ CONTROL_TYPES = frozenset(
         "answer",
         "report_accept",
         "report_decline",
+        # Mac 控制台每 3 秒一帧的状态查询（2026-09-16 起）。当初只在
+        # `AppClient.handle_control` 里写了分支、忘了登记在这里，于是它一路
+        # 掉进「未知的 WS 文本帧」——控制台从来没收到过回帧，今日花费也就
+        # 一直是空的（2026-09-28 补上）。
+        "status",
     }
 )
 
@@ -1003,6 +1008,18 @@ def _call_state_notifier(conn: WsConnection):
     return on_call_state
 
 
+def _uplink_notifier(conn: WsConnection):
+    """上行出了问题（这一句一帧音频都没收到之类）时给 App 的一句人话。
+
+    走 ``error`` 帧，``code=no_audio``：App 的横幅照常显示 message，不念。
+    """
+
+    async def on_notice(message: str) -> None:
+        await conn.send_text("error", message=message, code="no_audio")
+
+    return on_notice
+
+
 def _call_vad() -> VoiceActivityDetector:
     """持续通话用的 VAD。
 
@@ -1075,6 +1092,7 @@ def _make_session(
         call_hangover_ms=settings.call_hangover_ms,
         call_unmute_guard_ms=settings.call_unmute_guard_ms,
         on_call_state=_call_state_notifier(conn),
+        on_notice=_uplink_notifier(conn),
     )
 
 

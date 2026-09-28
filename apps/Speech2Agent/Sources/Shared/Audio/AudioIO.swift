@@ -366,6 +366,11 @@ final class AudioIO: @unchecked Sendable {
                 // 按下就清零。不清的话「本次发出 N 帧」会把上一次的也算进来，
                 // 而这行日志存在的全部意义就是 N=0 时那个铁证。
                 tally.withLock { $0.reset() }
+                #if os(iOS)
+                // 按下（或通话开始送麦克风）这一刻查一次采集还在不在流：断了
+                // 就当场重起，不等那个 1 秒一次的巡查——用户已经开口了。
+                queue.async { [self] in checkCaptureFlow(trigger: "开始送麦克风", urgent: true) }
+                #endif
             }
         }
     }
@@ -440,6 +445,12 @@ final class AudioIO: @unchecked Sendable {
         wantsInput.withLock { $0 = true }
         queue.async { [self] in
             resetInputRetry()
+            #if os(iOS)
+            // 用户点了「重试」/ 进会话页 / 按下时发现采集没活着：新的一轮，
+            // 「连着重起了几次」那本账清零（见 `CaptureFlowPolicy.maxRestartsInARow`）。
+            captureRestartsInARow = 0
+            captureGaveUp = false
+            #endif
             installInputIfPossible()
         }
     }
@@ -1692,6 +1703,12 @@ final class AudioIO: @unchecked Sendable {
         guard wantsInput.withLock({ $0 }), !hasInput.withLock({ $0 }) else { return }
         // 已经排了重试、或者这一轮已经试到底了，就别再进来烧机会。
         guard !inputRetryScheduled, !inputGaveUp else { return }
+        #if DEBUG
+        if let path = Self.fakeMicPath, !path.isEmpty {
+            startFakeMic(path: path)
+            return
+        }
+        #endif
         // **通话期间绝不装 tap**（第五轮）。装 tap 要 `stop()`+`start()` 引擎，
         // 0Hz 的机器上还会一路走到 `rebuildEngine()` 整个换掉实例——换掉那一瞬
         // 间，播放节点上排着的整句播报跟着旧实例一起消失，而账本上 `scheduled`
@@ -2037,6 +2054,23 @@ final class AudioIO: @unchecked Sendable {
     /// 这种能阻塞几百毫秒的活，音频回调堵在后面就是丢帧。
     private let captureCallbackQueue = DispatchQueue(label: "audio-io-capture")
 
+    // ── 兜底采集还在不在流（2026-09-28）──────────────────
+    //
+    // 真机上一通 CallKit 通话挂断之后，系统连发两次 AVAudioSession 打断，
+    // `AVCaptureSession` 从此一块音频都不给了，而 `captureAlive` 记的是「兜底
+    // 起来过」，一直是 true——按住说话照亮、照按、每次「本次发出 0 帧」。
+    // 现在按「音频块到没到」判它死活（`CaptureFlowPolicy`），断了就拆了重起。
+
+    /// 采集回调线程上记、`queue` 上读。
+    private let captureFlow = OSAllocatedUnfairLock(initialState: CaptureFlow())
+    // 下面几个只在 `queue` 上读写。
+    private var captureStartedAt: TimeInterval = 0
+    private var lastCaptureRestartAt: TimeInterval?
+    private var captureRestartsInARow = 0
+    private var captureGaveUp = false
+    private var captureHealthTimer: DispatchSourceTimer?
+    private var captureObservers: [NSObjectProtocol] = []
+
     /// `AVCaptureAudioDataOutput` 的 delegate 必须是个 `NSObject`，而 `AudioIO`
     /// 不是（也不想变成）。这个壳只把 sample buffer 原样转交回去。
     private final class CaptureBridge: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate {
@@ -2108,6 +2142,10 @@ final class AudioIO: @unchecked Sendable {
         captureSession = session
         captureRoute = .captureSession
         engineInputHopeless = true
+        captureFlow.withLock { $0.reset() }
+        captureStartedAt = ProcessInfo.processInfo.systemUptime
+        installCaptureObservers(for: session)
+        startCaptureHealthTimer()
         // 转换器等第一个 sample buffer 到了再按真实格式建——采集栈给什么格式
         // 事先不好说（多半是 48kHz Int16，但耳机/蓝牙上会变）。
         converter = nil
@@ -2123,10 +2161,153 @@ final class AudioIO: @unchecked Sendable {
 
     private func stopCaptureSessionFallback() {
         guard let session = captureSession else { return }
+        // 先摘通知再停：自己停的那一下不该被记成「系统把它停了」。
+        removeCaptureObservers()
+        captureHealthTimer?.cancel()
+        captureHealthTimer = nil
         captureSession = nil
         captureRoute = .audioEngine
         session.stopRunning()
         AppLog.info("兜底采集已停")
+    }
+
+    /// 兜底采集此刻的实况，一行，给日志用。
+    private func captureDiagnostics() -> String {
+        let now = ProcessInfo.processInfo.systemUptime
+        let flow = captureFlow.withLock { $0 }
+        let age = flow.lastBufferAt.map { String(format: "%.1f 秒前", now - $0) } ?? "从没来过"
+        let running = captureSession?.isRunning.description ?? "无会话"
+        let interrupted = captureSession?.isInterrupted.description ?? "无会话"
+        return "采集会话在跑=\(running) 被打断=\(interrupted) 上一块音频 \(age) 这一代共 \(flow.buffers) 块"
+    }
+
+    /// 查一次兜底采集还在不在流，断了就重起。**只在 `queue` 上调。**
+    ///
+    /// 三个入口：每秒一次的巡查、开始送麦克风那一刻（`urgent`，不等宽限）、
+    /// 以及 `AVCaptureSession` 自己报的打断结束 / 运行时错误。
+    ///
+    /// **通话中也照做**：`CallKitAudioPolicy.mayReshapeGraph` 管的是
+    /// `AVAudioEngine` 那张图（装 tap、换引擎、stop/start），而采集会话不在那张图
+    /// 上——它设了 `automaticallyConfiguresApplicationAudioSession = false`，重起
+    /// 不碰会话配置、不碰主 rig、不碰通话专用播放引擎。通话里采集断了还不重起，
+    /// 这通电话就只能对着一部听不见的手机干说。
+    private func checkCaptureFlow(trigger: String, urgent: Bool = false) {
+        guard captureRoute == .captureSession, let session = captureSession else { return }
+        guard wantsInput.withLock({ $0 }) else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        let flow = captureFlow.withLock { $0 }
+        let action = CaptureFlowPolicy.decide(
+            running: session.isRunning,
+            interrupted: session.isInterrupted,
+            sinceLastBuffer: flow.lastBufferAt.map { now - $0 },
+            sinceStart: now - captureStartedAt,
+            sinceLastRestart: lastCaptureRestartAt.map { now - $0 },
+            restartsInARow: captureRestartsInARow,
+            urgent: urgent
+        )
+        switch action {
+        case .healthy:
+            if captureRestartsInARow > 0 {
+                AppLog.info("兜底采集恢复了：重起之后音频块又来了（\(trigger)）；\(captureDiagnostics())")
+            }
+            captureRestartsInARow = 0
+            captureGaveUp = false
+        case .wait:
+            break
+        case .restart(let why):
+            restartCaptureSession(reason: "\(why)（\(trigger)）")
+        case .giveUp(let why):
+            guard !captureGaveUp else { return }
+            captureGaveUp = true
+            AppLog.error(
+                "兜底采集救不回来了：\(why)。先停掉它、把采集标成没活着——"
+                + "「按住说话」会置灰，按一下或点横幅「重试」会从头再起一轮"
+            )
+            stopCaptureSessionFallback()
+            setCaptureAlive(false)
+        }
+    }
+
+    /// 拆掉当前这一代采集会话，重起一个新的。
+    private func restartCaptureSession(reason: String) {
+        captureRestartsInARow += 1
+        lastCaptureRestartAt = ProcessInfo.processInfo.systemUptime
+        AppLog.warn("兜底采集断流，拆了重起（连着第 \(captureRestartsInARow) 次）：\(reason)；\(captureDiagnostics())")
+        // 会话可能刚被打断过、是不活跃的：先激活（通话中这一句自己会空转，
+        // 会话归 CallKit，见 `activateSession`）。
+        activateSession(reason: "兜底采集重起前")
+        stopCaptureSessionFallback()
+        if !startCaptureSessionFallback(reason: "断流重起") {
+            AppLog.error("兜底采集重起失败，采集标成没活着")
+            setCaptureAlive(false)
+        }
+    }
+
+    /// 给上层用的「把采集重起一次」（持续通话里 5 秒体检发现送的全是静音时）。
+    /// 顺带把帧账清零，下一次体检看的是重起之后的数。
+    func restartCapture(reason: String) {
+        queue.async { [self] in
+            guard captureRoute == .captureSession, captureSession != nil else {
+                AppLog.info("要求重起采集（\(reason)），但采集走的不是 AVCaptureSession 兜底，不动")
+                return
+            }
+            tally.withLock { $0.reset() }
+            restartCaptureSession(reason: reason)
+        }
+    }
+
+    private func startCaptureHealthTimer() {
+        captureHealthTimer?.cancel()
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(deadline: .now() + 1, repeating: 1, leeway: .milliseconds(200))
+        timer.setEventHandler { [weak self] in self?.checkCaptureFlow(trigger: "每秒巡查") }
+        timer.resume()
+        captureHealthTimer = timer
+    }
+
+    /// 采集会话自己报的事全都记下来——以前一条都没接，它被系统打断了我们
+    /// 一个字都不知道。
+    private func installCaptureObservers(for session: AVCaptureSession) {
+        removeCaptureObservers()
+        let center = NotificationCenter.default
+        captureObservers = [
+            center.addObserver(
+                forName: AVCaptureSession.wasInterruptedNotification, object: session, queue: nil
+            ) { note in
+                let raw = note.userInfo?[AVCaptureSessionInterruptionReasonKey] as? Int
+                let label: String
+                switch raw.flatMap(AVCaptureSession.InterruptionReason.init(rawValue:)) {
+                case .audioDeviceInUseByAnotherClient: label = "麦克风被别的客户端占着"
+                case .videoDeviceNotAvailableInBackground: label = "退到后台"
+                case .some: label = "其他"
+                case .none: label = "没给原因"
+                }
+                AppLog.warn("兜底采集被系统打断（reason=\(raw.map(String.init) ?? "无")，\(label)）")
+            },
+            center.addObserver(
+                forName: AVCaptureSession.interruptionEndedNotification, object: session, queue: nil
+            ) { [weak self] _ in
+                AppLog.info("兜底采集的打断结束了")
+                self?.queue.async { self?.checkCaptureFlow(trigger: "采集打断结束") }
+            },
+            center.addObserver(
+                forName: AVCaptureSession.runtimeErrorNotification, object: session, queue: nil
+            ) { [weak self] note in
+                let error = note.userInfo?[AVCaptureSessionErrorKey] as? Error
+                AppLog.error("兜底采集运行时出错：\(error?.localizedDescription ?? "没给错误")")
+                self?.queue.async { self?.checkCaptureFlow(trigger: "采集运行时错误") }
+            },
+            center.addObserver(
+                forName: AVCaptureSession.didStopRunningNotification, object: session, queue: nil
+            ) { _ in
+                AppLog.warn("兜底采集会话自己停了（不是我们停的）")
+            },
+        ]
+    }
+
+    private func removeCaptureObservers() {
+        for token in captureObservers { NotificationCenter.default.removeObserver(token) }
+        captureObservers = []
     }
 
     /// 采集栈给的一块音频。**在 `captureCallbackQueue` 上调**，别做重活。
@@ -2135,6 +2316,10 @@ final class AudioIO: @unchecked Sendable {
     /// （`converter` → `wireFormat` → `onFrame`），上层完全分不出来是哪条路
     /// 采的：`isCapturing` 照常为真、帧计数照常走。
     fileprivate func captureFromSampleBuffer(_ sampleBuffer: CMSampleBuffer) {
+        // **在 isTalking 那道闸之前记账**：兜底采集不管按没按住都一直出块，
+        // 「多久没来一块」就是它还活没活着的唯一可靠判据（见 `CaptureFlowPolicy`）。
+        let now = ProcessInfo.processInfo.systemUptime
+        captureFlow.withLock { $0.note(at: now) }
         guard isTalking else { return }
         guard let description = CMSampleBufferGetFormatDescription(sampleBuffer),
               let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(description),
@@ -2168,6 +2353,53 @@ final class AudioIO: @unchecked Sendable {
     }
     #endif
 
+    // ── 联调后门：拿一段录音顶替麦克风（DEBUG）──────────────
+    #if DEBUG
+    /// `-fakeMicFile <wav 路径>`：不碰麦克风，把这段录音按实时节奏（20ms 一块）
+    /// 循环喂进上行流水线（`converter` → 切帧 → `onFrame` → WS），和真麦克风
+    /// 走同一条 `capture()`。
+    ///
+    /// **为什么要它**：模拟器没有能用的麦克风（0Hz、兜底也起不来），Mac 上
+    /// 每重新编一次 ad-hoc 签名的 App 都要重新弹一次麦克风授权——于是「按住
+    /// 说话到底送没送出真音频」这件事在 CLI 上一直没法验。配上 `-autoTalk`，
+    /// 一条 `simctl launch` 就能看到两端的帧账对不对得上。Release 包里没有它。
+    static let fakeMicPath = UserDefaults.standard.string(forKey: "fakeMicFile")
+    private var fakeMicTimer: DispatchSourceTimer?
+
+    private func startFakeMic(path: String) {
+        guard fakeMicTimer == nil else { return }
+        do {
+            let file = try AVAudioFile(forReading: URL(fileURLWithPath: path))
+            let format = file.processingFormat
+            guard let all = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(file.length)) else { return }
+            try file.read(into: all)
+            guard all.frameLength > 0, ensureConverter(from: format) else { return }
+            let chunk = AVAudioFrameCount(format.sampleRate * 0.02)
+            var cursor: AVAudioFrameCount = 0
+            let timer = DispatchSource.makeTimerSource(queue: queue)
+            timer.schedule(deadline: .now(), repeating: .milliseconds(20), leeway: .milliseconds(2))
+            timer.setEventHandler { [weak self] in
+                guard let self, self.isTalking else { return }
+                let n = min(chunk, all.frameLength - cursor)
+                guard let piece = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: n),
+                      let src = all.floatChannelData, let dst = piece.floatChannelData else { return }
+                piece.frameLength = n
+                for ch in 0..<Int(format.channelCount) {
+                    dst[ch].update(from: src[ch].advanced(by: Int(cursor)), count: Int(n))
+                }
+                cursor = (cursor + n) % all.frameLength
+                self.capture(piece)
+            }
+            timer.resume()
+            fakeMicTimer = timer
+            setCaptureAlive(true)
+            AppLog.warn("联调后门：麦克风换成录音文件 \(path)（\(describe(format))，\(all.frameLength) 帧，循环喂）")
+        } catch {
+            AppLog.error("联调后门：录音文件读不了（\(path)）：\(error.localizedDescription)")
+        }
+    }
+    #endif
+
     // ── 上行 ────────────────────────────────────────────
 
     private func capture(_ buffer: AVAudioPCMBuffer) {
@@ -2197,6 +2429,12 @@ final class AudioIO: @unchecked Sendable {
         guard out.frameLength > 0, let channel = out.int16ChannelData else { return }
         let bytes = Int(out.frameLength) * 2
         let chunk = Data(bytes: channel[0], count: bytes)
+        // 这一块里最响的采样（2026-09-28）：帧数只能证明「送了」，证明不了
+        // 「送的是声音」。8k 下 20ms 才 160 个采样，扫一遍不费事。
+        var peak = 0
+        for i in 0..<Int(out.frameLength) {
+            peak = max(peak, abs(Int(channel[0][i])))
+        }
 
         // 攒够 320 字节吐一帧。服务端其实也会自己攒（WsTransport._pcm），
         // 但按帧发能让「按住期间发了多少帧」在两边对得上，排查时省事。
@@ -2211,7 +2449,7 @@ final class AudioIO: @unchecked Sendable {
             }
             return out
         }
-        if !frames.isEmpty { tally.withLock { $0.add(frames.count) } }
+        if !frames.isEmpty { tally.withLock { $0.add(frames.count, peak: peak) } }
         for frame in frames { onFrame?(frame) }
     }
 

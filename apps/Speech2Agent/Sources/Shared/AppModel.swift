@@ -193,6 +193,10 @@ final class AppModel: ObservableObject {
     private static let reportHangUpGraceSeconds = 2.0
     /// Combine 订阅的存放处（连接状态那一条）。
     private var cancellables = Set<AnyCancellable>()
+    /// 会话页上那行小字：按住说话时 / 通话中，麦克风此刻已经送出多少帧、峰值多少
+    /// （2026-09-28）。空串 = 不显示。只在按住或通话时刷新，其余时间不占地方。
+    @Published private(set) var uplinkMeter = ""
+    private var uplinkMeterTask: Task<Void, Never>?
     /// 这一次按住说话是什么时候按下的。松开时用它算出「按了多少毫秒」，
     /// 和 `audio.talkTally` 一起打成一行可核对的账（见 `stopTalking()`）。
     private var talkStartedAt: Date?
@@ -731,6 +735,7 @@ final class AppModel: ObservableObject {
         client.send(.talkStart)
         AppLog.info("按住说话")
         armTalkWatchdog()
+        startUplinkMeter()
     }
 
     func stopTalking() {
@@ -746,6 +751,26 @@ final class AppModel: ObservableObject {
         let ms = talkStartedAt.map { Int(Date().timeIntervalSince($0) * 1000) } ?? 0
         talkStartedAt = nil
         AppLog.info(audio.talkTally.summary(milliseconds: ms))
+        stopUplinkMeter()
+    }
+
+    /// 按住 / 通话期间每 0.25 秒把 `audio.talkTally` 抄到 `uplinkMeter` 上。
+    private func startUplinkMeter() {
+        uplinkMeterTask?.cancel()
+        uplinkMeter = audio.talkTally.meterText
+        uplinkMeterTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(250))
+                guard !Task.isCancelled, let self else { return }
+                self.uplinkMeter = self.audio.talkTally.meterText
+            }
+        }
+    }
+
+    private func stopUplinkMeter() {
+        uplinkMeterTask?.cancel()
+        uplinkMeterTask = nil
+        uplinkMeter = ""
     }
 
     /// 手势之外的那条收尾路径：不是用户抬的手，是我们替他松的。
@@ -903,14 +928,22 @@ final class AppModel: ObservableObject {
         client.send(.callStart(greet: callGreet))
         AppLog.info("持续通话开始（\(trigger)，应一声=\(callGreet)），麦克风一直送，服务端 VAD 当门")
         armCallIdleWatch()
-        armCallCaptureCheck()
+        armCallCaptureCheck(round: 1)
+        startUplinkMeter()
     }
 
     /// 持续通话结束（不管是谁挂的）：统一从这里收尾。幂等。
     private func continuousEnded(why: String) {
         guard inCall else { return }
         AppLog.info("持续通话结束：\(why)")
-        if callStartSent { client.send(.callEnd) }
+        if callStartSent {
+            client.send(.callEnd)
+            // 和按住说话松开时那一行对称：这通电话麦克风一共送出多少、多响。
+            let tally = audio.talkTally
+            let seconds = callStartedAt.map { Int(Date().timeIntervalSince($0)) } ?? 0
+            AppLog.info("持续通话 \(seconds) 秒，\(tally.meterText)（最后一次重起采集之后的数）")
+        }
+        stopUplinkMeter()
         audio.isTalking = false
         inCall = false
         callStartSent = false
@@ -936,19 +969,33 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// 发出 call_start 5 秒后看一眼：麦克风一帧都没送出去的话，通话里说什么
-    /// Mac 都听不见——必须响亮地说出来，而不是让用户对着一部没反应的手机干说。
-    private func armCallCaptureCheck() {
+    /// 发出 call_start 5 秒后看一眼：麦克风一帧都没送出去、或者送的全是数字
+    /// 静音的话，通话里说什么 Mac 都听不见——必须响亮地说出来，而不是让用户
+    /// 对着一部没反应的手机干说。
+    ///
+    /// 2026-09-28 真机：5 秒送出 254 帧、日志写着「采集是通的」，网关那边 20 秒
+    /// 一句人声都没听见。帧数只证明「送了」，证明不了「送的是声音」，所以现在
+    /// 连峰值一起看；第一次不对劲先把采集重起一次（`AudioIO.restartCapture`），
+    /// 再 5 秒还不对才挂横幅。
+    private func armCallCaptureCheck(round: Int) {
         callCaptureCheck?.cancel()
         callCaptureCheck = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(5))
             guard !Task.isCancelled, let self, self.inCall else { return }
-            let frames = self.audio.talkTally.frames
-            if frames == 0 {
-                AppLog.warn("持续通话 5 秒麦克风一帧都没送出去——通话里的采集是断的（采集活着=\(self.captureAlive)）")
-                self.serverError = "通话里收不到你的声音（麦克风没出帧）。先挂断，用「按住说话」。"
-            } else {
-                AppLog.info("持续通话 5 秒，麦克风已送出 \(frames) 帧，采集是通的")
+            let tally = self.audio.talkTally
+            switch CallUplinkVerdict.judge(tally) {
+            case .ok:
+                AppLog.info("持续通话体检（第 \(round) 次）：\(tally.meterText)，采集是通的")
+            case .noFrames, .digitalSilence:
+                let what = tally.frames == 0 ? "麦克风一帧都没送出去" : "送出的 \(tally.frames) 帧全是静音"
+                if round == 1 {
+                    AppLog.warn("持续通话 5 秒\(what)（采集活着=\(self.captureAlive)），把采集重起一次再看")
+                    self.audio.restartCapture(reason: "持续通话 5 秒\(what)")
+                    self.armCallCaptureCheck(round: 2)
+                } else {
+                    AppLog.warn("持续通话：重起采集之后 5 秒还是\(what)——通话里的采集是断的")
+                    self.serverError = "通话里收不到你的声音（\(what)）。先挂断，用「按住说话」。"
+                }
             }
         }
     }

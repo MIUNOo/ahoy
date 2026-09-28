@@ -16,6 +16,7 @@ import sys
 
 import pytest
 import websockets
+from structlog.testing import capture_logs
 from websockets.asyncio.server import serve
 
 from voice_gateway import ws_server
@@ -904,6 +905,22 @@ class TestControlFramesOnTheTransport:
         # 控制帧不是"通话里发生的事"，不该变成 TransportEvent
         assert events == [TalkStart()]
         assert [m["type"] for m in seen] == ["session_open", "permission"]
+
+    async def test_status_reaches_the_control_handler(self):
+        """Mac 控制台每 3 秒一帧 status。它以前没登记在 CONTROL_TYPES 里，
+        一路掉进「未知的 WS 文本帧」，控制台从没收到过回帧（2026-09-28）。"""
+        seen: list[dict] = []
+
+        async def on_control(msg):
+            seen.append(msg)
+
+        fake = FakeServerConn([json.dumps({"type": "status"})])
+        transport = WsTransport(WsConnection(fake), on_control=on_control)
+        with capture_logs() as logs:
+            events = [event async for event in transport.events()]
+        assert events == []
+        assert [m["type"] for m in seen] == ["status"]
+        assert not [e for e in logs if e["event"] == "未知的 WS 文本帧"]
 
     async def test_without_a_handler_they_are_dropped_not_crashed(self):
         fake = FakeServerConn([json.dumps({"type": "permission", "request_id": "r"})])

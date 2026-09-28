@@ -592,7 +592,8 @@ class TestAsrRequestLifecycle:
         assert asr.utterances == 0
         assert asr.utterance_open is False
 
-    async def test_pressing_opens_a_request(self, monkeypatch):
+    async def test_pressing_opens_a_request_once_audio_arrives(self, monkeypatch):
+        """按下之后第一帧音频到了才开请求（2026-09-28）。"""
         self._fast(monkeypatch)
         asr, conn = FakeAsr(), ScriptedTransport()
         session = _session(
@@ -600,6 +601,9 @@ class TestAsrRequestLifecycle:
         )
         run = asyncio.create_task(session.run())
         conn.push(TalkStart())
+        await asyncio.sleep(0.03)
+        assert asr.utterances == 0, "还一帧音频都没到，不该先开请求"
+        conn.push(AudioIn(b"\x07" * BYTES_PER_FRAME))
         await asyncio.sleep(0.03)
         assert asr.utterances == 1
         assert asr.utterance_open is True
@@ -615,6 +619,7 @@ class TestAsrRequestLifecycle:
         )
         run = asyncio.create_task(session.run())
         conn.push(TalkStart())
+        conn.push(AudioIn(b"\x07" * BYTES_PER_FRAME))
         await asyncio.sleep(0.03)
         conn.push(TalkEnd())
         await asyncio.sleep(0.06)
@@ -631,6 +636,7 @@ class TestAsrRequestLifecycle:
         run = asyncio.create_task(session.run())
         for _ in range(3):
             conn.push(TalkStart())
+            conn.push(AudioIn(b"\x07" * BYTES_PER_FRAME))
             await asyncio.sleep(0.03)
             conn.push(TalkEnd())
             await asyncio.sleep(0.05)

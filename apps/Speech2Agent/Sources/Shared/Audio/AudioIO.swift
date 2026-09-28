@@ -2272,10 +2272,14 @@ final class AudioIO: @unchecked Sendable {
             sinceStart: now - captureStartedAt,
             sinceLastRestart: lastCaptureRestartAt.map { now - $0 },
             restartsInARow: captureRestartsInARow,
-            urgent: urgent
+            urgent: urgent,
+            digitalSilence: flow.digitalSilence(now: now)
         )
         switch action {
         case .healthy:
+            // 块在来、但还在全 0（没到重起的门槛）：不算恢复，连着重起的次数
+            // 别清零——不然「全 0 → 重起 → 又全 0」会每 3 秒转一圈转到天荒地老。
+            if flow.digitalSilence(now: now) != nil { break }
             if captureRestartsInARow > 0 {
                 AppLog.info("兜底采集恢复了：重起之后音频块又来了（\(trigger)）；\(captureDiagnostics())")
             }
@@ -2631,7 +2635,14 @@ final class AudioIO: @unchecked Sendable {
             }
             return out
         }
-        if !frames.isEmpty { tally.withLock { $0.add(frames.count, peak: peak) } }
+        let now = ProcessInfo.processInfo.systemUptime
+        if !frames.isEmpty { tally.withLock { $0.add(frames.count, peak: peak, at: now) } }
+        // 兜底采集「块在来、却全是 0」也算断流（2026-09-28 真机：挂断后 4 秒
+        // 再拨，`AVCaptureSession` 在跑、没被打断、块照来，内容全是 0）。
+        // 只在送麦克风时量得到——那正是要紧的时候。
+        #if os(iOS)
+        captureFlow.withLock { $0.noteLevel(peak, at: now) }
+        #endif
         for frame in frames { onFrame?(frame) }
     }
 

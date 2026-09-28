@@ -148,7 +148,8 @@ struct ConsoleView: View {
         let phone = PhoneSummary.make(
             gateway: model.console.switchState,
             status: model.gatewayStatus,
-            phoneEverSeen: model.phoneEverSeen
+            phoneEverSeen: model.phoneEverSeen,
+            link: ConsoleLink.from(model.connection)
         )
         return VStack(alignment: .leading, spacing: 10) {
             sectionTitle("手机")

@@ -33,6 +33,40 @@ final class GatewaySwitchTests: XCTestCase {
         XCTAssertEqual(console.switchState, .on)
     }
 
+    /// 脚本还在跑，Mac 的 WS 就已经连上了（真机 19:43:31 连上、19:43:32 脚本才退）：
+    /// 脚本退出时不该再「等重连」，30 秒后也不该误报没连上。
+    func testReconnectingBeforeTheScriptExitsCounts() {
+        var console = GatewayConsole()
+        console.observed(exitCode: 1)
+        console.begin(.start)
+        console.reconnected()
+        console.finished(exitCode: 0)
+        XCTAssertFalse(console.isWaitingForReconnect)
+        XCTAssertEqual(console.switchState, .on)
+        console.gaveUpWaiting()
+        XCTAssertNil(console.failure)
+    }
+
+    /// 那个记号只管一次：下一次启动照常要等。
+    func testEarlyReconnectDoesNotLeakIntoTheNextAction() {
+        var console = GatewayConsole()
+        console.begin(.start)
+        console.reconnected()
+        console.finished(exitCode: 0)
+        console.begin(.restart)
+        console.finished(exitCode: 0)
+        XCTAssertTrue(console.isWaitingForReconnect)
+    }
+
+    /// 网关在跑、自己躺在退避里 → 该催；别的情况不催。
+    func testKickOnlyWhenRunningButBackingOff() {
+        XCTAssertTrue(GatewayConsole.shouldKick(run: .running, link: .waiting))
+        XCTAssertFalse(GatewayConsole.shouldKick(run: .running, link: .connected))
+        XCTAssertFalse(GatewayConsole.shouldKick(run: .running, link: .connecting))
+        XCTAssertFalse(GatewayConsole.shouldKick(run: .running, link: .broken), "token 不对别乱催")
+        XCTAssertFalse(GatewayConsole.shouldKick(run: .stopped, link: .waiting))
+    }
+
     func testStoppingSpinsThenLandsOnOff() {
         var console = GatewayConsole()
         console.observed(exitCode: 0)

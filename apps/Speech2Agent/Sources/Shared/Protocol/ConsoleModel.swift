@@ -189,6 +189,26 @@ extension ConsoleText {
     }
 }
 
+/// Mac 自己那条 WS 此刻怎么样，控制台只分这几档。
+///
+/// 为什么要分：`gatewayStatus` 是 nil 的时候，以前一律说「Mac 这边还没连上
+/// 网关，看不到手机」——可网关刚打开那几秒 Mac 只是**还在连**，用户看见
+/// 「没连上」以为坏了（2026-09-28）。过渡期要说「正在连接」，真连不上
+/// （token 不对、地址错）才说连不上。
+enum ConsoleLink: Equatable, Sendable {
+    case connected
+    /// 正在握手。
+    case connecting
+    /// 断着，躺在退避里等下一次重连。
+    case waiting
+    /// 连不上而且不会自己好：token 不对，或者地址根本不对。
+    case broken
+    /// 还没开始连（没配置）。
+    case idle
+    // 从 `GatewayClient.Status` 换过来的那一下在 GatewayClient.swift 里
+    // （`ConsoleLink.from`）：单测 bundle 只编 Protocol 这一层，不带网络层。
+}
+
 /// 控制台「手机」一节的头两行。
 struct PhoneSummary: Equatable, Sendable {
     enum Tone: Equatable, Sendable {
@@ -204,7 +224,8 @@ struct PhoneSummary: Equatable, Sendable {
     static func make(
         gateway: GatewayConsole.SwitchState,
         status: GatewayStatus?,
-        phoneEverSeen: Bool
+        phoneEverSeen: Bool,
+        link: ConsoleLink = .connected
     ) -> PhoneSummary {
         switch gateway {
         case .off:
@@ -215,8 +236,20 @@ struct PhoneSummary: Equatable, Sendable {
             break
         }
         guard let status else {
-            // 自己那条 WS 还没连上，问不了网关「谁连着」。
-            return PhoneSummary(tone: .unknown, headline: "Mac 这边还没连上网关，看不到手机")
+            // 还没拿到网关的「谁连着」。分清是在路上还是真连不上。
+            switch link {
+            case .connected:
+                // 连上了，`status` 那一帧还没回来（下一轮刷新就有）。
+                return PhoneSummary(tone: .unknown, headline: "正在问网关谁连着…")
+            case .connecting, .waiting, .idle:
+                return PhoneSummary(tone: .unknown, headline: "正在连接网关…")
+            case .broken:
+                return PhoneSummary(
+                    tone: .unknown,
+                    headline: "Mac 这边连不上网关，看不到手机",
+                    hint: "检查设置页的地址和 token"
+                )
+            }
         }
         if let longest = status.phones.max(by: { $0.connectedSeconds < $1.connectedSeconds }) {
             return PhoneSummary(
@@ -266,13 +299,19 @@ enum PairingCodeGuard {
 
 /// 菜单栏精简版那一行。开关状态 + 手机连没连上，**不带任何数字**。
 enum MenuBarSummary {
-    static func line(gateway: GatewayConsole.SwitchState, status: GatewayStatus?) -> String {
+    static func line(gateway: GatewayConsole.SwitchState, status: GatewayStatus?, link: ConsoleLink = .connected) -> String {
         switch gateway {
         case .unknown: return "网关 · 查询中…"
         case .off: return "网关已关闭"
         case .busy(let text): return "网关 · \(text)"
         case .on:
-            guard let status else { return "网关运行中 · 手机状态未知" }
+            guard let status else {
+                switch link {
+                case .connected: return "网关运行中 · 手机状态未知"
+                case .connecting, .waiting, .idle: return "网关运行中 · 正在连接…"
+                case .broken: return "网关运行中 · Mac 连不上"
+                }
+            }
             return status.phones.isEmpty ? "网关运行中 · 手机没连上" : "网关运行中 · iPhone 已连上"
         }
     }

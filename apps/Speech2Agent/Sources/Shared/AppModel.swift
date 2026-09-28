@@ -51,6 +51,8 @@ final class AppModel: ObservableObject {
     /// objectWillChange —— 视图直接读 `model.client.status` 是不会刷新的，
     /// 这个坑很安静。转发一份出来。
     @Published var connection: GatewayClient.Status = .idle
+    /// 打开网关开关之后「每 0.5 秒催一次重连」的那个循环（仅 Mac）。
+    private var gatewayConnectBurst: Task<Void, Never>?
     /// `client.lastFailure` 的镜像（同上一条的理由）：最近一次为什么没连上。
     @Published private(set) var connectionFailure: ConnectionFailure?
     /// 扫码唤起、等用户确认的那条配对链接（iOS）。**不静默改地址**：
@@ -338,8 +340,15 @@ final class AppModel: ObservableObject {
         if status == .connected { console.observedOwnConnection() }
         // 「我按的那次启停，连接回来了」——横幅改回常态，闹钟撤掉，再查一遍
         // 网关的真值（`finished` 那一下是按退出码乐观写进去的，不权威）。
+        if status == .connected, !console.isWaitingForReconnect {
+            // 脚本还在跑就已经连上了：记下来，脚本退出时不再干等（见
+            // `GatewayConsole.reconnectedWhileActing`）。
+            console.reconnected()
+        }
         if status == .connected, console.isWaitingForReconnect {
             console.reconnected()
+            gatewayConnectBurst?.cancel()
+            gatewayConnectBurst = nil
             gatewayReconnectTimeout?.cancel()
             gatewayReconnectTimeout = nil
             AppLog.info("网关重启后连接已恢复")
@@ -523,6 +532,13 @@ final class AppModel: ObservableObject {
         } else {
             gatewayStatus = nil
         }
+        #if os(macOS)
+        // 网关在跑、自己却躺在退避里（网关是从终端 / launchd 起来的，没人喊
+        // 过 reconnectNow）：催一下，别让控制台干等最长 30 秒。
+        if GatewayConsole.shouldKick(run: console.run, link: ConsoleLink.from(connection)) {
+            client.reconnectNow(reason: "网关在跑，Mac 这条还在退避里", quiet: true)
+        }
+        #endif
     }
 
     /// 菜单栏上那三个按钮。
@@ -545,13 +561,39 @@ final class AppModel: ObservableObject {
             self.console.finished(exitCode: outcome.exitCode)
             self.armGatewayReconnectTimeout()
             if self.console.isWaitingForReconnect {
-                // 刚打开：别让自己那条 WS 还躺在退避里等（最长 30 秒），立刻连。
-                self.client.reconnectNow(reason: "网关已\(action.label)")
+                // 刚打开：别让自己那条 WS 还躺在退避里等（最长 30 秒）。
+                // **不能只催一次**：脚本退 0 时 Python 进程多半还没绑上端口，
+                // 那一次必然被拒，被拒之后退避又翻上去——上一版就是这样没生效。
+                // 每 0.5 秒催一次，直到真连上（网关真开始监听了）。
+                self.reconnectUntilGatewayListens(reason: "网关已\(action.label)")
             }
             await self.refreshGateway()
         }
         #endif
     }
+
+    #if os(macOS)
+    /// 打开/重启开关之后的「连续催」：每 `connectBurstInterval` 秒喊一次
+    /// `reconnectNow`，连上了或者到 `connectBurstSeconds` 就停。`reconnectNow`
+    /// 自己是幂等的（正在握手就不动），所以催得勤也不会叠出两条连接。
+    private func reconnectUntilGatewayListens(reason: String) {
+        gatewayConnectBurst?.cancel()
+        gatewayConnectBurst = Task { @MainActor [weak self] in
+            let started = Date()
+            var tries = 0
+            while !Task.isCancelled, let self,
+                  Date().timeIntervalSince(started) < GatewayConsole.connectBurstSeconds {
+                if self.connection == .connected { return }
+                self.client.reconnectNow(reason: reason, quiet: tries > 0)
+                tries += 1
+                try? await Task.sleep(for: .seconds(GatewayConsole.connectBurstInterval))
+            }
+            if let self, self.connection != .connected, !Task.isCancelled {
+                AppLog.warn("\(reason)：催了 \(tries) 次（\(Int(GatewayConsole.connectBurstSeconds)) 秒）还没连上，交回正常退避")
+            }
+        }
+    }
+    #endif
 
     #if os(macOS)
     /// 面板关着时菜单栏图标也要跟着开关走。**只在自己那条 WS 断着时**每 30 秒
@@ -754,15 +796,17 @@ final class AppModel: ObservableObject {
         stopUplinkMeter()
     }
 
-    /// 按住 / 通话期间每 0.25 秒把 `audio.talkTally` 抄到 `uplinkMeter` 上。
+    /// 按住 / 通话期间每 0.25 秒把 `audio.talkTally` 的「此刻音量」抄到 `uplinkMeter` 上。
     private func startUplinkMeter() {
         uplinkMeterTask?.cancel()
-        uplinkMeter = audio.talkTally.meterText
+        uplinkMeter = audio.talkTally.liveMeterText(now: ProcessInfo.processInfo.systemUptime)
         uplinkMeterTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(250))
                 guard !Task.isCancelled, let self else { return }
-                self.uplinkMeter = self.audio.talkTally.meterText
+                // 显示「此刻」的音量（最近 300ms 的峰值），不是整段最大值——
+                // 后者大声说过一句就卡住不动，见 `TalkTally.peak`。
+                self.uplinkMeter = self.audio.talkTally.liveMeterText(now: ProcessInfo.processInfo.systemUptime)
             }
         }
     }

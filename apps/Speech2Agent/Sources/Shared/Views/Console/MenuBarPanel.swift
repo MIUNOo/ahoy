@@ -22,7 +22,7 @@ struct MenuBarPanel: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 7) {
                 Circle().fill(dotColor).frame(width: 8, height: 8)
-                Text(MenuBarSummary.line(gateway: model.console.switchState, status: model.gatewayStatus))
+                Text(MenuBarSummary.line(gateway: model.console.switchState, status: model.gatewayStatus, link: ConsoleLink.from(model.connection)))
                     .font(.callout)
                     .fixedSize(horizontal: false, vertical: true)
             }

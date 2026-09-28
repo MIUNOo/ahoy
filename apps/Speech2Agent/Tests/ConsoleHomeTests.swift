@@ -155,6 +155,33 @@ final class PhoneSummaryTests: XCTestCase {
     }
 }
 
+/// 网关刚打开那几秒：Mac 还在连，别说成「没连上」（2026-09-28）。
+final class ConsoleLinkTextTests: XCTestCase {
+    func testTransitionSaysConnecting() {
+        for link in [ConsoleLink.connecting, .waiting, .idle] {
+            let summary = PhoneSummary.make(gateway: .on, status: nil, phoneEverSeen: true, link: link)
+            XCTAssertEqual(summary.headline, "正在连接网关…")
+            XCTAssertEqual(summary.tone, .unknown)
+            XCTAssertFalse(summary.headline.contains("没连上"))
+        }
+        XCTAssertEqual(
+            PhoneSummary.make(gateway: .on, status: nil, phoneEverSeen: true, link: .connected).headline,
+            "正在问网关谁连着…"
+        )
+    }
+
+    func testOnlyABrokenLinkSaysCannotConnect() {
+        let summary = PhoneSummary.make(gateway: .on, status: nil, phoneEverSeen: true, link: .broken)
+        XCTAssertEqual(summary.headline, "Mac 这边连不上网关，看不到手机")
+        XCTAssertNotNil(summary.hint)
+    }
+
+    func testMenuBarDuringTransition() {
+        XCTAssertEqual(MenuBarSummary.line(gateway: .on, status: nil, link: .waiting), "网关运行中 · 正在连接…")
+        XCTAssertEqual(MenuBarSummary.line(gateway: .on, status: nil, link: .broken), "网关运行中 · Mac 连不上")
+    }
+}
+
 final class PairingCodeGuardTests: XCTestCase {
     func testOnlyStayingOnTheConsoleKeepsTheCode() {
         XCTAssertTrue(PairingCodeGuard.keepsShowing(after: .sectionChanged(to: .console)))

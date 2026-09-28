@@ -45,7 +45,8 @@ final class GatewayClient: ObservableObject {
     /// 在不在前台：决定退避封顶 5 秒还是 30 秒（`ReconnectBackoff`）。
     /// iOS 由 `AppModel` 跟着 scenePhase 改；Mac 上一直当后台——它连的是
     /// 127.0.0.1，网关被开关关掉之后每 5 秒撞一次、日志一天上万行不值当，
-    /// 而打开开关时 `AppModel.controlGateway` 会直接 `reconnectNow`。
+    /// 而打开开关时 `AppModel.controlGateway` 会每 0.5 秒催一次 `reconnectNow`
+    /// 直到连上（`reconnectUntilGatewayListens`）。
     #if os(iOS)
     var isForeground = true
     #else
@@ -312,16 +313,17 @@ final class GatewayClient: ObservableObject {
     /// 最不能等的一刻——等 30 秒的话他早就把手机放下了。接听那条路发现连接
     /// 断了就催一次，`openReportTask` 会让下一发 hello 把这条播报带上去
     /// （服务端把 hello 里的 `open_report` 当成一次 `report_accept`）。
-    func reconnectNow(reason: String) {
+    /// `quiet`：连续催的时候（打开网关开关后每 0.5 秒一次）只让第一次记日志。
+    func reconnectNow(reason: String, quiet: Bool = false) {
         guard !stopped else {
-            AppLog.info("已主动断开，不重连（\(reason)）")
+            if !quiet { AppLog.info("已主动断开，不重连（\(reason)）") }
             return
         }
         guard socket == nil else {
-            AppLog.info("连接还在，不用重连（\(reason)）")
+            if !quiet { AppLog.info("连接还在，不用重连（\(reason)）") }
             return
         }
-        AppLog.info("立刻重连（\(reason)），不等退避")
+        if !quiet { AppLog.info("立刻重连（\(reason)），不等退避") }
         reconnectTask?.cancel()
         reconnectTask = nil
         openSocket()
@@ -371,6 +373,19 @@ extension GatewayClient.Status {
             return "未连接网关 \(gatewayURL)：\(message)"
         case .unauthorized:
             return "网关拒绝了 token（配对已失效），已停止重试"
+        }
+    }
+}
+
+extension ConsoleLink {
+    /// 控制台只关心的那几档（见 `ConsoleLink`）。
+    static func from(_ status: GatewayClient.Status) -> ConsoleLink {
+        switch status {
+        case .connected: return .connected
+        case .connecting: return .connecting
+        case .waiting: return .waiting
+        case .failed, .unauthorized: return .broken
+        case .idle: return .idle
         }
     }
 }

@@ -280,6 +280,18 @@ struct GatewayConsole: Equatable {
 
     private(set) var run: Run = .unknown
     private(set) var phase: Phase = .idle
+    /// 脚本还在跑的时候，我那条 WS 已经连上来了（2026-09-28 真机：`gatewayctl
+    /// start` 两秒才退，网关第一秒就开始监听、Mac 的退避恰好那一刻重试成功）。
+    /// 不记下来的话，脚本退出后就一直「等重连」——而重连早就发生过、不会再来，
+    /// 30 秒后误报「启动之后一直没能重新连上网关」。
+    private var reconnectedWhileActing = false
+
+    /// 打开开关之后，每隔这么久催一次自己那条 WS，直到连上或者到 `connectBurstSeconds`。
+    /// `gatewayctl start` 退出 0 只说明 launchd 把进程拉起来了；Python 进程
+    /// import 完、绑上 8092 还要一两秒。这之前连必然被拒，而被拒一次退避就
+    /// 往上翻（Mac 上封顶 30 秒）。
+    static let connectBurstInterval: Double = 0.5
+    static let connectBurstSeconds: Double = 15
     /// 上一次操作失败了的话，这里是给人看的那句话。
     private(set) var failure: String?
 
@@ -306,6 +318,7 @@ struct GatewayConsole: Equatable {
         guard phase == .idle else { return false }
         phase = .acting(action)
         failure = nil
+        reconnectedWhileActing = false
         return true
     }
 
@@ -327,14 +340,32 @@ struct GatewayConsole: Equatable {
             // 乐观写一下：`gatewayctl.sh start` 自己会先确认 launchd 起来了
             // 才退 0。不过这个值只顶到下一次 `observed()`，那才是权威的。
             run = .running
-            phase = .waitingForReconnect(action)
+            // 脚本跑着的时候就已经连回来了：没什么可等的。
+            phase = reconnectedWhileActing ? .idle : .waitingForReconnect(action)
+        }
+        reconnectedWhileActing = false
+    }
+
+    /// 我那条 WS 连回来了。脚本还没跑完就连上的也记着（见 `reconnectedWhileActing`）。
+    mutating func reconnected() {
+        switch phase {
+        case .waitingForReconnect:
+            phase = .idle
+        case .acting(let action) where action != .stop:
+            reconnectedWhileActing = true
+        default:
+            break
         }
     }
 
-    /// 我那条 WS 连回来了。
-    mutating func reconnected() {
-        guard case .waitingForReconnect = phase else { return }
-        phase = .idle
+    /// 网关在跑、我那条 WS 却躺在退避里：该催它立刻连一次。
+    ///
+    /// 覆盖「网关不是从这个开关起来的」——终端里 `gatewayctl.sh start`、
+    /// 登录时 launchd 自己拉起、崩了被 KeepAlive 拉回来。这些时候没人喊
+    /// `reconnectNow`，Mac 上的退避最长要等 30 秒，控制台这 30 秒里一直说
+    /// 看不到手机，而手机其实早连上了。
+    static func shouldKick(run: Run, link: ConsoleLink) -> Bool {
+        run == .running && link == .waiting
     }
 
     /// 等太久了还没连回来。**不把 run 改成 stopped**：网关可能好好地跑着，

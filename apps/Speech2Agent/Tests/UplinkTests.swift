@@ -49,6 +49,107 @@ final class UplinkTests: XCTestCase {
         XCTAssertEqual(TalkTally.dbfsText(31_000), "0 dBFS", "别打成「-0」")
     }
 
+    // ── 此刻音量（2026-09-28）────────────────────────
+
+    /// 大声说过一句之后，会话页那行字要能掉回底噪——以前显示整段最大值，
+    /// 卡在 -2x dBFS 下不来。
+    func testLiveMeterFallsBackAfterTheLoudPartScrollsOut() {
+        var tally = TalkTally()
+        tally.add(10, peak: 11, at: 100.00)       // 底噪 ≈ -69 dBFS
+        tally.add(10, peak: 1_500, at: 100.20)    // 说话 ≈ -27 dBFS
+        XCTAssertEqual(tally.livePeak(now: 100.25), 1_500)
+        XCTAssertEqual(tally.liveMeterText(now: 100.25), "已送出 20 帧 · 此刻 -27 dBFS")
+        // 说完了，底噪继续来
+        tally.add(10, peak: 12, at: 100.40)
+        tally.add(10, peak: 10, at: 100.60)
+        XCTAssertEqual(tally.livePeak(now: 100.60), 12, "说话那一块已经滑出 300ms 窗口")
+        XCTAssertEqual(tally.liveMeterText(now: 100.60), "已送出 40 帧 · 此刻 -69 dBFS")
+        // 整段峰值照旧留给日志
+        XCTAssertEqual(tally.peak, 1_500)
+        XCTAssertEqual(tally.meterText, "已送出 40 帧 · 峰值 -27 dBFS")
+    }
+
+    func testLiveMeterSaysSoWhenNothingArrivesAnyMore() {
+        var tally = TalkTally()
+        tally.add(5, peak: 800, at: 10)
+        XCTAssertNil(tally.livePeak(now: 11))
+        XCTAssertEqual(tally.liveMeterText(now: 11), "已送出 5 帧 · 此刻没有音频进来")
+        XCTAssertEqual(TalkTally().liveMeterText(now: 11), "已送出 0 帧")
+    }
+
+    func testLiveWindowIsTrimmedAndClearedOnReset() {
+        var tally = TalkTally()
+        for i in 0..<500 { tally.add(1, peak: i, at: Double(i) * 0.02) }
+        // 最后 300ms 里最响的是最后一块（峰值随时间递增）
+        XCTAssertEqual(tally.livePeak(now: 499 * 0.02), 499)
+        tally.reset()
+        XCTAssertNil(tally.livePeak(now: 499 * 0.02))
+        XCTAssertEqual(tally.frames, 0)
+    }
+
+    /// 不带时间戳的记账（老调用）不进窗口，只记帧数和整段峰值。
+    func testAddWithoutTimestampOnlyCounts() {
+        var tally = TalkTally()
+        tally.add(3, peak: 900)
+        XCTAssertNil(tally.livePeak(now: 0))
+        XCTAssertEqual(tally.peak, 900)
+    }
+
+    // ── 块在来但全是 0（2026-09-28）────────────────────
+
+    func testZeroContentIsMeasuredOnlyWhileLevelsArrive() {
+        var flow = CaptureFlow()
+        XCTAssertNil(flow.digitalSilence(now: 5))
+        flow.noteLevel(0, at: 1.0)
+        flow.noteLevel(1, at: 2.0)
+        XCTAssertEqual(flow.digitalSilence(now: 2.2) ?? -1, 1.2, accuracy: 0.001)
+        // 不再送麦克风（量不到了）→ 不作数
+        XCTAssertNil(flow.digitalSilence(now: 3.0))
+        // 来了一块有声音的 → 清零
+        flow.noteLevel(40, at: 3.1)
+        XCTAssertNil(flow.digitalSilence(now: 3.2))
+        flow.noteLevel(0, at: 3.3)
+        flow.reset()
+        XCTAssertNil(flow.digitalSilence(now: 3.3))
+    }
+
+    func testAllZeroBlocksForLongEnoughMeanRestart() {
+        // 在跑、没打断、块照来——以前一律 healthy，那天就这么送了 5 秒全 0。
+        guard case .restart(let why) = CaptureFlowPolicy.decide(
+            running: true, interrupted: false, sinceLastBuffer: 0.02, sinceStart: 30,
+            sinceLastRestart: nil, restartsInARow: 0, digitalSilence: 1.6
+        ) else { return XCTFail("全 0 超过 1.5 秒该重起") }
+        XCTAssertTrue(why.contains("全是 0"))
+        XCTAssertEqual(
+            CaptureFlowPolicy.decide(
+                running: true, interrupted: false, sinceLastBuffer: 0.02, sinceStart: 30,
+                sinceLastRestart: nil, restartsInARow: 0, digitalSilence: 0.5
+            ),
+            .healthy,
+            "还没到门槛"
+        )
+        XCTAssertEqual(
+            CaptureFlowPolicy.decide(
+                running: true, interrupted: false, sinceLastBuffer: 0.02, sinceStart: 30,
+                sinceLastRestart: 1, restartsInARow: 1, digitalSilence: 2
+            ),
+            .wait,
+            "离上次重起太近"
+        )
+    }
+
+    /// 全 0 重起几次都没用：别判死（判死会把「按住说话」置灰），停手就好。
+    func testAllZeroNeverGivesUpTheCapture() {
+        XCTAssertEqual(
+            CaptureFlowPolicy.decide(
+                running: true, interrupted: false, sinceLastBuffer: 0.02, sinceStart: 30,
+                sinceLastRestart: 10, restartsInARow: CaptureFlowPolicy.maxRestartsInARow,
+                digitalSilence: 10
+            ),
+            .wait
+        )
+    }
+
     // ── 采集还在不在流 ───────────────────────────────
 
     func testFlowingCaptureIsHealthy() {

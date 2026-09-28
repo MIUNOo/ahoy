@@ -172,6 +172,28 @@ class TestCallUplinkCheck:
         exit_line = [e for e in logs if e["event"] == "退出持续通话"]
         assert exit_line[0]["收到帧"] == 0 and exit_line[0]["log_level"] == "warning"
 
+    async def test_all_zero_phone_is_blamed_on_the_call_switch_not_another_app(self, monkeypatch):
+        """全 0 的帧：说清楚是系统电话刚切换、麦克风在恢复，不说「被别的东西占着」。"""
+        monkeypatch.setattr(session_mod, "CALL_UPLINK_CHECK_SECONDS", 0.05)
+        notices, on_notice = _notices()
+        asr, conn = FakeAsr(), ScriptedTransport()
+        session = _call_session(conn, asr=asr, on_notice=on_notice)
+        with capture_logs() as logs:
+            run = asyncio.create_task(session.run())
+            conn.push(CallStart(greet=False))
+            for _ in range(20):
+                conn.push(AudioIn(QUIET))
+            await asyncio.sleep(0.1)
+            conn.push(CallEnd())
+            await _settle()
+            conn.close()
+            await run
+        check = [e for e in logs if e["event"].startswith("持续通话上行体检")]
+        assert check and check[0]["log_level"] == "warning"
+        assert notices == [session_mod.CALL_UPLINK_SILENT_NOTICE]
+        assert "系统电话刚切换" in notices[0]
+        assert "占" not in notices[0]
+
     async def test_call_utterance_is_tallied(self, monkeypatch):
         monkeypatch.setattr(session_mod, "CALL_UPLINK_CHECK_SECONDS", 10)
         asr, conn = FakeAsr(), ScriptedTransport()

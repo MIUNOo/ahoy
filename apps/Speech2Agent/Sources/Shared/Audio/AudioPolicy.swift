@@ -849,7 +849,27 @@ struct TalkTally: Equatable {
     /// 送出去的帧里最响的一个采样（16bit 绝对值，0–32768）。2026-09-28 加的：
     /// 持续通话里 App 送出了 254 帧、服务端却一句人声都没听见——光有帧数分不出
     /// 「帧是真声音」还是「帧是填充的静音」，峰值一眼就分得开。
+    ///
+    /// **这是整段的最大值，只进日志**。会话页那行小字看的是 `livePeak(now:)`：
+    /// 以前界面也显示它，大声说过一句就卡在 -2x dBFS 下不来，用户看着「说话
+    /// 只差 1 dB」以为麦克风坏了（2026-09-28 真机）。
     private(set) var peak = 0
+
+    /// 最近几块音频各自的峰值，按到达时刻排好。只留 `liveWindow` 这么长。
+    private var recent: [LiveSample] = []
+
+    struct LiveSample: Equatable {
+        var at: TimeInterval
+        var peak: Int
+    }
+
+    /// 「此刻音量」看多长一段。
+    ///
+    /// **300ms 的峰值**，不是 RMS：一个音节 150–250ms，窗口比它略长，说话时
+    /// 每个字都能把数顶起来、字与字之间不至于掉回底噪；而界面 0.25 秒刷一次，
+    /// 窗口再长就会拖尾。用峰值是为了和日志、网关（`这一句收尾 峰值=…`）是
+    /// 同一把尺子：静音 -60 多、正常说话 -30 到 -20，两边的数能直接对。
+    static let liveWindow: TimeInterval = 0.3
 
     /// 峰值不超过这个数就当「数字静音」：真麦克风在安静房间里也有几十个 LSB 的
     /// 底噪，全 0 或只差一两个 LSB 说明采集那头送的是填充出来的空帧。
@@ -857,12 +877,26 @@ struct TalkTally: Equatable {
     static let digitalSilencePeak = 2
 
     /// 按下说话时清零。
-    mutating func reset() { frames = 0; peak = 0 }
+    mutating func reset() { frames = 0; peak = 0; recent = [] }
 
-    /// 实时线程上每吐一批帧记一次。`peak` 是这一批里最响的采样。
-    mutating func add(_ count: Int, peak batchPeak: Int = 0) {
+    /// 实时线程上每吐一批帧记一次。`peak` 是这一批里最响的采样；`now`
+    /// （`systemUptime`）给了才进「此刻音量」的窗口。
+    mutating func add(_ count: Int, peak batchPeak: Int = 0, at now: TimeInterval? = nil) {
         frames += count
         peak = max(peak, batchPeak)
+        guard let now else { return }
+        recent.append(LiveSample(at: now, peak: batchPeak))
+        let cutoff = now - Self.liveWindow
+        if let keep = recent.firstIndex(where: { $0.at > cutoff }), keep > 0 {
+            recent.removeFirst(keep)
+        }
+    }
+
+    /// 最近 `liveWindow` 里最响的采样。nil = 这段时间一块音频都没来。
+    func livePeak(now: TimeInterval) -> Int? {
+        let cutoff = now - Self.liveWindow
+        let window = recent.filter { $0.at > cutoff && $0.at <= now + 0.05 }
+        return window.map(\.peak).max()
     }
 
     /// 帧发了，但全是（接近）零——麦克风没在真收音。
@@ -876,9 +910,17 @@ struct TalkTally: Equatable {
         return "\(db) dBFS"
     }
 
-    /// 会话页上那行小字：「已送出 123 帧 · 峰值 -31 dBFS」。
+    /// 日志用：「已送出 123 帧 · 峰值 -31 dBFS」，峰值是整段的最大值。
     var meterText: String {
         frames == 0 ? "已送出 0 帧" : "已送出 \(frames) 帧 · 峰值 \(Self.dbfsText(peak))"
+    }
+
+    /// 会话页上那行小字：「已送出 123 帧 · 此刻 -62 dBFS」。静音时回落到
+    /// 底噪，说话时跳起来；这 300ms 一块都没来就直说。
+    func liveMeterText(now: TimeInterval) -> String {
+        guard frames > 0 else { return "已送出 0 帧" }
+        guard let live = livePeak(now: now) else { return "已送出 \(frames) 帧 · 此刻没有音频进来" }
+        return "已送出 \(frames) 帧 · 此刻 \(Self.dbfsText(live))"
     }
 
     /// 松开时打的那一行。
@@ -917,6 +959,8 @@ enum CaptureFlowPolicy {
     static let minRestartInterval: TimeInterval = 3.0
     /// 连着重启这么多次还是没块，就不再自动试了（等用户下一次按下再来一轮）。
     static let maxRestartsInARow = 5
+    /// 块照来、内容却连着全 0 这么久，就当断流重起。真麦克风的底噪不会是 0。
+    static let zeroSilenceSeconds: TimeInterval = 1.5
 
     enum Action: Equatable {
         case healthy
@@ -940,10 +984,23 @@ enum CaptureFlowPolicy {
         running: Bool, interrupted: Bool,
         sinceLastBuffer: TimeInterval?, sinceStart: TimeInterval,
         sinceLastRestart: TimeInterval?, restartsInARow: Int,
-        urgent: Bool = false
+        urgent: Bool = false,
+        digitalSilence: TimeInterval? = nil
     ) -> Action {
         let fresh = sinceLastBuffer.map { $0 <= stallSeconds } ?? false
-        if running && !interrupted && fresh { return .healthy }
+        if running && !interrupted && fresh {
+            // 块在来，但内容全是 0：系统把麦克风交还给我们之后，采集会话没接上
+            // 真的输入（2026-09-28 真机：CallKit 挂断 4 秒后再拨，`AVCaptureSession`
+            // 在跑、没被打断，送来的块全是 0，网关提示「麦克风被占着」）。
+            // 拆了重起一次就好——那天 5 秒体检重起之后 1 秒就恢复到 -29 dBFS。
+            guard let zero = digitalSilence, zero >= zeroSilenceSeconds else { return .healthy }
+            // 安静房间里也有几十个 LSB 的底噪，不会连着 1.5 秒全 0；但万一某台
+            // 机器的降噪真把静音压成了 0，重起几次没用就别再折腾，更不能判死
+            // （判死会把「按住说话」置灰）。
+            if restartsInARow >= maxRestartsInARow { return .wait }
+            if let since = sinceLastRestart, since < minRestartInterval { return .wait }
+            return .restart(String(format: "音频块在来，但连着 %.1f 秒全是 0（系统电话刚切换过，麦克风没接回来）", zero))
+        }
         // 刚起来还没出第一块：给它一点时间。
         if running && !interrupted && sinceStart < startupGraceSeconds && !urgent { return .wait }
         let why: String
@@ -1698,15 +1755,38 @@ struct CallSelfTestEngineIdentity: Equatable {
 struct CaptureFlow: Equatable {
     private(set) var lastBufferAt: TimeInterval?
     private(set) var buffers = 0
+    /// 从什么时候起送出去的每一块都是数字静音（峰值 ≤ `TalkTally.digitalSilencePeak`）。
+    /// nil = 最近一块有声音，或者还没量过。
+    private(set) var silentSince: TimeInterval?
+    /// 上一次量到电平的时刻。只有送麦克风（`isTalking`）时才量得到。
+    private(set) var lastLevelAt: TimeInterval?
 
     mutating func note(at time: TimeInterval) {
         lastBufferAt = time
         buffers += 1
     }
 
+    /// 上行流水线出了一块，记下它响不响。
+    mutating func noteLevel(_ peak: Int, at time: TimeInterval) {
+        lastLevelAt = time
+        if peak > TalkTally.digitalSilencePeak {
+            silentSince = nil
+        } else if silentSince == nil {
+            silentSince = time
+        }
+    }
+
+    /// 此刻已经连着送了多少秒全 0 的块。没在量（没送麦克风）或者最近有声音 → nil。
+    func digitalSilence(now: TimeInterval) -> TimeInterval? {
+        guard let lastLevelAt, now - lastLevelAt <= 0.5, let silentSince else { return nil }
+        return now - silentSince
+    }
+
     /// 新起一代采集会话时清零。
     mutating func reset() {
         lastBufferAt = nil
         buffers = 0
+        silentSince = nil
+        lastLevelAt = nil
     }
 }

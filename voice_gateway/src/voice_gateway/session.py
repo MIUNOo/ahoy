@@ -48,6 +48,9 @@ from .vad import VadEvent, VoiceActivityDetector
 # 持续通话开始后多久做一次「上行体检」：到点把收到多少帧、峰值多少、VAD 最高
 # 几分打一行。一帧都没有 / 全是数字静音的话再给 App 送一句人话。
 CALL_UPLINK_CHECK_SECONDS = 5.0
+# 通话里收到的全是数字静音时给 App 的那句话。原因多半是系统电话刚切换、
+# 手机麦克风还没接回来（App 会自己重起采集），不是「被别的程序占着」。
+CALL_UPLINK_SILENT_NOTICE = "手机送来的全是静音：系统电话刚切换，麦克风在恢复，稍等两秒再说；一直这样就挂断重拨。"
 
 log = structlog.get_logger(__name__)
 
@@ -1026,7 +1029,11 @@ class CallSession:
             await self._notify("通话里没收到手机的声音（麦克风一帧都没送上来）。挂断重拨试试。")
         elif verdict.startswith("收到了音频但全是数字静音"):
             self._log.warning("持续通话上行体检：收到的全是静音", t=self._t, **fields)
-            await self._notify("通话里收到的全是静音，手机的麦克风像是被别的东西占着。挂断重拨试试。")
+            # 2026-09-28 真机：挂断后几秒再拨，手机的采集会话在跑、块照送，
+            # 内容全是 0——占着麦克风的是刚刚那通系统电话在切换，不是「别的
+            # 程序」。以前这句写「像是被别的东西占着」，用户以为有别的 App 在录音。
+            # App 那头 1.5 秒全 0 就自己重起采集，这里只说清楚在发生什么。
+            await self._notify(CALL_UPLINK_SILENT_NOTICE)
         else:
             self._log.info("持续通话上行体检", t=self._t, **fields)
 

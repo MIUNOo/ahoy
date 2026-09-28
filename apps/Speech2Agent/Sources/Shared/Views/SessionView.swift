@@ -196,13 +196,34 @@ struct SessionView: View {
         TimelineView(.periodic(from: .now, by: 1)) { context in
             let started = model.callStartedAt ?? context.date
             let phase = CallPhase.shown(wire: model.callPhase, agent: model.agentActivity)
-            Text(CallBar.text(
-                phase: phase,
-                elapsedSeconds: Int(context.date.timeIntervalSince(started))
-            ))
-            .font(.callout.monospacedDigit())
-            .foregroundStyle(phase == .speaking ? Color.blue : (phase == .working ? Color.orange : Color.green))
+            HStack(spacing: 8) {
+                Text(CallBar.text(
+                    phase: phase,
+                    elapsedSeconds: Int(context.date.timeIntervalSince(started))
+                ))
+                .font(.callout.monospacedDigit())
+                .foregroundStyle(callBarColor(phase))
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+                // 自动批准开着：等批准时它会自己过（2026-09-28 晚）。
+                if let badge = CallBar.autoBadge(model.callAutoApprove) {
+                    Text(badge)
+                        .font(.caption2.weight(.semibold))
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Color.purple.opacity(0.15), in: Capsule())
+                        .foregroundStyle(Color.purple)
+                }
+            }
             .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private func callBarColor(_ phase: CallPhase) -> Color {
+        switch phase {
+        case .speaking: return .blue
+        case .working, .waiting: return .orange
+        case .listening, .thinking: return .green
         }
     }
 

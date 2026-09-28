@@ -20,6 +20,8 @@ struct ConsoleView: View {
     @State private var pairing: PairingCard.Phase?
     @State private var address: ConsoleAddress?
     @State private var window: NSWindow?
+    /// 「重启任务服务」按下时有任务在跑：先问的那句话。nil = 没在问。
+    @State private var restartTaskQuestion: String?
 
     var body: some View {
         ScrollView {
@@ -35,6 +37,19 @@ struct ConsoleView: View {
         }
         .navigationTitle("控制台")
         .background(WindowReader(window: $window))
+        .alert(
+            "重启任务服务？",
+            isPresented: Binding(
+                get: { restartTaskQuestion != nil },
+                set: { if !$0 { restartTaskQuestion = nil } }
+            ),
+            presenting: restartTaskQuestion
+        ) { _ in
+            Button("重启并打断", role: .destructive) { model.restartTaskServer() }
+            Button("取消", role: .cancel) {}
+        } message: { question in
+            Text(question)
+        }
         // 页面在屏幕上时才查。窗口在前台 3 秒一次；在后台（这台 Mac 当服务器
         // 用，窗口可能一挂一整天）放慢到 15 秒——每次都要 fork 一个 bash。
         .task {
@@ -114,6 +129,15 @@ struct ConsoleView: View {
         Menu {
             Button("重启网关") { model.controlGateway(.restart) }
                 .disabled(!model.console.isIdle || model.console.run != .running)
+            // 常驻的 task-server 不随拉代码换新（2026-09-28 晚）。有任务在跑时先问一句。
+            Button(TaskServerRestart.menuLabel) {
+                if let question = TaskServerRestart.confirmation(for: model.taskServerProbe) {
+                    restartTaskQuestion = question
+                } else {
+                    model.restartTaskServer()
+                }
+            }
+            .disabled(model.taskServerRestarting)
             Divider()
             // 逐条列，不按设备去重：一台设备可以同时开好几条连接。
             Section("连接明细") {
@@ -195,7 +219,7 @@ struct ConsoleView: View {
     private var servicesSection: some View {
         VStack(alignment: .leading, spacing: 10) {
             sectionTitle("服务状态")
-            serviceRow("任务服务", ServiceHealth.taskServer(healthy: model.taskServerHealthy))
+            serviceRow("任务服务", taskServerHealth)
             serviceRow(
                 "语音识别",
                 ServiceHealth.asr(model.gatewayStatus?.asr, gateway: model.console.switchState)
@@ -205,6 +229,19 @@ struct ConsoleView: View {
                 ServiceHealth.spend(model.gatewayStatus?.usage, gateway: model.console.switchState)
             )
         }
+    }
+
+    /// 任务服务那一行：旧版直接写「需要重启才能用打断」；正在重启 / 刚重启完
+    /// 把结果写在下面。
+    private var taskServerHealth: ServiceHealth {
+        if model.taskServerRestarting {
+            return ServiceHealth(tone: .unknown, label: "重启中…")
+        }
+        var health = ServiceHealth.taskServer(model.taskServerProbe)
+        if let note = model.taskServerRestartNote {
+            health.detail = [health.detail, note].compactMap { $0 }.joined(separator: " · ")
+        }
+        return health
     }
 
     private func serviceRow(_ name: String, _ health: ServiceHealth) -> some View {

@@ -13,6 +13,9 @@ enum CallPhase: String, Equatable, Sendable {
     case speaking
     /// agent 在干活，服务端的语音门关着（2026-09-28）。要插话只能「按住打断」。
     case working
+    /// 任务停下来等你决定，门也关着（2026-09-28 晚）：只认拨号键 1 / 2 / 5 和
+    /// 屏幕上的按钮。按住打断 = 拒绝这次请求、停掉任务、录新指令。
+    case waiting
 
     init(wire: String) {
         self = CallPhase(rawValue: wire) ?? .listening
@@ -24,16 +27,25 @@ enum CallPhase: String, Equatable, Sendable {
         case .thinking: return "在想"
         case .speaking: return "agent 在说"
         case .working: return "agent 在干活 · 语音已关"
+        case .waiting: return "等你批准 · 按 1 批准 2 拒绝"
         }
     }
 
     /// 状态栏实际显示哪一档。服务端的 `call_state` 只在它那边的状态变化时才来，
-    /// 而 agent 开始干活的消息（`session_event`）App 这边可能先到——那一刻
-    /// 服务端还说「在听」，门其实已经关了。App 看得到的会话状态兜一下。
+    /// 而 agent 开始干活 / 停下来等你的消息（`session_event`）App 这边可能先到——
+    /// 那一刻服务端还说「在听」，门其实已经关了。门关着的两档（干活 / 等你）
+    /// 以 App 看得到的会话状态为准；服务端说「在想」「在说」时照服务端。
     static func shown(wire: CallPhase, agent: AgentActivity) -> CallPhase {
-        if wire == .listening && agent == .working { return .working }
-        if wire == .working && agent != .working { return .listening }
-        return wire
+        switch wire {
+        case .thinking, .speaking:
+            return wire
+        case .listening, .working, .waiting:
+            switch agent {
+            case .working: return .working
+            case .waiting: return .waiting
+            case .idle: return .listening
+            }
+        }
     }
 }
 
@@ -45,7 +57,8 @@ enum AgentActivity: Equatable, Sendable {
     case idle
     /// 任务在跑：语音门关着，按住就是打断。
     case working
-    /// 任务停下来等你（批准 / 选项 / 计划）：门开着，直接开口回答。
+    /// 任务停下来等你（批准 / 选项 / 计划）：门**关着**（2026-09-28 晚改），
+    /// 决定只认拨号键和屏幕按钮；按住就是打断（拒绝这次请求、停掉任务）。
     case waiting
 
     init(sessionStatus: String?) {
@@ -69,6 +82,13 @@ enum CallBar {
     /// 「● 在听你说 · 03:12」
     static func text(phase: CallPhase, elapsedSeconds: Int) -> String {
         "● \(phase.label) · \(clock(seconds: elapsedSeconds))"
+    }
+
+    /// 状态栏旁边那个小标记（2026-09-28 晚）：自动批准开着就写出来——等批准
+    /// 的时候用户最想知道「它会不会自己就过了」。服务端没报（老网关、查不到）
+    /// 就不显示，不编一个值。
+    static func autoBadge(_ autoApprove: Bool?) -> String? {
+        autoApprove == true ? "自动批准已开" : nil
     }
 }
 
@@ -96,18 +116,19 @@ struct TalkButtonState: Equatable, Sendable {
 enum CallButtons {
     /// 右边那个按钮（2026-09-28 规则）。
     ///
-    /// |          | 空闲          | agent 在干活       | agent 等你     |
-    /// |----------|---------------|--------------------|----------------|
-    /// | 不在通话 | 按住说话      | **按住打断**（橙） | 按住说话       |
-    /// | 通话中   | 通话中（灰）  | **按住打断**（橙） | 通话中（灰）   |
+    /// |          | 空闲          | agent 在干活       | agent 等你         |
+    /// |----------|---------------|--------------------|--------------------|
+    /// | 不在通话 | 按住说话      | **按住打断**（橙） | **按住打断**（橙） |
+    /// | 通话中   | 通话中（灰）  | **按住打断**（橙） | **按住打断**（橙） |
     ///
     /// 通话里平时灰掉：门在服务端（VAD），直接说就行，两个话筒开关同时开着
     /// 谁说了算就说不清。agent 干活时门关着，按住打断是唯一的插话方式。
-    /// 等你的时候门开着，直接开口回答（「批准」「不行」），或者按拨号键 1/2。
+    /// 等你的时候（2026-09-28 晚改）门也关着，决定只认拨号键 1 / 2 / 5 和屏幕
+    /// 按钮；按住就是打断——拒绝这次请求、停掉任务、录新指令。
     static func talkButton(
         inCall: Bool, agent: AgentActivity, isTalking: Bool, canTalk: Bool, authorized: Bool
     ) -> TalkButtonState {
-        let interrupts = agent == .working
+        let interrupts = agent == .working || agent == .waiting
         if isTalking {
             return TalkButtonState(label: "松开结束", enabled: true, tint: .talking, interrupts: interrupts)
         }

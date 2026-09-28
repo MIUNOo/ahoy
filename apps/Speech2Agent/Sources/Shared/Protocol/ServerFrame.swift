@@ -27,7 +27,8 @@ enum ServerFrame: Equatable {
     /// 「这个网关上此刻谁连着」——答 C→S 的 `status`（Mac 控制台，2026-09-16）。
     case status(GatewayStatus)
     /// 持续通话状态（2026-09-28）：还在不在通话里、现在谁在说。
-    case callState(active: Bool, phase: CallPhase)
+    /// `autoApprove`：自动批准开着没（2026-09-28 晚）。老网关 / 服务端查不到就是 nil。
+    case callState(active: Bool, phase: CallPhase, autoApprove: Bool? = nil)
     case error(message: String)
     /// 握手时 token 不对：`error {code: "unauthorized"}`，服务端紧接着以 close
     /// code 4003 关连接（2026-09-24）。单拆一个 case，因为客户端对它的反应和
@@ -83,7 +84,11 @@ enum ServerFrame: Equatable {
             // （`send_text("status", **snapshot)`），没有嵌一层 payload。
             return .status(GatewayStatus(json: root))
         case "call_state":
-            return .callState(active: root["active"]?.boolValue ?? false, phase: CallPhase(wire: str("phase")))
+            return .callState(
+                active: root["active"]?.boolValue ?? false,
+                phase: CallPhase(wire: str("phase")),
+                autoApprove: root["auto_approve"]?.boolValue
+            )
         case "error":
             if str("code") == unauthorizedCode {
                 return .unauthorized(message: str("message"))

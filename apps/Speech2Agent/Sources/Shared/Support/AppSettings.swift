@@ -170,15 +170,16 @@ enum GatewayCtl {
     /// `restart` 那一下要两三秒，绝不能压在主线程上——菜单栏面板会整个卡住，
     /// 而用户刚按完按钮，卡住看起来就像没反应。所以整段挪到 detached 任务里。
     @MainActor
-    static func run(_ action: String, settings: AppSettings) async -> Outcome {
+    /// `service` 默认 ws（网关开关）；「重启任务服务」传 task（2026-09-28 晚）。
+    static func run(_ action: String, service: String = "ws", settings: AppSettings) async -> Outcome {
         let script = settings.gatewayctlPath
         let repoRoot = settings.repoRoot
         return await Task.detached(priority: .userInitiated) {
-            runBlocking(action: action, script: script, repoRoot: repoRoot)
+            runBlocking(action: action, service: service, script: script, repoRoot: repoRoot)
         }.value
     }
 
-    private static func runBlocking(action: String, script: String, repoRoot: String) -> Outcome {
+    private static func runBlocking(action: String, service: String, script: String, repoRoot: String) -> Outcome {
         let process = Process()
         // 走 `/bin/bash <脚本>` 而不是直接执行脚本本身。两个好处：脚本对
         // bash 来说只是一份数据，不需要 +x 位；也绕开了「脚本文件带
@@ -186,7 +187,7 @@ enum GatewayCtl {
         // `gatewayctl.sh` 用 `${BASH_SOURCE[0]}` 推 REPO_ROOT，这种调用法
         // 照样对——传进去的就是绝对路径。
         process.executableURL = URL(fileURLWithPath: "/bin/bash")
-        process.arguments = [script, action, "ws"]
+        process.arguments = [script, action, service]
         process.currentDirectoryURL = URL(fileURLWithPath: repoRoot)
         // PATH 显式给全。App 从 Finder 双击起来时环境极简，脚本里的
         // launchctl / lsof / pgrep / ps 一个都找不到——而找不到的表现是

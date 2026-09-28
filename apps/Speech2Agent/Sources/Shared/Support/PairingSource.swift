@@ -104,15 +104,18 @@ enum QRCode {
 enum TaskServerHealth {
     static let defaultURL = "http://127.0.0.1:8091"
 
-    static func check(baseURL: String) async -> Bool {
-        guard let url = URL(string: baseURL)?.appendingPathComponent("health") else { return false }
+    /// 查一次。连不上 / 非 200 → `.unreachable`；200 → 解出能力清单和忙闲
+    /// （`TaskServerProbe`，2026-09-28 晚：看得出「旧版，需要重启」）。
+    static func check(baseURL: String) async -> TaskServerProbe {
+        guard let url = URL(string: baseURL)?.appendingPathComponent("health") else { return .unreachable }
         var request = URLRequest(url: url)
         request.timeoutInterval = 2
         do {
-            let (_, response) = try await URLSession.shared.data(for: request)
-            return (response as? HTTPURLResponse)?.statusCode == 200
+            let (data, response) = try await URLSession.shared.data(for: request)
+            guard (response as? HTTPURLResponse)?.statusCode == 200 else { return .unreachable }
+            return TaskServerProbe(body: data)
         } catch {
-            return false
+            return .unreachable
         }
     }
 }

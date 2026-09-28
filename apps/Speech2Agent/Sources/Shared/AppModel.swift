@@ -109,7 +109,15 @@ final class AppModel: ObservableObject {
     private var gatewayReconnectTimeout: Task<Void, Never>?
     /// task-server 健不健康（`GET :8091/health`）。nil = 还没查过。面板只在
     /// 它是 false 时多一行警告（方案决策 3：开关不管它，但它不在时要说一声）。
-    @Published private(set) var taskServerHealthy: Bool?
+    ///
+    /// 2026-09-28 晚起存整份 `/health` 的解读：看得出「旧版，需要重启才能用打断」、
+    /// 以及此刻重启会不会打断正在跑的任务。
+    @Published private(set) var taskServerProbe: TaskServerProbe?
+    var taskServerHealthy: Bool? { taskServerProbe?.reachable }
+    /// 「重启任务服务」正在跑（脚本那一下要一两秒）。
+    @Published private(set) var taskServerRestarting = false
+    /// 上一次重启任务服务的结果（给人看的那句话）。
+    @Published private(set) var taskServerRestartNote: String?
     /// 见过手机连上来没有（持久化）。面板「手机没连上」下面那句「还没配过对？」
     /// 只在从没见过手机时出现——配过对的人看见它只会觉得啰嗦。
     @Published private(set) var phoneEverSeen = UserDefaults.standard.bool(forKey: "phoneEverSeen")
@@ -144,6 +152,9 @@ final class AppModel: ObservableObject {
     @Published private(set) var inCall = false
     /// 状态栏「现在谁在说」，照服务端 `call_state` 帧。
     @Published private(set) var callPhase: CallPhase = .listening
+    /// 自动批准开着没（`call_state.auto_approve`，2026-09-28 晚）。状态栏旁边
+    /// 那个「自动批准已开」小标记看它；nil = 服务端没报。
+    @Published private(set) var callAutoApprove: Bool?
     /// 状态栏上那个通话时长从什么时候数起。
     @Published private(set) var callStartedAt: Date?
     /// `call_start` 发出去了没有（等 `didActivate` 才发）。挂断时据此决定要不要发 `call_end`。
@@ -522,7 +533,7 @@ final class AppModel: ObservableObject {
         // `gatewayctl.sh status ws` 的退出码，不碰它打印的中文。
         let outcome = await GatewayCtl.run("status", settings: settings)
         console.observed(exitCode: outcome.exitCode)
-        taskServerHealthy = await TaskServerHealth.check(baseURL: taskServerURL())
+        taskServerProbe = await TaskServerHealth.check(baseURL: taskServerURL())
         #endif
         // 「谁连着」只有网关自己知道，走已经在那儿的这条 WS 问一帧。
         //
@@ -569,6 +580,37 @@ final class AppModel: ObservableObject {
                 // 每 0.5 秒催一次，直到真连上（网关真开始监听了）。
                 self.reconnectUntilGatewayListens(reason: "网关已\(action.label)")
             }
+            await self.refreshGateway()
+        }
+        #endif
+    }
+
+    /// 「…」菜单里的「重启任务服务」（2026-09-28 晚）：`gatewayctl.sh restart task`，
+    /// 即 `launchctl kickstart -k gui/<uid>/com.speech2agent.taskserver`。
+    ///
+    /// 拉了新代码之后常驻的 task-server 不会自己换新（真机上按住打断一路 404
+    /// 就是这么来的），这是用户自己让新代码生效的那个按钮。有任务在跑时要不要
+    /// 先确认，由界面看 `TaskServerRestart.confirmation(for:)` 决定。
+    func restartTaskServer() {
+        #if os(macOS)
+        guard !taskServerRestarting else {
+            AppLog.info("重启任务服务：上一次还没跑完，这一下忽略")
+            return
+        }
+        taskServerRestarting = true
+        taskServerRestartNote = nil
+        AppLog.info("控制台：重启任务服务（此刻未完成任务 \(taskServerProbe?.active ?? 0) 个）")
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let outcome = await GatewayCtl.run("restart", service: "task", settings: self.settings)
+            let tail = outcome.output.trimmingCharacters(in: .whitespacesAndNewlines)
+            AppLog.info("gatewayctl restart task 退出码 \(outcome.exitCode)：\(tail)")
+            // uvicorn 起来、绑上 8091 要一两秒；等一下再查，免得刚重启完就显示「异常」。
+            if outcome.exitCode == 0 {
+                try? await Task.sleep(for: .seconds(2))
+            }
+            self.taskServerRestarting = false
+            self.taskServerRestartNote = TaskServerRestart.outcome(exitCode: outcome.exitCode)
             await self.refreshGateway()
         }
         #endif
@@ -797,9 +839,10 @@ final class AppModel: ObservableObject {
         audio.flushPlayback()
         audio.isTalking = true
         asrPartial = ""
-        // agent 在干活时这一下是「按住打断」（2026-09-28）：服务端先停掉当前
-        // 任务，再开始录。闲着 / 在等你时就是普通的按住说话，不发取消。
-        if agentActivity == .working {
+        // agent 在干活 / 在等你批准时这一下是「按住打断」（2026-09-28；等你那档
+        // 是晚上加的）：服务端先停掉当前任务（等批准的就判拒绝），再开始录。
+        // 闲着时就是普通的按住说话，不发取消。和按钮的样子同一份规则。
+        if talkButton.interrupts {
             client.send(.talkInterrupt)
             AppLog.info("按住打断：停掉 agent 当前任务，开始录新指令")
         } else {
@@ -1055,6 +1098,7 @@ final class AppModel: ObservableObject {
         callStartSent = false
         callStartedAt = nil
         callPhase = .listening
+        callAutoApprove = nil
         callIdle = nil
         for task in [callIdleTask, callActivationTimeout, callCaptureCheck] { task?.cancel() }
         callIdleTask = nil
@@ -1482,15 +1526,16 @@ final class AppModel: ObservableObject {
             asrFinal = text
             asrPartial = ""
             noteCallActivity()
-        case .callState(let active, let phase):
+        case .callState(let active, let phase, let autoApprove):
             #if os(iOS)
             callPhase = phase
+            callAutoApprove = active ? autoApprove : nil
             if phase != .listening { noteCallActivity() }
             if !active, inCall, callStartSent {
                 AppLog.warn("服务端说通话已经不在了（call_state active=false），本地仍在通话")
             }
             #else
-            _ = (active, phase)
+            _ = (active, phase, autoApprove)
             #endif
         case .sayStart(let text):
             agentSay = text

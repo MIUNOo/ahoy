@@ -25,8 +25,8 @@ final class TalkInterruptTests: XCTestCase {
         )
         XCTAssertEqual(
             button(inCall: false, agent: .waiting),
-            TalkButtonState(label: "按住说话", enabled: true, tint: .normal, interrupts: false),
-            "等你的时候就是回答它，不是打断"
+            TalkButtonState(label: "按住打断", enabled: true, tint: .interrupt, interrupts: true),
+            "等你批准时说话不算数（2026-09-28 晚）：按住 = 拒绝这次请求、停掉任务、录新指令"
         )
     }
 
@@ -42,8 +42,8 @@ final class TalkInterruptTests: XCTestCase {
         )
         XCTAssertEqual(
             button(inCall: true, agent: .waiting),
-            TalkButtonState(label: "通话中", enabled: false, tint: .off, interrupts: false),
-            "等你的时候门开着，直接开口"
+            TalkButtonState(label: "按住打断", enabled: true, tint: .interrupt, interrupts: true),
+            "等你的时候门也关着，只认拨号键；要换件事就按住打断"
         )
     }
 
@@ -91,6 +91,39 @@ final class TalkInterruptTests: XCTestCase {
         XCTAssertEqual(CallPhase.shown(wire: .working, agent: .working), .working)
         XCTAssertEqual(CallPhase.shown(wire: .speaking, agent: .working), .speaking, "agent 在说就是在说")
         XCTAssertEqual(CallPhase.shown(wire: .thinking, agent: .idle), .thinking)
+        // 等你批准（2026-09-28 晚）
+        XCTAssertEqual(CallPhase.shown(wire: .listening, agent: .waiting), .waiting)
+        XCTAssertEqual(CallPhase.shown(wire: .waiting, agent: .waiting), .waiting)
+        XCTAssertEqual(CallPhase.shown(wire: .waiting, agent: .idle), .listening, "批完了就回到在听")
+        XCTAssertEqual(CallPhase.shown(wire: .waiting, agent: .working), .working, "批准之后接着干活")
+        XCTAssertEqual(CallPhase.shown(wire: .working, agent: .waiting), .waiting)
+        XCTAssertEqual(CallPhase.shown(wire: .speaking, agent: .waiting), .speaking, "正在念批准请求")
+    }
+
+    // ── 等你批准（2026-09-28 晚）─────────────────────────
+
+    func testWaitingBarTellsWhichKeys() {
+        XCTAssertEqual(CallPhase(wire: "waiting"), .waiting)
+        XCTAssertEqual(CallPhase.waiting.label, "等你批准 · 按 1 批准 2 拒绝")
+        XCTAssertEqual(CallBar.text(phase: .waiting, elapsedSeconds: 65), "● 等你批准 · 按 1 批准 2 拒绝 · 01:05")
+    }
+
+    func testAutoApproveBadge() {
+        XCTAssertEqual(CallBar.autoBadge(true), "自动批准已开")
+        XCTAssertNil(CallBar.autoBadge(false))
+        XCTAssertNil(CallBar.autoBadge(nil), "服务端没报就不显示，不编一个值")
+    }
+
+    func testCallStateCarriesAutoApprove() {
+        XCTAssertEqual(
+            ServerFrame.decode(#"{"type":"call_state","active":true,"phase":"waiting","auto_approve":true}"#),
+            .callState(active: true, phase: .waiting, autoApprove: true)
+        )
+        XCTAssertEqual(
+            ServerFrame.decode(#"{"type":"call_state","active":true,"phase":"listening"}"#),
+            .callState(active: true, phase: .listening, autoApprove: nil),
+            "老网关不带这个键"
+        )
     }
 
     // ── 帧 ──────────────────────────────────────────

@@ -40,6 +40,21 @@ struct SettingsView: View {
             }
             #endif
             #if os(iOS)
+            VStack(alignment: .leading, spacing: 6) {
+                Toggle("回拨汇报念完不挂断，接着通话", isOn: $settings.continueAfterReport)
+                Text("开着：接了回拨、汇报念完之后电话不挂，可以直接说话回应或派新活，想结束自己挂。关掉：念完 2 秒自动挂断（以前的样子）。")
+                    .font(.caption2).foregroundStyle(.secondary)
+                Stepper(
+                    settings.callIdleMinutes == 0
+                        ? "通话里没动静也不自动挂断"
+                        : "通话里 \(settings.callIdleMinutes) 分钟没动静就自动挂断",
+                    value: $settings.callIdleMinutes, in: 0...60
+                )
+                Text("没人说话、agent 也没在干活才算没动静。静音不花钱，这是防忘挂、省电。")
+                    .font(.caption2).foregroundStyle(.secondary)
+            }
+            #endif
+            #if os(iOS)
             // 调试开关，刻意摆在最下面、字最小：它不是给日常用的。
             VStack(alignment: .leading, spacing: 6) {
                 Toggle("通话内发声自检（调试）", isOn: $callSelfTest)

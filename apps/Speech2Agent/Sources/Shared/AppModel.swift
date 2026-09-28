@@ -134,6 +134,25 @@ final class AppModel: ObservableObject {
     let selfTest = CallSelfTestRunner()
     #endif
 
+    // ── 持续通话（iOS「通话派活」，2026-09-28）──────────
+    /// 在不在持续通话里。按下「通话派活」、或者接听回拨（设置开着时）那一刻就置上，
+    /// 挂断时收回。「按住说话」通话中灰掉看的就是它。
+    @Published private(set) var inCall = false
+    /// 状态栏「现在谁在说」，照服务端 `call_state` 帧。
+    @Published private(set) var callPhase: CallPhase = .listening
+    /// 状态栏上那个通话时长从什么时候数起。
+    @Published private(set) var callStartedAt: Date?
+    /// `call_start` 发出去了没有（等 `didActivate` 才发）。挂断时据此决定要不要发 `call_end`。
+    private var callStartSent = false
+    /// 这次 `call_start` 要不要让服务端先应一声（外呼要，接听回拨转过来的不要）。
+    private var callGreet = true
+    /// 空闲自动挂断的时钟和巡查任务。
+    private var callIdle: CallIdleClock?
+    private var callIdleTask: Task<Void, Never>?
+    /// 外呼发出去之后等 `didActivate` 的闹钟；以及发出 call_start 之后查麦克风有没有声音的闹钟。
+    private var callActivationTimeout: Task<Void, Never>?
+    private var callCaptureCheck: Task<Void, Never>?
+
     /// 已收到的最大 transcript seq。断线重连时带回去补齐（`session_open.after_seq`）。
     private(set) var lastSeq = 0
     /// 收到过的所有权限请求，按 request_id 存着。
@@ -253,6 +272,10 @@ final class AppModel: ObservableObject {
         calls.onAudioSessionActivated = { [weak self] in
             guard let self else { return }
             self.audio.handleCallKitActivation()
+            // 持续通话：系统交出音频会话这一刻才发 call_start、开始一直送麦克风
+            // ——早了的话服务端应的那一声「在呢」没地方放（通话专用播放引擎
+            // 是这一刻才 new 出来的），收音也还是系统没交出来的会话。
+            self.sendCallStartIfNeeded(trigger: "didActivate")
             // 自检模式（默认关，第九轮起留着当唯一能在真机上快速验音频通路的
             // 手段）：`handleCallKitActivation()` 跑完之后才开探针。
             // **顺序不能反**——那一句里定输出路由、建通话专用播放引擎，探针要
@@ -263,6 +286,13 @@ final class AppModel: ObservableObject {
         // 系统把会话收回去了。**绝不 setActive(false)**，只把"就绪"的账改回去，
         // 让下一次 activateSession 真的去激活一次（见 AudioIO 那边的注释）。
         calls.onAudioSessionDeactivated = { [weak self] in self?.audio.handleCallKitDeactivation() }
+        calls.onContinuousEnded = { [weak self] why in self?.continuousEnded(why: why) }
+        calls.onOutgoingFailed = { [weak self] why in
+            guard let self else { return }
+            self.serverError = "打给 Mac 没打出去：\(why)"
+            self.continuousEnded(why: "外呼失败：\(why)")
+        }
+        calls.onDigits = { [weak self] digits in self?.handleDtmf(digits) }
         // 通话内播放判定失败（1.5 秒硬件一帧都没播出）：把这一通电话结束掉，
         // `AudioIO` 那边会自己收回会话并从头重放整句。
         //
@@ -273,7 +303,17 @@ final class AppModel: ObservableObject {
             // 回调在 AudioIO 自己的队列上来，碰 CallProvider（@MainActor）
             // 之前必须跳回主线程。
             MainThread.run {
-                guard let self, let taskID = self.handoff.taskID else { return }
+                guard let self else { return }
+                guard let taskID = self.handoff.taskID else {
+                    // 持续通话里一句回话没播出来：`AudioIO` 已经把会话归属收回、
+                    // 改用普通播放重放这一句了，这通电话留着也出不了声，挂掉。
+                    if self.inCall {
+                        AppLog.warn("持续通话里播不出声（\(why)），挂断改用普通播放")
+                        self.serverError = "通话里播不出声，已挂断。可以先用「按住说话」。"
+                        self.hangUpCall(why: "通话内播放失败：\(why)")
+                    }
+                    return
+                }
                 AppLog.warn("播报 \(taskID)：\(why)，结束 CallKit 通话改用普通播放")
                 self.calls.end(taskID: taskID, why: why)
             }
@@ -301,6 +341,19 @@ final class AppModel: ObservableObject {
             AppLog.info("网关重启后连接已恢复")
             Task { @MainActor [weak self] in await self?.refreshGateway() }
         }
+        #if os(iOS)
+        if inCall {
+            switch status {
+            case .waiting, .failed, .unauthorized:
+                // 服务端那头的通话状态随连接一起没了，重连上来是一条全新的会话。
+                // 留着一通永远不会有人应的电话在状态栏上是最差的结果。
+                serverError = "和 Mac 的连接断了，通话已挂断。"
+                hangUpCall(why: "WS 连接断了（\(status.label)）")
+            case .connected, .connecting, .idle:
+                break
+            }
+        }
+        #endif
         guard handoff.taskID != nil else { return }
         switch status {
         case .connected, .connecting, .idle:
@@ -651,6 +704,9 @@ final class AppModel: ObservableObject {
         // `talk_start` 照发到服务端，音频一帧没有——服务端等一段永远不来的
         // 音频，用户看到的是「派活收不到输入」，两边日志都「正常」。
         guard !isTalking else { return }
+        // 通话中「按住说话」是灰的（见 `CallButtons.talkEnabled`）；macOS 的空格键
+        // 不经过按钮，这里再挡一道。
+        guard !inCall else { return }
         guard TalkGate.canTalk(authorized: micAuthStatus == .authorized, captureAlive: captureAlive) else {
             // 没授权那半边不吭声：横幅和置灰的按钮已经在说为什么了，
             // 每按一次刷一行日志只是噪音。
@@ -788,6 +844,153 @@ final class AppModel: ObservableObject {
         return nil
     }
 
+    // ── 持续通话（iOS「通话派活」，2026-09-28）──────────
+
+    /// 「通话派活」：打一通系统电话给 Mac。
+    func startCall() {
+        #if os(iOS)
+        MainThread.assertOnMain("startCall")
+        guard !inCall else { return }
+        let canTalk = TalkGate.canTalk(authorized: micAuthStatus == .authorized, captureAlive: captureAlive)
+        guard CallButtons.callEnabled(
+            inCall: false, connected: connection == .connected, canTalk: canTalk, isTalking: isTalking
+        ) else {
+            AppLog.warn("通话派活被挡下（连接=\(connection.label) 麦克风可用=\(canTalk) 按住中=\(isTalking)）")
+            return
+        }
+        speech.stop()
+        beginCallState(greet: true)
+        // 报外呼之前把 category 配好，从这一刻起会话归 CallKit（和报来电同一条规矩）。
+        audio.prepareForCallKitCall()
+        calls.startOutgoing(title: boundSession?.displayTitle ?? "Mac")
+        AppLog.info("通话派活：发起外呼")
+        armCallActivationTimeout()
+        #endif
+    }
+
+    /// 「挂断」按钮、空闲自动挂断、连接断了——我们自己要挂。
+    func hangUpCall(why: String) {
+        #if os(iOS)
+        guard inCall else { return }
+        calls.endContinuous(why: why)
+        #endif
+    }
+
+    /// 通话里有动静（听到你说话、agent 在想/在说、按了键）：空闲时钟拨回现在。
+    private func noteCallActivity() {
+        callIdle?.note(Date())
+    }
+
+    #if os(iOS)
+    private func beginCallState(greet: Bool) {
+        inCall = true
+        callGreet = greet
+        callStartSent = false
+        callPhase = greet ? .listening : .speaking
+        let now = Date()
+        callStartedAt = now
+        callIdle = CallIdleClock(startedAt: now)
+    }
+
+    private func sendCallStartIfNeeded(trigger: String) {
+        guard inCall, !callStartSent else { return }
+        callActivationTimeout?.cancel()
+        callActivationTimeout = nil
+        callStartSent = true
+        // 一直送麦克风：`isTalking` 就是 `AudioIO` 上行那道闸。门在服务端（VAD），
+        // 送到 Mac 走 Tailscale 不花钱；花钱的只有服务端判定有人声的那几秒。
+        audio.isTalking = true
+        client.send(.callStart(greet: callGreet))
+        AppLog.info("持续通话开始（\(trigger)，应一声=\(callGreet)），麦克风一直送，服务端 VAD 当门")
+        armCallIdleWatch()
+        armCallCaptureCheck()
+    }
+
+    /// 持续通话结束（不管是谁挂的）：统一从这里收尾。幂等。
+    private func continuousEnded(why: String) {
+        guard inCall else { return }
+        AppLog.info("持续通话结束：\(why)")
+        if callStartSent { client.send(.callEnd) }
+        audio.isTalking = false
+        inCall = false
+        callStartSent = false
+        callStartedAt = nil
+        callPhase = .listening
+        callIdle = nil
+        for task in [callIdleTask, callActivationTimeout, callCaptureCheck] { task?.cancel() }
+        callIdleTask = nil
+        callActivationTimeout = nil
+        callCaptureCheck = nil
+        endCallKitOwnership(why: why)
+    }
+
+    /// 外呼接通了、系统却迟迟不交出音频会话：5 秒还没 didActivate 就认输挂掉。
+    private func armCallActivationTimeout() {
+        callActivationTimeout?.cancel()
+        callActivationTimeout = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(5))
+            guard !Task.isCancelled, let self, self.inCall, !self.callStartSent else { return }
+            AppLog.warn("外呼 5 秒了系统还没交出音频会话（didActivate 没来），挂断")
+            self.serverError = "系统没把麦克风和听筒交给我们，通话已挂断。"
+            self.hangUpCall(why: "等不到 didActivate")
+        }
+    }
+
+    /// 发出 call_start 5 秒后看一眼：麦克风一帧都没送出去的话，通话里说什么
+    /// Mac 都听不见——必须响亮地说出来，而不是让用户对着一部没反应的手机干说。
+    private func armCallCaptureCheck() {
+        callCaptureCheck?.cancel()
+        callCaptureCheck = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(5))
+            guard !Task.isCancelled, let self, self.inCall else { return }
+            let frames = self.audio.talkTally.frames
+            if frames == 0 {
+                AppLog.warn("持续通话 5 秒麦克风一帧都没送出去——通话里的采集是断的（采集活着=\(self.captureAlive)）")
+                self.serverError = "通话里收不到你的声音（麦克风没出帧）。先挂断，用「按住说话」。"
+            } else {
+                AppLog.info("持续通话 5 秒，麦克风已送出 \(frames) 帧，采集是通的")
+            }
+        }
+    }
+
+    /// 空闲自动挂断的巡查：每 15 秒看一眼。
+    private func armCallIdleWatch() {
+        callIdleTask?.cancel()
+        callIdleTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(15))
+                guard !Task.isCancelled, let self, self.inCall else { return }
+                let busy = self.sessions.contains { $0.status == "running" }
+                let limit = self.settings.callIdleMinutes
+                guard var clock = self.callIdle else { return }
+                let hangUp = clock.shouldHangUp(now: Date(), agentBusy: busy, limitMinutes: limit)
+                self.callIdle = clock
+                if hangUp {
+                    AppLog.info("持续通话 \(limit) 分钟没动静、agent 也没在干活，自动挂断")
+                    self.hangUpCall(why: "\(limit) 分钟没动静，自动挂断")
+                    return
+                }
+            }
+        }
+    }
+
+    /// 通话里的拨号键。1 批准 / 2 否决 / 3 进度 / 5 自动 / 0 重听；岔路口挂着时 1–4 是选项。
+    private func handleDtmf(_ digits: String) {
+        noteCallActivity()
+        for route in CallDtmf.routes(digits, choicePending: pendingChoice != nil) {
+            switch route {
+            case .hotkey(let key):
+                client.send(.hotkey(key: key.rawValue))
+                AppLog.info("拨号键 → 热键 \(key.rawValue)（\(key.label)）")
+            case .choice(let index):
+                if let request = pendingChoice { choose(request, index: index) }
+            case .ignored:
+                AppLog.info("拨号键没有绑定的意思，忽略")
+            }
+        }
+    }
+    #endif
+
     // ── 回拨播报（M6）──────────────────────────────────
 
     /// 服务端说有一条播报要念。响铃：系统通知 +（iOS）CallKit 来电 +
@@ -840,6 +1043,16 @@ final class AppModel: ObservableObject {
         }
         #endif
 
+        #if os(iOS)
+        // 接听回拨 = 进了一通系统电话。设置开着的话，汇报念完不挂、接着通话
+        // （2026-09-28，用户还没最终拍板，设置页能关）。call_start 等 didActivate
+        // 再发，汇报期间服务端的门本来就关着（半双工），不会把汇报当成指令。
+        if settings.continueAfterReport, calls.hasCall(taskID: taskID), !inCall {
+            beginCallState(greet: false)
+            calls.markContinuous(taskID: taskID)
+            AppLog.info("接听回拨 \(taskID)：汇报念完不挂，转持续通话")
+        }
+        #endif
         switch handoff.accept(taskID: taskID, connectionOpen: client.isOpen) {
         case .sendNow(let task):
             if client.send(.reportAccept(taskID: task)) {
@@ -893,8 +1106,15 @@ final class AppModel: ObservableObject {
             AppLog.warn("播报 \(close.taskID) \(close.reason)")
         }
         #if os(iOS)
+        if inCall, close.isSpokenThrough, calls.hasCall(taskID: close.taskID) {
+            // 汇报念完了，电话不挂，转成持续通话（见 acceptReport）。
+            calls.adoptAsContinuous(taskID: close.taskID)
+            AppLog.info("播报 \(close.taskID) 念完，电话不挂，转持续通话")
+            return
+        }
         guard calls.hasCall(taskID: close.taskID) else {
             endCallKitOwnership(why: close.reason)
+            if inCall { continuousEnded(why: close.reason) }
             return
         }
         let delay = close.isSpokenThrough ? Self.reportHangUpGraceSeconds : 0
@@ -937,6 +1157,9 @@ final class AppModel: ObservableObject {
         reportVoiceTimeout = nil
         clearRing(taskID: taskID, why: "用户按了稍后 / 挂断")
         client.send(.reportDecline(taskID: taskID))
+        #if os(iOS)
+        if inCall { continuousEnded(why: "汇报没念完就挂了") }
+        #endif
     }
 
     /// 别人接走了 / 超时 / 被拒 —— 服务端让收铃。
@@ -1101,9 +1324,21 @@ final class AppModel: ObservableObject {
         switch frame {
         case .asrPartial(let text):
             asrPartial = text
+            noteCallActivity()
         case .asrFinal(let text):
             asrFinal = text
             asrPartial = ""
+            noteCallActivity()
+        case .callState(let active, let phase):
+            #if os(iOS)
+            callPhase = phase
+            if phase != .listening { noteCallActivity() }
+            if !active, inCall, callStartSent {
+                AppLog.warn("服务端说通话已经不在了（call_state active=false），本地仍在通话")
+            }
+            #else
+            _ = (active, phase)
+            #endif
         case .sayStart(let text):
             agentSay = text
             // 服务端要出声了：本地朗读必须先让路。两个声音叠在同一个扬声器上

@@ -42,6 +42,12 @@ enum ClientFrame: Equatable {
     /// （`hello`）也已经在那儿，加一条帧类型是最小改动；新端口要另外操心
     /// 鉴权和 ATS 例外（理由写在 `docs/2026-09-16-Mac控制台方案.md`）。
     case status
+    /// 进入持续通话（iOS「通话派活」，2026-09-28）。之后麦克风音频一直送，
+    /// 服务端用 VAD 决定哪几段送识别。`greet`：主动拨过去的要应一声「在呢，
+    /// 你说。」；接听回拨转过来的不要（刚念完汇报）。
+    case callStart(greet: Bool)
+    /// 挂断持续通话，回到按住说话。连接不断。
+    case callEnd
     /// 主动结束会话。服务端的读循环收到就 return。
     case bye
 
@@ -110,6 +116,10 @@ enum ClientFrame: Equatable {
             return ["type": .string("report_decline"), "task_id": .string(taskID)]
         case .status:
             return ["type": .string("status")]
+        case .callStart(let greet):
+            return ["type": .string("call_start"), "greet": .bool(greet)]
+        case .callEnd:
+            return ["type": .string("call_end")]
         case .bye:
             return ["type": .string("bye")]
         }

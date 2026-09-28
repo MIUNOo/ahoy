@@ -44,7 +44,21 @@ final class CallProvider: NSObject, ObservableObject {
     /// 下一次 `activateSession()` 才会真的去激活一次。
     var onAudioSessionDeactivated: (() -> Void)?
 
+    // ── 持续通话（「通话派活」，2026-09-28）────────────────
+    /// 外呼没打出去（系统拒了 CXStartCallAction）。参数是写进日志和横幅的原因。
+    var onOutgoingFailed: ((String) -> Void)?
+    /// 持续通话被挂断了（用户按了红键 / 系统掐的 / 我们自己请求的）。
+    var onContinuousEnded: ((String) -> Void)?
+    /// 通话里按了拨号键。`digits` 可能一次好几个。
+    var onDigits: ((String) -> Void)?
+
     private let provider: CXProvider
+    /// 发起外呼、请求挂断都要经过它（CallKit 的规矩：App 自己发起的动作走
+    /// controller，系统回头再调 provider 的 perform）。
+    private let controller = CXCallController()
+    /// 此刻那通**持续通话**的 UUID。外呼出来的、以及接听回拨后转过来的，
+    /// 都记在这里；nil = 不在持续通话里。
+    private(set) var continuousCall: UUID?
     /// task_id ↔ CallKit 的 UUID。CallKit 只认 UUID，我们只认 task_id。
     private var callsByTask: [String: UUID] = [:]
     private var tasksByCall: [UUID: String] = [:]
@@ -56,6 +70,8 @@ final class CallProvider: NSObject, ObservableObject {
         config.maximumCallGroups = 1
         // 只留一种"号码"：我们的来电名是会话标题，不是电话号码。
         config.supportedHandleTypes = [.generic]
+        // 「打给 Mac」这种电话不该进系统通话记录，点一下又拨出去一次。
+        config.includesCallsInRecents = false
         provider = CXProvider(configuration: config)
         super.init()
         // `queue: nil` = CallKit 在**主队列**上回调（CXProvider.h 写死的语义）。
@@ -79,7 +95,8 @@ final class CallProvider: NSObject, ObservableObject {
         update.supportsGrouping = false
         update.supportsUngrouping = false
         update.supportsHolding = false
-        update.supportsDTMF = false
+        // 拨号键打开（2026-09-28）：通话里按 1 批准、2 否决……见 `CallDtmf`。
+        update.supportsDTMF = true
 
         provider.reportNewIncomingCall(with: uuid, update: update) { error in
             // 这个回调不保证在主线程上，而 `forget` 动的是 @MainActor 的两张表。
@@ -112,10 +129,79 @@ final class CallProvider: NSObject, ObservableObject {
         AppLog.info("主动结束来电 \(taskID)：\(why)")
         provider.reportCall(with: uuid, endedAt: nil, reason: reason)
         forget(taskID: taskID)
+        // 这通回拨已经被定成「念完转持续通话」了：它一挂，持续通话也就没了。
+        if continuousCall == uuid { finishContinuous(uuid: uuid, why: why) }
     }
 
     /// 这条播报此刻还挂着一通 CallKit 通话吗。
     func hasCall(taskID: String) -> Bool { callsByTask[taskID] != nil }
+
+    // ── 持续通话 ──────────────────────────────────────
+
+    /// 「打给 Mac」：发起一通 CallKit 外呼。之后锁屏、贴耳、AirPods、切 App 都不断，
+    /// 系统状态栏有绿色通话标记。
+    func startOutgoing(title: String) {
+        let uuid = UUID()
+        continuousCall = uuid
+        let handle = CXHandle(type: .generic, value: "Speech2Agent · \(title)")
+        let action = CXStartCallAction(call: uuid, handle: handle)
+        action.isVideo = false
+        controller.request(CXTransaction(action: action)) { error in
+            MainThread.run {
+                guard let error else {
+                    AppLog.info("已请求外呼「打给 Mac」\(uuid)")
+                    return
+                }
+                AppLog.warn("外呼没打出去：\(error.localizedDescription)")
+                if self.continuousCall == uuid { self.continuousCall = nil }
+                self.onOutgoingFailed?(error.localizedDescription)
+            }
+        }
+    }
+
+    /// 回拨那通来电念完了汇报，不挂，转成持续通话。之后挂断走持续通话那条路。
+    func adoptAsContinuous(taskID: String) {
+        guard let uuid = callsByTask[taskID] else { return }
+        forget(taskID: taskID)
+        continuousCall = uuid
+        AppLog.info("回拨来电 \(taskID) 转成持续通话 \(uuid)")
+    }
+
+    /// 回拨来电还没念完就要转成持续通话（接听那一刻就定下了）——只把 UUID 记下，
+    /// task 那张表不动，念完之前按红键仍然走「拒接/挂断播报」那条路。
+    func markContinuous(taskID: String) {
+        continuousCall = callsByTask[taskID]
+    }
+
+    /// 我们自己要挂持续通话（按了「挂断」、空闲自动挂断、连接断了）。
+    /// 走 controller 请求 CXEndCallAction，系统回头调 perform，那里统一收尾。
+    func endContinuous(why: String) {
+        guard let uuid = continuousCall else {
+            onContinuousEnded?(why)
+            return
+        }
+        AppLog.info("请求挂断持续通话 \(uuid)：\(why)")
+        pendingEndReason = why
+        controller.request(CXTransaction(action: CXEndCallAction(call: uuid))) { error in
+            guard let error else { return }
+            MainThread.run {
+                // 系统不认这通电话了（早就没了）：直接当它挂了。
+                AppLog.warn("请求挂断被拒（\(error.localizedDescription)），直接当已挂断")
+                self.provider.reportCall(with: uuid, endedAt: nil, reason: .remoteEnded)
+                self.finishContinuous(uuid: uuid, why: why)
+            }
+        }
+    }
+
+    /// 我们自己请求挂断时的原因，等 perform 回来时用。
+    private var pendingEndReason: String?
+
+    private func finishContinuous(uuid: UUID, why: String) {
+        guard continuousCall == uuid else { return }
+        continuousCall = nil
+        pendingEndReason = nil
+        onContinuousEnded?(why)
+    }
 
     private func forget(taskID: String) {
         if let uuid = callsByTask.removeValue(forKey: taskID) {
@@ -141,6 +227,9 @@ extension CallProvider: CXProviderDelegate {
             AppLog.warn("CallKit 复位，所有来电作废（通知那条路不受影响）")
             self.callsByTask.removeAll()
             self.tasksByCall.removeAll()
+            if let uuid = self.continuousCall {
+                self.finishContinuous(uuid: uuid, why: "CallKit 复位")
+            }
         }
     }
 
@@ -216,10 +305,51 @@ extension CallProvider: CXProviderDelegate {
         return CallSelfTest.stamp()
     }
 
+    nonisolated func provider(_ provider: CXProvider, perform action: CXStartCallAction) {
+        MainThread.run {
+            // 这通「电话」连的是一条已经在的 WS，不存在真的拨号过程：报「开始
+            // 连接」、fulfill、立刻报「已接通」。系统之后回调 didActivate，
+            // 那一刻才是能出声、能收音的时候（AppModel 在那儿发 call_start）。
+            provider.reportOutgoingCall(with: action.callUUID, startedConnectingAt: nil)
+            action.fulfill()
+            provider.reportOutgoingCall(with: action.callUUID, connectedAt: nil)
+            let update = CXCallUpdate()
+            update.localizedCallerName = "打给 Mac"
+            update.supportsDTMF = true
+            update.supportsHolding = false
+            update.supportsGrouping = false
+            update.supportsUngrouping = false
+            update.hasVideo = false
+            provider.reportCall(with: action.callUUID, updated: update)
+            AppLog.info("外呼已接通 \(action.callUUID)，等系统交出音频会话")
+        }
+    }
+
+    /// 拨号键（2026-09-28）。映射见 `CallDtmf`，发送见 `AppModel.handleDtmf`。
+    nonisolated func provider(_ provider: CXProvider, perform action: CXPlayDTMFCallAction) {
+        MainThread.run {
+            let digits = action.digits
+            action.fulfill()
+            AppLog.info("通话里按了拨号键 \(digits)")
+            self.onDigits?(digits)
+        }
+    }
+
     nonisolated func provider(_ provider: CXProvider, perform action: CXEndCallAction) {
         MainThread.run {
             let taskID = self.tasksByCall[action.callUUID]
             action.fulfill()
+            if self.continuousCall == action.callUUID {
+                let why = self.pendingEndReason ?? "用户或系统挂断（CXEndCallAction）"
+                AppLog.info("持续通话被挂断 \(action.callUUID)：\(why)")
+                if let taskID {
+                    // 回拨那通还没念完汇报就被挂了：按老规矩当拒接处理。
+                    self.forget(taskID: taskID)
+                    self.onDecline?(taskID)
+                }
+                self.finishContinuous(uuid: action.callUUID, why: why)
+                return
+            }
             guard let taskID else { return }
             // **「谁挂的电话」在这一行和 `end(taskID:why:)` 那一行之间分家**：
             // 这里是系统/用户挂的（锁屏上按了红键、SpringBoard 自己掐的、

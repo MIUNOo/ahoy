@@ -28,6 +28,8 @@ final class AppSettings: ObservableObject {
         static let configured = "configured"
         static let onDuty = "onDuty"
         static let repoRoot = "repoRoot"
+        static let continueAfterReport = "continueCallAfterReport"
+        static let callIdleMinutes = "callIdleMinutes"
     }
 
     /// 仓库根目录。Mac 控制台拿它拼出 `scripts/gatewayctl.sh` 的绝对路径。
@@ -101,6 +103,18 @@ final class AppSettings: ObservableObject {
         didSet { defaults.set(onDuty, forKey: Key.onDuty) }
     }
 
+    /// 回拨来电接听、汇报念完之后**不挂断**，直接转成持续通话（2026-09-28）。
+    ///
+    /// **默认开，但用户还没明确拍板**——关掉就回到「念完 2 秒自动挂断」的老行为。
+    @Published var continueAfterReport: Bool {
+        didSet { defaults.set(continueAfterReport, forKey: Key.continueAfterReport) }
+    }
+
+    /// 持续通话里连续多少分钟没动静就自动挂断。0 = 不自动挂。
+    @Published var callIdleMinutes: Int {
+        didSet { defaults.set(callIdleMinutes, forKey: Key.callIdleMinutes) }
+    }
+
     /// 见 `defaultRepoRoot`。设置页里 macOS 才显示这一行。
     @Published var repoRoot: String {
         didSet { defaults.set(repoRoot, forKey: Key.repoRoot) }
@@ -121,6 +135,8 @@ final class AppSettings: ObservableObject {
         // `bool(forKey:)` 对没写过的键返回 false，而这个开关要默认开。
         onDuty = defaults.object(forKey: Key.onDuty) as? Bool ?? true
         repoRoot = defaults.string(forKey: Key.repoRoot) ?? Self.defaultRepoRoot
+        continueAfterReport = defaults.object(forKey: Key.continueAfterReport) as? Bool ?? true
+        callIdleMinutes = defaults.object(forKey: Key.callIdleMinutes) as? Int ?? CallIdleClock.defaultMinutes
     }
 
     var url: URL? { URL(string: gatewayURL) }

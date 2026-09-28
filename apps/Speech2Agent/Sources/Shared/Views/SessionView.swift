@@ -89,7 +89,21 @@ struct SessionView: View {
         VStack(spacing: 10) {
             captions
             hotkeys
+            #if os(iOS)
+            // 2026-09-28：两个同级按钮左右并排、一样大——「通话派活」和「按住说话」。
+            // 通话中上方多一条状态栏，左边变红色「挂断」，右边灰掉。
+            if model.inCall { callBar }
+            HStack(spacing: 10) {
+                callButton
+                talkButton
+            }
+            // 把两个按钮一起从底部那条系统手势带里挪出来。padding 加在两个按钮
+            // 的 `.gesture` **之后**，多出来的这块空白不属于任何一个按钮、也不参与
+            // 手势——它就是一条缓冲带。数值和理由见 `PttSafety.bottomGuard`。
+            .padding(.bottom, PttSafety.bottomGuard)
+            #else
             talkButton
+            #endif
         }
         .padding(12)
         #if os(macOS)
@@ -147,12 +161,70 @@ struct SessionView: View {
         TalkGate.canTalk(authorized: model.micAuthStatus == .authorized, captureAlive: model.captureAlive)
     }
 
+    /// 「按住说话」此刻能不能按：麦克风能用，而且不在通话里（2026-09-28）。
+    private var talkEnabled: Bool {
+        CallButtons.talkEnabled(canTalk: canTalk, inCall: model.inCall)
+    }
+
     /// 按钮上写什么。三种不能说话的原因要分得开，写同一句话等于没写。
     private var talkLabel: String {
-        if model.isTalking { return "松开结束" }
-        if canTalk { return "按住说话" }
-        return model.micAuthStatus == .authorized ? "麦克风未启动" : "麦克风未授权"
+        CallButtons.talkLabel(
+            inCall: model.inCall, isTalking: model.isTalking, canTalk: canTalk,
+            authorized: model.micAuthStatus == .authorized
+        )
     }
+
+    #if os(iOS)
+    // ── 通话派活（2026-09-28）──────────────────────────
+
+    /// 通话中那条状态栏：「● 在听你说 · 03:12」。每秒刷一次时长。
+    private var callBar: some View {
+        TimelineView(.periodic(from: .now, by: 1)) { context in
+            let started = model.callStartedAt ?? context.date
+            Text(CallBar.text(
+                phase: model.callPhase,
+                elapsedSeconds: Int(context.date.timeIntervalSince(started))
+            ))
+            .font(.callout.monospacedDigit())
+            .foregroundStyle(model.callPhase == .speaking ? Color.blue : Color.green)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private var callEnabled: Bool {
+        CallButtons.callEnabled(
+            inCall: model.inCall, connected: model.connection == .connected,
+            canTalk: canTalk, isTalking: model.isTalking
+        )
+    }
+
+    /// 左边那个：平时「通话派活」（点一下打给 Mac），通话中红色「挂断」。
+    private var callButton: some View {
+        Button {
+            if model.inCall {
+                model.hangUpCall(why: "用户按了挂断")
+            } else {
+                model.startCall()
+            }
+        } label: {
+            VStack(spacing: 4) {
+                Image(systemName: model.inCall ? "phone.down.fill" : "phone.fill")
+                    .font(.title2)
+                Text(CallButtons.callLabel(inCall: model.inCall))
+                    .font(.headline)
+            }
+            .frame(maxWidth: .infinity, minHeight: 64)
+            .background(
+                model.inCall ? Color.red : (callEnabled ? Color.green : Color.gray),
+                in: RoundedRectangle(cornerRadius: 14)
+            )
+            .foregroundStyle(.white)
+            .opacity(callEnabled ? 1 : 0.6)
+        }
+        .buttonStyle(.plain)
+        .disabled(!callEnabled)
+    }
+    #endif
 
     private var talkButton: some View {
         // DragGesture(minimumDistance: 0) 在两个平台上都等于「按下 / 抬起」：
@@ -169,29 +241,36 @@ struct SessionView: View {
         //
         // 现在两头都堵：收尾另有 `AppModel.sceneChanged` 和那个看门狗兜着
         // （见 `PttSafety`），按钮本身也往上挪开了那条手势带（下面的 bottomGuard）。
-        Text(talkLabel)
-            .font(.title3.weight(.semibold))
+        talkFace
             .frame(maxWidth: .infinity, minHeight: 64)
-            .background(model.isTalking ? Color.red : (canTalk ? Color.accentColor : Color.gray),
+            .background(model.isTalking ? Color.red : (talkEnabled ? Color.accentColor : Color.gray),
                         in: RoundedRectangle(cornerRadius: 14))
             .foregroundStyle(.white)
-            .opacity(canTalk ? 1 : 0.6)
+            .opacity(talkEnabled ? 1 : 0.6)
             .contentShape(RoundedRectangle(cornerRadius: 14))
             // `.disabled()` 对着一个手搓手势的纯 Text 未必管用（它主要认
             // 控件的 isEnabled 环境值），直接掐掉 hit-test 才是真的按不动。
-            .allowsHitTesting(canTalk)
+            // 通话中也按不动（2026-09-28）：挂断之后才能用。
+            .allowsHitTesting(talkEnabled)
             .gesture(
                 DragGesture(minimumDistance: 0)
                     .onChanged { _ in model.startTalking() }
                     .onEnded { _ in model.stopTalking() }
             )
-            #if os(iOS)
-            // 把按钮从底部那条系统手势带里挪出来。padding 加在 `.gesture`
-            // **之后**，所以多出来的这块空白不属于按钮、也不参与手势——它就是
-            // 一条缓冲带。数值和理由见 `PttSafety.bottomGuard`。
-            //
-            // 这轮只做这一点位置上的调整，不动面板的其它布局：重构是另一件事。
-            .padding(.bottom, PttSafety.bottomGuard)
-            #endif
+            // iOS 上的底部安全边距（`PttSafety.bottomGuard`）挪到了装着两个按钮
+            // 的那一排上（见 `controls`），效果一样：缓冲带在手势之外。
+    }
+
+    /// 按钮上的字。iOS 上和左边「通话派活」一样是图标 + 字，两个按钮长得同级。
+    @ViewBuilder
+    private var talkFace: some View {
+        #if os(iOS)
+        VStack(spacing: 4) {
+            Image(systemName: "mic.fill").font(.title2)
+            Text(talkLabel).font(.headline)
+        }
+        #else
+        Text(talkLabel).font(.title3.weight(.semibold))
+        #endif
     }
 }

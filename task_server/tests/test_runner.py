@@ -512,3 +512,120 @@ class TestRunTaskModel:
             decide=self._decide,
         )
         assert captured["options"].model is None
+
+
+class TestRunTaskCancel:
+    """用户按住说话打断（2026-09-28）：``cancel`` 置位 → ``client.interrupt()``，
+    不硬杀进程；接着把收尾的 ResultMessage 收完，session_id 留得住，下一条指令
+    才能 resume 同一段对话。"""
+
+    @staticmethod
+    def _policy(tmp_path) -> ExecutionPolicy:
+        return ExecutionPolicy(workdir=tmp_path, allowed_dirs=(tmp_path,))
+
+    @staticmethod
+    async def _decide(request) -> Decision:
+        return Decision(allow=True)
+
+    @staticmethod
+    def _fake_client(monkeypatch, *, answer_interrupt: bool = True):
+        import asyncio
+
+        import claude_agent_sdk
+        from claude_agent_sdk.types import ResultMessage, SystemMessage
+
+        seen: dict[str, Any] = {"interrupts": 0, "queries": [], "disconnected": False}
+
+        class _FakeClient:
+            def __init__(self, options):
+                self._stopped = asyncio.Event()
+
+            async def connect(self):
+                pass
+
+            async def query(self, text):
+                seen["queries"].append(text)
+
+            async def interrupt(self):
+                seen["interrupts"] += 1
+                if answer_interrupt:
+                    self._stopped.set()
+
+            async def disconnect(self):
+                seen["disconnected"] = True
+
+            async def receive_response(self):
+                yield SystemMessage(subtype="init", data={"session_id": "sess-init"})
+                # 模型在干活，直到被打断
+                await self._stopped.wait()
+                yield ResultMessage(
+                    subtype="error_during_execution",
+                    duration_ms=10,
+                    duration_api_ms=5,
+                    is_error=True,
+                    num_turns=1,
+                    session_id="sess-final",
+                    terminal_reason="aborted_streaming",
+                )
+
+        monkeypatch.setattr(claude_agent_sdk, "ClaudeSDKClient", _FakeClient)
+        return seen
+
+    async def test_cancel_interrupts_and_keeps_the_session(self, tmp_path, monkeypatch):
+        import asyncio
+
+        from task_server.runner import run_task
+
+        seen = self._fake_client(monkeypatch)
+        cancel = asyncio.Event()
+        run = asyncio.create_task(
+            run_task("写个脚本", self._policy(tmp_path), decide=self._decide, cancel=cancel)
+        )
+        await asyncio.sleep(0.05)
+        assert not run.done(), "没打断之前模型一直在干活"
+        cancel.set()
+        result = await asyncio.wait_for(run, 2)
+        assert seen["interrupts"] == 1
+        assert result.interrupted is True
+        assert result.timed_out is False
+        # 收尾那条 ResultMessage 收到了：用它的 session_id
+        assert result.session_id == "sess-final"
+        assert seen["disconnected"] is True
+
+    async def test_cancel_without_a_closing_message_still_keeps_the_init_session(
+        self, tmp_path, monkeypatch
+    ):
+        import asyncio
+
+        from task_server import runner
+        from task_server.runner import run_task
+
+        monkeypatch.setattr(runner, "CANCEL_GRACE_SECONDS", 0.05)
+        self._fake_client(monkeypatch, answer_interrupt=False)
+        cancel = asyncio.Event()
+        cancel.set()
+        result = await asyncio.wait_for(
+            run_task("写个脚本", self._policy(tmp_path), decide=self._decide, cancel=cancel), 2
+        )
+        assert result.interrupted is True
+        assert result.session_id == "sess-init"
+
+    async def test_preface_reaches_the_model_but_not_the_transcript(self, tmp_path, monkeypatch):
+        import asyncio
+
+        from task_server.runner import run_task
+
+        seen = self._fake_client(monkeypatch)
+        events: list[tuple[str, dict]] = []
+        cancel = asyncio.Event()
+        cancel.set()
+        await run_task(
+            "接着做",
+            self._policy(tmp_path),
+            decide=self._decide,
+            cancel=cancel,
+            preface="上一条被打断了。",
+            on_event=lambda kind, payload: events.append((kind, payload)),
+        )
+        assert seen["queries"] == ["上一条被打断了。\n\n接着做"]
+        assert ("user_instruction", {"text": "接着做"}) in events

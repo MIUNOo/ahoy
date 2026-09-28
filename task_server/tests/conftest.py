@@ -103,6 +103,12 @@ class FakeAgent:
     # run_task 被调用了几次。M2 的核心断言之一：不论中间停了几次，
     # 一个任务只跑一次，不再有"批准 → 新进程 --resume"那一轮。
     runs: int = field(default=0, init=False)
+    # 打断（2026-09-28）：不为 None 时，权限点都过完之后模型「在干活」——一直
+    # 等到它被置位（干完）或者 run_task 收到的 ``cancel`` 被置位（被打断）。
+    work: asyncio.Event | None = None
+    # 每一轮收到的 cancel / preface，测试据此断言「打断真的传到了 runner」。
+    cancels: list[asyncio.Event | None] = field(default_factory=list, init=False)
+    prefaces: list[str | None] = field(default_factory=list, init=False)
 
     async def run(
         self,
@@ -116,8 +122,12 @@ class FakeAgent:
         claude_bin: str | None = None,
         task_model: str | None = None,
         on_event=None,
+        cancel: asyncio.Event | None = None,
+        preface: str | None = None,
     ) -> RunResult:
         self.runs += 1
+        self.cancels.append(cancel)
+        self.prefaces.append(preface)
         self.calls.append(
             {
                 "instruction": instruction,
@@ -150,6 +160,17 @@ class FakeAgent:
                     session_id="fake-session",
                     result_text="",
                 )
+
+        if self.work is not None:
+            waits = [asyncio.ensure_future(self.work.wait())]
+            if cancel is not None:
+                waits.append(asyncio.ensure_future(cancel.wait()))
+            _, rest = await asyncio.wait(waits, return_when=asyncio.FIRST_COMPLETED)
+            for job in rest:
+                job.cancel()
+            if cancel is not None and cancel.is_set():
+                # 和真的 runner 一样：interrupt 之后收尾消息里带着 session_id
+                return RunResult(ok=False, interrupted=True, session_id="fake-session")
 
         result = self.result or RunResult(
             ok=True, result_text="好了", session_id="fake-session"

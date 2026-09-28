@@ -22,6 +22,7 @@
   C→S        ``report_decline {task_id}``            「稍后」，这次响铃算没接
   C→S        ``status``                             查这个网关进程此刻谁连着（Mac 控制台）
   C→S        ``call_start {greet?}`` / ``call_end``  进出持续通话（iOS「通话派活」，2026-09-28）
+  C→S        ``talk_interrupt``                      「按住打断」按下：停掉当前任务 + 停 TTS + 开始录音；松开照旧 ``talk_end``
   C→S        ``bye``                                 主动结束会话
   S→C        ``asr_partial {text}`` / ``asr_final``  实时字幕
   S→C        ``say_start {text}`` / ``say_end``      agent 回复的文字版，随 TTS 音频同步
@@ -33,7 +34,7 @@
   S→C        ``report {session_id, task_id, text, kind}`` 有播报要念，响铃
   S→C        ``report_taken {task_id, reason}``      别人接走了 / 超时 / 被拒，收铃
   S→C        ``status {count, clients, usage}``      状态快照，答上面那一帧（每行带 platform；usage 是今日花费）
-  S→C        ``call_state {active, phase}``          持续通话状态：phase = listening / thinking / speaking
+  S→C        ``call_state {active, phase}``          持续通话状态：phase = listening / thinking / speaking / working
   S→C        ``error {message, code?}``              出错；``code=unauthorized`` 是 token 不对，紧接着关连接
   =========  =====================================  ===================================
 
@@ -61,6 +62,16 @@ silero-vad 当门（:mod:`voice_gateway.gate`）：有人声才开一条 ASR 请
 真：主动拨过来的先应一声「在呢，你说。」；接听回拨后转过来的传 false。
 通话中的连接有播报时**不响铃、直接念**。``talk_start`` / ``talk_end`` 在通话
 中被忽略。
+
+**agent 干活时关语音，按住才能打断（2026-09-28 用户拍板）**：通话里门还看绑着
+的 agent 会话的状态——任务在跑（``running``）门关着，Mac 不开 ASR、不花钱，
+旁边的说话也不会被当成指令；任务停下来等你（``waiting``：批准 / 选项 / 计划）
+门打开，直接开口回答；空闲时开。这时 ``call_state.phase`` 是 ``working``。
+要插话发 ``talk_interrupt``（通话里、通话外都认）：服务端先
+``POST /sessions/{id}/cancel`` 停掉当前任务（task-server 用 Agent SDK 的
+``interrupt()`` 让模型停在当前这一步，会话保持可继续、不回拨），再停掉正在
+播的 TTS，再像按住说话一样开一条 ASR 请求；松开照旧 ``talk_end``，说的话作为
+新指令派进同一个会话。agent 闲着时收到它就只当按住说话。
 
 ``status.usage``：今日（本地自然日）用量与估算金额，见 :mod:`voice_gateway.usage`。
 超了上限会拒绝新的付费调用，并回一帧中文的 ``error``（不念）。
@@ -135,6 +146,7 @@ from .transport import (
     CallStart,
     DtmfIn,
     TalkEnd,
+    TalkInterrupt,
     TalkStart,
     TransportEvent,
 )
@@ -350,6 +362,8 @@ class WsTransport:
                     self._pcm.clear()
                     yield AudioIn(tail)
                 yield TalkEnd()
+            elif kind == "talk_interrupt":
+                yield TalkInterrupt()
             elif kind == "call_start":
                 greet = msg.get("greet", True)
                 yield CallStart(greet=greet is not False)
@@ -426,6 +440,13 @@ class AppClient:
         # 在的话有播报就直接念，不响铃——用户就在电话上。
         self.call_probe: Callable[[], bool] | None = None
         self.agent_session_id: str | None = None
+        # 绑着的那个 agent 会话此刻的状态（idle / running / waiting）。持续通话
+        # 的门和「按住打断」都看它（2026-09-28）。绑定时取一次，之后跟着
+        # session 事件走；解绑清空。
+        self.agent_status: str | None = None
+        # 上面那个值变了（run_session 接到 CallSession.agent_state_changed，
+        # 状态栏跟着变）。
+        self.on_agent_status: Callable[[], Awaitable[None]] | None = None
         # 绑定变化时通知外面（run_session 用它把 DialogRouter 也对准同一个
         # 会话）。控制面和对话路由是两个对象，不接这根线的话，App 明明
         # session_open 到了 A，说出口的话却派到了别的会话里。
@@ -528,6 +549,7 @@ class AppClient:
         """
         self.agent_session_id = agent_session.id
         self.last_seq = after_seq
+        await self._note_agent_status(agent_session.status)
         callback = self.on_bind if announce else self.on_report_bind
         if callback is not None:
             callback(agent_session.id)
@@ -576,6 +598,8 @@ class AppClient:
                 return
             await self._send_transcript(event.data)
         elif event.type == "session":
+            if event.data.get("id") == self.agent_session_id:
+                await self._note_agent_status(event.data.get("status"))
             await self._conn.send_text("session_event", session=event.data)
         elif event.type == "permission_request":
             await self._conn.send_text("permission_request", **event.data)
@@ -586,6 +610,27 @@ class AppClient:
             # 的后果是会话页永远停在一个不存在的状态上。
             log.warning("事件流要求重拉全量", 原因=event.data.get("reason"))
             await self.resync()
+
+    async def _note_agent_status(self, status: object) -> None:
+        value = str(status) if status else None
+        if value == self.agent_status:
+            return
+        log.info("绑着的会话状态变了", agent_session=self.agent_session_id, 从=self.agent_status, 到=value)
+        self.agent_status = value
+        if self.on_agent_status is not None:
+            try:
+                await self.on_agent_status()
+            except Exception:
+                log.exception("on_agent_status 钩子失败")
+
+    async def interrupt_agent(self, agent_session_id: str | None = None) -> None:
+        """按住打断：停掉这条连接绑着的会话里正在做的事。"""
+        target = agent_session_id or self.agent_session_id
+        if not target:
+            log.info("按住打断，但没绑会话，不知道停哪个")
+            return
+        reply = await self._tasks.cancel_agent_session(target)
+        log.info("按住打断：已请求停下", agent_session=target, task=reply.task_id, status=reply.status)
 
     async def resync(self) -> None:
         await self.send_session_list()
@@ -798,6 +843,7 @@ class AppClient:
             return
         log.info("App 退出会话页，停推 transcript", agent_session=self.agent_session_id)
         self.agent_session_id = None
+        self.agent_status = None
         self.last_seq = 0
         if self.on_unbind is not None:
             self.on_unbind()
@@ -1063,6 +1109,9 @@ def _make_session(
     router: DialogRouter,
     context: CallContext,
     on_control=None,
+    *,
+    agent_state=None,
+    on_interrupt=None,
 ) -> CallSession:
     on_asr, on_say_start, on_say_end = _notifiers(conn)
     return CallSession(
@@ -1093,6 +1142,9 @@ def _make_session(
         call_unmute_guard_ms=settings.call_unmute_guard_ms,
         on_call_state=_call_state_notifier(conn),
         on_notice=_uplink_notifier(conn),
+        # 按住打断（2026-09-28）：门看绑着的会话在不在干活；打断时停掉它。
+        agent_state=agent_state,
+        on_interrupt=on_interrupt,
     )
 
 
@@ -1203,9 +1255,22 @@ async def run_session(conn: WsConnection) -> None:
                 on_budget=budget_notice,
             )
             router = DialogRouter(tasks, context.caller_number)
+            async def interrupt_agent() -> None:
+                # 派活对准的是 router 那个会话（没 session_open 就派活时服务端
+                # 替它选的也在那儿），绑定的优先。
+                await client.interrupt_agent(client.agent_session_id or router.agent_session_id)
+
             session = _make_session(
-                conn, asr, tts, router, context, on_control=client.handle_control
+                conn,
+                asr,
+                tts,
+                router,
+                context,
+                on_control=client.handle_control,
+                agent_state=lambda: client.agent_status,
+                on_interrupt=interrupt_agent,
             )
+            client.on_agent_status = session.agent_state_changed
             # 问候语的任务。留着引用有两个用处：不留的话 asyncio 只持弱引用，
             # 任务可能在念完前被回收；连接断了也要把它取消掉，否则 run_session
             # 已经返回了还有人在往一条死连接上推音频。

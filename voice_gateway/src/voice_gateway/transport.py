@@ -56,6 +56,20 @@ class TalkEnd:
 
 
 @dataclass(frozen=True, slots=True)
+class TalkInterrupt:
+    """「按住打断」按下（2026-09-28）：agent 在干活时按住说话。
+
+    三件事，按顺序：停掉当前任务（task-server ``POST /sessions/{id}/cancel``，
+    runner 用 ``interrupt()`` 让模型停在当前这一步）→ 停掉正在播的 TTS →
+    像按住说话一样开一条 ASR 请求。松开照旧是 :class:`TalkEnd`。
+
+    持续通话里也认（和 :class:`TalkStart` 不同）：agent 在干活时语音门是关着
+    的，这是通话里唯一能插话的路。没有任务在跑时 App 发的是 ``talk_start``；
+    真收到了这一帧、而 agent 其实闲着，就只当按住说话，不发取消。
+    """
+
+
+@dataclass(frozen=True, slots=True)
 class CallStart:
     """App 进入「持续通话」（2026-09-28）。
 
@@ -72,7 +86,7 @@ class CallEnd:
     """App 挂断持续通话，回到「按住说话」。连接不断。"""
 
 
-TransportEvent = AudioIn | DtmfIn | TalkStart | TalkEnd | CallStart | CallEnd
+TransportEvent = AudioIn | DtmfIn | TalkStart | TalkEnd | TalkInterrupt | CallStart | CallEnd
 
 
 class Transport(Protocol):

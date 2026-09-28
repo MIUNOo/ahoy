@@ -13,7 +13,10 @@
 - **半双工**：agent 在说话（TTS 播放中，以及念完之后再多等一小会儿，因为手机
   端播放有缓冲，回声比服务端晚结束）时门**强制关着**，开着的也立刻关。既防
   回声把 agent 自己的话当成指令（Mac 上出过这个 bug），也不为回声花钱。
-  打断 agent（barge-in）这次不做。
+- **agent 干活时门也关着**（2026-09-28 用户拍板）：任务在跑时旁边的说话不该
+  被当成指令，也不该花钱。任务停下来等你（批准 / 选项 / 计划）时门打开，直接
+  开口回答。要插话只有一条路：「按住打断」（``talk_interrupt``），它绕过这扇门。
+  规则表见 :func:`voice_gate_open`。
 
 **纯状态机**：不碰 VAD 模型、不碰 ASR、不看时钟——每喂一帧（20ms）告诉它
 「这一帧 VAD 说有没有人声」「此刻是不是该闭嘴」，它回一串动作。时间全按帧数
@@ -27,6 +30,31 @@ from dataclasses import dataclass
 from enum import Enum, auto
 
 from .constants import FRAME_MS
+
+
+# task-server 会话状态（``SessionStatus``）里门要认的两个值。
+AGENT_RUNNING = "running"
+AGENT_WAITING = "waiting"
+
+
+def voice_gate_open(agent_state: str | None, *, speaking: bool) -> bool:
+    """持续通话里，此刻门许不许开。
+
+    =====================================  ======
+    情况                                    门
+    =====================================  ======
+    空闲（没有任务在跑，``idle`` / 不知道）   开
+    任务在跑（``running``）                  **关**
+    任务在等你（``waiting``：批准/选项/计划）  开
+    agent 在说话（TTS 播放中，半双工）         关
+    =====================================  ======
+
+    不认识的状态按「空闲」算：宁可多听一句，也别让用户对着一扇莫名关着的
+    门干说。
+    """
+    if speaking:
+        return False
+    return agent_state != AGENT_RUNNING
 
 
 class GateAction(Enum):

@@ -2813,7 +2813,10 @@ final class AudioIO: @unchecked Sendable {
 
     /// 本地立刻停播。按下说话按钮时调 —— 服务端那边会打断 TTS，但已经在路上
     /// 和已经排进播放队列的那几百毫秒还会响，不清就是「我都开口了它还在说」。
-    func flushPlayback() {
+    /// `inCall`（2026-09-28，「按住打断」）：CallKit 通话里只清通话这半边——通话专用
+    /// 播放引擎排着的、兜底文件播放——**主 rig 一根手指都不动**（通话里它不归
+    /// 我们播，`stop()/play()` 或者顺手 `requestRepair` 都可能去碰音频图）。
+    func flushPlayback(inCall: Bool = false) {
         // 用户开口了，这一句作废：副本放掉、看门狗撤掉。不撤的话 1.5 秒后那个
         // 检查还会醒过来，看见「排了 N 帧、播出 0 帧」就去降级——而这一句本来
         // 就是用户自己打断的，降级纯属添乱（还会白白挂掉一通电话）。
@@ -2842,6 +2845,7 @@ final class AudioIO: @unchecked Sendable {
         if dropped > 0 {
             AppLog.info("打断播放：扔掉 stash 里还没播的 \(dropped) 字节（用户开口了）")
         }
+        if inCall { return }
         guard let rig, rig.engine.isRunning else {
             requestRepair(reason: "要打断播放但引擎停着")
             return

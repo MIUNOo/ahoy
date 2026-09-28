@@ -1164,6 +1164,9 @@ class TestGreetingWaitsForTheSessionPage:
             def __init__(self, on_control):
                 self.on_control = on_control
 
+            async def agent_state_changed(self) -> None:
+                pass
+
             async def say(self, text: str) -> None:
                 spoken.append(text)
 
@@ -1180,7 +1183,7 @@ class TestGreetingWaitsForTheSessionPage:
 
         made: list[FakeSession] = []
 
-        def fake_make_session(conn, asr, tts, router, context, on_control=None):
+        def fake_make_session(conn, asr, tts, router, context, on_control=None, **_kw):
             session = FakeSession(on_control)
             made.append(session)
             return session
@@ -1295,6 +1298,9 @@ class TestGreetingWaitsForTheSessionPage:
             def __init__(self, on_control):
                 self.on_control = on_control
 
+            async def agent_state_changed(self) -> None:
+                pass
+
             async def say(self, text: str) -> None:
                 # 只有第一句（那句会被取消的）等门；重开之后的第二句直接过，
                 # 不然测试自己会卡死。
@@ -1321,7 +1327,7 @@ class TestGreetingWaitsForTheSessionPage:
                 await asyncio.sleep(0)
                 await asyncio.sleep(0)
 
-        def fake_make_session(conn, asr, tts, router, context, on_control=None):
+        def fake_make_session(conn, asr, tts, router, context, on_control=None, **_kw):
             return SlowSession(on_control)
 
         class FakeCM:
@@ -1909,3 +1915,60 @@ class TestStatusCarriesUsage:
         assert frame["usage"]["tts_chars"] == 1840
         assert frame["usage"]["estimated_yuan"] == pytest.approx(1.16, abs=0.01)
         assert frame["usage"]["near_cap"] is False
+
+
+class TestTalkInterruptFrame:
+    """「按住打断」（2026-09-28）：帧、会话状态跟踪、停任务。"""
+
+    async def test_talk_interrupt_becomes_an_event(self):
+        from voice_gateway.transport import TalkInterrupt
+
+        fake = FakeServerConn([json.dumps({"type": "talk_interrupt"})])
+        assert await _drain(fake) == [TalkInterrupt()]
+
+    async def test_the_protocol_table_lists_it(self):
+        doc = ws_server.__doc__ or ""
+        assert "talk_interrupt" in doc and "working" in doc
+
+    async def test_client_tracks_the_bound_session_status(self):
+        fake = FakeServerConn()
+        tasks = FakeTasks([_session("s1", status="running"), _session("s2")])
+        client = _client(fake, tasks)
+        changes: list[str | None] = []
+
+        async def on_status():
+            changes.append(client.agent_status)
+
+        client.on_agent_status = on_status
+        await client.handle_control({"type": "session_open", "session_id": "s1"})
+        assert client.agent_status == "running"
+
+        # 别的会话变了不算
+        await client.deliver(ServerEvent(seq=1, type="session", data={"id": "s2", "status": "waiting"}))
+        assert client.agent_status == "running"
+        await client.deliver(ServerEvent(seq=2, type="session", data={"id": "s1", "status": "waiting"}))
+        assert client.agent_status == "waiting"
+        await client.deliver(ServerEvent(seq=2, type="session", data={"id": "s1", "status": "waiting"}))
+        assert changes == ["running", "waiting"], "只在变化时通知"
+
+        await client.handle_control({"type": "session_close"})
+        assert client.agent_status is None
+
+    async def test_interrupt_cancels_the_bound_session(self):
+        cancelled: list[str] = []
+
+        class Tasks(FakeTasks):
+            async def cancel_agent_session(self, agent_session_id):
+                from voice_gateway.taskclient import SpokenReply
+
+                cancelled.append(agent_session_id)
+                return SpokenReply(spoken="好的，停下了。", task_id="t1", status="running")
+
+        client = _client(FakeServerConn(), Tasks([_session("s1", status="running")]))
+        await client.handle_control({"type": "session_open", "session_id": "s1"})
+        await client.interrupt_agent()
+        assert cancelled == ["s1"]
+
+    async def test_interrupt_without_a_session_does_nothing(self):
+        client = _client(FakeServerConn(), FakeTasks())
+        await client.interrupt_agent()  # 不抛

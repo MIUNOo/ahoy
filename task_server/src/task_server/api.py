@@ -670,6 +670,43 @@ def create_app(
             status=str(task.status),
         )
 
+    # ── 打断（2026-09-28）──────────────────────────────
+
+    @app.post("/tasks/{task_id}/cancel", response_model=SpokenReply)
+    async def cancel_task(task_id: str) -> SpokenReply:
+        """用户按住说话打断：停下这个任务。
+
+        在跑的用 Agent SDK 的 ``interrupt()`` 让模型停在当前这一步（不硬杀
+        进程）；在等批准的，挂着的权限请求判为拒绝并清掉；排队的直接取消。
+        落 cancelled、**不回拨**，会话保持可继续（下一条指令 resume 同一段
+        对话）。返回时在跑的那种可能还没收场——收场是异步的，几百毫秒内。
+        """
+        _get(task_id)
+        try:
+            task = await executor.cancel(task_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc))
+        return SpokenReply(spoken="好的，停下了。", task_id=task.id, status=str(task.status))
+
+    @app.post("/sessions/{session_id}/cancel", response_model=SpokenReply)
+    async def cancel_session(session_id: str) -> SpokenReply:
+        """按会话打断：网关只知道这条连接绑着哪个会话，不知道此刻是哪个任务。
+
+        没有在做的事也回 200（``task_id`` 为空）：按下打断和任务恰好做完撞在
+        一起是常事，那不是错误。
+        """
+        _get_session(session_id)
+        stopped = await executor.cancel_session(session_id)
+        if not stopped:
+            return SpokenReply(spoken="现在没有在做的事。", session_id=session_id)
+        first = stopped[0]
+        return SpokenReply(
+            spoken="好的，停下了。",
+            task_id=first.id,
+            status=str(first.status),
+            session_id=session_id,
+        )
+
     @app.post("/tasks/{task_id}/choose", response_model=SpokenReply)
     async def choose(task_id: str, payload: ChooseOption) -> SpokenReply:
         """用户在电话上按数字键选了一个选项。

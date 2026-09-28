@@ -74,6 +74,10 @@ MAX_CHOICE_OPTIONS = 4
 TOOL_RESULT_MAX_CHARS = 4096
 
 # 三种停顿的 kind，和 store 的 needs_* 状态、/pending-decision 的 kind 一一对应。
+# 用户打断（``client.interrupt()``）之后最多再等多久收尾消息。CLI 停在当前
+# 这一步一般不到一秒；等不到也不能把执行器吊住。
+CANCEL_GRACE_SECONDS = 10.0
+
 KIND_CONFIRM = "confirm"
 KIND_CHOICE = "choice"
 KIND_PLAN = "plan"
@@ -463,17 +467,29 @@ async def run_task(
     claude_bin: str | None = None,
     task_model: str | None = None,
     on_event: EventSink | None = None,
+    cancel: asyncio.Event | None = None,
+    preface: str | None = None,
 ) -> RunResult:
     """跑一条任务，直到模型结束、超时，或用户 deny 掉整轮。
 
     ``decide`` 是权限按钮：每一次落到灰区的工具调用都会 await 它，它想等多久
     就等多久（用户可能在开会）。等待期间**不算超时**——见 ``_PermissionBridge``。
+
+    ``cancel``（2026-09-28）：用户按住说话打断时被置位。这边用 SDK 的
+    ``client.interrupt()`` 让模型停在当前这一步（和终端里按 Esc 一样），**不杀
+    进程**；然后接着收消息，等 CLI 把收尾的 ``ResultMessage`` 吐出来——那里面
+    有 session_id，下一条指令才能 resume 同一段对话，模型也看得到上一轮是被
+    打断的。
+
+    ``preface``：只送给模型、不进 transcript 的一段话，放在指令前面（比如
+    「上一条被打断了」）。
     """
     from claude_agent_sdk import ClaudeAgentOptions, ClaudeSDKClient
     from claude_agent_sdk.types import (
         AssistantMessage,
         HookMatcher,
         ResultMessage,
+        SystemMessage,
         TextBlock,
         ToolResultBlock,
         ToolUseBlock,
@@ -553,6 +569,13 @@ async def run_task(
                                 "truncated": truncated,
                             },
                         )
+            elif isinstance(message, SystemMessage):
+                # 开场那条 init 就带着 session_id。打断时要是等不到收尾的
+                # ResultMessage，至少还有它，下一条指令照样能 resume。
+                if message.subtype == "init" and not state.session_id:
+                    sid = (message.data or {}).get("session_id")
+                    if isinstance(sid, str) and sid:
+                        state.session_id = sid
             elif isinstance(message, ResultMessage):
                 state.session_id = message.session_id
                 state.result_text = message.result or ""
@@ -593,6 +616,25 @@ async def run_task(
                         log.debug("interrupt 失败，直接断开")
                 return
 
+    async def canceller(client) -> None:
+        """用户按住说话打断：让模型干净地停在当前这一步。
+
+        interrupt 之后**不立刻返回**：pump 还在收，CLI 收尾会吐一条
+        ResultMessage（带 session_id），pump 收完自己结束，``asyncio.wait``
+        就醒了。等不到的话 ``CANCEL_GRACE_SECONDS`` 后由这里结束。
+        """
+        assert cancel is not None
+        await cancel.wait()
+        log.info("用户打断，让模型停在当前这一步")
+        state.interrupted = True
+        try:
+            await client.interrupt()
+        except Exception:
+            log.warning("interrupt 失败，直接断开", exc_info=True)
+            return
+        await asyncio.sleep(CANCEL_GRACE_SECONDS)
+        log.warning("打断之后等不到收尾消息，直接断开", grace=CANCEL_GRACE_SECONDS)
+
     try:
         # SDK 会为 allowed_tools 里的裸工具名（Read/Grep/WebSearch…）发一条
         # CanUseToolShadowedWarning，提醒"这些不会走 can_use_tool"。那正是
@@ -605,18 +647,19 @@ async def run_task(
             await client.connect()
         bridge.client = client
         try:
-            await client.query(instruction)
+            await client.query(f"{preface}\n\n{instruction}" if preface else instruction)
             guard = asyncio.create_task(watchdog(client), name="run-timeout")
             pumping = asyncio.create_task(pump(client), name="run-pump")
+            jobs = {guard, pumping}
+            if cancel is not None:
+                jobs.add(asyncio.create_task(canceller(client), name="run-cancel"))
             try:
-                done, _ = await asyncio.wait(
-                    {guard, pumping}, return_when=asyncio.FIRST_COMPLETED
-                )
+                done, _ = await asyncio.wait(jobs, return_when=asyncio.FIRST_COMPLETED)
             finally:
-                for job in (guard, pumping):
+                for job in jobs:
                     if not job.done():
                         job.cancel()
-                for job in (guard, pumping):
+                for job in jobs:
                     try:
                         await job
                     except asyncio.CancelledError:

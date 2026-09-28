@@ -268,6 +268,14 @@ class TaskClient:
 
     # ── 权限：App 按钮的路径 ────────────────────────────
 
+    async def cancel_agent_session(self, agent_session_id: str) -> SpokenReply:
+        """打断这个会话里正在做的事（按住打断，2026-09-28）。
+
+        没有在做的事也是 200（``task_id`` 为空）——按下和任务恰好做完撞在
+        一起是常事。
+        """
+        return SpokenReply.of(await self._post(f"/sessions/{agent_session_id}/cancel"))
+
     async def pending_permissions(self) -> list[dict]:
         data = await self._get("/permissions")
         if not isinstance(data, dict):

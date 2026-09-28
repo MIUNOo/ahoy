@@ -51,6 +51,8 @@ final class AppModel: ObservableObject {
     /// objectWillChange —— 视图直接读 `model.client.status` 是不会刷新的，
     /// 这个坑很安静。转发一份出来。
     @Published var connection: GatewayClient.Status = .idle
+    /// 这一次按住是通话里的「按住打断」（松开时不能去关上行那道闸）。
+    private var talkIsCallInterrupt = false
     /// 打开网关开关之后「每 0.5 秒催一次重连」的那个循环（仅 Mac）。
     private var gatewayConnectBurst: Task<Void, Never>?
     /// `client.lastFailure` 的镜像（同上一条的理由）：最近一次为什么没连上。
@@ -741,6 +743,24 @@ final class AppModel: ObservableObject {
 
     // ── 按住说话 ────────────────────────────────────────
 
+    /// 绑着的会话此刻在干什么（2026-09-28）：决定右边按钮是「按住说话」还是
+    /// 「按住打断」、通话状态栏写不写「agent 在干活 · 语音已关」。
+    /// 以列表里那一份为准（`session_event` 全量推，列表总是最新的）。
+    var agentActivity: AgentActivity {
+        guard let id = boundSession?.id else { return .idle }
+        let status = sessions.first(where: { $0.id == id })?.status ?? boundSession?.status
+        return AgentActivity(sessionStatus: status)
+    }
+
+    /// 右边那个按钮此刻的样子。视图和 `startTalking` 读的是同一份。
+    var talkButton: TalkButtonState {
+        CallButtons.talkButton(
+            inCall: inCall, agent: agentActivity, isTalking: isTalking,
+            canTalk: TalkGate.canTalk(authorized: micAuthStatus == .authorized, captureAlive: captureAlive),
+            authorized: micAuthStatus == .authorized
+        )
+    }
+
     func startTalking() {
         // 光靠视图把按钮置灰不够：macOS 上空格键走的是 `onKeyPress`，直接
         // 调到这里，不经过按钮的 hit-test。真正的闸得摆在这儿。
@@ -750,9 +770,12 @@ final class AppModel: ObservableObject {
         // `talk_start` 照发到服务端，音频一帧没有——服务端等一段永远不来的
         // 音频，用户看到的是「派活收不到输入」，两边日志都「正常」。
         guard !isTalking else { return }
-        // 通话中「按住说话」是灰的（见 `CallButtons.talkEnabled`）；macOS 的空格键
-        // 不经过按钮，这里再挡一道。
-        guard !inCall else { return }
+        // 通话中平时是灰的（见 `CallButtons.talkButton`）；只有 agent 在干活时
+        // 变成「按住打断」。macOS 的空格键不经过按钮，这里再挡一道。
+        if inCall {
+            startCallInterrupt()
+            return
+        }
         guard TalkGate.canTalk(authorized: micAuthStatus == .authorized, captureAlive: captureAlive) else {
             // 没授权那半边不吭声：横幅和置灰的按钮已经在说为什么了，
             // 每按一次刷一行日志只是噪音。
@@ -774,10 +797,33 @@ final class AppModel: ObservableObject {
         audio.flushPlayback()
         audio.isTalking = true
         asrPartial = ""
-        client.send(.talkStart)
-        AppLog.info("按住说话")
+        // agent 在干活时这一下是「按住打断」（2026-09-28）：服务端先停掉当前
+        // 任务，再开始录。闲着 / 在等你时就是普通的按住说话，不发取消。
+        if agentActivity == .working {
+            client.send(.talkInterrupt)
+            AppLog.info("按住打断：停掉 agent 当前任务，开始录新指令")
+        } else {
+            client.send(.talkStart)
+            AppLog.info("按住说话")
+        }
         armTalkWatchdog()
         startUplinkMeter()
+    }
+
+    /// 通话里按下「按住打断」。麦克风本来就一直在送（`audio.isTalking` 在通话
+    /// 开始时就打开了），所以这里只发一帧 `talk_interrupt`、清掉通话里正在念的；
+    /// **不碰上行那道闸、不动主 rig**（通话中的音频铁律）。
+    private func startCallInterrupt() {
+        guard talkButton.enabled, talkButton.interrupts else { return }
+        talkStartedAt = Date()
+        isTalking = true
+        talkIsCallInterrupt = true
+        audio.flushPlayback(inCall: true)
+        asrPartial = ""
+        client.send(.talkInterrupt)
+        AppLog.info("通话中按住打断：停掉 agent 当前任务，开始录新指令")
+        noteCallActivity()
+        armTalkWatchdog()
     }
 
     func stopTalking() {
@@ -785,6 +831,15 @@ final class AppModel: ObservableObject {
         talkWatchdog?.cancel()
         talkWatchdog = nil
         isTalking = false
+        if talkIsCallInterrupt {
+            // 通话里松开「按住打断」：只告诉服务端这一句说完了。上行那道闸
+            // 和帧账都属于这通电话，接着送、接着数。
+            talkIsCallInterrupt = false
+            talkStartedAt = nil
+            client.send(.talkEnd)
+            AppLog.info("通话中松开按住打断，新指令发出")
+            return
+        }
         audio.isTalking = false
         client.send(.talkEnd)
         // **这一行是为了下一次排查**：以前松开只打「松开」两个字，于是
@@ -989,6 +1044,13 @@ final class AppModel: ObservableObject {
         }
         stopUplinkMeter()
         audio.isTalking = false
+        if talkIsCallInterrupt {
+            // 按着「按住打断」时通话断了：按钮复位（服务端随 call_end 收尾那一句）。
+            talkIsCallInterrupt = false
+            isTalking = false
+            talkWatchdog?.cancel()
+            talkWatchdog = nil
+        }
         inCall = false
         callStartSent = false
         callStartedAt = nil

@@ -169,17 +169,23 @@ struct SessionView: View {
         TalkGate.canTalk(authorized: model.micAuthStatus == .authorized, captureAlive: model.captureAlive)
     }
 
-    /// 「按住说话」此刻能不能按：麦克风能用，而且不在通话里（2026-09-28）。
-    private var talkEnabled: Bool {
-        CallButtons.talkEnabled(canTalk: canTalk, inCall: model.inCall)
-    }
+    /// 右边那个按钮的全部样子（2026-09-28）：通话 / 不在通话 × 空闲 / 干活 / 等你，
+    /// 规则表在 `CallButtons.talkButton`。agent 在干活时它是橙色「按住打断」。
+    private var talkState: TalkButtonState { model.talkButton }
+
+    /// 此刻能不能按。
+    private var talkEnabled: Bool { talkState.enabled }
 
     /// 按钮上写什么。三种不能说话的原因要分得开，写同一句话等于没写。
-    private var talkLabel: String {
-        CallButtons.talkLabel(
-            inCall: model.inCall, isTalking: model.isTalking, canTalk: canTalk,
-            authorized: model.micAuthStatus == .authorized
-        )
+    private var talkLabel: String { talkState.label }
+
+    private var talkColor: Color {
+        switch talkState.tint {
+        case .normal: return .accentColor
+        case .interrupt: return .orange
+        case .talking: return .red
+        case .off: return .gray
+        }
     }
 
     #if os(iOS)
@@ -189,12 +195,13 @@ struct SessionView: View {
     private var callBar: some View {
         TimelineView(.periodic(from: .now, by: 1)) { context in
             let started = model.callStartedAt ?? context.date
+            let phase = CallPhase.shown(wire: model.callPhase, agent: model.agentActivity)
             Text(CallBar.text(
-                phase: model.callPhase,
+                phase: phase,
                 elapsedSeconds: Int(context.date.timeIntervalSince(started))
             ))
             .font(.callout.monospacedDigit())
-            .foregroundStyle(model.callPhase == .speaking ? Color.blue : Color.green)
+            .foregroundStyle(phase == .speaking ? Color.blue : (phase == .working ? Color.orange : Color.green))
             .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
@@ -251,8 +258,7 @@ struct SessionView: View {
         // （见 `PttSafety`），按钮本身也往上挪开了那条手势带（下面的 bottomGuard）。
         talkFace
             .frame(maxWidth: .infinity, minHeight: 64)
-            .background(model.isTalking ? Color.red : (talkEnabled ? Color.accentColor : Color.gray),
-                        in: RoundedRectangle(cornerRadius: 14))
+            .background(talkColor, in: RoundedRectangle(cornerRadius: 14))
             .foregroundStyle(.white)
             .opacity(talkEnabled ? 1 : 0.6)
             .contentShape(RoundedRectangle(cornerRadius: 14))
@@ -274,7 +280,8 @@ struct SessionView: View {
     private var talkFace: some View {
         #if os(iOS)
         VStack(spacing: 4) {
-            Image(systemName: "mic.fill").font(.title2)
+            Image(systemName: talkState.interrupts && !model.isTalking ? "hand.raised.fill" : "mic.fill")
+                .font(.title2)
             Text(talkLabel).font(.headline)
         }
         #else

@@ -121,3 +121,29 @@ class TestHalfDuplex:
 
     def test_force_close_when_closed_is_a_no_op(self):
         assert SpeechGate().force_close() == []
+
+
+class TestVoiceGateRule:
+    """持续通话里门许不许开的规则表（2026-09-28 用户拍板）。"""
+
+    def test_idle_opens(self):
+        from voice_gateway.gate import voice_gate_open
+
+        assert voice_gate_open("idle", speaking=False) is True
+        assert voice_gate_open(None, speaking=False) is True, "不知道的当空闲"
+
+    def test_running_closes(self):
+        from voice_gateway.gate import voice_gate_open
+
+        assert voice_gate_open("running", speaking=False) is False
+
+    def test_waiting_for_you_opens(self):
+        from voice_gateway.gate import voice_gate_open
+
+        assert voice_gate_open("waiting", speaking=False) is True
+
+    def test_agent_speaking_closes_whatever_the_state(self):
+        from voice_gateway.gate import voice_gate_open
+
+        for state in ("idle", "running", "waiting", None):
+            assert voice_gate_open(state, speaking=True) is False

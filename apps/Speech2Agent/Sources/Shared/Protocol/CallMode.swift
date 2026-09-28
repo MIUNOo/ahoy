@@ -11,6 +11,8 @@ enum CallPhase: String, Equatable, Sendable {
     case listening
     case thinking
     case speaking
+    /// agent 在干活，服务端的语音门关着（2026-09-28）。要插话只能「按住打断」。
+    case working
 
     init(wire: String) {
         self = CallPhase(rawValue: wire) ?? .listening
@@ -21,6 +23,36 @@ enum CallPhase: String, Equatable, Sendable {
         case .listening: return "在听你说"
         case .thinking: return "在想"
         case .speaking: return "agent 在说"
+        case .working: return "agent 在干活 · 语音已关"
+        }
+    }
+
+    /// 状态栏实际显示哪一档。服务端的 `call_state` 只在它那边的状态变化时才来，
+    /// 而 agent 开始干活的消息（`session_event`）App 这边可能先到——那一刻
+    /// 服务端还说「在听」，门其实已经关了。App 看得到的会话状态兜一下。
+    static func shown(wire: CallPhase, agent: AgentActivity) -> CallPhase {
+        if wire == .listening && agent == .working { return .working }
+        if wire == .working && agent != .working { return .listening }
+        return wire
+    }
+}
+
+/// 绑着的 agent 会话此刻在干什么。服务端会话状态 idle / running / waiting 的
+/// 三档（2026-09-28）：决定语音门开不开、右边那个按钮是「按住说话」还是
+/// 「按住打断」。
+enum AgentActivity: Equatable, Sendable {
+    /// 没有任务在跑。
+    case idle
+    /// 任务在跑：语音门关着，按住就是打断。
+    case working
+    /// 任务停下来等你（批准 / 选项 / 计划）：门开着，直接开口回答。
+    case waiting
+
+    init(sessionStatus: String?) {
+        switch sessionStatus {
+        case "running": self = .working
+        case "waiting": self = .waiting
+        default: self = .idle
         }
     }
 }
@@ -40,19 +72,67 @@ enum CallBar {
     }
 }
 
-/// 会话页底部那两个并排按钮能不能按、写什么。
-enum CallButtons {
-    /// 「按住说话」：麦克风要能用（`TalkGate`），**而且不在通话里**——通话中
-    /// 两个话筒开关同时开着，谁说了算就说不清了，挂断之后才能用。
-    static func talkEnabled(canTalk: Bool, inCall: Bool) -> Bool {
-        canTalk && !inCall
+/// 右边那个按钮（「按住说话」/「按住打断」）此刻长什么样、按下去发什么。
+struct TalkButtonState: Equatable, Sendable {
+    enum Tint: Equatable, Sendable {
+        /// 平时的蓝色「按住说话」。
+        case normal
+        /// 橙色「按住打断」：agent 在干活，按下就停掉它。
+        case interrupt
+        /// 正按着：红色。
+        case talking
+        /// 灰掉。
+        case off
     }
 
-    static func talkLabel(inCall: Bool, isTalking: Bool, canTalk: Bool, authorized: Bool) -> String {
-        if inCall { return "通话中" }
-        if isTalking { return "松开结束" }
-        if canTalk { return "按住说话" }
-        return authorized ? "麦克风未启动" : "麦克风未授权"
+    var label: String
+    var enabled: Bool
+    var tint: Tint
+    /// 按下时发 `talk_interrupt`（先停任务）而不是 `talk_start`。
+    var interrupts: Bool
+}
+
+/// 会话页底部那两个并排按钮能不能按、写什么。
+enum CallButtons {
+    /// 右边那个按钮（2026-09-28 规则）。
+    ///
+    /// |          | 空闲          | agent 在干活       | agent 等你     |
+    /// |----------|---------------|--------------------|----------------|
+    /// | 不在通话 | 按住说话      | **按住打断**（橙） | 按住说话       |
+    /// | 通话中   | 通话中（灰）  | **按住打断**（橙） | 通话中（灰）   |
+    ///
+    /// 通话里平时灰掉：门在服务端（VAD），直接说就行，两个话筒开关同时开着
+    /// 谁说了算就说不清。agent 干活时门关着，按住打断是唯一的插话方式。
+    /// 等你的时候门开着，直接开口回答（「批准」「不行」），或者按拨号键 1/2。
+    static func talkButton(
+        inCall: Bool, agent: AgentActivity, isTalking: Bool, canTalk: Bool, authorized: Bool
+    ) -> TalkButtonState {
+        let interrupts = agent == .working
+        if isTalking {
+            return TalkButtonState(label: "松开结束", enabled: true, tint: .talking, interrupts: interrupts)
+        }
+        guard canTalk else {
+            let label = inCall ? "通话中" : (authorized ? "麦克风未启动" : "麦克风未授权")
+            return TalkButtonState(label: label, enabled: false, tint: .off, interrupts: false)
+        }
+        if interrupts {
+            return TalkButtonState(label: "按住打断", enabled: true, tint: .interrupt, interrupts: true)
+        }
+        if inCall {
+            return TalkButtonState(label: "通话中", enabled: false, tint: .off, interrupts: false)
+        }
+        return TalkButtonState(label: "按住说话", enabled: true, tint: .normal, interrupts: false)
+    }
+
+    /// 「按住说话」能不能按（老接口，等价于 `talkButton(...).enabled`）。
+    static func talkEnabled(canTalk: Bool, inCall: Bool, agent: AgentActivity = .idle) -> Bool {
+        talkButton(inCall: inCall, agent: agent, isTalking: false, canTalk: canTalk, authorized: true).enabled
+    }
+
+    static func talkLabel(
+        inCall: Bool, isTalking: Bool, canTalk: Bool, authorized: Bool, agent: AgentActivity = .idle
+    ) -> String {
+        talkButton(inCall: inCall, agent: agent, isTalking: isTalking, canTalk: canTalk, authorized: authorized).label
     }
 
     /// 「通话派活」：连着网关、麦克风能用、没按着按住说话。通话中它变成

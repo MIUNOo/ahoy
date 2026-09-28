@@ -104,6 +104,17 @@ AUTO_CHOICE_MESSAGE = (
 DENY_CONFIRM_MESSAGE = "用户拒绝了这个操作。换一个不需要该权限的办法，或者如实说明做不到。"
 DENY_PLAN_MESSAGE = "用户否决了这份计划，不要执行，本轮到此为止。"
 DENY_TIMEOUT_MESSAGE = "用户未响应"
+# 用户按住说话打断（2026-09-28）。任务正停在等人批准时，这句作为那次工具调用
+# 的拒绝理由给模型看；在跑的时候走 ``client.interrupt()``，模型看到的是 CLI
+# 自己记的那条「被用户打断」。
+CANCEL_MESSAGE = "用户按住说话打断了你，要说一条新指令。立刻停下，这件事先不做了。"
+# 打断之后的下一条指令前面垫的那句话（只给模型看，不进 transcript）。resume
+# 回来模型看得到上一轮停在半路，但不一定明白「为什么停、还要不要接着做」。
+INTERRUPTED_PREFACE = (
+    "（上一条指令还没做完，就被我按住说话打断了——那件事先停在那儿，"
+    "除非我下面又提到它。下面是我的新指令。）"
+)
+CANCEL_ANNOUNCEMENT = "好的，停下了。"
 
 Announcer = Callable[[Task], Awaitable[None]]
 
@@ -191,6 +202,13 @@ class TaskExecutor:
         # 同一 workdir 串行。键是规整过的目录字符串，见 _workdir_lock。
         self._workdir_locks: dict[str, asyncio.Lock] = {}
         self._runners: set[asyncio.Task] = set()
+        # 用户打断（2026-09-28）。task_id → 交给 run_task 的那个 Event；置位就是
+        # 「停下」。只在这一轮跑着的时候有。
+        self._cancel_events: dict[str, asyncio.Event] = {}
+        # 被用户打断了、还没收场的任务。收场时据此落 cancelled 而不是 failed。
+        self._cancelling: set[str] = set()
+        # 上一轮是被打断的会话：下一条指令前面垫一句话（INTERRUPTED_PREFACE）。
+        self._interrupted_sessions: set[str] = set()
 
     @property
     def bus(self) -> EventBus:
@@ -305,6 +323,7 @@ class TaskExecutor:
         finally:
             if task.session_id:
                 self._active.pop(task.session_id, None)
+            self._cancelling.discard(task.id)
 
     # ── 执行 ────────────────────────────────────────────
 
@@ -329,11 +348,24 @@ class TaskExecutor:
             ),
         )
 
+        if task.id in self._cancelling:
+            # 领到活到这里的几毫秒里就被打断了：不用起模型。
+            await self._settle(task, RunResult(ok=False, interrupted=True))
+            return
+
+        cancel = asyncio.Event()
+        self._cancel_events[task.id] = cancel
+        preface = None
+        if task.session_id and task.session_id in self._interrupted_sessions:
+            self._interrupted_sessions.discard(task.session_id)
+            preface = INTERRUPTED_PREFACE
         try:
             result = await run_task(
                 task.instruction,
                 policy,
                 decide=self._make_decider(task),
+                cancel=cancel,
+                preface=preface,
                 timeout=self._timeout,
                 # 会话级续跑：同一个会话的第二个活是这条 claude 对话的下一轮，
                 # 上一轮读过的文件、做过的判断都还在上下文里。"刚才那个文件"
@@ -346,8 +378,11 @@ class TaskExecutor:
             )
         except ClaudeNotFound as exc:
             bound.error("找不到 claude 可执行文件", error=str(exc))
+            self._cancelling.discard(task.id)
             await self._fail_and_announce(task, str(exc))
             return
+        finally:
+            self._cancel_events.pop(task.id, None)
 
         await self._settle(task, result)
 
@@ -612,6 +647,15 @@ class TaskExecutor:
         # 状态机不允许从 needs_* 直接跳 done/failed。
         self._resume_running(task.id)
 
+        if task.id in self._cancelling:
+            self._cancelling.discard(task.id)
+            updated = self._settle_user_interrupt(task, result)
+            self._touch(task, SessionStatus.IDLE)
+            self._publish_task(updated)
+            # **不回拨**：用户正拿着话筒说新指令，这时候响铃念「好的，停下了」
+            # 只会打断他。transcript 里看得到。
+            return
+
         if result.interrupted and not result.timed_out:
             updated = self._store.transition(
                 task.id,
@@ -650,6 +694,93 @@ class TaskExecutor:
         self._touch(task, SessionStatus.IDLE)
         self._publish_task(updated)
         await self._announce_task(updated)
+
+    def _settle_user_interrupt(self, task: Task, result: RunResult) -> Task:
+        """用户按住说话打断的那一轮怎么收。
+
+        模型恰好在打断前一刻做完了（没被 interrupt 到）就照实记 done；否则
+        cancelled。两种都**直接销账**（announced），不进回拨队列。会话记下
+        「上一轮被打断」，下一条指令前面垫一句话给模型。
+        """
+        if task.session_id:
+            self._interrupted_sessions.add(task.session_id)
+        if result.ok and not result.interrupted:
+            updated = self._store.transition(
+                task.id,
+                TaskStatus.DONE,
+                result_text=result.result_text,
+                announcement=CANCEL_ANNOUNCEMENT,
+                changed_files=result.changed_files,
+            )
+            log.info("用户打断时任务刚好做完，照实记完成、不回拨", task=task.id)
+        else:
+            updated = self._store.transition(
+                task.id,
+                TaskStatus.CANCELLED,
+                announcement=CANCEL_ANNOUNCEMENT,
+                result_text=result.result_text,
+                changed_files=result.changed_files,
+            )
+            log.info("任务被用户按住说话打断", task=task.id, 保住会话=bool(result.session_id))
+        return self._store.mark_announced(updated.id)
+
+    # ── 打断（2026-09-28）──────────────────────────────
+
+    async def cancel(self, task_id: str) -> Task:
+        """用户按住说话打断：停下这个任务。
+
+        - **排队中**：直接落 cancelled（还没起模型）。
+        - **在跑**：置位交给 ``run_task`` 的那个 Event，runner 用
+          ``client.interrupt()`` 让模型停在当前这一步；收场在 ``_settle``。
+        - **在等人**（needs_*）：挂着的那条权限请求判为拒绝并带 interrupt，
+          模型从阻塞点醒来就收尾；请求同时从挂着的列表里清掉。
+
+        会话保持可继续：收场时 claude 的 session_id 照常记到会话上，下一条
+        指令 resume 同一段对话。不回拨（``_settle_user_interrupt``）。
+        返回的是此刻的任务（在跑的那种还没收场，状态仍是 running）。
+        """
+        task = self._store.get(task_id)
+        if task.status is TaskStatus.QUEUED:
+            updated = self._store.transition(
+                task_id, TaskStatus.CANCELLED, announcement=CANCEL_ANNOUNCEMENT
+            )
+            updated = self._store.mark_announced(task_id)
+            log.info("排队中的任务被用户打断，直接取消", task=task_id)
+            self._publish_task(updated)
+            self._publish_session(task.session_id)
+            return updated
+        if task.status is not TaskStatus.RUNNING and task.status not in WAITING_STATUSES:
+            raise ValueError(f"任务 {task_id} 现在没在做（{task.status}）")
+
+        self._cancelling.add(task_id)
+        event = self._cancel_events.get(task_id)
+        if event is not None:
+            event.set()
+        pending = self._pending.get(task_id)
+        if pending is not None and not pending.future.done():
+            self._resolve(
+                task_id, Decision(allow=False, message=CANCEL_MESSAGE, interrupt=True)
+            )
+            log.info("打断：挂着的权限请求判为拒绝并清掉", task=task_id, request=pending.request_id)
+        log.info("用户打断任务", task=task_id, status=str(task.status))
+        return self._store.get(task_id)
+
+    async def cancel_session(self, session_id: str) -> list[Task]:
+        """停下这个会话里正在做和排着队的活。什么都没有就返回空列表。"""
+        targets: list[str] = []
+        running = self._active.get(session_id)
+        if running is not None:
+            targets.append(running.id)
+        for task in self._store.list_active():
+            if task.session_id == session_id and task.id not in targets:
+                targets.append(task.id)
+        stopped: list[Task] = []
+        for task_id in targets:
+            try:
+                stopped.append(await self.cancel(task_id))
+            except (ValueError, InvalidTransition):
+                continue
+        return stopped
 
     def _finish_failed(
         self, task: Task, error: str, result: RunResult | None = None

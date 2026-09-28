@@ -20,6 +20,10 @@ enum ClientFrame: Equatable {
     case talkStart
     /// 松开。服务端把攒着的尾巴补一帧再判端点。
     case talkEnd
+    /// 「按住打断」按下（2026-09-28）：agent 在干活时按住说话。服务端先停掉
+    /// 当前任务、再停掉正在念的，然后像按住说话一样开始录；松开照旧 `talkEnd`。
+    /// 持续通话里也认（通话里 `talkStart` 是被忽略的）。
+    case talkInterrupt
     /// 1/2/3/5/0 热键，等价于电话按键。
     case hotkey(key: String)
     /// 绑定这条连接的当前 agent 会话。`sessionID` 可以是具体 id、`"new"`、`"latest"`。
@@ -86,6 +90,8 @@ enum ClientFrame: Equatable {
             return ["type": .string("talk_start")]
         case .talkEnd:
             return ["type": .string("talk_end")]
+        case .talkInterrupt:
+            return ["type": .string("talk_interrupt")]
         case .hotkey(let key):
             return ["type": .string("hotkey"), "key": .string(key)]
         case .sessionOpen(let sessionID, let afterSeq, let workdir):

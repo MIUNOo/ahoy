@@ -29,7 +29,7 @@ import structlog
 
 from .asr import AsrSession, Transcript
 from .audio import _Pacer, Player, pcm_duration_seconds, silence_pcm, write_wav
-from .gate import GateAction, SpeechGate
+from .gate import AGENT_RUNNING, AGENT_WAITING, GateAction, SpeechGate, voice_gate_open
 from .registry import CallContext
 from .transport import (
     AudioIn,
@@ -37,6 +37,7 @@ from .transport import (
     CallStart,
     DtmfIn,
     TalkEnd,
+    TalkInterrupt,
     TalkStart,
     Transport,
 )
@@ -100,6 +101,9 @@ MAX_PTT_SECONDS = 120.0
 PHASE_LISTENING = "listening"  # 在听你说
 PHASE_THINKING = "thinking"    # 在想（你说完了，等识别定稿 / 等 agent 回话）
 PHASE_SPEAKING = "speaking"    # agent 在说
+# agent 在干活，语音门关着（2026-09-28）。App 状态栏写「agent 在干活 · 语音已关」，
+# 右边按钮变成橙色「按住打断」。
+PHASE_WORKING = "working"
 
 Responder = Callable[[str], Awaitable[str | None]]
 # (是否在持续通话中, 阶段)
@@ -144,7 +148,18 @@ class CallSession:
         call_unmute_guard_ms: int = 600,
         on_call_state: CallStateHook | None = None,
         on_notice: Callable[[str], Awaitable[None]] | None = None,
+        agent_state: Callable[[], str | None] | None = None,
+        on_interrupt: Callable[[], Awaitable[None]] | None = None,
     ) -> None:
+        # ── 按住打断（2026-09-28）──────────────────────────
+        # 这条连接绑着的 agent 会话此刻什么状态（idle / running / waiting）。
+        # 持续通话的门看它：任务在跑时门关着（见 gate.voice_gate_open）。
+        self._agent_state = agent_state
+        # 「停下当前任务」。按住打断时在后台调，不堵读音频的循环。
+        self._on_interrupt = on_interrupt
+        self._interrupt_tasks: list[asyncio.Task] = []
+        # 持续通话里正按着「按住打断」：音频绕过门，像按住说话一样直送 ASR。
+        self._call_ptt = False
         # ── 持续通话（2026-09-28）──────────────────────────
         # 只在按住说话模式（WS）下可用：同一条连接收到 call_start 就切进来，
         # call_end 切回去。VAD 按需才建（模型加载要一百来毫秒，按住说话用不着）。
@@ -291,6 +306,7 @@ class CallSession:
             for task in (
                 *self._dtmf_tasks,
                 *self._call_tasks,
+                *self._interrupt_tasks,
                 self._ptt_flush,
                 self._ptt_close,
                 self._ptt_ticker,
@@ -491,28 +507,15 @@ class CallSession:
                     # App 在通话中会把「按住说话」灰掉；真收到了也不认——两个
                     # 话筒开关同时开着，谁说了算就说不清了。
                     self._log.warning("持续通话中收到 talk_start，忽略", t=self._t)
-                elif isinstance(event, TalkEnd) and self._call_active:
+                elif isinstance(event, TalkEnd) and self._call_active and not self._call_ptt:
                     self._log.debug("持续通话中收到 talk_end，忽略", t=self._t)
+                elif isinstance(event, TalkInterrupt):
+                    await self._interrupt_and_listen()
+                elif isinstance(event, TalkEnd) and self._call_ptt:
+                    self._log.info("松开按住打断，收掉这条 ASR 请求", t=self._t)
+                    await self._release_call_ptt("按住打断")
                 elif isinstance(event, TalkStart):
-                    # 按钮按下即打断，不看 barge_in_enabled —— 那个开关是为了
-                    # 压住 VAD 的回声误判，而按钮是物理事件，没有误判。
-                    self._ptt_active = True
-                    self._ptt_started_at = time.monotonic()
-                    self._last_activity = time.monotonic()
-                    if self._ptt_dropped:
-                        self._log.info("未按住期间丢弃的音频帧", t=self._t, frames=self._ptt_dropped)
-                        self._ptt_dropped = 0
-                    # 松手后的等待期内又按下：当作同一句话的续，攒着的不动。
-                    self._cancel_ptt_flush()
-                    self._log.info(
-                        "按住说话", t=self._t, 正在播放=self.player.is_playing
-                    )
-                    self.player.interrupt()
-                    # 按下才开 ASR 请求——而且要等**第一帧音频真的到了**才开
-                    # （2026-09-28）。空闲时没有会话，按下了但 App 一帧都没送
-                    # 上来时也没有：那样的空请求只会换回一句 `fail to resample`。
-                    self._utt = UtteranceTally()
-                    self._utt_opened = False
+                    self._press_talk()
                 elif isinstance(event, TalkEnd):
                     # 松手就是端点，而且现在是**说给服务端听的**端点：收 ASR
                     # 请求时发的是带负序列号的结束包，服务端收到就把最后一句
@@ -545,6 +548,97 @@ class CallSession:
             await self._await_utterance_close()
             # 音频没了说明对端挂断，让 ASR 吐出最后的定稿结果
             await self._asr.finish()
+
+    def _press_talk(self) -> None:
+        """按住说话按下（``talk_start``，或者 agent 闲着时的 ``talk_interrupt``）。"""
+        # 按钮按下即打断，不看 barge_in_enabled —— 那个开关是为了
+        # 压住 VAD 的回声误判，而按钮是物理事件，没有误判。
+        self._ptt_active = True
+        self._ptt_started_at = time.monotonic()
+        self._last_activity = time.monotonic()
+        if self._ptt_dropped:
+            self._log.info("未按住期间丢弃的音频帧", t=self._t, frames=self._ptt_dropped)
+            self._ptt_dropped = 0
+        # 松手后的等待期内又按下：当作同一句话的续，攒着的不动。
+        self._cancel_ptt_flush()
+        self._log.info(
+            "按住说话", t=self._t, 正在播放=self.player.is_playing
+        )
+        self.player.interrupt()
+        # 按下才开 ASR 请求——而且要等**第一帧音频真的到了**才开
+        # （2026-09-28）。空闲时没有会话，按下了但 App 一帧都没送
+        # 上来时也没有：那样的空请求只会换回一句 `fail to resample`。
+        self._utt = UtteranceTally()
+        self._utt_opened = False
+
+    def _agent_state_now(self) -> str | None:
+        if self._agent_state is None:
+            return None
+        try:
+            return self._agent_state()
+        except Exception:
+            self._log.exception("agent_state 钩子失败")
+            return None
+
+    async def _interrupt_and_listen(self) -> None:
+        """「按住打断」按下：停掉当前任务 → 停掉正在播的 TTS → 开始录新指令。
+
+        停任务在后台做（一次本机 HTTP，几毫秒到几百毫秒）：不堵读音频的循环，
+        用户按下之后的第一个音节照常进来。没有任务在跑就只当按住说话。
+        """
+        state = self._agent_state_now()
+        busy = state in (AGENT_RUNNING, AGENT_WAITING)
+        self._log.info(
+            "按住打断",
+            t=self._t,
+            agent=state or "不知道",
+            取消任务=busy,
+            正在播放=self.player.is_playing,
+            持续通话=self._call_active,
+        )
+        if busy and self._on_interrupt is not None:
+            self._interrupt_tasks = [t for t in self._interrupt_tasks if not t.done()]
+            self._interrupt_tasks.append(
+                asyncio.create_task(self._run_interrupt(), name="talk-interrupt")
+            )
+        if not self._call_active:
+            self._press_talk()
+            return
+        # 持续通话里：门要是开着（任务在等你、你正说着一句），那句照常收尾；
+        # 门关上并且要求先安静一下——松手之后别立刻被余音又顶开。
+        gate = self._gate
+        if gate is not None and gate.force_close() and self._ptt_active:
+            self._end_ptt()
+            await self._finish_utterance("按住打断之前那一句")
+        self._call_ptt = True
+        self._press_talk()
+        await self._publish_call_state()
+
+    async def _run_interrupt(self) -> None:
+        assert self._on_interrupt is not None
+        try:
+            await self._on_interrupt()
+        except Exception:
+            self._log.exception("按住打断：停任务失败", t=self._t)
+            await self._notify("没能停下正在做的事，你说的话会排在它后面。")
+
+    async def _release_call_ptt(self, how: str) -> None:
+        """持续通话里「按住打断」松开（或超时被替它松开）：这一句收尾，门回到规则表。"""
+        self._call_ptt = False
+        if self._gate is not None:
+            self._gate.force_close()
+        if self._ptt_active:
+            self._end_ptt()
+        await self._finish_utterance(how)
+        await self._publish_call_state()
+
+    async def agent_state_changed(self) -> None:
+        """绑着的 agent 会话状态变了（running / waiting / idle）：状态栏跟着变。
+
+        门本身不用在这里动——下一帧音频进来时按新状态判（见 ``_call_audio``）。
+        """
+        if self._call_active:
+            await self._publish_call_state()
 
     @property
     def _t(self) -> float:
@@ -896,6 +990,11 @@ class CallSession:
             return PHASE_SPEAKING
         if self._acting or (self._ptt_flush is not None and not self._ptt_flush.done()):
             return PHASE_THINKING
+        if self._ptt_active:
+            # 正按着「按住打断」说话，或者门开着在收一句：那就是在听。
+            return PHASE_LISTENING
+        if not voice_gate_open(self._agent_state_now(), speaking=False):
+            return PHASE_WORKING
         return PHASE_LISTENING
 
     async def _publish_call_state(self) -> None:
@@ -953,7 +1052,15 @@ class CallSession:
         if not self._call_active:
             return
         gate, self._gate = self._gate, None
-        if gate is not None and gate.force_close() and self._ptt_active:
+        if self._call_ptt:
+            # 按着「按住打断」挂了：说过的那段照常处理。
+            self._call_ptt = False
+            if gate is not None:
+                gate.force_close()
+            if self._ptt_active:
+                self._end_ptt()
+            await self._finish_utterance("挂断时按着打断")
+        elif gate is not None and gate.force_close() and self._ptt_active:
             # 说到一半挂了：说过的那段照常处理，不白说。
             self._end_ptt()
             await self._finish_utterance("挂断时说到一半")
@@ -975,6 +1082,9 @@ class CallSession:
             pass
         if self._call_stats is not None:
             self._call_stats.note_in(pcm, getattr(vad, "last_probability", None))
+        if self._call_ptt:
+            await self._call_ptt_audio(pcm)
+            return
         if gate.is_open and not self._ptt_active:
             # 按住超时的闸（MAX_PTT_SECONDS）替它松了手：门也得跟着关，
             # 并且要先等到一段安静才许再开，不然一直有人声（电视）就一直烧。
@@ -983,7 +1093,9 @@ class CallSession:
             await self._finish_utterance("持续通话·超时强制收尾")
             await self._publish_call_state()
             return
-        for step in gate.feed(pcm, voiced=vad.is_speaking, muted=self._agent_speaking()):
+        # 门的规则表（gate.voice_gate_open）：agent 在说、或者任务在跑，门都关着。
+        muted = not voice_gate_open(self._agent_state_now(), speaking=self._agent_speaking())
+        for step in gate.feed(pcm, voiced=vad.is_speaking, muted=muted):
             if step.action is GateAction.OPEN:
                 now = time.monotonic()
                 self._ptt_active = True
@@ -1009,6 +1121,23 @@ class CallSession:
                     self._end_ptt()
                     await self._finish_utterance("持续通话")
                 await self._publish_call_state()
+
+    async def _call_ptt_audio(self, pcm: bytes) -> None:
+        """持续通话里按着「按住打断」：绕过门，像按住说话一样直送。"""
+        if not self._ptt_active:
+            # 按住超时的闸（MAX_PTT_SECONDS）替他松了手。
+            self._log.warning("持续通话里按住打断太久，当作松开", t=self._t)
+            await self._release_call_ptt("按住打断·超时")
+            return
+        if self._utt is not None:
+            self._utt.note_in(pcm)
+            if not self._utt_opened:
+                self._utt_opened = True
+                if self._call_stats is not None:
+                    self._call_stats.utterances += 1
+                await self._begin_utterance()
+        self._captured.extend(pcm)
+        await self._feed_asr(pcm)
 
     async def _check_call_uplink(self) -> None:
         """进入持续通话 N 秒后做一次上行体检，打一行账。

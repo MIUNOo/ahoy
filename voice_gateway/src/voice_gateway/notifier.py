@@ -134,6 +134,12 @@ class ReportBroker:
         """给这几条连接响铃，等谁接，接了就在那条连接上念完。"""
         if not targets:
             return False
+        # 持续通话中的那条连接：用户就在电话上，不响铃、直接念（2026-09-28）。
+        # 别的连接压根没响过铃，也就不用收铃。
+        in_call = [t for t in targets if getattr(t, "in_call", False)]
+        if in_call:
+            log.info("有连接正在持续通话，播报直接念、不响铃", task=item.task_id)
+            return await in_call[0].play_report(item)
         offer = _Offer(
             future=asyncio.get_running_loop().create_future(), targets=list(targets)
         )

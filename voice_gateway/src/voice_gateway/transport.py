@@ -9,6 +9,8 @@ CallSession 只面对这个接口，不关心对端是 Asterisk 的 AudioSocket
 - :class:`TalkStart` / :class:`TalkEnd` —— App 的「按住说话」按钮。SIP 路径
   永远不发这两个：那边靠 VAD 猜用户有没有开口，而按钮是物理事件，按下就是
   打断、松开就是端点，没有误判。只有 WebSocket 传输层会产生它们。
+- :class:`CallStart` / :class:`CallEnd` —— App 的「通话派活」进出持续通话
+  （2026-09-28）。同一条连接在按住说话和持续通话之间切换，只有 WS 会产生。
 
 传输层自己的杂音（协议错误帧之类）由各实现就地记日志消化，不进事件流——
 session 对它们无事可做，转发出来只是逼每个消费者写一个忽略分支。
@@ -53,7 +55,24 @@ class TalkEnd:
     """
 
 
-TransportEvent = AudioIn | DtmfIn | TalkStart | TalkEnd
+@dataclass(frozen=True, slots=True)
+class CallStart:
+    """App 进入「持续通话」（2026-09-28）。
+
+    之后这条连接上的音频**一直**在来，由 session 里的 VAD 门决定哪几段送给
+    ASR（见 :mod:`voice_gateway.gate`）。``greet``：要不要先应一声——主动
+    拨过来的要，接听回拨转过来的不要（刚念完汇报，再来一句「在呢」是废话）。
+    """
+
+    greet: bool = True
+
+
+@dataclass(frozen=True, slots=True)
+class CallEnd:
+    """App 挂断持续通话，回到「按住说话」。连接不断。"""
+
+
+TransportEvent = AudioIn | DtmfIn | TalkStart | TalkEnd | CallStart | CallEnd
 
 
 class Transport(Protocol):

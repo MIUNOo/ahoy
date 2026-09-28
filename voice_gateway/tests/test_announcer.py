@@ -618,3 +618,56 @@ async def _until(predicate, timeout=1.0):
             return
         await asyncio.sleep(0.005)
     raise AssertionError("等超时了")
+
+
+# ── 2026-09-28：只报三类事 + 通话中直接念 ──────────────────
+
+
+class TestOnlyThreeKindsAreSpoken:
+    async def test_cancelled_is_settled_silently_without_ringing(self):
+        tasks = FakeTasks([_item("t-c", status="cancelled", announcement="好的，那件事就不做了。")])
+        target = FakeTarget()
+        dispatcher = AnnouncementDispatcher(tasks, [_ws(tasks, [target])])
+        assert await dispatcher.run_once() == 0
+        assert tasks.marked == ["t-c"], "不念也要销账，否则每轮都会再来"
+        assert target.reports == [] and target.played == []
+
+    async def test_a_silent_one_does_not_block_the_next_spoken_one(self):
+        tasks = FakeTasks(
+            [
+                _item("t-c", status="cancelled", announcement="好的，已经取消了。"),
+                _item("t-d", status="done", announcement="改好了。"),
+            ]
+        )
+        target = FakeTarget()
+        broker = ReportBroker()
+        dispatcher = AnnouncementDispatcher(tasks, [_ws(tasks, [target], broker)])
+        run = asyncio.create_task(dispatcher.run_once())
+        for _ in range(20):
+            await asyncio.sleep(0)
+        assert target.reports == ["t-d"]
+        broker.accept("t-d", target)
+        assert await run == 1
+        assert "t-c" in tasks.marked
+
+    @pytest.mark.parametrize("status", ["done", "failed", "needs_confirm", "needs_plan", "needs_choice"])
+    async def test_the_three_kinds_still_ring(self, status):
+        tasks = FakeTasks([_item("t-1", status=status)])
+        target = FakeTarget()
+        dispatcher = AnnouncementDispatcher(
+            tasks, [_ws(tasks, [target], timeout=0.01)]
+        )
+        await dispatcher.run_once()
+        assert target.reports == ["t-1"]
+
+
+class TestInCallPlaysDirectly:
+    async def test_a_target_in_a_call_plays_without_ringing(self):
+        broker = ReportBroker()
+        idle, calling = FakeTarget(), FakeTarget()
+        calling.in_call = True
+        ok = await broker.ring(_item("t-9"), [idle, calling], timeout=5)
+        assert ok is True
+        assert calling.played == ["t-9"]
+        assert calling.reports == [], "用户就在电话上，不响铃"
+        assert idle.reports == [] and idle.played == []

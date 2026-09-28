@@ -45,6 +45,7 @@ from .registry import CallContext, CallRegistry
 from .session import CallSession
 from .taskclient import PendingAnnouncement, TaskClient, TaskServerError
 from .tts import TtsClient, credentials_from_settings as tts_credentials
+from .usage import process_ledger
 from .vad import VoiceActivityDetector
 
 # REPORT_DONE / finish_report / decision_announcement 现在住在 dialog.py：
@@ -145,12 +146,17 @@ class Gateway:
                     asr_credentials(settings),
                     end_window_size_ms=settings.volc_asr_end_window_ms,
                     force_to_speech_time_ms=settings.volc_asr_force_to_speech_ms,
+                    # 电话这条路也记账（2026-09-28），和 WS 网关的账合起来才是
+                    # 「今天一共花了多少」。上限只在 App 路径上拦：电话接通就是
+                    # 连续送音频的形状，没有「按下才开」可拦的那一刻。
+                    usage=process_ledger("sip"),
                 ) as asr,
                 TtsClient(
                     tts_credentials(settings),
                     voice=settings.volc_tts_voice_type,
                     speed_ratio=settings.volc_tts_speed_ratio,
                     response_timeout=settings.volc_tts_response_timeout,
+                    usage=process_ledger("sip"),
                 ) as tts,
             ):
                 router = DialogRouter(self.tasks, context.caller_number)

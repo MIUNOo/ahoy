@@ -229,3 +229,38 @@ class TestNoPaddingOnTheAppPath:
         await session.feed(b"\x01" * CHUNK)
 
         assert any(set(p) == {0} for p in session._ws.audio), "电话路径的补齐没了"
+
+
+class TestDailyCap:
+    """花费上限（2026-09-28）：超了就不开新的请求，并且给用户一句人话。"""
+
+    async def test_sent_audio_is_counted(self, sockets):
+        from voice_gateway.usage import UsageLedger
+
+        ledger = UsageLedger(None, owner="t")
+        session = _app_session(usage=ledger)
+        await session.begin_utterance()
+        await session.feed(b"\x07" * CHUNK * 3)
+        await session.end_utterance()
+        # 三片：两片随 feed 发出，最后一片随结束包发出
+        assert ledger.totals()[0] == pytest.approx(0.3)
+        await session.aclose()
+
+    async def test_over_cap_opens_nothing_and_says_why(self, sockets):
+        from voice_gateway.usage import ASR_CAP_MESSAGE, UsageLedger
+
+        ledger = UsageLedger(None, owner="t", asr_cap_seconds=10)
+        ledger.add_asr_seconds(10)
+        told: list[str] = []
+
+        async def notice(message):
+            told.append(message)
+
+        session = _app_session(usage=ledger, on_budget=notice)
+        await session.begin_utterance()
+        await session.feed(b"\x07" * CHUNK * 5)
+        await session.end_utterance()
+        assert sockets == [], "超了上限，feed 也不许偷偷把请求补开出来"
+        assert told == [ASR_CAP_MESSAGE]
+        assert ledger.totals()[0] == 10
+        await session.aclose()

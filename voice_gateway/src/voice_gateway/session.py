@@ -29,9 +29,19 @@ import structlog
 
 from .asr import AsrSession, Transcript
 from .audio import _Pacer, Player, pcm_duration_seconds, silence_pcm, write_wav
+from .gate import GateAction, SpeechGate
 from .registry import CallContext
-from .transport import AudioIn, DtmfIn, TalkEnd, TalkStart, Transport
+from .transport import (
+    AudioIn,
+    CallEnd,
+    CallStart,
+    DtmfIn,
+    TalkEnd,
+    TalkStart,
+    Transport,
+)
 from .tts import TtsClient
+from .tts_cache import TtsBudgetExceeded
 from .vad import VadEvent, VoiceActivityDetector
 
 log = structlog.get_logger(__name__)
@@ -78,7 +88,14 @@ PTT_TICK_MS = 100
 # ASR 音频时长。真人按住说一句话撑死三四十秒，120 秒不会误伤。
 MAX_PTT_SECONDS = 120.0
 
+# 持续通话里「现在谁在说」的三档，App 状态栏照着显示（2026-09-28）。
+PHASE_LISTENING = "listening"  # 在听你说
+PHASE_THINKING = "thinking"    # 在想（你说完了，等识别定稿 / 等 agent 回话）
+PHASE_SPEAKING = "speaking"    # agent 在说
+
 Responder = Callable[[str], Awaitable[str | None]]
+# (是否在持续通话中, 阶段)
+CallStateHook = Callable[[bool, str], Awaitable[None]]
 DtmfHandler = Callable[[str], Awaitable[str | None]]
 # App 字幕回推用的钩子，SIP 路径不传（AudioSocket 没有文本信道）。
 AsrHook = Callable[[Transcript], Awaitable[None]]
@@ -112,7 +129,31 @@ class CallSession:
         on_say_end: Callable[[], Awaitable[None]] | None = None,
         ptt_endpoint_seconds: float = PTT_ENDPOINT_SILENCE_SECONDS,
         max_ptt_seconds: float = MAX_PTT_SECONDS,
+        call_vad_factory: Callable[[], VoiceActivityDetector] | None = None,
+        call_greeting: str = "",
+        call_preroll_ms: int = 300,
+        call_hangover_ms: int = 800,
+        call_unmute_guard_ms: int = 600,
+        on_call_state: CallStateHook | None = None,
     ) -> None:
+        # ── 持续通话（2026-09-28）──────────────────────────
+        # 只在按住说话模式（WS）下可用：同一条连接收到 call_start 就切进来，
+        # call_end 切回去。VAD 按需才建（模型加载要一百来毫秒，按住说话用不着）。
+        self._call_vad_factory = call_vad_factory
+        self._call_vad: VoiceActivityDetector | None = None
+        self._call_greeting = call_greeting
+        self._call_preroll_ms = call_preroll_ms
+        self._call_hangover_ms = call_hangover_ms
+        self._call_unmute_guard = call_unmute_guard_ms / 1000
+        self._on_call_state = on_call_state
+        self._call_active = False
+        self._gate: SpeechGate | None = None
+        # 上一句念完的时刻：念完之后再闭门一小会儿，等手机那头的回声尾巴散掉。
+        self._last_say_end: float | None = None
+        # 正在把一句话交给 responder（「在想」）。
+        self._acting = 0
+        self._published_state: tuple[bool, str] | None = None
+        self._call_tasks: list[asyncio.Task] = []
         self._dtmf_handler = dtmf_handler
         # App 路径的回推钩子。SIP 路径全为 None，下面每处调用都先判空。
         self._on_asr = on_asr
@@ -230,6 +271,7 @@ class CallSession:
         finally:
             for task in (
                 *self._dtmf_tasks,
+                *self._call_tasks,
                 self._ptt_flush,
                 self._ptt_close,
                 self._ptt_ticker,
@@ -312,9 +354,15 @@ class CallSession:
 
         async with self._speaking:
             await self._notify_say_start(text)
+            await self._publish_call_state()
             result = None
             try:
                 result = await self.player.play_stream(timed())
+            except TtsBudgetExceeded:
+                # 今天的合成字数到上限了：文字已经随 say_start 到了 App，
+                # 这句只是不出声。人话横幅由 CachedTts 那边送。
+                self._log.warning("今日合成用量到上限，这句只出文字", t=self._t, 字数=len(text))
+                synthesized = -1
             except (ConnectionResetError, BrokenPipeError):
                 # 用户挂断时 Asterisk 关掉 AudioSocket，正在 drain 的那一帧就炸。
                 # 这是正常结束，记成 error 会让日志看起来「老是出故障」，真正的
@@ -323,8 +371,11 @@ class CallSession:
             except Exception:
                 self._log.exception("合成或播放失败")
             finally:
-                self._log_say_tally(text, synthesized, first_byte, result, started)
+                self._last_say_end = time.monotonic()
+                if synthesized >= 0:
+                    self._log_say_tally(text, synthesized, first_byte, result, started)
                 await self._notify_say_end()
+        await self._publish_call_state()
 
     def _log_say_tally(self, text, synthesized, first_byte, result, started) -> None:
         """一句念完的账。**N=0 那一行必须是 warning**——它是「服务端压根没出声」
@@ -387,7 +438,9 @@ class CallSession:
         """把入向音频同时分给 VAD 和 ASR，并在用户开口时打断播放。"""
         try:
             async for event in self.transport.events():
-                if isinstance(event, AudioIn):
+                if isinstance(event, AudioIn) and self._call_active:
+                    await self._call_audio(event.pcm)
+                elif isinstance(event, AudioIn):
                     if self._ptt_mode and not self._ptt_active:
                         # 见 __init__ 里 _ptt_mode 的说明：这是回声环路的入口。
                         self._ptt_dropped += 1
@@ -405,6 +458,16 @@ class CallSession:
                     self._dtmf_tasks.append(
                         asyncio.create_task(self.on_dtmf(event.digit))
                     )
+                elif isinstance(event, CallStart):
+                    await self._start_call(greet=event.greet)
+                elif isinstance(event, CallEnd):
+                    await self._stop_call("App 挂断")
+                elif isinstance(event, TalkStart) and self._call_active:
+                    # App 在通话中会把「按住说话」灰掉；真收到了也不认——两个
+                    # 话筒开关同时开着，谁说了算就说不清了。
+                    self._log.warning("持续通话中收到 talk_start，忽略", t=self._t)
+                elif isinstance(event, TalkEnd) and self._call_active:
+                    self._log.debug("持续通话中收到 talk_end，忽略", t=self._t)
                 elif isinstance(event, TalkStart):
                     # 按钮按下即打断，不看 barge_in_enabled —— 那个开关是为了
                     # 压住 VAD 的回声误判，而按钮是物理事件，没有误判。
@@ -439,7 +502,12 @@ class CallSession:
                     else:
                         self._log.debug("孤立的 talk_end，忽略", t=self._t)
 
-                if time.monotonic() - self._last_activity > MAX_CALL_SECONDS:
+                # 持续通话里音频一直在来、而人可能很久不说话：这道闸不管它，
+                # 忘挂由 App 那头的空闲自动挂断兜住。
+                if (
+                    not self._call_active
+                    and time.monotonic() - self._last_activity > MAX_CALL_SECONDS
+                ):
                     self._log.warning("通话超过时长上限，主动挂断")
                     break
         finally:
@@ -585,11 +653,17 @@ class CallSession:
     async def _act_on(self, text: str) -> None:
         """把一句完整的话交给 responder，并念出回复。"""
         think_started = time.monotonic()
+        self._acting += 1
+        await self._publish_call_state()
         try:
             reply = await self._responder(text)
         except Exception:
             self._log.exception("responder 异常")
             reply = "抱歉，我这边出了点问题。"
+        finally:
+            self._acting -= 1
+        if not reply:
+            await self._publish_call_state()
         if reply:
             self._log.info("开始合成", t=self._t, 思考耗时=round(time.monotonic() - think_started, 2))
             await self.say(reply)
@@ -736,6 +810,123 @@ class CallSession:
             await self._act_on(text)
         else:
             self._log.info("松手后没听到内容", t=self._t)
+            await self._publish_call_state()
+
+    # ── 持续通话（2026-09-28）──────────────────────────
+
+    @property
+    def call_active(self) -> bool:
+        return self._call_active
+
+    def _agent_speaking(self) -> bool:
+        """半双工的「闭嘴」判据：正在念，或者刚念完还没过回声保护期。"""
+        if self._speaking.locked() or self.player.is_playing:
+            return True
+        if self._last_say_end is None:
+            return False
+        return time.monotonic() - self._last_say_end < self._call_unmute_guard
+
+    def _phase(self) -> str:
+        if self._speaking.locked():
+            return PHASE_SPEAKING
+        if self._acting or (self._ptt_flush is not None and not self._ptt_flush.done()):
+            return PHASE_THINKING
+        return PHASE_LISTENING
+
+    async def _publish_call_state(self) -> None:
+        """告诉 App 通话状态变了（状态栏：在听你说 / 在想 / agent 在说）。
+
+        只在变化时发；不在通话里时只发一次「结束了」，之后不再刷。
+        """
+        if self._on_call_state is None:
+            return
+        state = (self._call_active, self._phase() if self._call_active else PHASE_LISTENING)
+        if state == self._published_state:
+            return
+        if not self._call_active and self._published_state is None:
+            return
+        self._published_state = state
+        try:
+            await self._on_call_state(*state)
+        except Exception:
+            self._log.exception("on_call_state 钩子失败")
+
+    async def _start_call(self, *, greet: bool) -> None:
+        if not self._ptt_mode or self._call_vad_factory is None:
+            self._log.warning("这条会话不支持持续通话，忽略 call_start", t=self._t)
+            return
+        if self._call_active:
+            self._log.info("已经在持续通话里了", t=self._t)
+            await self._publish_call_state()
+            return
+        if self._ptt_active:
+            # 正按着说话时切进通话：当作松手，已经说的那段照常处理。
+            self._log.info("按住说话中切进通话，当作松手", t=self._t)
+            self._end_ptt()
+            self._close_utterance_soon()
+        if self._call_vad is None:
+            self._call_vad = self._call_vad_factory()
+        else:
+            self._call_vad.reset()
+        self._gate = SpeechGate(
+            preroll_ms=self._call_preroll_ms, hangover_ms=self._call_hangover_ms
+        )
+        self._call_active = True
+        self._last_activity = time.monotonic()
+        self._log.info("进入持续通话", t=self._t, 应一声=greet)
+        await self._publish_call_state()
+        if greet and self._call_greeting:
+            self._call_tasks.append(
+                asyncio.create_task(self.say(self._call_greeting), name="call-greeting")
+            )
+
+    async def _stop_call(self, reason: str) -> None:
+        if not self._call_active:
+            return
+        gate, self._gate = self._gate, None
+        if gate is not None and gate.force_close() and self._ptt_active:
+            # 说到一半挂了：说过的那段照常处理，不白说。
+            self._end_ptt()
+            self._close_utterance_soon()
+        self._call_active = False
+        self._log.info("退出持续通话", t=self._t, 原因=reason)
+        await self._publish_call_state()
+
+    async def _call_audio(self, pcm: bytes) -> None:
+        """持续通话里的一帧：过 VAD，过门，门说送才送。"""
+        vad, gate = self._call_vad, self._gate
+        if vad is None or gate is None:
+            return
+        for _ in vad.feed(pcm):
+            pass
+        if gate.is_open and not self._ptt_active:
+            # 按住超时的闸（MAX_PTT_SECONDS）替它松了手：门也得跟着关，
+            # 并且要先等到一段安静才许再开，不然一直有人声（电视）就一直烧。
+            self._log.warning("持续通话里一句话太长，强制收尾", t=self._t)
+            gate.force_close()
+            self._close_utterance_soon()
+            await self._publish_call_state()
+            return
+        for step in gate.feed(pcm, voiced=vad.is_speaking, muted=self._agent_speaking()):
+            if step.action is GateAction.OPEN:
+                now = time.monotonic()
+                self._ptt_active = True
+                self._ptt_started_at = now
+                self._last_activity = now
+                # 上一句还在等尾巴定稿时又开口：当作同一句话的续。
+                self._cancel_ptt_flush()
+                self._log.info("听到人声，开一条识别请求", t=self._t)
+                await self._begin_utterance()
+                await self._publish_call_state()
+            elif step.action is GateAction.FEED:
+                self._captured.extend(step.pcm)
+                await self._feed_asr(step.pcm)
+            elif step.action is GateAction.CLOSE:
+                if self._ptt_active:
+                    self._log.info("停顿够久了，收掉这条识别请求", t=self._t)
+                    self._end_ptt()
+                    self._close_utterance_soon()
+                await self._publish_call_state()
 
     # ── 收尾 ────────────────────────────────────────────
 

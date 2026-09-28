@@ -1820,3 +1820,75 @@ class TestBindGuard:
 
         ws_server.main()
         assert entered == [True]
+
+
+# ── 2026-09-28：持续通话的控制帧、花费上限的人话、status 带今日花费 ──
+
+
+class TestCallFrames:
+    async def test_call_start_and_end_become_events(self):
+        from voice_gateway.transport import CallEnd, CallStart
+
+        fake = FakeServerConn(
+            [
+                json.dumps({"type": "call_start"}),
+                json.dumps({"type": "call_start", "greet": False}),
+                json.dumps({"type": "call_end"}),
+            ]
+        )
+        assert await _drain(fake) == [CallStart(greet=True), CallStart(greet=False), CallEnd()]
+
+    async def test_the_protocol_table_lists_them(self):
+        doc = ws_server.__doc__ or ""
+        assert "call_start" in doc and "call_end" in doc and "call_state" in doc
+
+    async def test_call_state_frame(self):
+        fake = FakeServerConn()
+        notify = ws_server._call_state_notifier(WsConnection(fake))
+        await notify(True, "speaking")
+        assert fake.text_frames == [{"type": "call_state", "active": True, "phase": "speaking"}]
+
+    async def test_client_reports_in_call_through_the_probe(self):
+        client = _client(FakeServerConn(), FakeTasks())
+        assert client.in_call is False
+        client.call_probe = lambda: True
+        assert client.in_call is True
+
+
+class TestBudgetNotice:
+    async def test_sends_a_chinese_error_frame_once_a_minute(self, monkeypatch):
+        from voice_gateway.usage import ASR_CAP_MESSAGE, TTS_CAP_MESSAGE
+
+        now = [100.0]
+        monkeypatch.setattr(ws_server.time, "monotonic", lambda: now[0])
+        fake = FakeServerConn()
+        notice = ws_server.BudgetNotice(WsConnection(fake))
+        await notice(ASR_CAP_MESSAGE)
+        await notice(ASR_CAP_MESSAGE)
+        await notice(TTS_CAP_MESSAGE)
+        now[0] += 61
+        await notice(ASR_CAP_MESSAGE)
+        frames = fake.text_frames
+        assert [f["message"] for f in frames] == [
+            ASR_CAP_MESSAGE,
+            TTS_CAP_MESSAGE,
+            ASR_CAP_MESSAGE,
+        ]
+        assert all(f["type"] == "error" and f["code"] == "budget" for f in frames)
+
+
+class TestStatusCarriesUsage:
+    async def test_usage_block(self, monkeypatch):
+        from voice_gateway import usage
+
+        ledger = usage.UsageLedger(None, owner="t", asr_cap_seconds=3600, tts_cap_chars=20000)
+        ledger.add_asr_seconds(192)
+        ledger.add_tts_chars(1840)
+        monkeypatch.setattr(usage, "_ledger", ledger)
+        fake = FakeServerConn()
+        await _client(fake, FakeTasks()).handle_control({"type": "status"})
+        [frame] = fake.text_frames
+        assert frame["usage"]["asr_seconds"] == 192
+        assert frame["usage"]["tts_chars"] == 1840
+        assert frame["usage"]["estimated_yuan"] == pytest.approx(1.16, abs=0.01)
+        assert frame["usage"]["near_cap"] is False

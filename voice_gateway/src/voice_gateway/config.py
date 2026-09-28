@@ -117,6 +117,25 @@ class Settings(BaseSettings):
 
     log_level: str = "INFO"
 
+    # ── 花费上限（2026-09-28，见 docs/2026-09-28-持续通话与花费门控.md）──
+    # 按本地时区的自然日累计，<= 0 表示不设上限。依据见 .env.example。
+    asr_daily_seconds_cap: float = 3600
+    tts_daily_chars_cap: int = 20000
+    # 单价，只用来估算金额给人看（控制台「今日 ≈ ¥…」）。
+    asr_yuan_per_hour: float = 4.5
+    tts_yuan_per_10k_chars: float = 5.0
+    # 用量账本与 TTS 固定句缓存放哪。留空 = 仓库下的 data/usage、data/tts-cache
+    # （data/ 整个在 .gitignore 里）。
+    usage_dir: str = ""
+    tts_cache_dir: str = ""
+
+    # ── 持续通话的门控（Mac 上的 VAD 决定哪几秒送给火山）──
+    # 开口前保留多少毫秒（别吞第一个字）、停顿多久算这句说完、
+    # agent 念完之后再闭门多久（手机端播放有缓冲，回声会比服务端晚一点结束）。
+    call_preroll_ms: int = 300
+    call_hangover_ms: int = 800
+    call_unmute_guard_ms: int = 600
+
     @property
     def allowed_callers(self) -> set[str]:
         return {c.strip() for c in self.allowed_caller_ids.split(",") if c.strip()}
@@ -124,6 +143,18 @@ class Settings(BaseSettings):
     @property
     def recordings_path(self) -> Path | None:
         return Path(self.recordings_dir) if self.recordings_dir else None
+
+    @property
+    def usage_path(self) -> Path:
+        return Path(self.usage_dir) if self.usage_dir else _repo_root() / "data" / "usage"
+
+    @property
+    def tts_cache_path(self) -> Path:
+        return (
+            Path(self.tts_cache_dir)
+            if self.tts_cache_dir
+            else _repo_root() / "data" / "tts-cache"
+        )
 
 
 settings = Settings()

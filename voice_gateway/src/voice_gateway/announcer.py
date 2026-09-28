@@ -28,6 +28,7 @@ import time
 import structlog
 
 from .notifier import MAX_ANNOUNCE_ATTEMPTS, Notifier
+from .speech_policy import report_category
 from .taskclient import PendingAnnouncement, TaskClient, TaskServerError
 
 log = structlog.get_logger(__name__)
@@ -111,6 +112,11 @@ class AnnouncementDispatcher:
             if not item.announcement:
                 log.debug("任务没有播报稿，跳过", task=item.task_id)
                 continue
+            if report_category(item.status) is None:
+                # 不在「要你批准 / 出错了 / 做完了」三类里（比如用户自己取消的
+                # 任务的回执）：只进 transcript，不响铃不念，直接销账。
+                await self._settle_silently(item)
+                continue
             # 每条通道自己判断"这条还归不归我管"（一般是试满次数没有）。
             # 全都不要就跳过这条看下一条 —— 不是整轮罢工，否则队首一条
             # 试满次数的播报会把后面所有人挡住。
@@ -135,6 +141,14 @@ class AnnouncementDispatcher:
                     return 1
             return 0
         return 0
+
+    async def _settle_silently(self, item: PendingAnnouncement) -> None:
+        try:
+            await self._tasks.mark_announced(item.task_id)
+        except TaskServerError as exc:
+            log.warning("静默销账失败", task=item.task_id, error=str(exc))
+            return
+        log.info("这条播报不念，只进 transcript", task=item.task_id, kind=item.status)
 
     async def _claim(self, item: PendingAnnouncement) -> bool:
         """向 task-server 认领这一条，避免两个网关进程同时通知。

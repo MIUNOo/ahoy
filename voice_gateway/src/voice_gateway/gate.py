@@ -1,0 +1,109 @@
+"""持续通话里「哪几秒值得送给火山」的门（2026-09-28）。
+
+手机在通话里把麦克风音频一直送到 Mac（走 Tailscale，不花钱）；花钱的是送进
+火山 ASR 的音频秒数。这扇门决定哪一段送：
+
+- **关着**的时候只在内存里留最近 ``preroll`` 那么长的音频（环形缓冲），什么都
+  不送。没人说话 = 门关着 = 没有 ASR 请求存在。**这是 2026-09-17 那次烧光额度
+  之后必须守住的性质**，见 ``asr.py`` 的 ``begin_utterance``。
+- VAD 判定有人声 → **开门**：开一条 ASR 请求，先把预录缓冲里那 300ms 补进去
+  （人开口的第一个音节往往在 VAD 确认之前，不补就吞字），之后逐帧送。
+- 连续 ``hangover`` 那么久没有人声 → **关门**：收掉这条 ASR 请求（发结束包），
+  等定稿。
+- **半双工**：agent 在说话（TTS 播放中，以及念完之后再多等一小会儿，因为手机
+  端播放有缓冲，回声比服务端晚结束）时门**强制关着**，开着的也立刻关。既防
+  回声把 agent 自己的话当成指令（Mac 上出过这个 bug），也不为回声花钱。
+  打断 agent（barge-in）这次不做。
+
+**纯状态机**：不碰 VAD 模型、不碰 ASR、不看时钟——每喂一帧（20ms）告诉它
+「这一帧 VAD 说有没有人声」「此刻是不是该闭嘴」，它回一串动作。时间全按帧数
+算，单测可以精确地数到「第 40 帧静音时关门」。
+"""
+
+from __future__ import annotations
+
+from collections import deque
+from dataclasses import dataclass
+from enum import Enum, auto
+
+from .constants import FRAME_MS
+
+
+class GateAction(Enum):
+    OPEN = auto()   # 开一条 ASR 请求
+    FEED = auto()   # 送这一段音频
+    CLOSE = auto()  # 收掉这条 ASR 请求
+
+
+@dataclass(frozen=True, slots=True)
+class GateStep:
+    action: GateAction
+    # OPEN / CLOSE 不带音频；FEED 带要送的那一段（开门那一刻是预录缓冲 + 当前帧）。
+    pcm: bytes = b""
+
+
+class SpeechGate:
+    def __init__(
+        self,
+        *,
+        preroll_ms: int = 300,
+        hangover_ms: int = 800,
+        frame_ms: int = FRAME_MS,
+    ) -> None:
+        self.preroll_frames = max(0, preroll_ms // frame_ms)
+        self.hangover_frames = max(1, hangover_ms // frame_ms)
+        self._ring: deque[bytes] = deque(maxlen=self.preroll_frames or 1)
+        self._open = False
+        self._silent = 0
+        # 被强制关门之后（半双工、超时闸），要先等到一段不是人声的帧才许
+        # 再开——否则 agent 一念完、回声的尾巴还在，门立刻又开了。
+        self._need_silence = False
+
+    @property
+    def is_open(self) -> bool:
+        return self._open
+
+    def feed(self, pcm: bytes, *, voiced: bool, muted: bool) -> list[GateStep]:
+        """喂一帧。``voiced``：VAD 此刻认为有人声；``muted``：agent 在说话。"""
+        if muted:
+            steps = self.force_close()
+            # 闭嘴期间的音频一律不留：预录缓冲里要是存着回声，开门时就会
+            # 被当成用户开口前那 300ms 补进去。
+            self._ring.clear()
+            return steps
+
+        if not self._open:
+            if self._need_silence:
+                if voiced:
+                    return []
+                self._need_silence = False
+            if not voiced:
+                if self.preroll_frames:
+                    self._ring.append(pcm)
+                return []
+            self._open = True
+            self._silent = 0
+            head = b"".join(self._ring) if self.preroll_frames else b""
+            self._ring.clear()
+            return [GateStep(GateAction.OPEN), GateStep(GateAction.FEED, head + pcm)]
+
+        # 开着：这一帧照送（停顿里的静音也是这句话的一部分，ASR 断句要用）。
+        steps = [GateStep(GateAction.FEED, pcm)]
+        if voiced:
+            self._silent = 0
+            return steps
+        self._silent += 1
+        if self._silent >= self.hangover_frames:
+            self._open = False
+            self._silent = 0
+            steps.append(GateStep(GateAction.CLOSE))
+        return steps
+
+    def force_close(self) -> list[GateStep]:
+        """立刻关门（半双工、按住超时、挂断）。关着的话什么都不做。"""
+        self._need_silence = True
+        if not self._open:
+            return []
+        self._open = False
+        self._silent = 0
+        return [GateStep(GateAction.CLOSE)]

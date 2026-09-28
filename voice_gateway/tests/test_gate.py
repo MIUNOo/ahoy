@@ -1,0 +1,123 @@
+"""持续通话的门：预录缓冲、800ms 收尾、半双工关门。
+
+这组测试守的也是钱：**没人说话时门必须关着**，关着就一个字节都不送。
+"""
+
+from __future__ import annotations
+
+from voice_gateway.constants import BYTES_PER_FRAME
+from voice_gateway.gate import GateAction, SpeechGate
+
+
+def frame(tag: int) -> bytes:
+    return bytes([tag]) * BYTES_PER_FRAME
+
+
+def actions(steps):
+    return [s.action for s in steps]
+
+
+class TestClosedCostsNothing:
+    def test_silence_never_opens_and_never_feeds(self):
+        gate = SpeechGate()
+        for i in range(500):  # 10 秒安静
+            assert gate.feed(frame(i % 250), voiced=False, muted=False) == []
+        assert not gate.is_open
+
+    def test_muted_voice_never_opens(self):
+        """agent 在说话时麦克风录到的是回声，门不许开。"""
+        gate = SpeechGate()
+        for _ in range(100):
+            assert gate.feed(frame(1), voiced=True, muted=True) == []
+        assert not gate.is_open
+
+
+class TestPreroll:
+    def test_opening_carries_the_last_300ms(self):
+        gate = SpeechGate(preroll_ms=300, hangover_ms=800)
+        for i in range(1, 31):  # 30 帧安静（600ms），只该留最后 15 帧
+            gate.feed(frame(i), voiced=False, muted=False)
+        steps = gate.feed(frame(99), voiced=True, muted=False)
+        assert actions(steps) == [GateAction.OPEN, GateAction.FEED]
+        fed = steps[1].pcm
+        assert fed == b"".join(frame(i) for i in range(16, 31)) + frame(99)
+        assert len(fed) == 16 * BYTES_PER_FRAME
+
+    def test_preroll_is_short_when_speech_starts_right_away(self):
+        gate = SpeechGate(preroll_ms=300)
+        gate.feed(frame(1), voiced=False, muted=False)
+        steps = gate.feed(frame(2), voiced=True, muted=False)
+        assert steps[1].pcm == frame(1) + frame(2)
+
+    def test_zero_preroll(self):
+        gate = SpeechGate(preroll_ms=0)
+        gate.feed(frame(1), voiced=False, muted=False)
+        steps = gate.feed(frame(2), voiced=True, muted=False)
+        assert steps[1].pcm == frame(2)
+
+
+class TestHangover:
+    def _open(self, **kw):
+        gate = SpeechGate(**kw)
+        gate.feed(frame(1), voiced=True, muted=False)
+        return gate
+
+    def test_closes_after_exactly_800ms_of_silence(self):
+        gate = self._open(hangover_ms=800)
+        for _ in range(39):
+            steps = gate.feed(frame(0), voiced=False, muted=False)
+            assert actions(steps) == [GateAction.FEED], "停顿里的静音也要送，ASR 断句要用"
+        steps = gate.feed(frame(0), voiced=False, muted=False)
+        assert actions(steps) == [GateAction.FEED, GateAction.CLOSE]
+        assert not gate.is_open
+
+    def test_a_short_pause_does_not_close(self):
+        gate = self._open(hangover_ms=800)
+        for _ in range(30):  # 600ms 换气
+            gate.feed(frame(0), voiced=False, muted=False)
+        gate.feed(frame(1), voiced=True, muted=False)
+        for _ in range(39):
+            steps = gate.feed(frame(0), voiced=False, muted=False)
+        assert gate.is_open
+        assert GateAction.CLOSE not in actions(steps)
+
+    def test_reopens_for_the_next_sentence(self):
+        gate = self._open(hangover_ms=100)
+        for _ in range(5):
+            gate.feed(frame(0), voiced=False, muted=False)
+        assert not gate.is_open
+        steps = gate.feed(frame(2), voiced=True, muted=False)
+        assert actions(steps)[0] is GateAction.OPEN
+
+
+class TestHalfDuplex:
+    def test_agent_starting_to_speak_closes_an_open_gate(self):
+        gate = SpeechGate()
+        gate.feed(frame(1), voiced=True, muted=False)
+        steps = gate.feed(frame(1), voiced=True, muted=True)
+        assert actions(steps) == [GateAction.CLOSE]
+        assert not gate.is_open
+
+    def test_echo_tail_after_unmute_does_not_reopen(self):
+        """念完了、闭嘴解除了，但 VAD 还觉得有人声（回声尾巴）——得先等到一帧
+        安静才许开。"""
+        gate = SpeechGate()
+        for _ in range(10):
+            gate.feed(frame(5), voiced=True, muted=True)
+        assert gate.feed(frame(5), voiced=True, muted=False) == []
+        assert gate.feed(frame(5), voiced=True, muted=False) == []
+        gate.feed(frame(0), voiced=False, muted=False)
+        steps = gate.feed(frame(6), voiced=True, muted=False)
+        assert actions(steps)[0] is GateAction.OPEN
+
+    def test_muted_audio_does_not_leak_into_preroll(self):
+        gate = SpeechGate(preroll_ms=300)
+        for _ in range(20):
+            gate.feed(frame(5), voiced=False, muted=True)  # 回声，被闭嘴挡着
+        gate.feed(frame(0), voiced=False, muted=False)
+        steps = gate.feed(frame(7), voiced=True, muted=False)
+        assert frame(5) not in steps[1].pcm
+        assert steps[1].pcm == frame(0) + frame(7)
+
+    def test_force_close_when_closed_is_a_no_op(self):
+        assert SpeechGate().force_close() == []

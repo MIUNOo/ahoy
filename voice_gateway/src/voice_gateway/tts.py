@@ -27,6 +27,7 @@ import structlog
 import websockets
 
 from .constants import SAMPLE_RATE
+from .usage import UsageLedger
 from .volc_protocol import (
     Compression,
     Credentials,
@@ -84,7 +85,10 @@ class TtsClient:
         uid: str = "speech2agent",
         connect_timeout: float = 10.0,
         response_timeout: float = 6.0,
+        usage: UsageLedger | None = None,
     ) -> None:
+        # 用量账本（2026-09-28）：每开一次合成记一笔字数。None = 不记。
+        self._usage = usage
         self._creds = credentials
         self._voice = voice
         self._speed_ratio = speed_ratio
@@ -99,6 +103,14 @@ class TtsClient:
 
     async def __aexit__(self, *_exc) -> None:
         await self.aclose()
+
+    @property
+    def voice(self) -> str:
+        return self._voice
+
+    @property
+    def speed_ratio(self) -> float:
+        return self._speed_ratio
 
     @property
     def is_connected(self) -> bool:
@@ -192,6 +204,10 @@ class TtsClient:
         )
         await self._expect_event({TtsEvent.SESSION_STARTED})
 
+        if self._usage is not None:
+            # 文本交出去的这一刻记账：火山按提交合成的字数计费，重连重念的
+            # 那一遍同样计费，所以每次开合成都记，不是每句只记一次。
+            self._usage.add_tts_chars(len(text))
         await self._send_event(
             TtsEvent.TASK_REQUEST,
             {

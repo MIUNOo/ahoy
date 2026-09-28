@@ -21,6 +21,7 @@
   C→S        ``report_accept {task_id}``             接听一条播报，在这条连接上念
   C→S        ``report_decline {task_id}``            「稍后」，这次响铃算没接
   C→S        ``status``                             查这个网关进程此刻谁连着（Mac 控制台）
+  C→S        ``call_start {greet?}`` / ``call_end``  进出持续通话（iOS「通话派活」，2026-09-28）
   C→S        ``bye``                                 主动结束会话
   S→C        ``asr_partial {text}`` / ``asr_final``  实时字幕
   S→C        ``say_start {text}`` / ``say_end``      agent 回复的文字版，随 TTS 音频同步
@@ -31,7 +32,8 @@
   S→C        ``task_event {task}``                   任务状态变化
   S→C        ``report {session_id, task_id, text, kind}`` 有播报要念，响铃
   S→C        ``report_taken {task_id, reason}``      别人接走了 / 超时 / 被拒，收铃
-  S→C        ``status {count, clients}``             状态快照，答上面那一帧（每行带 platform）
+  S→C        ``status {count, clients, usage}``      状态快照，答上面那一帧（每行带 platform；usage 是今日花费）
+  S→C        ``call_state {active, phase}``          持续通话状态：phase = listening / thinking / speaking
   S→C        ``error {message, code?}``              出错；``code=unauthorized`` 是 token 不对，紧接着关连接
   =========  =====================================  ===================================
 
@@ -50,6 +52,18 @@ Mac app 自己也连着 127.0.0.1，不认平台就会把自己数成「1 个客
   同一个 token 重试多少次都是同一个结果。
 - 其他握手失败（超时、首帧不是 hello、不是 JSON）→ ``error {message}``（不带
   ``code``）+ close code :data:`CLOSE_HANDSHAKE_FAILED`（4001），照常重试。
+
+**持续通话（2026-09-28）**：同一条连接用 ``call_start`` / ``call_end`` 在
+「按住说话」和「持续通话」之间切换。通话中 App 一直送麦克风音频，服务端用
+silero-vad 当门（:mod:`voice_gateway.gate`）：有人声才开一条 ASR 请求（带
+300ms 预录），停顿 800ms 收尾；agent 说话时门关着（半双工）。**没人说话时
+没有 ASR 请求存在**——这条性质和按住说话一样。``call_start.greet`` 缺省为
+真：主动拨过来的先应一声「在呢，你说。」；接听回拨后转过来的传 false。
+通话中的连接有播报时**不响铃、直接念**。``talk_start`` / ``talk_end`` 在通话
+中被忽略。
+
+``status.usage``：今日（本地自然日）用量与估算金额，见 :mod:`voice_gateway.usage`。
+超了上限会拒绝新的付费调用，并回一帧中文的 ``error``（不念）。
 
 **回拨（M6）**：任务有结果时，本进程的
 :class:`~voice_gateway.announcer.AnnouncementDispatcher` 把 ``report`` 推给
@@ -101,6 +115,9 @@ from .asr import (
 )
 from .config import settings
 from .constants import BYTES_PER_FRAME
+from .tts_cache import CALL_GREETING, CachedTts
+from .usage import process_ledger
+from .vad import VoiceActivityDetector
 from .dialog import DialogRouter, render_announcement
 from .notifier import BarkNotifier, ReportBroker, WsNotifier
 from .registry import CallContext
@@ -112,7 +129,15 @@ from .taskclient import (
     TaskClient,
     TaskServerError,
 )
-from .transport import AudioIn, DtmfIn, TalkEnd, TalkStart, TransportEvent
+from .transport import (
+    AudioIn,
+    CallEnd,
+    CallStart,
+    DtmfIn,
+    TalkEnd,
+    TalkStart,
+    TransportEvent,
+)
 from .tts import TtsClient, credentials_from_settings as tts_credentials
 
 log = structlog.get_logger(__name__)
@@ -320,6 +345,11 @@ class WsTransport:
                     self._pcm.clear()
                     yield AudioIn(tail)
                 yield TalkEnd()
+            elif kind == "call_start":
+                greet = msg.get("greet", True)
+                yield CallStart(greet=greet is not False)
+            elif kind == "call_end":
+                yield CallEnd()
             elif kind == "hotkey":
                 key = str(msg.get("key", "")).strip()
                 if key:
@@ -387,6 +417,9 @@ class AppClient:
         # 念播报稿的入口，run_session 起好语音链路之后接上（CallSession.report）。
         # 没接上之前这条连接不参与响铃：用户接了却听不到声音，比没响还糟。
         self.on_report: Callable[[str, Callable], Awaitable[None]] | None = None
+        # 这条连接此刻是不是在持续通话里（run_session 接到 CallSession 上）。
+        # 在的话有播报就直接念，不响铃——用户就在电话上。
+        self.call_probe: Callable[[], bool] | None = None
         self.agent_session_id: str | None = None
         # 绑定变化时通知外面（run_session 用它把 DialogRouter 也对准同一个
         # 会话）。控制面和对话路由是两个对象，不接这根线的话，App 明明
@@ -560,6 +593,10 @@ class AppClient:
     def can_report(self) -> bool:
         """这条连接能不能把一段播报稿念出来。"""
         return self.on_report is not None
+
+    @property
+    def in_call(self) -> bool:
+        return self.call_probe is not None and self.call_probe()
 
     async def send_report(self, item: PendingAnnouncement) -> None:
         """响铃：告诉 App「有一条播报等着念给你听」。
@@ -877,6 +914,7 @@ def gateway_health(now: float | None = None) -> dict:
     - ``uptime_seconds``：网关进程跑了多久。**给秒数不给启动时刻**——Mac 那边
       拿自己的时钟去减一个服务端时刻，两边时钟一差就是负数。
     - ``asr``：识别服务最近是好是坏，见 :class:`voice_gateway.asr.AsrHealth`。
+    - ``usage``：今日用量与估算金额，见 :meth:`voice_gateway.usage.UsageLedger.snapshot`。
 
     老客户端不认这两个键，照旧只读 ``count`` / ``clients``。
     """
@@ -884,6 +922,8 @@ def gateway_health(now: float | None = None) -> dict:
     return {
         "uptime_seconds": max(0, int(now - PROCESS_STARTED_AT)),
         "asr": ASR_HEALTH.snapshot(),
+        # 今日花费（2026-09-28）。控制台「服务状态」那一行显示它。
+        "usage": process_ledger().snapshot(),
     }
 
 
@@ -956,10 +996,53 @@ def _notifiers(conn: WsConnection):
     return on_asr, on_say_start, on_say_end
 
 
+def _call_state_notifier(conn: WsConnection):
+    async def on_call_state(active: bool, phase: str) -> None:
+        await conn.send_text("call_state", active=active, phase=phase)
+
+    return on_call_state
+
+
+def _call_vad() -> VoiceActivityDetector:
+    """持续通话用的 VAD。
+
+    ``min_silence_ms`` 故意给得很短：「停顿多久算说完」由门自己数
+    （``CALL_HANGOVER_MS``，默认 800ms），VAD 只回答「这一帧像不像人声」。
+    两层都拖尾的话，实际收尾时间是两者相加，调参时会对不上。
+    """
+    return VoiceActivityDetector(
+        start_threshold=settings.vad_start_threshold,
+        end_threshold=settings.vad_end_threshold,
+        start_windows=settings.vad_start_windows,
+        min_silence_ms=64,
+    )
+
+
+class BudgetNotice:
+    """超限人话的节流：同一句话一分钟内只给这条连接送一次。
+
+    按住说话每按一次都会撞一次上限，每次都弹一条一样的横幅只是噪音。
+    """
+
+    def __init__(self, conn: WsConnection, *, interval: float = 60.0) -> None:
+        self._conn = conn
+        self._interval = interval
+        self._sent: dict[str, float] = {}
+
+    async def __call__(self, message: str) -> None:
+        now = time.monotonic()
+        last = self._sent.get(message)
+        if last is not None and now - last < self._interval:
+            return
+        self._sent[message] = now
+        log.warning("花费上限挡下了一次付费调用", 人话=message[:30])
+        await self._conn.send_text("error", message=message, code="budget")
+
+
 def _make_session(
     conn: WsConnection,
     asr: AsrSession,
-    tts: TtsClient,
+    tts,
     router: DialogRouter,
     context: CallContext,
     on_control=None,
@@ -985,6 +1068,13 @@ def _make_session(
         on_say_end=on_say_end,
         # 松手补静音的时长要盖过 ASR 的 end_window，多给 300ms 余量。
         ptt_endpoint_seconds=settings.volc_asr_end_window_ms / 1000 + 0.3,
+        # 持续通话（2026-09-28）：VAD 只在 call_start 之后才建。
+        call_vad_factory=_call_vad,
+        call_greeting=CALL_GREETING,
+        call_preroll_ms=settings.call_preroll_ms,
+        call_hangover_ms=settings.call_hangover_ms,
+        call_unmute_guard_ms=settings.call_unmute_guard_ms,
+        on_call_state=_call_state_notifier(conn),
     )
 
 
@@ -1058,6 +1148,9 @@ async def run_session(conn: WsConnection) -> None:
             with contextlib.suppress(Exception):
                 await conn.send_text("error", message=error.user_message)
 
+        ledger = process_ledger()
+        budget_notice = BudgetNotice(conn)
+
         async with (
             AsrSession(
                 asr_credentials(settings),
@@ -1071,14 +1164,26 @@ async def run_session(conn: WsConnection) -> None:
                 connect_on_enter=False,
                 pad_uplink=False,
                 on_fatal=on_asr_fatal,
+                usage=ledger,
+                on_budget=budget_notice,
             ) as asr,
             TtsClient(
                 tts_credentials(settings),
                 voice=settings.volc_tts_voice_type,
                 speed_ratio=settings.volc_tts_speed_ratio,
                 response_timeout=settings.volc_tts_response_timeout,
-            ) as tts,
+                usage=ledger,
+            ) as volc_tts,
         ):
+            # 固定句走磁盘缓存，命中不花钱（2026-09-28）。
+            tts = CachedTts(
+                volc_tts,
+                settings.tts_cache_path,
+                voice=settings.volc_tts_voice_type,
+                speed_ratio=settings.volc_tts_speed_ratio,
+                usage=ledger,
+                on_budget=budget_notice,
+            )
             router = DialogRouter(tasks, context.caller_number)
             session = _make_session(
                 conn, asr, tts, router, context, on_control=client.handle_control
@@ -1142,6 +1247,7 @@ async def run_session(conn: WsConnection) -> None:
             # 念播报稿走 CallSession.report —— 和电话回拨「把播报稿当开场白
             # 念完再销账」是同一套语义、同一份实现，不另写一份。
             client.on_report = session.report
+            client.call_probe = lambda: session.call_active
 
             async def on_agent_session(agent_session_id: str) -> None:
                 """App 没发 session_open 就派活时，服务端替它选了一个会话。
@@ -1184,6 +1290,7 @@ async def run_session(conn: WsConnection) -> None:
     finally:
         hub.discard(client)
         await tasks.aclose()
+        process_ledger().flush()
         clog.info("App 会话结束")
 
 
@@ -1283,6 +1390,7 @@ async def serve_forever(host: str, port: int) -> None:
         announcer.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await announcer
+        process_ledger().flush()
 
 
 async def _run(host: str, port: int) -> None:

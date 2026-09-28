@@ -25,6 +25,7 @@ import structlog
 import websockets
 
 from .constants import SAMPLE_RATE, SAMPLE_WIDTH
+from .usage import ASR_CAP_MESSAGE, UsageLedger
 from .volc_protocol import (
     Compression,
     Credentials,
@@ -296,7 +297,16 @@ class AsrSession:
         pad_uplink: bool = True,
         on_fatal: Callable[[AsrFatalError], Awaitable[None]] | None = None,
         health: AsrHealth | None = None,
+        usage: UsageLedger | None = None,
+        on_budget: Callable[[str], Awaitable[None]] | None = None,
     ) -> None:
+        # 用量账本（2026-09-28）：每送出一片音频记一笔秒数；按下说话前问一句
+        # 「今天还能不能花」。None = 不记也不拦（电话路径和单测）。
+        self._usage = usage
+        # 超了上限时给用户一句人话的出口（ws_server 接成 error 帧）。
+        self._on_budget = on_budget
+        # 这一句被上限挡下了：feed() 不许再偷偷把请求开出来。
+        self._budget_blocked = False
         # 进 `async with` 就连不连。
         #
         # 电话路径是 True：接通那一刻音频就开始流，会话本来就该在。
@@ -437,6 +447,9 @@ class AsrSession:
             if previous is None:
                 continue
             if self._ws is None:
+                if self._budget_blocked:
+                    # 被花费上限挡下的这一句：丢，别在这里把请求补开出来。
+                    continue
                 # 自己收掉的就重新开一条（不算重连，不消耗 MAX_RECONNECTS）；
                 # 被服务端掐断的才走重连那条路。
                 if self._idle:
@@ -503,6 +516,20 @@ class AsrSession:
             return
         if self._ws is not None:
             # 上一条还开着（松手收尾还没跑完，或者用户连着按了两下）。
+            return
+        self._budget_blocked = False
+        if self._usage is not None and self._usage.asr_blocked():
+            # 花费上限：新的付费调用一律不开。这一句之后 feed() 也不许补开。
+            self._budget_blocked = True
+            log.warning(
+                "今日语音识别用量已到上限，这一句不送识别",
+                上限秒=self._usage.asr_cap_seconds,
+            )
+            if self._on_budget is not None:
+                try:
+                    await self._on_budget(ASR_CAP_MESSAGE)
+                except Exception:
+                    log.exception("用量上限回调失败")
             return
         self._open_failures = 0
         await self._open("按下说话")
@@ -708,6 +735,10 @@ class AsrSession:
         except websockets.ConnectionClosed:
             # 不标记 finished —— 下一次 feed 会触发重连，通话继续
             self._ws = None
+            return
+        if self._usage is not None:
+            # 真送出去了才记账：计费按的是服务端收到的音频时长。
+            self._usage.add_asr_seconds(len(pcm) / (SAMPLE_RATE * SAMPLE_WIDTH))
 
     async def results(self) -> AsyncIterator[Transcript]:
         """迭代识别结果，直到会话结束。"""

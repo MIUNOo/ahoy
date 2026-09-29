@@ -285,6 +285,12 @@ def _after_first_speaking(phases: list[str]) -> list[str]:
     return phases[phases.index("speaking"):]
 
 
+async def _playout_done(session) -> None:
+    """等手机那头（估计的）也播完：念完之后状态栏要等它才从「在说」换走
+    （2026-09-29）。测试里一帧 1ms，节拍器最多提前 0.1 秒，等 0.15 秒足够。"""
+    await asyncio.sleep(max(0.0, session.player.playout_remaining()) + 0.05)
+
+
 class TestPhasesAfterTheDecision:
     async def test_approved_and_back_to_work_never_says_listening(self):
         tl, agent = Timeline(), {"status": "waiting"}
@@ -301,6 +307,7 @@ class TestPhasesAfterTheDecision:
         await session.agent_state_changed()
         session.retract(task_id="t1", confirmation=DECISION_CONFIRM_ALLOW)
         await report
+        await _playout_done(session)
 
         tail = _after_first_speaking(tl.phases())
         assert "listening" not in tail
@@ -327,6 +334,7 @@ class TestPhasesAfterTheDecision:
         await report
         # 分发器被叫醒，下一条就是这件事的汇报
         await session.report(DONE, None, topic=ReportTopic("t1", "done", "s1"))
+        await _playout_done(session)
 
         tail = _after_first_speaking(tl.phases())
         before_done = tail[: len(tail) - 1]
@@ -355,6 +363,7 @@ class TestPhasesAfterTheDecision:
         agent["status"] = "idle"
         await session.agent_state_changed()
         await report
+        await _playout_done(session)
 
         said = [i[1] for i in tl.items if i[0] == "say_start"]
         assert said[-1] == DECISION_CONFIRM_DENY == "好，不做了，等你的新指令。"

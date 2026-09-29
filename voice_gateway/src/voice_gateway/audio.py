@@ -36,6 +36,11 @@ class FrameSink(Protocol):
     async def send_frame(self, pcm_frame: bytes) -> None: ...
 
 
+# 流式播放时节拍器最多落后多少秒还去追（见 :attr:`_Pacer.max_lag`）。五帧：
+# 事件循环偶尔卡一下的那点抖动照追，上游断流的几秒不追。
+STREAM_MAX_LAG_SECONDS = 0.1
+
+
 class PlaybackResult(Enum):
     COMPLETED = auto()
     INTERRUPTED = auto()
@@ -91,6 +96,15 @@ class _Pacer:
     """按固定间隔推进的节拍器，用绝对时刻推进以避免累积漂移。"""
 
     interval: float
+    # 最多落后多少秒还去「追」。``None`` = 不设上限（整段 pcm 早就在手里的
+    # :meth:`Player.play` 用：落后是事件循环被占住了，追回来就对了）。
+    #
+    # 流式播放（:meth:`Player.play_stream`）必须设：落后的原因往往是**上游没给
+    # 音频**（TTS 首包慢、句间卡顿），这时候「追」等于把攒下的几秒一口气灌给
+    # App——网关以为念完了，手机还要再播好几秒（2026-09-29 真机：首包等了 10.6
+    # 秒，12 秒的汇报 1.5 秒就「发完」了，门随即打开，录进了 agent 自己念的
+    # 「汇报完毕」）。
+    max_lag: float | None = None
     _next: float = 0.0
 
     def start(self) -> None:
@@ -98,10 +112,14 @@ class _Pacer:
 
     async def wait(self) -> None:
         self._next += self.interval
-        delay = self._next - time.monotonic()
+        now = time.monotonic()
+        delay = self._next - now
         if delay > 0:
             await asyncio.sleep(delay)
-        # delay <= 0 表示我们已经落后于实时（事件循环被别的任务占住了），
+        elif self.max_lag is not None and -delay > self.max_lag:
+            # 落后太多：不追，从此刻重新按实时走。
+            self._next = now
+        # 其余 delay <= 0 表示我们稍微落后于实时（事件循环被别的任务占住了），
         # 此时不补睡，直接发下一帧把进度追回来。
 
 
@@ -121,13 +139,38 @@ class Player:
         # 两个数一对，病因当场就分出来了：都是 0 → TTS 没出声；这边有那边没有
         # → 掉在网络/播放引擎上。
         self.frames_sent = 0
+        # 对端（App 的播放队列）按我们推过去的音频估出来的「播到哪一刻为止」
+        # （2026-09-29）。对端收到一帧就排在队尾：每推一帧，队尾往后挪一帧的
+        # 时长，但不会早于此刻。推得比实时快多少，对端就多缓冲多少——半双工
+        # 的门要关到**这一刻**，而不是关到我们推完最后一帧。
+        self.playout_ends_at = 0.0
 
     @property
     def is_playing(self) -> bool:
         return self._playing
 
+    def playout_remaining(self) -> float:
+        """对端估计还要播多少秒（推完了但还在对端缓冲里的那一截）。"""
+        return max(0.0, self.playout_ends_at - time.monotonic())
+
+    def drop_playout(self) -> None:
+        """对端把缓冲清掉了（按住打断、``say_abort``）：估计也清零。"""
+        self.playout_ends_at = min(self.playout_ends_at, time.monotonic())
+
+    def _note_sent(self) -> None:
+        self.frames_sent += 1
+        self.playout_ends_at = (
+            max(self.playout_ends_at, time.monotonic()) + self._frame_ms / 1000
+        )
+
     def interrupt(self) -> None:
-        """中止当前播放。用户一开口就调它，尚未推送的音频立刻作废。"""
+        """中止当前播放。用户一开口就调它，尚未推送的音频立刻作废。
+
+        调用方都是「对端也会把缓冲清掉」的场合（按住说话 / 按住打断时 App
+        先清自己的队列，撤回时紧跟一帧 ``say_abort``），所以估计的对端播放
+        进度也一并清掉。
+        """
+        self.drop_playout()
         if self._playing:
             self._interrupt.set()
 
@@ -140,8 +183,10 @@ class Player:
         self._interrupt.clear()
         self._playing = True
         self.frames_sent = 0
-        pacer = _Pacer(interval=self._frame_ms / 1000)
-        pacer.start()
+        # 节拍器**等第一帧到了才起**（2026-09-29）：以前在等 TTS 首包之前就起了，
+        # 首包等了几秒，节拍器就落后几秒，第一帧一到便把这几秒一口气「追」出去。
+        pacer = _Pacer(interval=self._frame_ms / 1000, max_lag=STREAM_MAX_LAG_SECONDS)
+        started = False
         buffer = bytearray()
         try:
             async for chunk in chunks:
@@ -151,15 +196,18 @@ class Player:
                         return PlaybackResult.INTERRUPTED
                     frame = bytes(buffer[:BYTES_PER_FRAME])
                     del buffer[:BYTES_PER_FRAME]
+                    if not started:
+                        pacer.start()
+                        started = True
                     await self._sink.send_frame(frame)
-                    self.frames_sent += 1
+                    self._note_sent()
                     await pacer.wait()
 
             if buffer and not self._interrupt.is_set():
                 await self._sink.send_frame(
                     bytes(buffer) + b"\x00" * (BYTES_PER_FRAME - len(buffer))
                 )
-                self.frames_sent += 1
+                self._note_sent()
             return (
                 PlaybackResult.INTERRUPTED
                 if self._interrupt.is_set()
@@ -188,7 +236,7 @@ class Player:
                 if len(frame) < BYTES_PER_FRAME:
                     frame += b"\x00" * (BYTES_PER_FRAME - len(frame))
                 await self._sink.send_frame(frame)
-                self.frames_sent += 1
+                self._note_sent()
                 await pacer.wait()
             return PlaybackResult.COMPLETED
         finally:

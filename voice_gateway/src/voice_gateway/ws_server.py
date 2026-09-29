@@ -751,6 +751,21 @@ class AppClient:
         if self.on_report is None:
             log.warning("这条连接还不能出声，播报没念", task=item.task_id)
             return False
+        # 认领（2026-09-29）：从这一刻到念完（或撤回、或合成失败），通话的门跟着
+        # 这条汇报关着——「等汇报」那个 5 秒计时器不再管它。首包慢十秒也不开门。
+        tracker = self.report_tracker
+        claim = getattr(tracker, "claim_report", None)
+        release = getattr(tracker, "release_report", None)
+        if claim is not None:
+            await claim(item.task_id)
+        try:
+            return await self._play_claimed_report(item)
+        finally:
+            if release is not None:
+                await release(item.task_id)
+
+    async def _play_claimed_report(self, item: PendingAnnouncement) -> bool:
+        assert self.on_report is not None
         if item.agent_session_id and self.agent_session_id != item.agent_session_id:
             try:
                 await self.bind(

@@ -29,6 +29,7 @@ from pathlib import Path
 import structlog
 
 from .asr import AsrSession, Transcript
+from .echo_guard import RecentSpeech
 from .audio import _Pacer, PlaybackResult, Player, pcm_duration_seconds, silence_pcm, write_wav
 from .gate import AGENT_RUNNING, AGENT_WAITING, GateAction, SpeechGate, voice_gate_open
 from .registry import CallContext
@@ -130,10 +131,28 @@ RETRACT_GRACE_SECONDS = 0.06
 # 刚撤回过的任务，这么多秒内本连接自己的那次决定不再单独念一遍确认。
 RECENT_RETRACTION_SECONDS = 10.0
 
-# 「马上要念一条汇报」的保持期：任务做完了（task 事件到了）、汇报还没开始念，
-# 这段时间状态栏写「在想」、门关着，不闪「在听你说」。分发器被事件叫醒后几十
-# 毫秒内就会开念；万一没来（别的进程念了、稿子是空的），到点放开。
+# 「马上要念一条汇报」的保持期：任务做完了（task 事件到了）、汇报还没被分发器
+# **认领**（:meth:`CallSession.claim_report`），这段时间状态栏写「在想」、门关着，
+# 不闪「在听你说」。分发器被事件叫醒后几十毫秒内就会认领；万一没来（别的进程念
+# 了、稿子是空的），到点放开。
+#
+# **这个计时只管「还没认领」那一段**（2026-09-29）。一旦认领、开始合成，门就跟着
+# 这条汇报走：合成中、念着、App 还在播、念完再加回声保护期——TTS 首包慢多少秒都
+# 一样关着，和这 5 秒无关。放开也只是「不再因为等汇报而关」，别的理由（在念、在
+# 干活）照样关着：它**不能把门打开**，只能把门交还给别的条件。
 EXPECT_REPORT_SECONDS = 5.0
+
+# 疑似回声被丢掉时给 App 的一句话（横幅）。多半用户根本没说话，这句只是让「万一
+# 真是我说的」有个交代。
+ECHO_DROPPED_NOTICE = "刚才录到的像是 agent 自己念的话（回声），没当指令。是你说的就再说一遍。"
+
+# 半双工「为什么此刻门关着」的几种理由（:meth:`CallSession._half_duplex_hold`）。
+# 前四种状态栏都写「agent 在说」，最后一种写「在想」。
+HOLD_SAYING = "在合成或推送"
+HOLD_CLAIMED = "汇报已认领，准备念"
+HOLD_PLAYOUT = "手机还在播"
+HOLD_GUARD = "回声保护期"
+HOLD_EXPECTING = "等汇报被认领"
 
 
 @dataclass(eq=False)
@@ -218,6 +237,17 @@ class CallSession:
         self._recent_retractions: dict[str, float] = {}
         # task_id → 截止时刻：有一条汇报马上要念（见 EXPECT_REPORT_SECONDS）。
         self._expected_reports: dict[str, float] = {}
+        # task_id → 认领次数：分发器已经拿到这条汇报、正在合成 / 念（2026-09-29）。
+        # 认领着的时候门关着，直到它念完（再加回声保护期）——不看任何计时器。
+        self._claimed_reports: dict[str, int] = {}
+        # agent 最近念过的几句，回声兜底用（见 echo_guard）。
+        self._recent_speech = RecentSpeech()
+        # 这一句是门自己开的（VAD 听到人声）时，门开的时刻；按住说话 / 按住打断
+        # 开的是 None——那是用户明确按了按钮，不做回声比对。
+        self._heard_onset: float | None = None
+        # 半双工按时间放开（手机播完、保护期过完）时补发一帧状态的定时器。
+        self._hold_recheck: asyncio.Task | None = None
+        self._hold_recheck_at = 0.0
         # 一句话作废了：告诉 App 把已经缓冲的也清掉（ws_server 接成 say_abort 帧）。
         self._on_say_abort = on_say_abort
         # 此刻正在念的那句属于哪条播报（没有就是 None）。
@@ -568,9 +598,43 @@ class CallSession:
 
     async def _release_expectation(self, task_id: str, deadline: float) -> None:
         await asyncio.sleep(max(0.0, deadline - time.monotonic()) + 0.01)
-        if self._expected_reports.get(task_id) == deadline:
-            self._expected_reports.pop(task_id, None)
+        if self._expected_reports.get(task_id) != deadline:
+            # 认领了（或者被按住打断清掉了）：这个计时器和它再没关系。
+            return
+        self._expected_reports.pop(task_id, None)
+        hold = self._half_duplex_hold()
+        if hold is None:
             self._log.info("等的那条汇报没来，放开", t=self._t, task=task_id)
+        else:
+            # 放开只是「不再因为等汇报而关」；此刻别的理由还关着门。
+            self._log.info(
+                "等的那条汇报没来，放开（门仍关着）", t=self._t, task=task_id, 原因=hold
+            )
+        await self._publish_call_state()
+
+    async def claim_report(self, task_id: str | None) -> None:
+        """分发器拿到了这条汇报、马上开始合成（2026-09-29）。
+
+        从这一刻起门跟着这条汇报走：合成中、念着、手机还在播、念完再加回声保护期，
+        都关着；:data:`EXPECT_REPORT_SECONDS` 那个计时器不再管它。直到
+        :meth:`release_report`。
+        """
+        key = task_id or ""
+        self._expected_reports.pop(key, None)
+        self._claimed_reports[key] = self._claimed_reports.get(key, 0) + 1
+        if self._call_active:
+            self._log.info("汇报认领了，合成到念完之前门都关着", t=self._t, task=task_id)
+            await self._publish_call_state()
+
+    async def release_report(self, task_id: str | None) -> None:
+        """这条汇报念完了、被撤回了、或者合成失败了：门交还给别的条件。"""
+        key = task_id or ""
+        count = self._claimed_reports.get(key, 0) - 1
+        if count > 0:
+            self._claimed_reports[key] = count
+        else:
+            self._claimed_reports.pop(key, None)
+        if self._call_active:
             await self._publish_call_state()
 
     def _expecting_report(self) -> bool:
@@ -614,6 +678,7 @@ class CallSession:
         if not text.strip():
             self._log.warning("没有内容可念", t=self._t)
             return
+        spoken = self._recent_speech.started(text)
         started = time.monotonic()
         first_byte: float | None = None
         synthesized = 0
@@ -661,6 +726,10 @@ class CallSession:
             if topic is not None and topic.stale:
                 # 这句作废了：App 那边已经缓冲的也不许再响（say_end 之前到）。
                 await self._notify_say_abort(topic.reason or "这句说的事已经过去了")
+                self.player.drop_playout()
+            RecentSpeech.finished(
+                spoken, max(self._last_say_end, self.player.playout_ends_at)
+            )
             if synthesized >= 0:
                 self._log_say_tally(text, synthesized, first_byte, result, started)
             await self._notify_say_end()
@@ -860,6 +929,8 @@ class CallSession:
         # 上来时也没有：那样的空请求只会换回一句 `fail to resample`。
         self._utt = UtteranceTally()
         self._utt_opened = False
+        # 用户按着按钮说的：明确的意图，不做回声比对。
+        self._heard_onset = None
 
     def _agent_state_now(self) -> str | None:
         if self._agent_state is None:
@@ -1063,9 +1134,31 @@ class CallSession:
                     continue
                 # 松手后的尾巴到了，不用再等超时。
                 self._cancel_ptt_flush()
-                await self._act_on(self._take_ptt_pending(transcript.text))
+                await self._act_on_heard(self._take_ptt_pending(transcript.text))
             else:
                 await self._act_on(transcript.text)
+
+    async def _act_on_heard(self, text: str) -> None:
+        """一句听到的话要派出去之前，过一道回声兜底（2026-09-29）。
+
+        只管**门自己开的**那种（持续通话里 VAD 听到人声）：按住说话 / 按住打断是
+        用户明确按了按钮，不比。规则和取舍见 ``echo_guard`` 模块文档。
+        """
+        onset, self._heard_onset = self._heard_onset, None
+        if self._call_active and onset is not None:
+            echo = self._recent_speech.match(text, onset=onset)
+            if echo is not None:
+                self._log.warning(
+                    f"疑似回声，丢弃：{text}",
+                    t=self._t,
+                    规则=echo.rule,
+                    像的是=echo.spoken[:40],
+                    开口距今=round(time.monotonic() - onset, 2),
+                )
+                await self._notify(ECHO_DROPPED_NOTICE)
+                await self._publish_call_state()
+                return
+        await self._act_on(text)
 
     async def _act_on(self, text: str) -> None:
         """把一句完整的话交给 responder，并念出回复。"""
@@ -1262,7 +1355,7 @@ class CallSession:
         text = self._take_ptt_pending()
         if text:
             self._log.info("松手后没等到尾巴定稿，用攒下的内容行动", t=self._t, text=text)
-            await self._act_on(text)
+            await self._act_on_heard(text)
         else:
             self._log.info("松手后没听到内容", t=self._t)
             await self._publish_call_state()
@@ -1273,22 +1366,77 @@ class CallSession:
     def call_active(self) -> bool:
         return self._call_active
 
-    def _agent_speaking(self) -> bool:
-        """半双工的「闭嘴」判据：正在念，或者刚念完还没过回声保护期。
+    def _half_duplex_hold(self) -> str | None:
+        """半双工此刻为什么关着门（``None`` = 半双工不管，交给别的条件）。
 
-        马上要念一条汇报（:meth:`expect_report`）也算：几十毫秒之后它就开口了，
-        这时开门只会收进半句话再被汇报盖掉。
+        **这是门的最高优先级**（2026-09-29）：只要有一条理由成立，门就关着，任何
+        「放开」都只是撤掉自己那一条理由，不能越过别的理由把门打开。
+
+        1. 正在合成或推送（拿着播放锁 / 播放器在推帧）——含 TTS 首包还没来的那几秒；
+        2. 有汇报被认领了、还没念完（:meth:`claim_report`）——含等播放锁的那一小会儿；
+        3. 手机还在播：推过去的音频按实时算还没播完（``Player.playout_ends_at``）；
+        4. 回声保护期：上面这些都结束之后再多关 ``call_unmute_guard_ms``；
+        5. 马上要念一条汇报、还没被认领（:meth:`expect_report`，5 秒兜底）。
         """
         if self._speaking.locked() or self.player.is_playing:
-            return True
+            return HOLD_SAYING
+        if self._claimed_reports:
+            return HOLD_CLAIMED
+        now = time.monotonic()
+        playout = self.player.playout_ends_at
+        if now < playout:
+            return HOLD_PLAYOUT
+        if self._last_say_end is not None or playout > 0:
+            ended = max(self._last_say_end or 0.0, playout)
+            if now - ended < self._call_unmute_guard:
+                return HOLD_GUARD
         if self._expecting_report():
-            return True
-        if self._last_say_end is None:
-            return False
-        return time.monotonic() - self._last_say_end < self._call_unmute_guard
+            return HOLD_EXPECTING
+        return None
+
+    def _agent_speaking(self) -> bool:
+        """半双工的「闭嘴」判据，见 :meth:`_half_duplex_hold`。"""
+        return self._half_duplex_hold() is not None
+
+    def _hold_ends_at(self) -> float | None:
+        """按时间结束的那几种理由（手机在播、保护期）什么时候到头。"""
+        playout = self.player.playout_ends_at
+        if self._last_say_end is None and playout <= 0:
+            return None
+        return max(self._last_say_end or 0.0, playout) + self._call_unmute_guard
+
+    def _schedule_hold_recheck(self) -> None:
+        """半双工按时间放开的那一刻没有别的事件，状态栏得有人补一帧。"""
+        at = self._hold_ends_at()
+        if at is None or at <= time.monotonic():
+            return
+        if (
+            self._hold_recheck is not None
+            and not self._hold_recheck.done()
+            and self._hold_recheck_at >= at
+        ):
+            return
+        if self._hold_recheck is not None and not self._hold_recheck.done():
+            self._hold_recheck.cancel()
+        self._hold_recheck_at = at
+        self._hold_recheck = asyncio.create_task(
+            self._recheck_hold_at(at), name="hold-recheck"
+        )
+        self._call_tasks = [t for t in self._call_tasks if not t.done()]
+        self._call_tasks.append(self._hold_recheck)
+
+    async def _recheck_hold_at(self, at: float) -> None:
+        await asyncio.sleep(max(0.0, at - time.monotonic()) + 0.005)
+        await self._publish_call_state()
 
     def _phase(self) -> str:
-        if self._speaking.locked():
+        hold = self._half_duplex_hold()
+        if hold in (HOLD_SAYING, HOLD_CLAIMED, HOLD_PLAYOUT, HOLD_GUARD) and not (
+            self._call_ptt and hold != HOLD_SAYING
+        ):
+            # 念着、准备念、手机还在播、刚念完的回声保护期：都是「agent 在说」，
+            # 门都关着——状态栏不许写「在听你说」（2026-09-29 真机：首包慢了
+            # 10 秒，网关一口气推完就报了「在听」，手机上汇报才开始响）。
             return PHASE_SPEAKING
         if self._acting or (self._ptt_flush is not None and not self._ptt_flush.done()):
             return PHASE_THINKING
@@ -1316,6 +1464,8 @@ class CallSession:
         if self._on_call_state is None:
             return
         state = (self._call_active, self._phase() if self._call_active else PHASE_LISTENING)
+        if self._call_active:
+            self._schedule_hold_recheck()
         if state == self._published_state and not force:
             return
         if not self._call_active and self._published_state is None:
@@ -1377,6 +1527,7 @@ class CallSession:
             await self._finish_utterance("挂断时说到一半")
         self._call_active = False
         self._expected_reports.clear()
+        self._heard_onset = None
         stats, self._call_stats = self._call_stats, None
         fields = stats.log_fields() if stats is not None else {}
         if stats is not None and stats.frames_in == 0:
@@ -1416,6 +1567,7 @@ class CallSession:
                 # 上一句还在等尾巴定稿时又开口：当作同一句话的续。
                 self._cancel_ptt_flush()
                 self._log.info("听到人声，开一条识别请求", t=self._t)
+                self._heard_onset = now
                 self._utt = UtteranceTally()
                 self._utt_opened = True
                 if self._call_stats is not None:

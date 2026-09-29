@@ -44,7 +44,7 @@ from .transport import (
     Transport,
 )
 from .taskclient import interrupt_failure_message
-from .tts import TtsClient
+from .tts import TtsClient, TtsError
 from .tts_cache import TtsBudgetExceeded
 from .uplink import NO_AUDIO_MESSAGE, CallUplinkStats, UtteranceTally
 from .vad import VadEvent, VoiceActivityDetector
@@ -423,7 +423,9 @@ class CallSession:
 
     # ── 出向 ────────────────────────────────────────────
 
-    async def _speak_opening(self, text: str, after, topic: ReportTopic | None = None) -> None:
+    async def _speak_opening(
+        self, text: str, after, topic: ReportTopic | None = None
+    ) -> bool:
         """念一段话，念完了才做善后。
 
         「善后」对回电播报来说就是销账：呼叫没接通、播放中途失败都走不到这里，
@@ -439,7 +441,14 @@ class CallSession:
         过时了（请求被决定掉了），就不念 / 立刻停，**同一把播放锁里**紧跟着念
         决定确认——中间不给别的话插进来，状态栏也不会在两句之间闪一下「在听」。
         过时的那一轮不销账：它已经不是那个状态了，销了反而可能把下一轮吞掉。
+
+        **合成彻底失败也不销账**（2026-09-29 第七轮）：TTS 重连重试都用完了、
+        一个字没念出来（或念到一半断了），以前照样 ``after()`` 销账，这条汇报
+        就再也没人念。现在不销，返回 False，由上层（分发器）有限次重试。
+
+        返回：这段话算不算送到了（False 只在合成彻底失败时）。
         """
+        spoken = True
         try:
             async with self._speaking:
                 if topic is not None and topic.stale:
@@ -451,7 +460,7 @@ class CallSession:
                         原因=topic.reason,
                     )
                 else:
-                    await self._say_locked(text, topic=topic)
+                    spoken = await self._say_locked(text, topic=topic)
                 if topic is not None:
                     if topic.stale and topic.confirmation:
                         confirmation = topic.confirmation
@@ -467,14 +476,20 @@ class CallSession:
             self._report_in_progress = False
             if topic is not None:
                 topic.closed = True
-        if after is not None and not (topic is not None and topic.stale):
+        stale = topic is not None and topic.stale
+        if not spoken and not stale:
+            self._log.warning("这段没念出来（合成失败），不销账，留着重念", t=self._t)
+        if after is not None and spoken and not stale:
             try:
                 await after()
             except Exception:
                 self._log.exception("开场白回调失败")
         await self._flush_deferred_digit()
+        return spoken or stale
 
-    async def report(self, text: str, after=None, *, topic: ReportTopic | None = None) -> None:
+    async def report(
+        self, text: str, after=None, *, topic: ReportTopic | None = None
+    ) -> bool:
         """会话中途插播一段播报稿（M6 的 WS 回拨）。
 
         和电话回拨「把播报稿当开场白念」是**同一套语义**，只是入口不同：那边
@@ -488,6 +503,8 @@ class CallSession:
         ``topic``：见 :class:`ReportTopic`。调用方最好在拿到这条播报的那一刻就
         :meth:`track_report`（ws_server 的 ``play_report`` 就是这么做的），这里
         没登记过的补登记。
+
+        返回 False = 合成彻底失败、没销账（见 :meth:`_speak_opening`）。
         """
         self._report_in_progress = True
         if topic is not None:
@@ -495,7 +512,7 @@ class CallSession:
             # 等的那条汇报开念了：保持期到此为止。
             self._expected_reports.pop(topic.task_id, None)
         try:
-            await self._speak_opening(text, after, topic)
+            return await self._speak_opening(text, after, topic)
         finally:
             if topic is not None:
                 self.untrack_report(topic)
@@ -673,11 +690,16 @@ class CallSession:
             await self._say_locked(text, topic=topic)
         await self._publish_call_state()
 
-    async def _say_locked(self, text: str, *, topic: ReportTopic | None = None) -> None:
-        """:meth:`say` 的本体，调用方已经拿着播放锁。"""
+    async def _say_locked(self, text: str, *, topic: ReportTopic | None = None) -> bool:
+        """:meth:`say` 的本体，调用方已经拿着播放锁。
+
+        返回 False 只有一种情况：TTS 合成彻底失败（重连重试都用完了）。被打断、
+        被撤回、到了花费上限只出文字、对端挂断都算 True——那些不是「没念出来
+        就该再念一遍」的情况。
+        """
         if not text.strip():
             self._log.warning("没有内容可念", t=self._t)
-            return
+            return True
         spoken = self._recent_speech.started(text)
         started = time.monotonic()
         first_byte: float | None = None
@@ -685,21 +707,26 @@ class CallSession:
 
         async def timed():
             nonlocal first_byte, synthesized
-            async for chunk in self._tts.synthesize(text):
-                if topic is not None and topic.stale:
-                    # 撤回了：一个字节都别再往下送（开念前那一瞬撤回的也走这里）。
-                    return
-                if first_byte is None:
-                    first_byte = time.monotonic() - started
-                    self._log.info("TTS 首包", t=self._t, 用时=round(first_byte, 2))
-                synthesized += len(chunk)
-                yield chunk
+            # aclosing（2026-09-29 第七轮）：撤回 / 按住打断时合成**当场**收尾，
+            # TtsClient 据此扔掉那条还在推半句话的连接。以前靠垃圾回收哪天
+            # 关它，连接留着上一句的残帧，下一句握手读到它、重连，首包晚 10 秒。
+            async with contextlib.aclosing(self._tts.synthesize(text)) as stream:
+                async for chunk in stream:
+                    if topic is not None and topic.stale:
+                        # 撤回了：一个字节都别再往下送（开念前那一瞬撤回的也走这里）。
+                        return
+                    if first_byte is None:
+                        first_byte = time.monotonic() - started
+                        self._log.info("TTS 首包", t=self._t, 用时=round(first_byte, 2))
+                    synthesized += len(chunk)
+                    yield chunk
 
         chunks = timed()
         await self._notify_say_start(text)
         self._saying_topic = topic
         await self._publish_call_state()
         result = None
+        ok = True
         try:
             if topic is None:
                 result = await self.player.play_stream(chunks)
@@ -715,6 +742,10 @@ class CallSession:
             # 这是正常结束，记成 error 会让日志看起来「老是出故障」，真正的
             # 故障反而淹在里面 —— 实测 62 通电话里 7 次全是这个。
             self._log.info("对端已挂断，停止播报", t=self._t)
+        except TtsError:
+            # 合成彻底失败（TtsClient 已经重连重试过）。汇报据此不销账、稍后重念。
+            self._log.exception("合成或播放失败")
+            ok = False
         except Exception:
             self._log.exception("合成或播放失败")
         finally:
@@ -733,6 +764,7 @@ class CallSession:
             if synthesized >= 0:
                 self._log_say_tally(text, synthesized, first_byte, result, started)
             await self._notify_say_end()
+        return ok
 
     async def _play_retractable(
         self, chunks: AsyncIterator[bytes], topic: ReportTopic

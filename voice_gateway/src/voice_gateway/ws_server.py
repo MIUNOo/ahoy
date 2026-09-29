@@ -37,6 +37,7 @@
   S→C        ``status {count, clients, usage}``      状态快照，答上面那一帧（每行带 platform；usage 是今日花费）
   S→C        ``call_state {active, phase, auto_approve?}`` 持续通话状态：phase = listening / thinking / speaking / working / waiting；auto_approve = 自动批准开着没（查不到就不带）
   S→C        ``error {message, code?}``              出错；``code=unauthorized`` 是 token 不对，紧接着关连接
+             （``code=report_unspoken``：一条汇报重念几次都没念出来、放弃了，横幅告诉用户去看文字）
   =========  =====================================  ===================================
 
 ``hello`` 还可以带 ``open_report {task_id, session_id?}``：Bark 通知点开、
@@ -136,7 +137,7 @@ from .usage import process_ledger
 from .vad import VoiceActivityDetector
 from .dialog import APP_DECISION_HELP, DialogRouter, decision_confirmation, render_announcement
 from .gate import AGENT_WAITING
-from .notifier import BarkNotifier, ReportBroker, WsNotifier
+from .notifier import BarkNotifier, ReportBroker, ReportSpeechFailed, WsNotifier
 from .registry import CallContext
 from .session import DECISION_STATUSES, CallSession, ReportTopic
 from .speech_policy import report_category
@@ -737,6 +738,10 @@ class AppClient:
             kind=item.status,
         )
 
+    async def send_notice(self, message: str, *, code: str) -> None:
+        """一条横幅（``error`` 帧带 ``code``：App 显示 message，不念、不断线）。"""
+        await self._conn.send_text("error", message=message, code=code)
+
     async def send_report_taken(self, task_id: str, reason: str) -> None:
         """收铃。``reason``：taken（别人接走了）/ timeout / declined。"""
         await self._conn.send_text("report_taken", task_id=task_id, reason=reason)
@@ -819,9 +824,9 @@ class AppClient:
             )
         try:
             if topic is None:
-                await self.on_report(script, mark)
+                spoken = await self.on_report(script, mark)
             else:
-                await self.on_report(script, mark, topic=topic)
+                spoken = await self.on_report(script, mark, topic=topic)
         finally:
             if topic is not None and self.report_tracker is not None:
                 self.report_tracker.untrack_report(topic)
@@ -830,6 +835,11 @@ class AppClient:
             # 处理完了——返回 False 的话它会转头去 Bark 推一条过时的「要你批准」。
             log.info("过时的「要你批准」已撤回", task=item.task_id, 原因=topic.reason)
             return True
+        if spoken is False:
+            # 合成彻底失败（2026-09-29 第七轮）：没销账。交给分发器按退避重念——
+            # 返回 False 的话它会转头去 Bark 推通知，可用户就在 App 上，缺的是声音。
+            # 认领（claim_report）在 play_report 的 finally 里释放，门照规则放开。
+            raise ReportSpeechFailed(item)
         if not marked:
             # 销账失败不是"没念"——用户已经听见了。如实记一行：这条会在下一轮
             # 被再念一次，而那时用户会觉得"它怎么又说一遍"。
@@ -893,7 +903,11 @@ class AppClient:
         if not item.announcement:
             log.warning("这条播报没有稿子", task=task_id)
             return
-        await self.play_report(item)
+        try:
+            await self.play_report(item)
+        except ReportSpeechFailed:
+            # 没分发器在管这一次：稿子没销账，还在队列里，分发器下一轮会接着试。
+            log.warning("直接取的播报没念出来（合成失败），留在队列里", task=task_id)
 
     # ── 上行：控制帧 ────────────────────────────────────
 
@@ -1179,12 +1193,41 @@ def app_dispatcher(hub: EventHub, tasks: TaskClient) -> AnnouncementDispatcher:
         # 有连接正在持续通话：这条播报就该在通话里当场念，别人的租约直接拿过来
         # （见 announcer 模块文档「持续通话里抢占」）。
         preempt=lambda _item: in_call_now(hub.clients),
+        on_speech_give_up=lambda item: speech_give_up_banner(hub.clients, item),
     )
     # 任务到了该念的状态（做完 / 出错 / 要你批准）：立刻叫醒分发器（2026-09-29）。
     # 以前最多干等一个轮询周期（3 秒），通话里这段空当门是开着的、状态栏写
     # 「在听你说」，汇报随后才冒出来。
     hub.add_listener(lambda event: dispatcher.poke() if wakes_dispatcher(event) else None)
     return dispatcher
+
+
+# 汇报重念几次都没念出来、放弃时给 App 的横幅（2026-09-29 第七轮）。
+REPORT_UNSPOKEN_CODE = "report_unspoken"
+
+
+def report_unspoken_message(item: PendingAnnouncement) -> str:
+    title = _report_title(item)
+    return f"有一条汇报没念出来：{title}。文字在 App 的会话记录里能看到。"
+
+
+def _report_title(item: PendingAnnouncement) -> str:
+    """横幅里怎么称呼这条汇报：优先用任务的指令原文，没有就用稿子开头。"""
+    for raw in (item.instruction, item.announcement):
+        text = " ".join(str(raw or "").split()).rstrip("。.！!？?，,；;：: ")
+        if text:
+            return text if len(text) <= 24 else text[:24] + "…"
+    return "一个任务"
+
+
+async def speech_give_up_banner(clients, item: PendingAnnouncement) -> None:
+    """放弃重念：给每条在线的连接发一条横幅（``error`` 帧，App 照常显示、不念）。"""
+    message = report_unspoken_message(item)
+    for client in list(clients):
+        try:
+            await client.send_notice(message, code=REPORT_UNSPOKEN_CODE)
+        except Exception:
+            log.exception("横幅没发出去", task=item.task_id)
 
 
 def wakes_dispatcher(event: ServerEvent) -> bool:

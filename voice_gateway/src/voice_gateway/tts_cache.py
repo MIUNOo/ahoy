@@ -25,6 +25,7 @@ task-server 写死、原样经网关念出来的几句回执（``api.py`` / ``ex
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import os
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -224,8 +225,11 @@ class CachedTts:
                 async for chunk in self._through_cache(seg):
                     yield chunk
             else:
-                async for chunk in self._inner.synthesize(seg):
-                    yield chunk
+                # aclosing：这一句被中途放弃时，里面的合成当场收尾（TtsClient 据此
+                # 扔掉那条还挂着半句话的连接），不留给垃圾回收。
+                async with contextlib.aclosing(self._inner.synthesize(seg)) as inner:
+                    async for chunk in inner:
+                        yield chunk
 
     def _cached(self, seg: str, cacheable: bool) -> bool:
         if not cacheable:
@@ -251,9 +255,10 @@ class CachedTts:
         collected = bytearray()
         completed = False
         try:
-            async for chunk in self._inner.synthesize(text):
-                collected.extend(chunk)
-                yield chunk
+            async with contextlib.aclosing(self._inner.synthesize(text)) as inner:
+                async for chunk in inner:
+                    collected.extend(chunk)
+                    yield chunk
             completed = True
         finally:
             # 只有完整跑完才落盘。被打断（生成器被提前关掉）时 completed 还是

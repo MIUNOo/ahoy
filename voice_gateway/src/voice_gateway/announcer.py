@@ -33,6 +33,14 @@ M6 之后这条理由更强了：**两个网关进程**（launchd 的 SIP 网关
 **冷却按「任务 × 状态」记**：同一个任务先念过一次「要你批准」、接着做完了，
 「做完了」是新的一条播报，不该被上一条的 120 秒冷却挡住（真机上正是这样
 晚了两分钟，给了 SIP 进程抢走它的机会）。
+
+**合成彻底失败的汇报重念**（2026-09-29 第七轮）：通道念的时候 TTS 重连重试都
+失败了（:class:`~voice_gateway.notifier.ReportSpeechFailed`），这条汇报**不销账**，
+按 :data:`SPEECH_RETRY_DELAYS` 退避后重新认领、再念；次数用完就放弃：销账（文字在
+transcript 里本来就有）并交给 ``on_speech_give_up`` 给 App 发一条横幅。退避用
+自己的时刻表，不走 120 秒冷却——用户就在电话上等着，两分钟太久；也不转 Bark。
+重念前走的还是完整的一轮：重新拉队列（任务状态变了、稿子换了就不再是这一条）、
+重新认领、``play_report`` 开念前再 GET 一次（「要你批准」已经决定了就按过时不念）。
 """
 
 from __future__ import annotations
@@ -40,11 +48,11 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 
 import structlog
 
-from .notifier import MAX_ANNOUNCE_ATTEMPTS, Notifier
+from .notifier import MAX_ANNOUNCE_ATTEMPTS, Notifier, ReportSpeechFailed
 from .speech_policy import report_category
 from .taskclient import PendingAnnouncement, TaskClient, TaskServerError
 
@@ -60,6 +68,11 @@ RETRY_COOLDOWN_SECONDS = 120.0
 # 认领的租约时长。要盖得住一次完整的响铃等待（WsNotifier 默认等 60 秒），
 # 又要短于冷却，好让另一个进程在本进程放弃后能接手。
 CLAIM_TTL_SECONDS = 90.0
+
+# 汇报合成彻底失败后隔多久重念（2026-09-29 第七轮）。每一次「失败」本身已经是
+# TtsClient 重连两次之后的结果，所以只再给两次机会：5 秒后、再 20 秒后。
+# 第三次还念不出来多半是火山那边真出事了，再刷也是白花钱，放弃并告诉用户。
+SPEECH_RETRY_DELAYS: tuple[float, ...] = (5.0, 20.0)
 
 __all__ = [
     "AnnouncementDispatcher",
@@ -80,6 +93,8 @@ class AnnouncementDispatcher:
         cooldown: float = RETRY_COOLDOWN_SECONDS,
         claim_ttl: float = CLAIM_TTL_SECONDS,
         preempt: Callable[[PendingAnnouncement], bool] | None = None,
+        speech_retry_delays: tuple[float, ...] = SPEECH_RETRY_DELAYS,
+        on_speech_give_up: Callable[[PendingAnnouncement], Awaitable[None]] | None = None,
     ) -> None:
         self._tasks = tasks
         self._notifiers = list(notifiers)
@@ -92,6 +107,13 @@ class AnnouncementDispatcher:
         self._last_attempt: dict[tuple[str, str], float] = {}
         # 「队列里多了一条，别等下一轮了」（2026-09-29，见 poke）。
         self._wake = asyncio.Event()
+        # 合成失败重念（第七轮）：键是 (task_id, status, 稿子)——同一个任务又挂上
+        # 一条稿子不同的请求就是新的一条，从头算。值：失败了几次 / 最早何时再念。
+        self._speech_retry_delays = tuple(speech_retry_delays)
+        self._on_speech_give_up = on_speech_give_up
+        self._speech_failures: dict[tuple[str, str, str], int] = {}
+        self._retry_at: dict[tuple[str, str, str], float] = {}
+        self._retry_timers: list[asyncio.TimerHandle] = []
 
     def poke(self) -> None:
         """有播报该念了（task 事件刚到）：不等轮询周期，马上再看一轮队列。
@@ -131,6 +153,7 @@ class AnnouncementDispatcher:
             log.warning("拉取待播报队列失败", error=str(exc))
             return 0
 
+        self._forget_gone_retries(pending)
         if not pending:
             return 0
 
@@ -156,24 +179,92 @@ class AnnouncementDispatcher:
             if not channels:
                 continue
             key = (item.task_id, item.status)
-            last = self._last_attempt.get(key)
-            if last is not None and time.monotonic() - last < self._cooldown:
-                continue
+            retry_key = self._retry_key(item)
+            retry_at = self._retry_at.get(retry_key)
+            if retry_at is not None:
+                # 合成失败等重念：按退避时刻表，不看 120 秒冷却。
+                if time.monotonic() < retry_at:
+                    continue
+            else:
+                last = self._last_attempt.get(key)
+                if last is not None and time.monotonic() - last < self._cooldown:
+                    continue
             if not await self._claim(item):
                 continue
 
             self._last_attempt[key] = time.monotonic()
+            self._retry_at.pop(retry_key, None)
             for channel in channels:
                 try:
                     delivered = await channel.notify(item)
+                except ReportSpeechFailed:
+                    # 念了，没念出来：不销账、不转下一条通道，按退避重念。
+                    await self._speech_failed(item)
+                    return 0
                 except Exception:
                     # 一条通道炸了不该连累后面那条 —— 那正是分层兜底的意义。
                     log.exception("通知通道异常", 通道=channel.name, task=item.task_id)
                     continue
                 if delivered:
+                    self._speech_failures.pop(retry_key, None)
                     return 1
             return 0
         return 0
+
+    @staticmethod
+    def _retry_key(item: PendingAnnouncement) -> tuple[str, str, str]:
+        return (item.task_id, item.status, (item.announcement or "").strip())
+
+    def _forget_gone_retries(self, pending: list[PendingAnnouncement]) -> None:
+        """队列里已经没有的（销了账、状态变了、稿子换了）：重念计数一起扔掉。
+
+        这正是「失败后重试时那条批准请求已经被决定了」的处理：它在队列里已经
+        是另一个状态（或者根本不在了），旧的那一条永远不会再被挑出来念。
+        """
+        live = {self._retry_key(item) for item in pending}
+        for key in [k for k in self._speech_failures if k not in live]:
+            self._speech_failures.pop(key, None)
+            self._retry_at.pop(key, None)
+            log.info("等重念的汇报已经过时（状态变了或销账了），不再念", task=key[0], 状态=key[1])
+
+    async def _speech_failed(self, item: PendingAnnouncement) -> None:
+        key = self._retry_key(item)
+        failures = self._speech_failures.get(key, 0) + 1
+        if failures <= len(self._speech_retry_delays):
+            self._speech_failures[key] = failures
+            delay = self._speech_retry_delays[failures - 1]
+            self._retry_at[key] = time.monotonic() + delay
+            log.warning(
+                "汇报没念出来（合成失败），不销账，稍后重念",
+                task=item.task_id,
+                kind=item.status,
+                第几次失败=failures,
+                秒后重念=delay,
+            )
+            # 到点叫醒自己：不干等下一个 3 秒轮询，也不靠别的事件。
+            loop = asyncio.get_running_loop()
+            self._retry_timers = [h for h in self._retry_timers if not h.cancelled()]
+            self._retry_timers.append(loop.call_later(delay + 0.05, self.poke))
+            return
+        self._speech_failures.pop(key, None)
+        self._retry_at.pop(key, None)
+        log.warning(
+            "汇报重念几次都没念出来，放弃（文字在 App 里）",
+            task=item.task_id,
+            kind=item.status,
+            失败次数=failures,
+        )
+        # 销账：放弃就是不再念。文字在 transcript 里本来就有；不销的话下一轮
+        # 冷却一过又会被挑出来，等于没有上限。
+        try:
+            await self._tasks.mark_announced(item.task_id, status=item.status)
+        except TaskServerError as exc:
+            log.warning("放弃重念时销账失败", task=item.task_id, error=str(exc))
+        if self._on_speech_give_up is not None:
+            try:
+                await self._on_speech_give_up(item)
+            except Exception:
+                log.exception("放弃重念的横幅没发出去", task=item.task_id)
 
     async def _settle_silently(self, item: PendingAnnouncement) -> None:
         try:

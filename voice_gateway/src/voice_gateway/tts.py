@@ -57,6 +57,13 @@ SENTENCE_BOUNDARY = b"\x00__sentence__\x00"
 # 无限重试则会把整通电话吊在一句话上，还不如让上层知道念不出来。
 MAX_RECONNECTS = 2
 
+# 扔掉一条连接时，关闭握手最多等多久（2026-09-29 第七轮）。websockets 默认 10 秒：
+# 服务端还在往外推上一句的音频时，它不会马上回关闭帧，``close()`` 就干等满
+# 10 秒——常驻日志里撤回之后那两次「首包 10.6 秒」就是这 10 秒（352 帧当场读到、
+# 当场判失败，然后卡在关旧连接上）。现在关旧连接放到后台做，这个值只管后台
+# 那条关闭最多拖多久，不再挡下一句。
+CLOSE_TIMEOUT_SECONDS = 1.0
+
 
 class TtsError(Exception):
     pass
@@ -96,6 +103,14 @@ class TtsClient:
         self._connect_timeout = connect_timeout
         self._response_timeout = response_timeout
         self._ws: websockets.ClientConnection | None = None
+        # 这条连接上开着、还没收到 SessionFinished 的那次合成：(连接, session_id)。
+        # 它不是 None 而又没人在读，就说明那次合成被中途放弃了（撤回、按住打断），
+        # 服务端还在往这条连接上推那句话剩下的音频——下一句绝不能再用它。
+        self._open_session: tuple[object, str] | None = None
+        # 后台关闭中的旧连接（留引用，免得任务被回收）。
+        self._closing: set[asyncio.Task] = set()
+        # 因为「中途放弃」扔掉过几条连接（测试和日志用）。
+        self.abandoned = 0
 
     async def __aenter__(self) -> TtsClient:
         await self.connect()
@@ -123,11 +138,44 @@ class TtsClient:
         剩下的每一次开口都会继续失败，用户听到的是"汇报中途结束、之后
         再没声音"。置空之后下一次合成会自己重连。
         """
-        ws, self._ws = self._ws, None
-        if ws is None:
+        self._drop_connection()
+
+    def _drop_connection(self, ws: object | None = None) -> None:
+        """把连接从客户端上摘下来，**立刻返回**，关闭放到后台（2026-09-29 第七轮）。
+
+        以前是 ``await ws.close()``：服务端正推着上一句的音频时不回关闭帧，
+        这一等就是 websockets 默认的 10 秒，下一句的首包跟着晚 10 秒。摘下来之后
+        下一句马上新连，旧连接在后台最多再拖 :data:`CLOSE_TIMEOUT_SECONDS`。
+
+        ``ws`` 给了就只在它还是当前连接时才摘——晚到的旧生成器收尾不许误伤
+        下一句已经换上的新连接。
+        """
+        if ws is not None and self._ws is not ws:
             return
-        with contextlib.suppress(Exception):
-            await ws.close()
+        old, self._ws = self._ws, None
+        self._open_session = None
+        if old is None:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            _abort_transport(old)
+            return
+        task = loop.create_task(_close_quietly(old), name="tts-close")
+        self._closing.add(task)
+        task.add_done_callback(self._closing.discard)
+
+    def _abandon_if_dirty(self, why: str) -> None:
+        """上一次合成没收到 SessionFinished 就没人读了：这条连接脏了，扔掉。"""
+        if self._open_session is None:
+            return
+        ws, session_id = self._open_session
+        self._open_session = None
+        if self._ws is not ws:
+            return
+        self.abandoned += 1
+        log.info("合成被中途放弃，扔掉这条 TTS 连接（下一句新连）", 原因=why, session=session_id[:8])
+        self._drop_connection(ws)
 
     async def connect(self) -> None:
         request_id = str(uuid.uuid4())
@@ -136,7 +184,12 @@ class TtsClient:
 
         try:
             self._ws = await asyncio.wait_for(
-                websockets.connect(TTS_URL, additional_headers=headers, max_size=None),
+                websockets.connect(
+                    TTS_URL,
+                    additional_headers=headers,
+                    max_size=None,
+                    close_timeout=CLOSE_TIMEOUT_SECONDS,
+                ),
                 self._connect_timeout,
             )
         except (OSError, asyncio.TimeoutError, websockets.WebSocketException) as exc:
@@ -161,13 +214,20 @@ class TtsClient:
         if not text.strip():
             return
 
+        # 上一句被中途放弃、它的生成器还没来得及收尾（Python 把没关掉的异步生成器
+        # 交给事件循环稍后再关）：这里先把脏连接扔掉，别让这一句的握手读到
+        # 上一句的残帧。
+        self._abandon_if_dirty("上一句没念完就不要了")
         attempt = 0
         while True:
             try:
                 if self._ws is None:
                     await self.connect()
-                async for chunk in self._synthesize_once(text):
-                    yield chunk
+                # aclosing：这一层被关掉时，里面那层**当场**跟着收尾（扔脏连接），
+                # 不等垃圾回收哪天想起它来。
+                async with contextlib.aclosing(self._synthesize_once(text)) as once:
+                    async for chunk in once:
+                        yield chunk
                 return
             except TtsUnavailable as exc:
                 await self._discard_connection()
@@ -202,6 +262,34 @@ class TtsClient:
             },
             session_id=session_id,
         )
+        # 从 StartSession 发出去那一刻起，这条连接上就挂着这次合成；收到
+        # SessionFinished 才算干净。中途没人读了（撤回 / 按住打断 / 上层异常），
+        # 下面的 finally 会把连接扔掉。
+        ws = self._ws
+        self._open_session = (ws, session_id)
+        mine = (ws, session_id)
+        try:
+            async with contextlib.aclosing(self._run_session(text, session_id, params)) as run:
+                async for chunk in run:
+                    yield chunk
+        except (GeneratorExit, asyncio.CancelledError):
+            # 上层不要了（撤回、按住打断、播放被取消）：那句话剩下的音频还在
+            # 路上。扔掉连接，残帧跟着旧连接一起走，下一句新连。
+            if self._open_session == mine:
+                self._abandon_if_dirty("这一句没收完就停了")
+            raise
+        except BaseException:
+            # 出错了（断线、超时、服务端报错）：连接同样不干净，上层的重试会新连。
+            if self._open_session == mine:
+                self._drop_connection(ws)
+            raise
+        else:
+            if self._open_session == mine:
+                self._open_session = None
+
+    async def _run_session(
+        self, text: str, session_id: str, params: dict
+    ) -> AsyncIterator[bytes]:
         await self._expect_event({TtsEvent.SESSION_STARTED})
 
         if self._usage is not None:
@@ -237,7 +325,7 @@ class TtsClient:
         total = 0
         sentences = 0
         try:
-            async for chunk in self._stream_audio():
+            async for chunk in self._stream_audio():  # 无需收尾的纯读循环
                 if chunk is SENTENCE_BOUNDARY:
                     sentences += 1
                     continue
@@ -330,6 +418,22 @@ class TtsClient:
         with contextlib.suppress(websockets.WebSocketException, OSError):
             await self._ws.close()
         self._ws = None
+        self._open_session = None
+
+
+async def _close_quietly(ws) -> None:
+    """后台关掉一条不要了的连接：关闭握手最多等一会儿，等不到就硬断。"""
+    try:
+        await asyncio.wait_for(ws.close(), CLOSE_TIMEOUT_SECONDS + 0.5)
+    except Exception:
+        _abort_transport(ws)
+
+
+def _abort_transport(ws) -> None:
+    transport = getattr(ws, "transport", None)
+    if transport is not None:
+        with contextlib.suppress(Exception):
+            transport.abort()
 
 
 def credentials_from_settings(settings) -> Credentials:

@@ -76,6 +76,20 @@ class Notifier(Protocol):
         ...
 
 
+class ReportSpeechFailed(Exception):
+    """这条汇报交到了一条连接上，但合成彻底失败、一个字没念出来（或念到一半断了）。
+
+    2026-09-29 第七轮：以前这种情况照样销账，汇报就丢了。现在不销账、抛这个
+    给分发器，由它按「有限次数 + 退避」重试、超限放弃（见
+    :class:`~voice_gateway.announcer.AnnouncementDispatcher`）。**不转 Bark**：
+    用户就在 App 上，推一条通知没用，缺的是那段声音。
+    """
+
+    def __init__(self, item: PendingAnnouncement) -> None:
+        super().__init__(f"汇报没念出来：{item.task_id}")
+        self.item = item
+
+
 # ── WS 直推：App 在线时的主力 ──────────────────────────────
 
 

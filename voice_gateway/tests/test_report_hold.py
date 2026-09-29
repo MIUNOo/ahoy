@@ -24,6 +24,8 @@ from __future__ import annotations
 import asyncio
 import time
 
+import pytest
+
 from test_session import FakeTts, ScriptedAsr
 from test_session_call import QUIET, VOICE, FakeCallVad, _settle
 from test_stale_report import Timeline, TimelineTransport, _until
@@ -32,6 +34,7 @@ from test_ws_server import FakeServerConn, FakeTasks
 from voice_gateway.asr import Transcript
 from voice_gateway.audio import Player
 from voice_gateway.constants import BYTES_PER_FRAME
+from voice_gateway.notifier import ReportSpeechFailed
 from voice_gateway.echo_guard import RecentSpeech, normalize
 from voice_gateway.session import CallSession
 from voice_gateway.taskclient import PendingAnnouncement
@@ -257,7 +260,10 @@ class TestSynthesisFails:
         assert _gate_closed(session)
         await _poke_voice(conn)
         assert asr.utterances == 0
-        await play
+        # 合成彻底失败（2026-09-29 第七轮）：不销账，交给分发器重念。
+        with pytest.raises(ReportSpeechFailed):
+            await play
+        assert client._tasks.marked == []
         await _until(lambda: not _gate_closed(session))
         assert session._claimed_reports == {}
         assert ("say_end",) in tl.items, "失败也要把这一句收尾（App 的气泡要关）"

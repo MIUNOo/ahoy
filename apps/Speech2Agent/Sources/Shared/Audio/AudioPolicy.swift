@@ -641,6 +641,21 @@ struct CallPlaybackPrimer: Equatable {
         return startNow()
     }
 
+    /// 这一句作废了（用户按住打断、服务端 `say_abort`）：还攒着没开播的那一段
+    /// 直接扔掉（2026-09-29）。
+    ///
+    /// **不扔的后果**：一通电话里第一句还没攒够 400 毫秒就被作废，`interrupt()`
+    /// 看见「还没开播」什么都不做；紧跟着的 `say_end` 一 `flush()`，作废的那段
+    /// 反倒被当成开头播出去了——正是「网关停了、手机还在念」。
+    /// 返回扔掉了多少字节（日志用）。`started` 不动：开没开播是引擎级的事。
+    @discardableResult
+    mutating func discardPending() -> Int {
+        let dropped = pendingBytes
+        pending = []
+        pendingBytes = 0
+        return dropped
+    }
+
     /// 该不该真的去排那条死线。返回真的那一次才排，一台引擎只排一次。
     mutating func armDeadline() -> Bool {
         guard !started, !deadlineArmed else { return false }

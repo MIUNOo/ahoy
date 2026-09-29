@@ -1555,6 +1555,10 @@ final class AppModel: ObservableObject {
                 reportVoiceTimeout?.cancel()
                 reportVoiceTimeout = nil
             }
+        case .sayAbort(let reason):
+            // 「要你批准」念到一半就被决定掉了（2026-09-29）：网关已经停发，
+            // 手机上缓冲的那几百毫秒也不许再响。通话里只清通话播放那一侧。
+            AppLog.info(SayAbort.apply(reason: reason, inCall: inCall, to: audio))
         case .sayEnd:
             // **这一行是 B 那条 bug 的判据**：N=0 就分得出是服务端没发还是
             // 我们没播，不用再猜第二次。

@@ -12,6 +12,9 @@ enum ServerFrame: Equatable {
     case asrFinal(text: String)
     case sayStart(text: String)
     case sayEnd
+    /// 这句作废了（2026-09-29）：它说的事已经过去了（比如「要你批准」念到一半
+    /// 你已经批了）。已经缓冲的音频立刻清掉，紧接着会来这一句的 `say_end`。
+    case sayAbort(reason: String)
     case sessionList(sessions: [AgentSessionInfo])
     /// `bound == true` 表示「你现在绑在这个会话上」（可能是 session_open 的
     /// 答复，也可能是没发 session_open 就派活、服务端替我们选的那个）；
@@ -56,6 +59,7 @@ enum ServerFrame: Equatable {
         case "asr_final": return .asrFinal(text: str("text"))
         case "say_start": return .sayStart(text: str("text"))
         case "say_end": return .sayEnd
+        case "say_abort": return .sayAbort(reason: str("reason"))
         case "session_list":
             let rows = (root["sessions"]?.arrayValue ?? []).compactMap(\.objectValue)
             return .sessionList(sessions: rows.map(AgentSessionInfo.init(json:)))

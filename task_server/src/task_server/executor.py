@@ -421,17 +421,27 @@ class TaskExecutor:
             },
         )
 
-    def _publish_task(self, task: Task) -> None:
-        self._bus.publish(
-            EVENT_TASK,
-            {
-                "id": task.id,
-                "session_id": task.session_id,
-                "status": str(task.status),
-                "instruction": task.instruction,
-                "announcement": task.announcement,
-            },
-        )
+    def _publish_task(self, task: Task, *, decision: str | None = None) -> None:
+        """推一条 task 事件。
+
+        ``announced``（2026-09-29）：这一轮的播报是不是已经结算了（按住打断收场的
+        那种直接销账、不念）——网关看它决定「是不是马上有汇报要念」。
+
+        ``decision``：这条事件是因为用户做了个决定才推的（allow / allow_always /
+        deny / choice / auto / cancel）。网关靠它**当场**撤回正在念的那条「要你
+        批准」、接着念一句准确的确认，不用等会话状态绕一圈。
+        """
+        payload = {
+            "id": task.id,
+            "session_id": task.session_id,
+            "status": str(task.status),
+            "instruction": task.instruction,
+            "announcement": task.announcement,
+            "announced": bool(task.announced),
+        }
+        if decision is not None:
+            payload["decision"] = decision
+        self._bus.publish(EVENT_TASK, payload)
 
     def pending_permission_counts(self) -> dict[str, int]:
         """每个会话此刻挂着几条权限请求。
@@ -691,8 +701,12 @@ class TaskExecutor:
 
         # 一轮结束，会话回到空闲。注意是 idle 而不是"跟着任务的终态走"——
         # 会话比任务活得久，这一轮失败了下一轮照样能接着聊。
-        self._touch(task, SessionStatus.IDLE)
+        #
+        # **先推 task、再推会话 idle**（2026-09-29）：网关看到 task 事件就知道
+        # 「有一条汇报马上要念」，通话里先把门关着；反过来的话它先看到会话空闲、
+        # 状态栏闪一下「在听你说」，汇报才跟上来。
         self._publish_task(updated)
+        self._touch(task, SessionStatus.IDLE)
         await self._announce_task(updated)
 
     def _settle_user_interrupt(self, task: Task, result: RunResult) -> Task:
@@ -762,6 +776,8 @@ class TaskExecutor:
                 task_id, Decision(allow=False, message=CANCEL_MESSAGE, interrupt=True)
             )
             log.info("打断：挂着的权限请求判为拒绝并清掉", task=task_id, request=pending.request_id)
+            # 正在念的那条「要你批准」作废，但不念确认（用户正拿着话筒说新指令）。
+            self._publish_task(self._store.get(task_id), decision="cancel")
         log.info("用户打断任务", task=task_id, status=str(task.status))
         return self._store.get(task_id)
 
@@ -807,8 +823,9 @@ class TaskExecutor:
         但会话状态和事件推送不能省——否则会话页会永远停在"在跑"。
         """
         failed = self._finish_failed(task, error)
-        self._touch(task, SessionStatus.IDLE)
+        # 先 task 后会话，理由同 _settle。
         self._publish_task(failed)
+        self._touch(task, SessionStatus.IDLE)
         await self._announce_task(failed)
 
     async def _announce_task(self, task: Task) -> None:
@@ -887,7 +904,9 @@ class TaskExecutor:
             raise ValueError(f"任务 {task_id} 当前不在等待确认（{task.status}）")
         self._resolve(task_id, Decision(allow=True, remember=remember))
         log.info("用户放行", task=task_id, remember=remember)
-        return self._resume_running(task_id)
+        resumed = self._resume_running(task_id)
+        self._publish_task(resumed, decision="allow_always" if remember else "allow")
+        return resumed
 
     async def deny(self, task_id: str) -> Task:
         """用户否决。
@@ -917,7 +936,7 @@ class TaskExecutor:
         # 话术必须区分这两种否决：confirm 的否决**不是终态**，任务还在跑，
         # 说"已经取消了"会让用户以为整个活黄了。两种情况的 announcement 都要
         # 在这里覆盖掉——否则 plan 那条会把刚才那份计划摘要再念一遍。
-        return self._store.update_fields(
+        updated = self._store.update_fields(
             task_id,
             announcement=(
                 "好的，那份计划就不做了。"
@@ -925,6 +944,8 @@ class TaskExecutor:
                 else "好的，那个操作我不做，我看看还能怎么办。"
             ),
         )
+        self._publish_task(updated, decision="deny")
+        return updated
 
     async def choose(self, task_id: str, index: int) -> Task:
         """按用户选的选项继续。``index`` 从 1 起，和电话上按的数字一致。"""
@@ -937,7 +958,9 @@ class TaskExecutor:
         picked = task.choice_options[index - 1]
         self._resolve(task_id, Decision(allow=True, answer=picked))
         log.info("用户选择", task=task_id, 选了=picked)
-        return self._resume_running(task_id)
+        resumed = self._resume_running(task_id)
+        self._publish_task(resumed, decision="choice")
+        return resumed
 
     async def approve_all(self) -> list[Task]:
         """把所有挂着的 Future 一并解析掉。打开 auto 模式时调用。
@@ -953,7 +976,9 @@ class TaskExecutor:
                     self._resolve(task_id, Decision(allow=False, message=AUTO_CHOICE_MESSAGE))
                 else:
                     self._resolve(task_id, Decision(allow=True))
-                started.append(self._resume_running(task_id))
+                resumed = self._resume_running(task_id)
+                self._publish_task(resumed, decision="auto")
+                started.append(resumed)
             except (ValueError, KeyError, InvalidTransition):
                 # 状态在这中间变了（比如刚被否决），跳过就好
                 continue

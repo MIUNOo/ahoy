@@ -26,6 +26,10 @@ M6 之后这条理由更强了：**两个网关进程**（launchd 的 SIP 网关
 ``preempt`` 返回真的时候（``ws_server`` 接的是「有连接正在持续通话」）认领带
 ``preempt``，把别人的租约直接拿过来。
 
+**被事件叫醒**（2026-09-29）：除了每 3 秒一轮，``poke()`` 能让它立刻再看一轮
+（ws_server 在 task 事件说「有汇报该念了」时戳它）。通话里念完一条接着念下一条，
+中间不再干等一个轮询周期。
+
 **冷却按「任务 × 状态」记**：同一个任务先念过一次「要你批准」、接着做完了，
 「做完了」是新的一条播报，不该被上一条的 120 秒冷却挡住（真机上正是这样
 晚了两分钟，给了 SIP 进程抢走它的机会）。
@@ -34,6 +38,7 @@ M6 之后这条理由更强了：**两个网关进程**（launchd 的 SIP 网关
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import time
 from collections.abc import Callable
 
@@ -85,6 +90,16 @@ class AnnouncementDispatcher:
         self._preempt = preempt
         # 键是 (task_id, status)：见模块文档「冷却按任务 × 状态记」。
         self._last_attempt: dict[tuple[str, str], float] = {}
+        # 「队列里多了一条，别等下一轮了」（2026-09-29，见 poke）。
+        self._wake = asyncio.Event()
+
+    def poke(self) -> None:
+        """有播报该念了（task 事件刚到）：不等轮询周期，马上再看一轮队列。
+
+        正在念上一条时戳一下也不丢——念完回到循环就立刻开下一轮。这正是
+        「念完要你批准 → 紧接着念做完了」中间不留几秒空当的办法。
+        """
+        self._wake.set()
 
     async def run_forever(self) -> None:
         log.info(
@@ -99,7 +114,9 @@ class AnnouncementDispatcher:
                 raise
             except Exception:
                 log.exception("播报调度异常，稍后重试")
-            await asyncio.sleep(self._poll_interval)
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(self._wake.wait(), self._poll_interval)
+            self._wake.clear()
 
     async def run_once(self) -> int:
         """处理一轮待播报队列，返回本轮送出的通知数（0 或 1）。

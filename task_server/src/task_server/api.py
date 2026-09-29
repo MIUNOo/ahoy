@@ -55,6 +55,10 @@ CAPABILITIES: tuple[str, ...] = (
     "claim_preempt",
     # POST /tasks/{id}/announced?status=…：只销念的那一轮，状态已经变了就不销
     "announced_status",
+    # 决定下来的那一刻推一条带 decision 的 task 事件（allow / deny / choice / auto /
+    # cancel），task 事件带 announced；收场时先推 task 再推会话 idle（2026-09-29）。
+    # 网关据此当场撤回正在念的「要你批准」、汇报马上要念时不闪「在听你说」。
+    "decision_events",
 )
 
 # 进程启动时刻（墙钟）。和 CAPABILITIES 一起回答「这个进程是什么时候的代码」。

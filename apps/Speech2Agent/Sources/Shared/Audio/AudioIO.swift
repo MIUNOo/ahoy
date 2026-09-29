@@ -3368,8 +3368,10 @@ final class CallPlaybackEngine: @unchecked Sendable {
     /// 该不该去排那条「攒不够也要开播」的死线。一台引擎只排一次。
     func armPrimeDeadline() -> Bool { primer.armDeadline() }
 
-    /// 用户开口打断：把排着的清掉。引擎和电话都还在，下一句照样用它。
+    /// 用户开口打断 / 服务端作废这一句：把排着的清掉。引擎和电话都还在，下一句
+    /// 照样用它。还没开播、攒在 primer 里的那一段也扔掉（见 `discardPending`）。
     func interrupt() {
+        primer.discardPending()
         guard primer.started else { return }
         player.stop()
         player.play()
@@ -3549,3 +3551,7 @@ protocol CaptureSourceHandle: AnyObject {
 
 extension AVCaptureSession: CaptureSourceHandle {}
 #endif
+
+/// 服务端 `say_abort`（这句作废）时由 `SayAbort.apply` 调（2026-09-29）。
+/// 通话里走 `flushPlayback(inCall: true)`：只清通话播放那一侧，主 rig 不动。
+extension AudioIO: PlaybackFlushing {}

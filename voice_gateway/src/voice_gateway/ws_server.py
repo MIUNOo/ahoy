@@ -26,6 +26,7 @@
   C→S        ``bye``                                 主动结束会话
   S→C        ``asr_partial {text}`` / ``asr_final``  实时字幕
   S→C        ``say_start {text}`` / ``say_end``      agent 回复的文字版，随 TTS 音频同步
+  S→C        ``say_abort {reason}``                  这句作废（说的事已经过去了）：已经缓冲的音频立刻清掉，紧接着 ``say_end``
   S→C        ``session_list {sessions}``             握手后的会话列表快照
   S→C        ``session_event {session}``             单个会话的状态变化（全量推）
   S→C        ``transcript {session_id, seq, event}`` 终端式逐条事件（只推当前会话）
@@ -133,11 +134,12 @@ from .constants import BYTES_PER_FRAME
 from .tts_cache import CALL_GREETING, CachedTts
 from .usage import process_ledger
 from .vad import VoiceActivityDetector
-from .dialog import APP_DECISION_HELP, DialogRouter, render_announcement
+from .dialog import APP_DECISION_HELP, DialogRouter, decision_confirmation, render_announcement
 from .gate import AGENT_WAITING
 from .notifier import BarkNotifier, ReportBroker, WsNotifier
 from .registry import CallContext
-from .session import CallSession
+from .session import DECISION_STATUSES, CallSession, ReportTopic
+from .speech_policy import report_category
 from .taskclient import (
     AgentSession,
     PendingAnnouncement,
@@ -183,6 +185,10 @@ CONTROL_TYPES = frozenset(
         "status",
     }
 )
+
+
+# 任务的终态。任务落到这里，它之前挂着的那条「要你批准」自然也过去了。
+TERMINAL_TASK_STATUSES = frozenset({"done", "failed", "cancelled"})
 
 
 class WsProtocolError(Exception):
@@ -474,6 +480,16 @@ class AppClient:
         # 已经发给 App 的最大 transcript seq。断线重连、事件流 reset 之后
         # 都从它往下补。
         self.last_seq = 0
+        # ── 过时的播报要撤回（2026-09-29）──────────────────
+        # 登记 / 撤回播报的那一头（run_session 接 CallSession）。没接上时
+        # 「要你批准」照老样子念完。
+        self.report_tracker: CallSession | None = None
+        # 看到一个决定：(task_id, session_id, kind, local)。kind：allow / deny /
+        # allow_always / choice / auto / cancel，None = 只知道那条请求不在等了。
+        # local = 这条连接自己做的（按钮 / 拨号键），那样才可能要直接念确认。
+        self.on_decision: Callable[[str | None, str | None, str | None, bool], Awaitable[None]] | None = None
+        # 有一条汇报马上要念（task 事件先到了）：通话里先别开门、别闪「在听」。
+        self.on_report_expected: Callable[[str], Awaitable[None]] | None = None
 
     # ── 下行 ────────────────────────────────────────────
 
@@ -605,10 +621,12 @@ class AppClient:
         elif event.type == "session":
             if event.data.get("id") == self.agent_session_id:
                 await self._note_agent_status(event.data.get("status"))
+            await self._note_session_decided(event.data)
             await self._conn.send_text("session_event", session=event.data)
         elif event.type == "permission_request":
             await self._conn.send_text("permission_request", **event.data)
         elif event.type == "task":
+            await self._note_task_event(event.data)
             await self._conn.send_text("task_event", task=event.data)
         elif event.type == "reset":
             # 事件流断得太久，补不齐了。重新拉全量而不是装作没事——装作没事
@@ -627,6 +645,56 @@ class AppClient:
                 await self.on_agent_status()
             except Exception:
                 log.exception("on_agent_status 钩子失败")
+
+    async def _note_task_event(self, data: dict) -> None:
+        """task 事件里的两件事（2026-09-29）：
+
+        1. **决定下来了**：新 task-server 在批准 / 拒绝 / 选择 / 自动批准 / 打断
+           的那一刻推一条带 ``decision`` 的 task 事件；老的没有，但任务一旦不在
+           等你（做完了、出错了、取消了）也说明那条请求过去了。正在念 / 排着的
+           「要你批准」据此撤回。
+        2. **有汇报要念了**（做完 / 出错 / 又要批准）：通话里先把门关着、状态栏
+           写「在想」，分发器几十毫秒内就开念，中间不闪「在听你说」。
+        """
+        task_id = str(data.get("id") or "") or None
+        status = str(data.get("status") or "")
+        if task_id is None:
+            return
+        decision = data.get("decision")
+        if self.on_decision is not None:
+            if isinstance(decision, str) and decision:
+                await self._safe_decision(task_id, None, decision, False)
+            elif status in TERMINAL_TASK_STATUSES:
+                await self._safe_decision(task_id, None, None, False)
+        if (
+            self.on_report_expected is not None
+            and self.in_call
+            and report_category(status) is not None
+            and (data.get("announcement") or "").strip()
+            and not data.get("announced")
+        ):
+            try:
+                await self.on_report_expected(task_id)
+            except Exception:
+                log.exception("on_report_expected 钩子失败", task=task_id)
+
+    async def _note_session_decided(self, data: dict) -> None:
+        """会话不再等你了：它那条「要你批准」过时了（老 task-server 只报得出这个）。"""
+        session_id = str(data.get("id") or "") or None
+        status = data.get("status")
+        if session_id is None or not status or status == "waiting" or self.on_decision is None:
+            return
+        await self._safe_decision(None, session_id, None, False)
+
+    async def _safe_decision(
+        self, task_id: str | None, session_id: str | None, kind: str | None, local: bool
+    ) -> None:
+        if self.on_decision is None:
+            return
+        try:
+            await self.on_decision(task_id, session_id, kind, local)
+        except Exception:
+            log.exception("on_decision 钩子失败", task=task_id, kind=kind)
 
     async def interrupt_agent(self, agent_session_id: str | None = None) -> None:
         """按住打断：停掉这条连接绑着的会话里正在做的事。"""
@@ -727,15 +795,57 @@ class AppClient:
                 成稿长度=len(script.strip()),
                 kind=item.status,
             )
-        log.info(
-            "开始合成播报稿", task=item.task_id, 字数=len(script), 稿子=script[:60]
-        )
-        await self.on_report(script, mark)
+        topic = await self._track_decision_report(item)
+        if topic is not None and topic.stale:
+            log.info("这条「要你批准」开念之前就已经决定了，不念", task=item.task_id)
+        else:
+            log.info(
+                "开始合成播报稿", task=item.task_id, 字数=len(script), 稿子=script[:60]
+            )
+        try:
+            if topic is None:
+                await self.on_report(script, mark)
+            else:
+                await self.on_report(script, mark, topic=topic)
+        finally:
+            if topic is not None and self.report_tracker is not None:
+                self.report_tracker.untrack_report(topic)
+        if topic is not None and topic.stale:
+            # 过时的那一轮不销账（它已经不是那个状态了），但对分发器来说这条
+            # 处理完了——返回 False 的话它会转头去 Bark 推一条过时的「要你批准」。
+            log.info("过时的「要你批准」已撤回", task=item.task_id, 原因=topic.reason)
+            return True
         if not marked:
             # 销账失败不是"没念"——用户已经听见了。如实记一行：这条会在下一轮
             # 被再念一次，而那时用户会觉得"它怎么又说一遍"。
             log.warning("播报念完了但销账失败，这条会再念一次", task=item.task_id)
         return marked
+
+    async def _track_decision_report(self, item: PendingAnnouncement) -> ReportTopic | None:
+        """「要你批准」这一类：念之前先登记，再问一次它还在不在等（2026-09-29）。
+
+        顺序要紧：**先登记、后查**。登记之后到的决定事件会撤回它；登记之前就
+        决定掉的，这一次 GET 看得出来（状态变了，或者同一个任务又挂上了一条
+        新的请求、稿子不一样了）——那就一个字都不念。
+        """
+        if item.status not in DECISION_STATUSES or self.report_tracker is None:
+            return None
+        topic = ReportTopic(
+            task_id=item.task_id, status=item.status, session_id=item.agent_session_id
+        )
+        self.report_tracker.track_report(topic)
+        try:
+            fresh = await self._tasks.get_task(item.task_id)
+        except TaskServerError as exc:
+            log.warning("念之前没查到任务现状，照念", task=item.task_id, error=str(exc))
+            return topic
+        if fresh.status != item.status or (
+            (fresh.announcement or "").strip() != (item.announcement or "").strip()
+        ):
+            self.report_tracker.retract(
+                task_id=item.task_id, reason=f"开念之前已经是 {fresh.status}"
+            )
+        return topic
 
     async def accept_report(self, task_id: str) -> None:
         """接听。抢到就由响铃那一侧去播；没有响铃在等就自己去取来念。
@@ -862,7 +972,10 @@ class AppClient:
             await self._conn.send_text("error", message="permission 帧缺 request_id 或 decision")
             return
         log.info("App 权限按钮", request=request_id, decision=decision)
-        await self._tasks.decide_permission(request_id, decision)
+        reply = await self._tasks.decide_permission(request_id, decision)
+        # 决定下来了：正在念的那条「要你批准」立刻停、紧跟一句确认（2026-09-29）。
+        # 不等事件流绕一圈——本连接自己按的，当场就知道。
+        await self._safe_decision(getattr(reply, "task_id", None), None, decision, True)
 
     async def _answer(self, msg: dict) -> None:
         request_id = str(msg.get("request_id") or "")
@@ -871,7 +984,8 @@ class AppClient:
             await self._conn.send_text("error", message="answer 帧缺 request_id 或 choice")
             return
         log.info("App 回答提问", request=request_id, choice=choice)
-        await self._tasks.answer_permission(request_id, choice)
+        reply = await self._tasks.answer_permission(request_id, choice)
+        await self._safe_decision(getattr(reply, "task_id", None), None, "choice", True)
 
 
 class EventHub:
@@ -888,6 +1002,12 @@ class EventHub:
         self._clients: set[AppClient] = set()
         self._after = 0
         self._task: asyncio.Task | None = None
+        # 进程级的旁听者（2026-09-29）：播报分发器靠它在「有汇报要念了」的
+        # 那一刻被叫醒，而不是干等下一轮 3 秒轮询。
+        self._listeners: list[Callable[[ServerEvent], None]] = []
+
+    def add_listener(self, listener: Callable[[ServerEvent], None]) -> None:
+        self._listeners.append(listener)
 
     @property
     def clients(self) -> set[AppClient]:
@@ -958,6 +1078,11 @@ class EventHub:
             except Exception:
                 # 一个连接炸了不该连累其它连接收不到事件
                 log.exception("推送事件失败", type=event.type)
+        for listener in list(self._listeners):
+            try:
+                listener(event)
+            except Exception:
+                log.exception("事件旁听者失败", type=event.type)
 
 
 # 这个网关进程是什么时候起来的。模块在进程启动时导入，拿导入时刻当「启动
@@ -1024,7 +1149,7 @@ def app_dispatcher(hub: EventHub, tasks: TaskClient) -> AnnouncementDispatcher:
     这样分而不是"一个进程挂三条通道"，是因为两个进程本来就得同时活着：
     电话入口在 Zoiper 退役前不能停，而 App 的 WS 服务端联调时要能随手重启。
     """
-    return AnnouncementDispatcher(
+    dispatcher = AnnouncementDispatcher(
         tasks,
         [
             WsNotifier(tasks, lambda: hub.clients, report_broker()),
@@ -1040,6 +1165,18 @@ def app_dispatcher(hub: EventHub, tasks: TaskClient) -> AnnouncementDispatcher:
         # （见 announcer 模块文档「持续通话里抢占」）。
         preempt=lambda _item: in_call_now(hub.clients),
     )
+    # 任务到了该念的状态（做完 / 出错 / 要你批准）：立刻叫醒分发器（2026-09-29）。
+    # 以前最多干等一个轮询周期（3 秒），通话里这段空当门是开着的、状态栏写
+    # 「在听你说」，汇报随后才冒出来。
+    hub.add_listener(lambda event: dispatcher.poke() if wakes_dispatcher(event) else None)
+    return dispatcher
+
+
+def wakes_dispatcher(event: ServerEvent) -> bool:
+    """这条事件意味着待播报队列里多了一条。"""
+    if event.type != "task":
+        return False
+    return report_category(str(event.data.get("status") or "")) is not None
 
 
 def in_call_now(clients) -> bool:
@@ -1060,6 +1197,20 @@ def _notifiers(conn: WsConnection):
         await conn.send_text("say_end")
 
     return on_asr, on_say_start, on_say_end
+
+
+def _say_abort_notifier(conn: WsConnection):
+    """``say_abort``：这句作废了，App 把已经缓冲的音频立刻清掉（2026-09-29）。
+
+    网关这头停止合成、停止下发只管得住「还没发出去的」；已经到了手机、排在
+    播放队列里的那几百毫秒要 App 自己清，不然就是「网关停了、手机还在念」。
+    通话里 App 只清通话播放那一侧（``CallPlaybackEngine``），不碰主 rig。
+    """
+
+    async def on_say_abort(reason: str) -> None:
+        await conn.send_text("say_abort", reason=reason)
+
+    return on_say_abort
 
 
 def _call_state_notifier(conn: WsConnection, tasks: TaskClient | None = None):
@@ -1107,6 +1258,74 @@ def _call_vad() -> VoiceActivityDetector:
         start_windows=settings.vad_start_windows,
         min_silence_ms=64,
     )
+
+
+class DecisionFeedback:
+    """用户做了个决定之后，这条连接上该念什么（2026-09-29）。
+
+    - **事件流看到的决定**（别的设备、别的通道，或者本连接的决定绕回来）：只撤回
+      过时的「要你批准」，确认句由接下它的那条播报紧跟着念。
+    - **本连接自己做的决定**（屏幕按钮、拨号键 1 / 2 / 5）：同样先撤回；没有播报
+      接下（那句早念完了）的话——拨号键把固定确认句当回话念；屏幕按钮只在通话里
+      念（不在通话里屏幕本身就是反馈，和以前一样不出声）。
+    - 事件流先到一步、已经有人念了确认的，本连接这边不再念第二遍。
+    """
+
+    def __init__(self, session: Callable[[], CallSession], client: AppClient) -> None:
+        self._session = session
+        self._client = client
+        self._tasks: set[asyncio.Task] = set()
+
+    def local_confirmation(self, task_id: str | None, kind: str | None) -> str | None:
+        """本连接自己做了个决定：撤回过时的播报，返回还得自己念的确认句（没有就 None）。"""
+        session = self._session()
+        confirmation = decision_confirmation(kind)
+        absorbed = session.retract(
+            task_id=task_id,
+            session_id=None if task_id else self._client.agent_session_id,
+            all_decisions=task_id is None and kind == "auto",
+            confirmation=confirmation,
+            reason=f"已经决定（{kind}）",
+        )
+        if absorbed or confirmation is None or session.recently_retracted(task_id):
+            return None
+        return confirmation
+
+    async def on_decision(
+        self, task_id: str | None, session_id: str | None, kind: str | None, local: bool
+    ) -> None:
+        session = self._session()
+        if not local:
+            session.retract(
+                task_id=task_id,
+                session_id=session_id,
+                confirmation=decision_confirmation(kind),
+                generic=kind is None,
+                reason=f"事件流：{kind or '不在等了'}",
+            )
+            return
+        confirmation = self.local_confirmation(task_id, kind)
+        if confirmation is None or not session.call_active:
+            return
+        task = asyncio.create_task(session.say(confirmation), name="decision-confirm")
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+
+    def dtmf_reply(self, reply: str | None, decided) -> str | None:
+        """拨号键的回话：做成了决定就换成固定确认句（正在念的请求接下了就不重复）。"""
+        if decided is None:
+            return reply
+        confirmation = self.local_confirmation(decided.task_id, decided.kind)
+        if decided.remaining:
+            tail = f"还有 {decided.remaining} 个等你处理。{APP_DECISION_HELP}"
+            return f"{confirmation} {tail}" if confirmation else tail
+        return confirmation
+
+    async def aclose(self) -> None:
+        for task in list(self._tasks):
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
 
 
 class BudgetNotice:
@@ -1175,6 +1394,7 @@ def _make_session(
         # 按住打断（2026-09-28）：门看绑着的会话在不在干活；打断时停掉它。
         agent_state=agent_state,
         on_interrupt=on_interrupt,
+        on_say_abort=_say_abort_notifier(conn),
     )
 
 
@@ -1289,12 +1509,17 @@ async def run_session(conn: WsConnection) -> None:
             router = DialogRouter(tasks, context.caller_number, voice_decisions=False)
             router.awaiting_decision = lambda: client.agent_status == AGENT_WAITING
 
+            # 决定下来之后：撤回过时的播报、念确认（2026-09-29）。
+            feedback = DecisionFeedback(lambda: session, client)
+
             async def handle_dtmf(digit: str) -> str | None:
+                router.take_decision()
                 reply = await router.handle_dtmf(digit)
+                decided = router.take_decision()
                 # 按了 5（或者 1 / 2 让状态变了）：状态栏的「自动批准已开」跟上。
                 # 状态本身会随 session 事件变，这里只补「状态没变、开关变了」那一种。
                 await session.refresh_call_state()
-                return reply
+                return feedback.dtmf_reply(reply, decided)
 
             async def interrupt_agent() -> None:
                 # 派活对准的是 router 那个会话（没 session_open 就派活时服务端
@@ -1317,6 +1542,10 @@ async def run_session(conn: WsConnection) -> None:
                 dtmf_handler=handle_dtmf,
             )
             client.on_agent_status = session.agent_state_changed
+            # 过时的播报要撤回、汇报马上要念时别闪「在听」（2026-09-29）。
+            client.report_tracker = session
+            client.on_decision = feedback.on_decision
+            client.on_report_expected = session.expect_report
             # 问候语的任务。留着引用有两个用处：不留的话 asyncio 只持弱引用，
             # 任务可能在念完前被回收；连接断了也要把它取消掉，否则 run_session
             # 已经返回了还有人在往一条死连接上推音频。
@@ -1416,6 +1645,7 @@ async def run_session(conn: WsConnection) -> None:
                     greeting_task.cancel()
                     with contextlib.suppress(asyncio.CancelledError):
                         await greeting_task
+                await feedback.aclose()
     finally:
         hub.discard(client)
         await tasks.aclose()

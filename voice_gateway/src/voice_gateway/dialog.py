@@ -100,6 +100,46 @@ APP_DECISION_HELP = "按 1 批准，按 2 拒绝，按 5 以后都自动批准�
 # 没成功时）才会走到。固定句，进 TTS 缓存。
 WAITING_IGNORES_VOICE = "有个任务在等你批准，说话不算数：按 1 批准，按 2 拒绝；想换件事就按住打断再说。"
 
+# 决定下来之后紧跟着念的那句确认（2026-09-29）。App 路径：不管决定是屏幕按钮、
+# 拨号键还是按 5 开自动，正在念的「要你批准」立刻停，接着念这一句，然后按会话的
+# 真实状态走（接着干活 / 念下一条汇报）。固定句，进 TTS 缓存。
+DECISION_CONFIRM_ALLOW = "好，批准了，继续干活。"
+DECISION_CONFIRM_DENY = "好，不做了。"
+DECISION_CONFIRM_AUTO = "好，自动批准已打开，继续干活。"
+DECISION_CONFIRM_CHOICE = "好，选好了，继续干活。"
+# 只知道「那条请求已经不在等了」、不知道是怎么决定的（老 task-server 只报会话
+# 状态、或者是别的设备上决定的）。
+DECISION_CONFIRM_GENERIC = "好，这个请求已经处理了。"
+
+_DECISION_CONFIRMATIONS = {
+    "allow": DECISION_CONFIRM_ALLOW,
+    "allow_always": DECISION_CONFIRM_ALLOW,
+    "deny": DECISION_CONFIRM_DENY,
+    "auto": DECISION_CONFIRM_AUTO,
+    "choice": DECISION_CONFIRM_CHOICE,
+}
+
+
+def decision_confirmation(kind: str | None) -> str | None:
+    """决定的种类 → 确认句。``cancel``（按住打断）不念：用户正拿着话筒说新指令。"""
+    if kind == "cancel":
+        return None
+    return _DECISION_CONFIRMATIONS.get(kind or "", DECISION_CONFIRM_GENERIC)
+
+
+@dataclass(frozen=True, slots=True)
+class DecisionMade:
+    """这次按键做成了一个决定（App 路径拿它换成固定确认句、撤回过时的播报）。
+
+    ``task_id`` 为 ``None`` 表示「挂着的全批了」（按 5 开自动批准）。
+    ``remaining``：决定完之后还有几个在等你。
+    """
+
+    task_id: str | None
+    kind: str
+    remaining: int = 0
+
+
 # 汇报的结束语。电话里没有进度条，用户分不清"念完了"和"线路断了" ——
 # 反馈里那句"有的时候在汇报中途就结束"，有一部分其实是正常念完的短汇报。
 REPORT_DONE = "汇报完毕。"
@@ -350,6 +390,9 @@ class DialogRouter:
         self.pending: PendingDecision | None = None
         self.should_hang_up = False
         self._last_spoken: str | None = None
+        # 最近一次按键做成的决定（2026-09-29）。ws_server 读完就清：拿它把
+        # task-server 那句回执换成固定确认句，并撤回正在念的那条「要你批准」。
+        self.last_decision: DecisionMade | None = None
         # 决策处理期间再按键的挡板。电话上听不到反馈就会重复按，
         # 而重复的那几下曾经答"没有需要确认的任务"—— 明明刚批准成功。
         self._deciding = False
@@ -455,9 +498,13 @@ class DialogRouter:
             return (await self._client.status()).spoken
 
         if decision.intent is Intent.AUTO:
+            had_pending = self.pending is not None
             reply = await self._client.toggle_auto()
             # 打开时可能顺带批准了一批，重新对准剩下的（正常应该是 0 个）
-            await self.arm()
+            remaining = await self.arm()
+            if had_pending and await self._auto_now_on():
+                # 挂着的那些被一并批掉了：这是一次决定。
+                self.last_decision = DecisionMade(None, "auto", remaining)
             return reply.spoken
 
         if decision.intent is Intent.PLAN:
@@ -531,6 +578,9 @@ class DialogRouter:
                 remaining = await self.arm()
             finally:
                 self._deciding = False
+            self.last_decision = DecisionMade(
+                task_id, "allow" if decision.intent is Intent.APPROVE else "deny", remaining
+            )
 
             if remaining:
                 return f"{reply.spoken} 还有 {remaining} 个等你处理。{hotkey_help_for(self.pending)}"
@@ -559,6 +609,7 @@ class DialogRouter:
                 remaining = await self.arm()
             finally:
                 self._deciding = False
+            self.last_decision = DecisionMade(task_id, "choice", remaining)
 
             if remaining:
                 return f"{reply.spoken} 还有 {remaining} 个等你处理。{hotkey_help_for(self.pending)}"
@@ -580,6 +631,21 @@ class DialogRouter:
             if self.on_agent_session is not None:
                 await self.on_agent_session(reply.agent_session_id)
         return reply.spoken
+
+    async def _auto_now_on(self) -> bool:
+        """自动批准此刻开着没。问不到按「没开」算（不编一个决定出来）。"""
+        probe = getattr(self._client, "auto_enabled", None)
+        if probe is None:
+            return False
+        try:
+            return bool(await probe())
+        except TaskServerError:
+            return False
+
+    def take_decision(self) -> DecisionMade | None:
+        """取走最近一次按键做成的决定（取一次就清）。"""
+        decision, self.last_decision = self.last_decision, None
+        return decision
 
     def note_interrupted(self) -> None:
         """按住打断停任务成功了：下一句话是新指令，不因「还在等批准」被挡。"""

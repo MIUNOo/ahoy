@@ -1170,10 +1170,13 @@ class TestGreetingWaitsForTheSessionPage:
             async def say(self, text: str) -> None:
                 spoken.append(text)
 
-            async def report(self, text: str, after=None) -> None:
+            async def report(self, text: str, after=None, **_kw) -> None:
                 spoken.append(text)
                 if after is not None:
                     await after()
+
+            async def expect_report(self, task_id: str) -> None:
+                pass
 
             async def run(self) -> None:
                 for msg in script:
@@ -1313,10 +1316,13 @@ class TestGreetingWaitsForTheSessionPage:
                         raise
                 spoken.append(text)
 
-            async def report(self, text: str, after=None) -> None:
+            async def report(self, text: str, after=None, **_kw) -> None:
                 spoken.append(text)
                 if after is not None:
                     await after()
+
+            async def expect_report(self, task_id: str) -> None:
+                pass
 
             async def run(self) -> None:
                 await self.on_control({"type": "session_open", "session_id": "s1"})

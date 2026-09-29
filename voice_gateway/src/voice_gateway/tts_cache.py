@@ -49,7 +49,17 @@ CALL_GREETING = "在呢，你说。"
 def _fixed_phrases() -> frozenset[str]:
     # 延迟导入：dialog / __main__ 反过来也会用到本模块的东西时不成环。
     from .__main__ import DEFAULT_GREETING
-    from .dialog import APP_DECISION_HELP, HOTKEY_HELP, REPORT_DONE, WAITING_IGNORES_VOICE
+    from .dialog import (
+        APP_DECISION_HELP,
+        DECISION_CONFIRM_ALLOW,
+        DECISION_CONFIRM_AUTO,
+        DECISION_CONFIRM_CHOICE,
+        DECISION_CONFIRM_DENY,
+        DECISION_CONFIRM_GENERIC,
+        HOTKEY_HELP,
+        REPORT_DONE,
+        WAITING_IGNORES_VOICE,
+    )
 
     return frozenset(
         {
@@ -60,6 +70,12 @@ def _fixed_phrases() -> frozenset[str]:
             HOTKEY_HELP,
             APP_DECISION_HELP,
             WAITING_IGNORES_VOICE,
+            # 决定下来之后紧跟着念的确认（2026-09-29）
+            DECISION_CONFIRM_ALLOW,
+            DECISION_CONFIRM_DENY,
+            DECISION_CONFIRM_AUTO,
+            DECISION_CONFIRM_CHOICE,
+            DECISION_CONFIRM_GENERIC,
             # dialog.py
             "好的，有需要再打给我。",
             "现在没有需要确认的任务。",

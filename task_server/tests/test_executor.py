@@ -14,6 +14,7 @@ import pytest
 
 from task_server.executor import (
     AUTO_CHOICE_MESSAGE,
+    DENY_ANNOUNCEMENT,
     DENY_CONFIRM_MESSAGE,
     DENY_TIMEOUT_MESSAGE,
     TaskExecutor,
@@ -108,25 +109,25 @@ class TestConfirmButton:
         # 同一个进程从阻塞点继续：全程只跑了一次，没有"批准后再起一轮 resume"
         assert fake_agent.runs == 1
 
-    async def test_deny_lets_the_model_change_course(
-        self, executor, store, workdir, fake_agent
-    ):
-        """否决一个灰区工具**不是**终止任务，模型改口继续收尾。"""
+    async def test_deny_ends_the_task(self, executor, store, workdir, fake_agent):
+        """否决一个灰区工具 = 终止这个任务（2026-09-29：拒绝即终止，换方法由用户开口）。
+
+        以前这里是「模型改口继续收尾」，用户明确否掉了。细节见 test_deny_stops.py。
+        """
         fake_agent.requests = [confirm_request()]
         task = _task(store, workdir)
         run = asyncio.create_task(executor.run_once())
 
         await wait_status(store, task.id, TaskStatus.NEEDS_CONFIRM)
         reply = await executor.deny(task.id)
-        assert "取消" not in (reply.announcement or "")
+        assert reply.announcement == DENY_ANNOUNCEMENT
         await run
 
         decision = fake_agent.decisions[0]
         assert decision.allow is False
-        assert decision.interrupt is False
+        assert decision.interrupt is True
         assert decision.message == DENY_CONFIRM_MESSAGE
-        # 任务照常跑完，不是 cancelled
-        assert store.get(task.id).status is TaskStatus.DONE
+        assert store.get(task.id).status is TaskStatus.CANCELLED
 
     async def test_always_allow_echoes_the_rule_back(
         self, executor, store, workdir, fake_agent
@@ -265,7 +266,7 @@ class TestPlanButtons:
         assert fake_agent.runs == 1
 
     async def test_deny_plan_interrupts_the_turn(self, executor, store, workdir, fake_agent):
-        """否决整份计划和否决一个工具不一样：这一轮到此为止。"""
+        """否决整份计划：这一轮到此为止（和拒绝一个工具一样，2026-09-29）。"""
         executor.plan_mode.set(True)
         fake_agent.requests = [plan_request()]
         task = _task(store, workdir)
@@ -273,7 +274,7 @@ class TestPlanButtons:
 
         await wait_status(store, task.id, TaskStatus.NEEDS_PLAN)
         reply = await executor.deny(task.id)
-        assert "计划" in (reply.announcement or "")
+        assert reply.announcement == DENY_ANNOUNCEMENT
         await run
 
         assert fake_agent.decisions[0].interrupt is True

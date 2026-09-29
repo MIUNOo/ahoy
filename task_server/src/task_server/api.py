@@ -700,7 +700,7 @@ def create_app(
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=str(exc))
         return SpokenReply(
-            spoken=task.announcement or "好的，已经取消了。",
+            spoken=task.announcement or "好，不做了，等你的新指令。",
             task_id=task.id,
             status=str(task.status),
         )
@@ -785,7 +785,12 @@ def create_app(
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=str(exc))
         return SpokenReply(
-            spoken="好的，我继续做，完成之后回拨给你。",
+            # 拒绝 = 任务终止（2026-09-29），不能再说「我继续做」。
+            spoken=(
+                task.announcement or "好，不做了，等你的新指令。"
+                if payload.decision == "deny"
+                else "好的，我继续做，完成之后回拨给你。"
+            ),
             task_id=task.id,
             status=str(task.status),
             session_id=task.session_id,

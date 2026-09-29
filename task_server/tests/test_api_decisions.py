@@ -307,3 +307,25 @@ class TestChoose:
         assert (
             client.post("/tasks/nope/choose", json={"index": 1}).status_code == 404
         )
+
+
+class TestPermissionDeny:
+    """App 按钮按 request_id 拒绝：任务终止，回话不能再说「我继续做」（2026-09-29）。"""
+
+    def test_deny_by_request_id_ends_the_task(self, client, store, executor):
+        from task_server.executor import DENY_ANNOUNCEMENT, DENY_CONFIRM_MESSAGE
+
+        task_id = _waiting_task(store, TaskStatus.NEEDS_CONFIRM, pending_action="执行命令 rm x")
+        future = _arm(
+            executor,
+            task_id,
+            ToolRequest(kind="confirm", tool_name="Bash", tool_use_id="toolu_x",
+                        description="执行命令 rm x", input={}),
+        )
+        body = client.post(f"/permissions/req-{task_id}", json={"decision": "deny"}).json()
+        assert body["status"] == "cancelled"
+        assert body["spoken"] == DENY_ANNOUNCEMENT
+        decision = future.result()
+        assert decision.interrupt is True
+        assert decision.message == DENY_CONFIRM_MESSAGE
+        assert store.get(task_id).announced is True

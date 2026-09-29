@@ -104,7 +104,9 @@ WAITING_IGNORES_VOICE = "有个任务在等你批准，说话不算数：按 1 �
 # 拨号键还是按 5 开自动，正在念的「要你批准」立刻停，接着念这一句，然后按会话的
 # 真实状态走（接着干活 / 念下一条汇报）。固定句，进 TTS 缓存。
 DECISION_CONFIRM_ALLOW = "好，批准了，继续干活。"
-DECISION_CONFIRM_DENY = "好，不做了。"
+# 拒绝 = 这个任务终止、回到等新指令（2026-09-29，用户定的规则：拒绝即终止，
+# 换方法由用户开口）。念完门直接开（listening），不经过「在干活」。
+DECISION_CONFIRM_DENY = "好，不做了，等你的新指令。"
 DECISION_CONFIRM_AUTO = "好，自动批准已打开，继续干活。"
 DECISION_CONFIRM_CHOICE = "好，选好了，继续干活。"
 # 只知道「那条请求已经不在等了」、不知道是怎么决定的（老 task-server 只报会话

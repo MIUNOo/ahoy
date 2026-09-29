@@ -259,24 +259,22 @@ class TestConfirmation:
         assert body["status"] == "running"
         assert "回拨" in body["spoken"], "要告诉用户结果稍后回拨，而不是谎称已完成"
 
-    def test_deny_lets_the_task_carry_on(self, client, store, workspace, executor, monkeypatch):
-        """否决一个灰区工具**不再**取消整个任务。
+    def test_deny_ends_the_task(self, client, store, workspace, executor, monkeypatch):
+        """否决 = 终止这个任务、等新指令（2026-09-29，用户定的规则）。
 
-        M2 之前 deny 就是终态 cancelled，因为那条链路没有"让模型改口"这种
-        可能——它是一个已经退出的进程，只能重开或者放弃。现在拒绝理由直接
-        送到还阻塞着的那次调用上，模型读到之后换个办法收尾，所以任务回到
-        running，话术也不能再说"已经取消了"。
+        M2 到这一轮之间，否决一个灰区工具只拒这一步、模型换个办法接着干——
+        用户明确否掉了：「换方法应该由用户说出口」。回话就是那句确认。
         """
         task = self._park(store, workspace)
 
         async def fake_deny(task_id):
-            store.transition(task_id, TaskStatus.RUNNING)
-            return store.update_fields(task_id, announcement="好的，那个操作我不做，我看看还能怎么办。")
+            store.transition(task_id, TaskStatus.CANCELLED, announcement="好，不做了，等你的新指令。")
+            return store.mark_announced(task_id)
 
         monkeypatch.setattr(executor, "deny", fake_deny)
         body = client.post(f"/tasks/{task.id}/deny").json()
-        assert body["status"] == "running"
-        assert body["spoken"]
+        assert body["status"] == "cancelled"
+        assert body["spoken"] == "好，不做了，等你的新指令。"
 
     def test_approving_a_task_that_is_not_waiting_is_409(
         self, client, store, workspace

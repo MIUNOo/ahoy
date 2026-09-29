@@ -68,6 +68,8 @@ class TestWhichAreFixed:
             REPORT_DONE,
             "收到，我这就去办，完成之后回拨给你。",
             "抱歉，后台服务连不上，稍后再试。",
+            # 拒绝 = 终止、等新指令（2026-09-29）；task-server 的拒绝回话也是这句
+            "好，不做了，等你的新指令。",
         ],
     )
     def test_fixed(self, text):

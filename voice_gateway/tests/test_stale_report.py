@@ -25,6 +25,7 @@ from voice_gateway.announcer import AnnouncementDispatcher
 from voice_gateway.dialog import (
     DECISION_CONFIRM_ALLOW,
     DECISION_CONFIRM_AUTO,
+    DECISION_CONFIRM_DENY,
     DECISION_CONFIRM_GENERIC,
     DecisionMade,
 )
@@ -335,6 +336,34 @@ class TestPhasesAfterTheDecision:
         conn.close()
         await run
 
+    async def test_denied_goes_straight_to_listening(self):
+        """拒绝 = 任务终止（2026-09-29）：确认句念完直接「在听你说」，不经过「在干活」。
+
+        task-server 在拒绝那一刻就推 task cancelled（decision=deny）、紧跟会话 idle。
+        """
+        tl, agent = Timeline(), {"status": "waiting"}
+        session, conn = _call(tl, agent)
+        run = asyncio.create_task(session.run())
+        conn.push(CallStart(greet=False))
+        await _settle()
+        report = asyncio.create_task(
+            session.report(REQUEST, None, topic=ReportTopic("t1", "needs_confirm", "s1"))
+        )
+        await _until(lambda: tl.kinds().count("frame") >= 5)
+
+        session.retract(task_id="t1", confirmation=DECISION_CONFIRM_DENY)
+        agent["status"] = "idle"
+        await session.agent_state_changed()
+        await report
+
+        said = [i[1] for i in tl.items if i[0] == "say_start"]
+        assert said[-1] == DECISION_CONFIRM_DENY == "好，不做了，等你的新指令。"
+        tail = _after_first_speaking(tl.phases())
+        assert "working" not in tail, f"拒绝之后不许回到「在干活」：{tail}"
+        assert tail[-1] == "listening"
+        conn.close()
+        await run
+
     async def test_expectation_that_never_comes_lets_go(self):
         tl, agent = Timeline(), {"status": "idle"}
         session, conn = _call(tl, agent)
@@ -483,6 +512,30 @@ class TestAppClientWiring:
         said = [i[1] for i in tl.items if i[0] == "say_start"]
         assert said[-1] == DECISION_CONFIRM_GENERIC
 
+    async def test_deny_event_mid_sentence_confirms_and_expects_nothing(self):
+        """task-server 的拒绝事件：任务已经 cancelled、销过账——撤回、念确认，不等汇报。"""
+        client, session, tasks, tl, fake, _fb = _wired()
+        expected: list[str] = []
+
+        async def expect(task_id):
+            expected.append(task_id)
+
+        client.on_report_expected = expect
+        client.call_probe = lambda: True
+        tasks.fresh["t1"] = _item()
+        play = asyncio.create_task(client.play_report(_item()))
+        await _until(lambda: tl.kinds().count("frame") >= 5)
+        await client.deliver(ServerEvent(seq=10, type="task", data={
+            "id": "t1", "session_id": "s1", "status": "cancelled", "decision": "deny",
+            "announcement": "好，不做了，等你的新指令。", "announced": True,
+        }))
+        await client.deliver(ServerEvent(seq=11, type="session", data={"id": "s1", "status": "idle"}))
+        assert await play is True
+        said = [i[1] for i in tl.items if i[0] == "say_start"]
+        assert said == [said[0], DECISION_CONFIRM_DENY], f"请求 + 一句确认：{said}"
+        assert expected == [], "拒绝收场不念汇报，别把门关着等"
+        assert tasks.marked == []
+
     async def test_screen_button_mid_sentence_confirms_once(self):
         client, session, tasks, tl, _fake, _fb = _wired()
         tasks.fresh["t1"] = _item()
@@ -518,7 +571,7 @@ class TestAppClientWiring:
             == DECISION_CONFIRM_ALLOW
         assert feedback.dtmf_reply("进度……", None) == "进度……"
         tail = feedback.dtmf_reply("…", DecisionMade("t9", "deny", remaining=1))
-        assert tail.startswith("好，不做了。") and "还有 1 个等你处理" in tail
+        assert tail.startswith("好，不做了，等你的新指令。") and "还有 1 个等你处理" in tail
 
     async def test_dtmf_during_the_request_is_absorbed_by_it(self):
         client, session, tasks, tl, _fake, feedback = _wired()

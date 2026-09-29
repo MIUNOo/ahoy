@@ -396,7 +396,7 @@ class TaskClient:
 
     async def toggle_auto(self) -> SpokenReply:
         """切换自动批准。打开时服务端会把已堆积的待确认一并放行。"""
-        return SpokenReply(**await self._post("/auto", json={}))
+        return SpokenReply.of(await self._post("/auto", json={}))
 
     async def pending_confirmation(self) -> PendingConfirmation | None:
         """服务端当前是否有任务在等口头放行。
@@ -434,7 +434,7 @@ class TaskClient:
 
     async def toggle_plan(self) -> SpokenReply:
         """切换 plan 模式（按 4）。不传 ``enabled`` 就是切换语义，和 /auto 对称。"""
-        return SpokenReply(**await self._post("/plan", json={}))
+        return SpokenReply.of(await self._post("/plan", json={}))
 
     async def choose(self, task_id: str, index: int) -> SpokenReply:
         """选中第 ``index`` 个选项，从 1 起，和电话上按的数字一致。

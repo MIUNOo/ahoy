@@ -2015,6 +2015,96 @@ class TestCallStateCarriesAutoApprove:
         assert "waiting" in doc and "auto_approve" in doc
 
 
+class TestKeyFiveRefreshesTheBadge:
+    """按 5 之后状态栏的「自动批准已开」立刻跟上——按键处理抛了也一样（2026-09-30）。
+
+    用户报「开了再点没关掉」：服务端其实关了，网关解析回执抛了异常，
+    ``refresh_call_state`` 排在异常之后没跑到，标记一直挂着「已开」。
+    """
+
+    @staticmethod
+    def _wire(monkeypatch, router_cls):
+        tasks = FakeTasks([_session("s1")])
+        TestGreetingWaitsForTheSessionPage._wire(monkeypatch, tasks, script=[])
+        inner = ws_server._make_session
+        made: dict = {}
+
+        def capture(*a, **kw):
+            session = inner(*a, **kw)
+            session.refreshes = 0
+
+            async def refresh_call_state():
+                session.refreshes += 1
+
+            session.refresh_call_state = refresh_call_state
+            made["session"] = session
+            made["dtmf"] = kw["dtmf_handler"]
+            return session
+
+        monkeypatch.setattr(ws_server, "_make_session", capture)
+        monkeypatch.setattr(ws_server, "DialogRouter", router_cls)
+        return made
+
+    async def test_a_failing_key_still_refreshes(self, monkeypatch):
+        class Router:
+            def __init__(self, *a, **kw):
+                self.agent_session_id = None
+                self.on_agent_session = None
+
+            def take_decision(self):
+                return None
+
+            async def arm(self):
+                return 0
+
+            async def handle_dtmf(self, digit):
+                raise TypeError("回执解析炸了")
+
+        made = self._wire(monkeypatch, Router)
+        await ws_server.run_session(WsConnection(FakeServerConn()))
+        with pytest.raises(TypeError):
+            await made["dtmf"]("5")
+        assert made["session"].refreshes == 1
+
+    async def test_each_press_refreshes(self, monkeypatch):
+        class Router:
+            def __init__(self, *a, **kw):
+                self.agent_session_id = None
+                self.on_agent_session = None
+
+            def take_decision(self):
+                return None
+
+            async def arm(self):
+                return 0
+
+            async def handle_dtmf(self, digit):
+                return "好，自动批准已关闭。"
+
+        made = self._wire(monkeypatch, Router)
+        await ws_server.run_session(WsConnection(FakeServerConn()))
+        for _ in range(3):
+            assert await made["dtmf"]("5") == "好，自动批准已关闭。"
+        assert made["session"].refreshes == 3
+
+    async def test_the_refreshed_frame_carries_the_new_value(self):
+        """刷新帧每次现问 task-server：关掉之后下一帧就是 False，标记消失。"""
+        state = {"on": True}
+
+        class Tasks(FakeTasks):
+            async def auto_enabled(self):
+                return state["on"]
+
+        fake = FakeServerConn()
+        notify = ws_server._call_state_notifier(WsConnection(fake), Tasks())
+        await notify(True, "working")
+        state["on"] = False
+        await notify(True, "working")
+        state["on"] = True
+        await notify(True, "working")
+        assert [f["auto_approve"] for f in fake.text_frames] == [True, False, True]
+
+
 class TestInCallPreempt:
     def test_only_a_connection_that_can_speak_and_is_in_a_call_counts(self):
         class C:

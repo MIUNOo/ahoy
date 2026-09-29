@@ -108,6 +108,9 @@ DECISION_CONFIRM_ALLOW = "好，批准了，继续干活。"
 # 换方法由用户开口）。念完门直接开（listening），不经过「在干活」。
 DECISION_CONFIRM_DENY = "好，不做了，等你的新指令。"
 DECISION_CONFIRM_AUTO = "好，自动批准已打开，继续干活。"
+# 按 5 把自动批准关掉（2026-09-30）。关闭不是对挂着的请求做决定：它继续等你按
+# 1 / 2，所以这句不说「继续干活」。固定句，进 TTS 缓存。
+AUTO_OFF_CONFIRM = "好，自动批准已关闭。"
 DECISION_CONFIRM_CHOICE = "好，选好了，继续干活。"
 # 只知道「那条请求已经不在等了」、不知道是怎么决定的（老 task-server 只报会话
 # 状态、或者是别的设备上决定的）。
@@ -502,9 +505,18 @@ class DialogRouter:
         if decision.intent is Intent.AUTO:
             had_pending = self.pending is not None
             reply = await self._client.toggle_auto()
-            # 打开时可能顺带批准了一批，重新对准剩下的（正常应该是 0 个）
+            # 打开时可能顺带批准了一批，重新对准剩下的（正常应该是 0 个）；
+            # 关闭时服务端不动挂着的请求，这里重新对准也还是它。
             remaining = await self.arm()
-            if had_pending and await self._auto_now_on():
+            now_on = await self._auto_state()
+            if now_on is None:
+                # 问不到现在开没开：照念服务端那句（它是按真实结果说的），
+                # 不编一个决定出来。
+                return reply.spoken
+            if not now_on:
+                # 关掉了（2026-09-30）：挂着的请求原样留着等你决定，不算一次决定。
+                return AUTO_OFF_CONFIRM
+            if had_pending:
                 # 挂着的那些被一并批掉了：这是一次决定。
                 self.last_decision = DecisionMade(None, "auto", remaining)
             return reply.spoken
@@ -634,15 +646,15 @@ class DialogRouter:
                 await self.on_agent_session(reply.agent_session_id)
         return reply.spoken
 
-    async def _auto_now_on(self) -> bool:
-        """自动批准此刻开着没。问不到按「没开」算（不编一个决定出来）。"""
+    async def _auto_state(self) -> bool | None:
+        """自动批准此刻开着没；问不到是 None（调用方别编一个结果出来）。"""
         probe = getattr(self._client, "auto_enabled", None)
         if probe is None:
-            return False
+            return None
         try:
             return bool(await probe())
         except TaskServerError:
-            return False
+            return None
 
     def take_decision(self) -> DecisionMade | None:
         """取走最近一次按键做成的决定（取一次就清）。"""

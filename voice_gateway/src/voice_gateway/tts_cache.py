@@ -52,6 +52,7 @@ def _fixed_phrases() -> frozenset[str]:
     from .__main__ import DEFAULT_GREETING
     from .dialog import (
         APP_DECISION_HELP,
+        AUTO_OFF_CONFIRM,
         DECISION_CONFIRM_ALLOW,
         DECISION_CONFIRM_AUTO,
         DECISION_CONFIRM_CHOICE,
@@ -77,6 +78,7 @@ def _fixed_phrases() -> frozenset[str]:
             DECISION_CONFIRM_AUTO,
             DECISION_CONFIRM_CHOICE,
             DECISION_CONFIRM_GENERIC,
+            AUTO_OFF_CONFIRM,
             # dialog.py
             "好的，有需要再打给我。",
             "现在没有需要确认的任务。",

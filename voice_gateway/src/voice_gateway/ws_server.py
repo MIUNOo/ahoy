@@ -1572,11 +1572,16 @@ async def run_session(conn: WsConnection) -> None:
 
             async def handle_dtmf(digit: str) -> str | None:
                 router.take_decision()
-                reply = await router.handle_dtmf(digit)
+                try:
+                    reply = await router.handle_dtmf(digit)
+                finally:
+                    # 按了 5（或者 1 / 2 让状态变了）：状态栏的「自动批准已开」跟上。
+                    # 状态本身会随 session 事件变，这里只补「状态没变、开关变了」那一种。
+                    # 放 finally：开关在服务端已经切了、网关这头却抛了异常时，
+                    # 标记也得按真实状态刷（2026-09-30，之前抛了就不刷，关掉了
+                    # 标记还挂着「已开」）。
+                    await session.refresh_call_state()
                 decided = router.take_decision()
-                # 按了 5（或者 1 / 2 让状态变了）：状态栏的「自动批准已开」跟上。
-                # 状态本身会随 session 事件变，这里只补「状态没变、开关变了」那一种。
-                await session.refresh_call_state()
                 return feedback.dtmf_reply(reply, decided)
 
             async def interrupt_agent() -> None:

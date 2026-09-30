@@ -35,6 +35,10 @@ EVENT_TRANSCRIPT = "transcript"
 EVENT_SESSION = "session"
 EVENT_PERMISSION_REQUEST = "permission_request"
 EVENT_TASK = "task"
+# 自动批准 / plan 模式开关变了（2026-09-30）：``{auto_approve, plan}``，都是切完之后
+# 的真实值。App 会话页那个「自动」切换按钮靠它跟服务端对齐——谁切的都一样
+# （本机按钮、通话里按 5、别的设备、SIP 电话）。
+EVENT_MODE = "mode"
 # 「你落下的那段已经不在缓冲里了，重新拉一次全量」。不是一种业务事件，
 # 但走同一条流，因为它必须严格排在补发的事件之前。
 EVENT_RESET = "reset"

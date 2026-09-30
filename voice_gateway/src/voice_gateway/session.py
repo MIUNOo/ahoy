@@ -146,6 +146,12 @@ EXPECT_REPORT_SECONDS = 5.0
 # 真是我说的」有个交代。
 ECHO_DROPPED_NOTICE = "刚才录到的像是 agent 自己念的话（回声），没当指令。是你说的就再说一遍。"
 
+# 汇报念着的时候也当场处理的按键（2026-09-30）。5 是自动批准开关：App 会话页上
+# 它是个切换按钮，按下去就要看到服务端切没切——押到一段二十几秒的汇报念完才切，
+# 按钮只能干等、或者先弹回去再跳过来。开关本身当场切；回话（「自动批准已打开…」）
+# 走 say() 的播放锁，照样排在这段汇报后面念，不抢音频通道。
+IMMEDIATE_DIGITS = frozenset({"5"})
+
 # 半双工「为什么此刻门关着」的几种理由（:meth:`CallSession._half_duplex_hold`）。
 # 前四种状态栏都写「agent 在说」，最后一种写「在想」。
 HOLD_SAYING = "在合成或推送"
@@ -1052,7 +1058,11 @@ class CallSession:
         """
         if self._dtmf_handler is None:
             return
-        if self._report_in_progress and not self._report_takes_keys():
+        if (
+            self._report_in_progress
+            and not self._report_takes_keys()
+            and digit not in IMMEDIATE_DIGITS
+        ):
             # 只留最后一次按键：连按多下通常是没听见回应又按了一遍，
             # 排队逐个执行会把同一个决定重复做几次。
             self._deferred_digit = digit

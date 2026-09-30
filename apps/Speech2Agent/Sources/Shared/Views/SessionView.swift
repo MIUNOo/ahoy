@@ -151,11 +151,36 @@ struct SessionView: View {
     private var hotkeys: some View {
         HStack(spacing: 8) {
             ForEach(Hotkey.allCases, id: \.rawValue) { key in
-                Button(key.label) { model.sendDigit(key.rawValue) }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
+                if key == .auto {
+                    autoToggle
+                } else {
+                    Button(key.label) { model.sendDigit(key.rawValue) }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                }
             }
         }
+    }
+
+    /// 「自动」是个切换按钮（2026-09-30，用户要的）：自动批准开着时一直画成按下的
+    /// 样子（实心紫），关着时弹起。样子**始终等于服务端的真实状态**
+    /// （`AutoApproveToggle`）——按下去那一小会儿先按用户的意思画，回执一到以
+    /// 服务端为准，没切成就弹回去并挂横幅。
+    private var autoToggle: some View {
+        let on = model.autoApprove.isOn
+        return Toggle(isOn: Binding(
+            get: { on },
+            set: { _ in model.toggleAutoApprove() }
+        )) {
+            Label(on ? "自动 · 开" : "自动", systemImage: on ? "checkmark.shield.fill" : "shield")
+                .labelStyle(.titleAndIcon)
+        }
+        .toggleStyle(.button)
+        .buttonStyle(.bordered)
+        .tint(on ? .purple : nil)
+        .controlSize(.small)
+        .disabled(model.autoApprove.isBusy)
+        .accessibilityLabel(on ? "自动批准，已开" : "自动批准，已关")
     }
 
     /// 麦克风没有系统授权、**或者采集根本没起来**时按钮就该按不动——不然

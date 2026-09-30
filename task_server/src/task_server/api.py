@@ -22,7 +22,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from .config import settings
-from .events import EVENT_SESSION, sse_frame
+from .events import EVENT_MODE, EVENT_SESSION, sse_frame
 from .executor import TaskExecutor
 from .policy import PolicyViolation, resolve_workdir
 from .store import (
@@ -59,6 +59,9 @@ CAPABILITIES: tuple[str, ...] = (
     # cancel），task 事件带 announced；收场时先推 task 再推会话 idle（2026-09-29）。
     # 网关据此当场撤回正在念的「要你批准」、汇报马上要念时不闪「在听你说」。
     "decision_events",
+    # 自动批准 / plan 开关切换时推一条 mode 事件 {auto_approve, plan}（2026-09-30）。
+    # App 会话页的「自动」切换按钮靠它在通话内外都跟服务端对齐。
+    "mode_events",
 )
 
 # 进程启动时刻（墙钟）。和 CAPABILITIES 一起回答「这个进程是什么时候的代码」。
@@ -555,6 +558,18 @@ def create_app(
         """电话里问「现在在忙什么」时用。"""
         return SpokenReply(spoken=describe_active(store.list_active()))
 
+    def publish_modes() -> None:
+        """两个开关切完之后的真实值推一条 ``mode`` 事件（2026-09-30）。
+
+        App 会话页的「自动」是个切换按钮，按下去要一直保持按下的样子——它得在
+        通话内外都知道服务端此刻开没开，而不是只在通话状态栏里顺带报一下。
+        谁切的都推（本机、通话里按 5、别的设备），开关互斥的联动也一起带上。
+        """
+        executor.bus.publish(
+            EVENT_MODE,
+            {"auto_approve": executor.auto_mode.enabled, "plan": executor.plan_mode.enabled},
+        )
+
     @app.get("/auto")
     async def get_auto() -> dict[str, Any]:
         return {"enabled": executor.auto_mode.enabled}
@@ -577,6 +592,9 @@ def create_app(
             if payload.enabled is None
             else executor.auto_mode.set(payload.enabled)
         )
+        # 先推开关事件、再放行堆着的请求：App 上的按钮要在「批掉了哪几个」
+        # 那串事件之前就变成按下的样子。
+        publish_modes()
         if not enabled:
             return SpokenReply(spoken="自动批准已关闭，之后需要授权时我会先问你。")
 
@@ -612,6 +630,7 @@ def create_app(
             if payload.enabled is None
             else executor.plan_mode.set(payload.enabled)
         )
+        publish_modes()
         if not enabled:
             return SpokenReply(spoken="plan 模式已关闭，之后派活会直接动手。")
 

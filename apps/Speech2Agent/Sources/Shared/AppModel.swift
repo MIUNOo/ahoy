@@ -152,9 +152,15 @@ final class AppModel: ObservableObject {
     @Published private(set) var inCall = false
     /// 状态栏「现在谁在说」，照服务端 `call_state` 帧。
     @Published private(set) var callPhase: CallPhase = .listening
-    /// 自动批准开着没（`call_state.auto_approve`，2026-09-28 晚）。状态栏旁边
-    /// 那个「自动批准已开」小标记看它；nil = 服务端没报。
-    @Published private(set) var callAutoApprove: Bool?
+    /// 自动批准开关（2026-09-30 起通话内外同一份）：会话页「自动」切换按钮的样子、
+    /// 通话状态栏「自动批准已开」小标记，都读它。真值来自服务端的 `auto_state`
+    /// 帧（连上时、按 5 之后、谁切了开关时），通话里的 `call_state.auto_approve`
+    /// 也顺手对一次表。规则见 `AutoApproveToggle`。
+    @Published private(set) var autoApprove = AutoApproveToggle()
+    /// 等「自动」按钮回执的那个闹钟。
+    private var autoApproveTimeout: Task<Void, Never>?
+    /// 通话状态栏小标记用的值（和按钮同源）。nil = 服务端还没说过。
+    var callAutoApprove: Bool? { autoApprove.badgeValue }
     /// 状态栏上那个通话时长从什么时候数起。
     @Published private(set) var callStartedAt: Date?
     /// `call_start` 发出去了没有（等 `didActivate` 才发）。挂断时据此决定要不要发 `call_end`。
@@ -351,6 +357,17 @@ final class AppModel: ObservableObject {
         // Mac 自己那条 WS 连着 = 网关肯定在跑。菜单栏图标靠这一条保持新鲜，
         // 不用为此 fork bash。
         if status == .connected { console.observedOwnConnection() }
+        // 断线了：按下去还在等的那次回执不会来了，按钮弹回最后一次听到的真值
+        // （重连之后服务端会再发一帧 `auto_state`）。
+        switch status {
+        case .waiting, .failed, .unauthorized:
+            if autoApprove.isBusy {
+                autoApprove.connectionLost()
+                autoApproveTimeout?.cancel()
+            }
+        case .connected, .connecting, .idle:
+            break
+        }
         // 「我按的那次启停，连接回来了」——横幅改回常态，闹钟撤掉，再查一遍
         // 网关的真值（`finished` 那一下是按退出码乐观写进去的，不权威）。
         if status == .connected, !console.isWaitingForReconnect {
@@ -999,8 +1016,55 @@ final class AppModel: ObservableObject {
             choose(request, index: index)
             return
         }
+        if digit == Hotkey.auto.rawValue {
+            toggleAutoApprove()
+            return
+        }
         client.send(.hotkey(key: digit))
         AppLog.info("热键 \(digit)")
+    }
+
+    // ── 自动批准切换按钮（2026-09-30）──────────────────
+
+    /// 会话页「自动」按钮被按了。发的还是那一帧 `hotkey 5`（和通话里按 5 同一条路），
+    /// 按钮先画成用户要的样子，等服务端 `auto_state` 回执定稿。
+    func toggleAutoApprove() {
+        let now = ProcessInfo.processInfo.systemUptime
+        switch autoApprove.press(now: now) {
+        case .send:
+            client.send(.hotkey(key: Hotkey.auto.rawValue))
+            AppLog.info("热键 5（自动批准切换：\(autoApprove.truth.map { $0 ? "开" : "关" } ?? "不知道") → \(autoApprove.isOn ? "开" : "关")）")
+            armAutoApproveTimeout()
+        default:
+            AppLog.info("自动批准切换还在等回执，这一下不发")
+        }
+    }
+
+    private func applyAutoApprove(_ enabled: Bool, resolvesPress: Bool) {
+        let outcome = autoApprove.serverSays(enabled, resolvesPress: resolvesPress)
+        switch outcome {
+        case .confirmed(let on):
+            autoApproveTimeout?.cancel()
+            AppLog.info("自动批准切换成功：现在\(on ? "开着" : "关着")")
+        case .failed(let message):
+            autoApproveTimeout?.cancel()
+            serverError = message
+            AppLog.warn(message)
+        case .none, .send:
+            break
+        }
+    }
+
+    private func armAutoApproveTimeout() {
+        autoApproveTimeout?.cancel()
+        autoApproveTimeout = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(AutoApproveToggle.replyTimeout + 0.1))
+            guard !Task.isCancelled, let self else { return }
+            if case .failed(let message) = self.autoApprove.tick(now: ProcessInfo.processInfo.systemUptime) {
+                self.serverError = message
+                AppLog.warn(message)
+            }
+        }
     }
 
     var pendingChoice: PermissionRequest? {
@@ -1098,7 +1162,8 @@ final class AppModel: ObservableObject {
         callStartSent = false
         callStartedAt = nil
         callPhase = .listening
-        callAutoApprove = nil
+        // 自动批准的状态**不跟着通话清掉**（2026-09-30）：它是服务端的开关，
+        // 通话外按钮照样要显示它。以前这里清成 nil，挂断后标记就没了。
         callIdle = nil
         for task in [callIdleTask, callActivationTimeout, callCaptureCheck] { task?.cancel() }
         callIdleTask = nil
@@ -1529,7 +1594,9 @@ final class AppModel: ObservableObject {
         case .callState(let active, let phase, let autoApprove):
             #if os(iOS)
             callPhase = phase
-            callAutoApprove = active ? autoApprove : nil
+            // 通话里每帧状态都带着 task-server 的真值，顺手对一次表；但它可能是
+            // 按 5 之前就排着的一帧，**不拿它判按钮那一下成没成**（见 `serverSays`）。
+            if active, let autoApprove { applyAutoApprove(autoApprove, resolvesPress: false) }
             if phase != .listening { noteCallActivity() }
             if !active, inCall, callStartSent {
                 AppLog.warn("服务端说通话已经不在了（call_state active=false），本地仍在通话")
@@ -1588,6 +1655,8 @@ final class AppModel: ObservableObject {
                 phoneEverSeen = true
                 UserDefaults.standard.set(true, forKey: "phoneEverSeen")
             }
+        case .autoState(let enabled):
+            applyAutoApprove(enabled, resolvesPress: true)
         case .error(let message):
             serverError = message
             AppLog.warn("服务端 error：\(message)")

@@ -35,7 +35,8 @@
   S→C        ``report {session_id, task_id, text, kind}`` 有播报要念，响铃
   S→C        ``report_taken {task_id, reason}``      别人接走了 / 超时 / 被拒，收铃
   S→C        ``status {count, clients, usage}``      状态快照，答上面那一帧（每行带 platform；usage 是今日花费）
-  S→C        ``call_state {active, phase, auto_approve?}`` 持续通话状态：phase = listening / thinking / speaking / working / waiting；auto_approve = 自动批准开着没（查不到就不带）
+  S→C        ``call_state {active, phase, auto_approve?}`` 持续通话状态：phase = connecting / listening / thinking / speaking / working / waiting；auto_approve = 自动批准开着没（查不到就不带）
+  S→C        ``auto_state {enabled}``               自动批准开关的真实值（2026-09-30）：连上时一帧、每次按 5 之后一帧、task-server 推 ``mode`` 事件（谁切的都算）时一帧。通话内外都有，App「自动」切换按钮照它显示
   S→C        ``error {message, code?}``              出错；``code=unauthorized`` 是 token 不对，紧接着关连接
              （``code=report_unspoken``：一条汇报重念几次都没念出来、放弃了，横幅告诉用户去看文字）
   =========  =====================================  ===================================
@@ -542,6 +543,22 @@ class AppClient:
             "status", count=1, clients=[self.snapshot()], **gateway_health()
         )
 
+    async def send_auto_state(self) -> bool | None:
+        """答一帧 ``auto_state {enabled}``：自动批准此刻开没开（2026-09-30）。
+
+        以前这个值只在 ``call_state`` 里顺带报，通话外 App 根本拿不到——会话页
+        那个标记于是「有时显示有时不显示」。现在连上时、每次按 5 之后都现问
+        task-server 一次；问不到（老 task-server、连不上）就不发，App 按「不知道」
+        显示，不编一个值。返回问到的值（没问到是 None）。
+        """
+        try:
+            enabled = bool(await self._tasks.auto_enabled())
+        except Exception as exc:  # noqa: BLE001 —— 问不到就不报，哪种错都一样
+            log.debug("查不到自动批准开关，这次不发 auto_state", error=str(exc))
+            return None
+        await self._conn.send_text("auto_state", enabled=enabled)
+        return enabled
+
     async def send_pending_permissions(self) -> None:
         """把此刻还挂着的权限请求补给刚连上来的这个 App。
 
@@ -629,6 +646,12 @@ class AppClient:
         elif event.type == "task":
             await self._note_task_event(event.data)
             await self._conn.send_text("task_event", task=event.data)
+        elif event.type == "mode":
+            # 自动批准 / plan 开关切了（谁切的都算，2026-09-30）：App 的「自动」
+            # 切换按钮照这一帧显示。事件里就是切完之后的真实值，不用再问一次。
+            await self._conn.send_text(
+                "auto_state", enabled=bool(event.data.get("auto_approve"))
+            )
         elif event.type == "reset":
             # 事件流断得太久，补不齐了。重新拉全量而不是装作没事——装作没事
             # 的后果是会话页永远停在一个不存在的状态上。
@@ -1510,6 +1533,9 @@ async def run_session(conn: WsConnection) -> None:
         # 连上来的时候可能已经有东西在等人按了。不补这一发，模型会一直
         # 阻塞在那次调用上，而屏幕上什么都没有。
         await client.send_pending_permissions()
+        # 自动批准开没开：会话页的「自动」切换按钮从连上那一刻起就得是真实状态
+        # （2026-09-30，以前通话外根本没有这个值）。
+        await client.send_auto_state()
 
         async def on_asr_fatal(error: AsrFatalError) -> None:
             """ASR 撞上永久性错误（配额没了、鉴权不过）：立刻告诉用户。
@@ -1581,6 +1607,10 @@ async def run_session(conn: WsConnection) -> None:
                     # 标记也得按真实状态刷（2026-09-30，之前抛了就不刷，关掉了
                     # 标记还挂着「已开」）。
                     await session.refresh_call_state()
+                    if digit == "5":
+                        # 通话外也要让「自动」按钮跟上真实状态——不管这次切成功
+                        # 没有、网关这头有没有抛（2026-09-30）。
+                        await client.send_auto_state()
                 decided = router.take_decision()
                 return feedback.dtmf_reply(reply, decided)
 

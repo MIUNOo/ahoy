@@ -32,6 +32,9 @@ enum ServerFrame: Equatable {
     /// 持续通话状态（2026-09-28）：还在不在通话里、现在谁在说。
     /// `autoApprove`：自动批准开着没（2026-09-28 晚）。老网关 / 服务端查不到就是 nil。
     case callState(active: Bool, phase: CallPhase, autoApprove: Bool? = nil)
+    /// 自动批准开关的真实值（2026-09-30）：连上时、每次按 5 之后、谁切了开关时各来
+    /// 一帧，通话内外都有。会话页的「自动」切换按钮照它显示（`AutoApproveToggle`）。
+    case autoState(enabled: Bool)
     case error(message: String)
     /// 握手时 token 不对：`error {code: "unauthorized"}`，服务端紧接着以 close
     /// code 4003 关连接（2026-09-24）。单拆一个 case，因为客户端对它的反应和
@@ -93,6 +96,8 @@ enum ServerFrame: Equatable {
                 phase: CallPhase(wire: str("phase")),
                 autoApprove: root["auto_approve"]?.boolValue
             )
+        case "auto_state":
+            return .autoState(enabled: root["enabled"]?.boolValue ?? false)
         case "error":
             if str("code") == unauthorizedCode {
                 return .unauthorized(message: str("message"))

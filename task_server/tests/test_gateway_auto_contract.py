@@ -109,3 +109,96 @@ class TestKeyFiveAlternates:
         assert router.take_decision() == dialog.DecisionMade(None, "auto", 0)
         await run
         assert fake_agent.decisions[0].allow is True
+
+
+class _FakeWs:
+    """够 AppClient 用的最小 WsConnection：只记下发出去的文本帧。"""
+
+    def __init__(self) -> None:
+        self.frames: list[dict] = []
+        self.peer = "test"
+        self.platform = "ios"
+
+    async def send_text(self, type_: str, **fields) -> None:
+        self.frames.append({"type": type_, **fields})
+
+
+def _capture_bus(executor, monkeypatch) -> list:
+    """把 executor.bus.publish 的每一条都记下来（照样发出去）。"""
+    seen: list = []
+    publish = executor.bus.publish
+
+    def spy(type_, data):
+        event = publish(type_, data)
+        seen.append(event)
+        return event
+
+    monkeypatch.setattr(executor.bus, "publish", spy)
+    return seen
+
+
+class TestAutoStateFollowsTheServer:
+    """2026-09-30：App 会话页「自动」切换按钮——通话内外都要等于服务端真值。
+
+    真 task-server app（ASGI）+ 真 TaskClient + 真 DialogRouter + 真 AppClient：
+    按 5（和别处切开关）之后，task-server 推 ``mode`` 事件，网关翻成 ``auto_state``
+    发给 App；按键那条路自己也再问一次、再发一帧。每一步都断言发出去的值 ==
+    task-server 此刻的开关。
+    """
+
+    async def test_mode_event_is_published_on_every_switch(self, store, executor, monkeypatch):
+        from task_server.events import EVENT_MODE
+
+        seen = _capture_bus(executor, monkeypatch)
+        client = _gateway_client(create_app(store, executor))
+        await client.toggle_auto()
+        await client.toggle_auto()
+        await client.toggle_plan()
+        modes = [e.data for e in seen if e.type == EVENT_MODE]
+        assert modes == [
+            {"auto_approve": True, "plan": False},
+            {"auto_approve": False, "plan": False},
+            {"auto_approve": False, "plan": True},
+        ]
+
+    async def test_capability_is_listed(self, store, executor):
+        from task_server.api import CAPABILITIES
+
+        assert "mode_events" in CAPABILITIES
+
+    async def test_pressing_five_repeatedly_keeps_the_button_true(
+        self, store, executor, monkeypatch
+    ):
+        ws_server = pytest.importorskip("voice_gateway.ws_server")
+        from voice_gateway.taskclient import ServerEvent
+
+        seen = _capture_bus(executor, monkeypatch)
+        tasks = _gateway_client(create_app(store, executor))
+        router = _router(tasks)
+        ws = _FakeWs()
+        app = ws_server.AppClient(ws, tasks)
+
+        # 连上：先发一帧真值
+        assert await app.send_auto_state() is False
+        assert ws.frames[-1] == {"type": "auto_state", "enabled": False}
+
+        # 连按 5 次（ws_server.handle_dtmf 那条路：按键 → 事件流 → 再问一次）
+        for press in range(1, 6):
+            before = len(seen)
+            await router.handle_dtmf("5")
+            for event in seen[before:]:
+                await app.deliver(ServerEvent(seq=event.seq, type=event.type, data=event.data))
+            await app.send_auto_state()
+            truth = executor.auto_mode.enabled
+            states = [f["enabled"] for f in ws.frames if f["type"] == "auto_state"]
+            assert states[-1] is truth, f"第 {press} 下之后 App 看到的 != 服务端"
+            assert states[-2] is truth, f"第 {press} 下的事件帧 != 服务端"
+        assert executor.auto_mode.enabled is True
+
+        # 别处（另一台设备 / SIP 电话）把它关了：这条连接没按过，按钮也要弹起
+        before = len(seen)
+        await _gateway_client(create_app(store, executor)).toggle_auto()
+        for event in seen[before:]:
+            await app.deliver(ServerEvent(seq=event.seq, type=event.type, data=event.data))
+        assert ws.frames[-1] == {"type": "auto_state", "enabled": False}
+        assert executor.auto_mode.enabled is False

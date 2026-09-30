@@ -35,6 +35,7 @@ from .store import (
     TaskStore,
     WAITING_STATUSES,
 )
+from .progress import describe_session_progress
 from .summarize import PLAN_SPEECH_MAX_CHARS, to_speech
 
 log = structlog.get_logger(__name__)
@@ -62,6 +63,8 @@ CAPABILITIES: tuple[str, ...] = (
     # 自动批准 / plan 开关切换时推一条 mode 事件 {auto_approve, plan}（2026-09-30）。
     # App 会话页的「自动」切换按钮靠它在通话内外都跟服务端对齐。
     "mode_events",
+    # GET /sessions/{id}/progress：按 3 听进度只看这一个会话（2026-10-01）。
+    "session_progress",
 )
 
 # 进程启动时刻（墙钟）。和 CAPABILITIES 一起回答「这个进程是什么时候的代码」。
@@ -552,6 +555,34 @@ def create_app(
     @app.get("/tasks/{task_id}", response_model=TaskView)
     async def get_task(task_id: str) -> TaskView:
         return TaskView.of(_get(task_id))
+
+    @app.get("/sessions/{session_id}/progress")
+    async def session_progress(session_id: str) -> dict[str, Any]:
+        """按 3 听进度（2026-10-01 第九轮）：**只看这一个会话**。
+
+        ``/status`` 是全局的，多会话时「正在做」可能是别的会话的活。这里回答
+        这个会话在干什么、干了多久、刚才那一步、有没有等你的事；别的会话在等
+        你的只报个数。话术见 :mod:`task_server.progress`。
+        """
+        _get_session(session_id)
+        tasks = store.list_session_tasks(session_id)
+        running = next((t for t in tasks if t.status is TaskStatus.RUNNING), None)
+        last_step = store.last_event(running.id, "tool_use") if running else None
+        others = sum(
+            1
+            for t in store.list_by_status(*WAITING_STATUSES)
+            if t.session_id != session_id
+        )
+        progress = describe_session_progress(tasks, last_step=last_step, others_waiting=others)
+        return {
+            "spoken": progress.spoken,
+            "state": progress.state,
+            "task_id": progress.task_id,
+            "status": progress.status,
+            "waiting_kind": progress.waiting_kind,
+            "others_waiting": progress.others_waiting,
+            "session_id": session_id,
+        }
 
     @app.get("/status", response_model=SpokenReply)
     async def spoken_status() -> SpokenReply:

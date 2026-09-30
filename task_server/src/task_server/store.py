@@ -888,6 +888,16 @@ class TaskStore:
             ).fetchall()
         return [self._row_to_event(r) for r in rows]
 
+    def last_event(self, task_id: str, kind: str) -> TranscriptEvent | None:
+        """一个任务最近一条某种事件（按 3 听进度要「刚才在干什么」，2026-10-01）。"""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM transcript_events WHERE task_id = ? AND kind = ?"
+                " ORDER BY seq DESC LIMIT 1",
+                (task_id, kind),
+            ).fetchone()
+        return self._row_to_event(row) if row is not None else None
+
     def list_session_events(
         self, session_id: str, *, after: int = 0, limit: int = 500
     ) -> list[TranscriptEvent]:

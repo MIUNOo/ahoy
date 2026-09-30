@@ -54,6 +54,7 @@
 		6C59E24314BD34F81E73F9E4 /* JSONValue.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AC7A4BA33A1349427897DB6 /* JSONValue.swift */; };
 		6FBE709F41A986B1E099F3B2 /* ClientFrame.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4695B7022AECE71D15C56167 /* ClientFrame.swift */; };
 		71E467CFEB3688F3479B7831 /* PairingSource.swift in Sources */ = {isa = PBXBuildFile; fileRef = C2E5AF2CDF0B934BB01DE5C0 /* PairingSource.swift */; };
+		71F669E18200A1BA3B9262BD /* CallStartTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6CA22E2005E3705BB9E3D77D /* CallStartTests.swift */; };
 		7451B832704DBC5AB5E50AE7 /* ClientFrame.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4695B7022AECE71D15C56167 /* ClientFrame.swift */; };
 		75AD0FC93F43E1881414846B /* TranscriptRowView.swift in Sources */ = {isa = PBXBuildFile; fileRef = DBC6F2D5476F5227F3DAC3BF /* TranscriptRowView.swift */; };
 		76655AE4047B94495D47F52E /* AudioIO.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1BAD3E7E13C084515D4099C8 /* AudioIO.swift */; };
@@ -138,6 +139,7 @@
 		63B89F6B34231503FAEC6DB9 /* PairingCard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PairingCard.swift; sourceTree = "<group>"; };
 		668443A9559FCE941019002F /* MainThread.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MainThread.swift; sourceTree = "<group>"; };
 		69D0B33B6239D9A34D5E2AD7 /* SayAbortTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SayAbortTests.swift; sourceTree = "<group>"; };
+		6CA22E2005E3705BB9E3D77D /* CallStartTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CallStartTests.swift; sourceTree = "<group>"; };
 		6D0C3AEEA4A421CC3D1F197F /* TaskServerProbe.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TaskServerProbe.swift; sourceTree = "<group>"; };
 		75FBBC81187142A967B1BDDA /* ServerFrame.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ServerFrame.swift; sourceTree = "<group>"; };
 		84238F7B2D9352AE910CFAA6 /* UplinkTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UplinkTests.swift; sourceTree = "<group>"; };
@@ -194,6 +196,7 @@
 			children = (
 				2762E5AEE902DEF193F0A61C /* AutoApproveTests.swift */,
 				5F1D4D148A4EF926524815BB /* CallModeTests.swift */,
+				6CA22E2005E3705BB9E3D77D /* CallStartTests.swift */,
 				F58481B973EA501924EFDD63 /* ConnectionTests.swift */,
 				C1E727FEA826D375F0374767 /* ConsoleHomeTests.swift */,
 				9697AAA64008234F872A0B79 /* ConsolePairingTests.swift */,
@@ -482,6 +485,7 @@
 				86BB097EA59164CD8755BB37 /* AutoApproveTests.swift in Sources */,
 				9C50686AFF79A3BC470AC32A /* CallMode.swift in Sources */,
 				8403025BA0315BFE72A5B36E /* CallModeTests.swift in Sources */,
+				71F669E18200A1BA3B9262BD /* CallStartTests.swift in Sources */,
 				7451B832704DBC5AB5E50AE7 /* ClientFrame.swift in Sources */,
 				D8E98DB51F61C2261E19B2AD /* ConnectionFailure.swift in Sources */,
 				43D048D10FE3406F9DEDBD2F /* ConnectionTests.swift in Sources */,

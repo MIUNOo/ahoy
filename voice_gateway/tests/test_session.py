@@ -149,6 +149,10 @@ _DEFAULT_VAD = object()
 
 def _session(conn, *, asr=None, tts=None, vad=_DEFAULT_VAD, **kw):
     # vad=None 是 App 的按住说话模式，不能被 ``or`` 悄悄换成 FakeVad。
+    # 持续通话「接通中要等手机送来真声音」（2026-09-30）默认不等：专测门和播报的
+    # 用例拿全 0 帧当「安静」，等的话它们永远接不通。专测接通中的用例
+    # （test_call_connecting.py）显式传真实的帧数。
+    kw.setdefault("call_uplink_ready_frames", 0)
     session = CallSession(
         conn,
         _ctx(),

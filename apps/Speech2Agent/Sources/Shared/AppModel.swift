@@ -1117,7 +1117,10 @@ final class AppModel: ObservableObject {
         inCall = true
         callGreet = greet
         callStartSent = false
-        callPhase = greet ? .listening : .speaking
+        // 拨出去那一刻就是「正在接通…」（2026-09-30）：以前写的是「在听你说」，
+        // 服务端的问候语一开念又跳成「agent 在说」，状态栏闪一下，门其实一直关着。
+        // 接听回拨转过来的那一刻汇报正在念，照旧写「agent 在说」。
+        callPhase = CallPhase.initial(greet: greet)
         let now = Date()
         callStartedAt = now
         callIdle = CallIdleClock(startedAt: now)

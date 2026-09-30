@@ -91,8 +91,9 @@ class SpeechGate:
         self._ring: deque[bytes] = deque(maxlen=self.preroll_frames or 1)
         self._open = False
         self._silent = 0
-        # 被强制关门之后（半双工、超时闸），要先等到一段不是人声的帧才许
-        # 再开——否则 agent 一念完、回声的尾巴还在，门立刻又开了。
+        # 被 force_close 之后（超时闸、松开按住打断、挂断），要先等到一段不是
+        # 人声的帧才许再开——不然一直有人声（电视）就一直烧。**半双工闭嘴不再
+        # 走这条**（2026-09-30），见 feed 里 muted 那一支。
         self._need_silence = False
 
     @property
@@ -102,7 +103,19 @@ class SpeechGate:
     def feed(self, pcm: bytes, *, voiced: bool, muted: bool) -> list[GateStep]:
         """喂一帧。``voiced``：VAD 此刻认为有人声；``muted``：agent 在说话。"""
         if muted:
-            steps = self.force_close()
+            # 半双工 / agent 在忙：开着就关，但**不要求**解除之后先安静一下
+            # （2026-09-30 推翻 2026-09-28 的「被闭嘴过就先等一帧安静」）。
+            # 真机：agent 念完、回声保护期一过用户就接着说「删掉这个 test 文件」，
+            # 「删掉」两个字全是人声、被那条规则当成回声尾巴整段扔了（连预录缓冲
+            # 都没进），门在「删掉」和「这个」之间那口气上才开，ASR 只听到「这个
+            # test 文件。」。回声的防线是解除时刻本身（按手机播完 + 回声保护期算，
+            # 见 CallSession._half_duplex_hold）和 echo_guard 的文字比对；VAD 的
+            # 收尾只拖 64ms，保护期 600ms 过完它看到的已经是此刻的真声音。
+            steps: list[GateStep] = []
+            if self._open:
+                self._open = False
+                self._silent = 0
+                steps.append(GateStep(GateAction.CLOSE))
             # 闭嘴期间的音频一律不留：预录缓冲里要是存着回声，开门时就会
             # 被当成用户开口前那 300ms 补进去。
             self._ring.clear()
@@ -111,6 +124,10 @@ class SpeechGate:
         if not self._open:
             if self._need_silence:
                 if voiced:
+                    # 这句还在往下说（超时强制收尾、松开按住打断之后）：留着当预录，
+                    # 别让下一句开头的字没了——但门等到一口气之后才开。
+                    if self.preroll_frames:
+                        self._ring.append(pcm)
                     return []
                 self._need_silence = False
             if not voiced:

@@ -249,6 +249,7 @@ struct SessionView: View {
         case .speaking: return .blue
         case .working, .waiting: return .orange
         case .listening, .thinking: return .green
+        case .connecting: return .secondary
         }
     }
 

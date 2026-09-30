@@ -98,17 +98,51 @@ class TestHalfDuplex:
         assert actions(steps) == [GateAction.CLOSE]
         assert not gate.is_open
 
-    def test_echo_tail_after_unmute_does_not_reopen(self):
-        """念完了、闭嘴解除了，但 VAD 还觉得有人声（回声尾巴）——得先等到一帧
-        安静才许开。"""
+    def test_speech_right_after_unmute_opens_at_once(self):
+        """2026-09-30 推翻「闭嘴解除后先等一帧安静」：真机上用户在回声保护期一过
+        就接着说「删掉这个 test 文件」，「删掉」两个字被那条规则整段扔了，ASR 只
+        听到「这个 test 文件。」。解除时刻（手机播完 + 保护期）本身就是回声防线，
+        解除之后的人声当场开门。"""
         gate = SpeechGate()
         for _ in range(10):
             gate.feed(frame(5), voiced=True, muted=True)
-        assert gate.feed(frame(5), voiced=True, muted=False) == []
-        assert gate.feed(frame(5), voiced=True, muted=False) == []
-        gate.feed(frame(0), voiced=False, muted=False)
         steps = gate.feed(frame(6), voiced=True, muted=False)
+        assert actions(steps) == [GateAction.OPEN, GateAction.FEED]
+        assert steps[1].pcm == frame(6), "闭嘴期间的帧（回声）一帧都不进预录"
+
+    def test_first_words_after_unmute_are_all_kept(self):
+        """交互序列：agent 念完 → 保护期 → 安静两帧 → 用户开口「删掉」→ 换口气 →
+        「这个 test 文件」。门在「删掉」第一帧就开，整句一个字不丢。"""
+        gate = SpeechGate(preroll_ms=300, hangover_ms=800)
+        for _ in range(50):
+            gate.feed(frame(9), voiced=True, muted=True)  # 念着 + 回声保护期
+        gate.feed(frame(0), voiced=False, muted=False)
+        gate.feed(frame(0), voiced=False, muted=False)
+        sent = b""
+        opened_at = None
+        words = [(frame(1), True)] * 20 + [(frame(0), False)] * 6 + [(frame(2), True)] * 40
+        for i, (pcm, voiced) in enumerate(words):
+            for step in gate.feed(pcm, voiced=voiced, muted=False):
+                if step.action is GateAction.OPEN and opened_at is None:
+                    opened_at = i
+                if step.action is GateAction.FEED:
+                    sent += step.pcm
+        assert opened_at == 0, "「删掉」第一帧就开门"
+        assert sent.count(frame(1)) == 20, "「删掉」一帧不丢"
+        assert sent.count(frame(2)) == 40
+        assert frame(9) not in sent
+
+    def test_explicit_force_close_still_waits_for_a_breath(self):
+        """超时强制收尾（一直有人声，比如电视）之后仍然要先安静一下才重开——
+        但这段人声留进预录，下一句开头不丢。"""
+        gate = SpeechGate(preroll_ms=100)
+        gate.feed(frame(1), voiced=True, muted=False)
+        gate.force_close()
+        assert gate.feed(frame(3), voiced=True, muted=False) == []
+        gate.feed(frame(0), voiced=False, muted=False)
+        steps = gate.feed(frame(4), voiced=True, muted=False)
         assert actions(steps)[0] is GateAction.OPEN
+        assert frame(3) in steps[1].pcm
 
     def test_muted_audio_does_not_leak_into_preroll(self):
         gate = SpeechGate(preroll_ms=300)

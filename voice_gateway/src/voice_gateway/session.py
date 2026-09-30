@@ -46,7 +46,13 @@ from .transport import (
 from .taskclient import interrupt_failure_message
 from .tts import TtsClient, TtsError
 from .tts_cache import TtsBudgetExceeded
-from .uplink import NO_AUDIO_MESSAGE, CallUplinkStats, UtteranceTally
+from .uplink import (
+    DIGITAL_SILENCE_PEAK,
+    NO_AUDIO_MESSAGE,
+    CallUplinkStats,
+    UtteranceTally,
+    pcm_peak,
+)
 from .vad import VadEvent, VoiceActivityDetector
 
 # 持续通话开始后多久做一次「上行体检」：到点把收到多少帧、峰值多少、VAD 最高
@@ -111,6 +117,18 @@ PHASE_WORKING = "working"
 # 屏幕按钮。App 状态栏写「等你批准 · 按 1 批准 2 拒绝」。老 App 不认这一档，
 # 会当成「在听你说」。
 PHASE_WAITING = "waiting"
+# 正在接通（2026-09-30）：通话刚建起来，问候语还没念完、或者手机的麦克风还没送来
+# 真声音（iPhone 上系统电话一切换，兜底采集先送一两秒全 0，App 重起采集之后才有
+# 声音）。门关着，状态栏写「正在接通…」，不再先闪一下「在听你说」。老 App 不认
+# 这一档，会当成「在听你说」——和以前一样。
+PHASE_CONNECTING = "connecting"
+
+# 连着收到这么多帧**不是数字静音**的音频，才算手机的麦克风真接上了（100ms）。
+UPLINK_READY_FRAMES = 5
+# 「接通中」最多挂这么久：手机的麦克风一直只送全 0（或者一帧都不送），也不能让
+# 状态栏永远停在「正在接通…」。到点放开、打一行 warning——那种情况上行体检
+# （CALL_UPLINK_CHECK_SECONDS）已经给 App 发过横幅了。
+CONNECTING_MAX_SECONDS = 10.0
 
 # ── 过时的播报要撤回（2026-09-29）──────────────────────────
 #
@@ -230,6 +248,7 @@ class CallSession:
         call_preroll_ms: int = 300,
         call_hangover_ms: int = 800,
         call_unmute_guard_ms: int = 600,
+        call_uplink_ready_frames: int = UPLINK_READY_FRAMES,
         on_call_state: CallStateHook | None = None,
         on_notice: Callable[[str], Awaitable[None]] | None = None,
         agent_state: Callable[[], str | None] | None = None,
@@ -278,6 +297,12 @@ class CallSession:
         self._call_unmute_guard = call_unmute_guard_ms / 1000
         self._on_call_state = on_call_state
         self._call_active = False
+        # 正在接通（PHASE_CONNECTING）：手机的麦克风送来真声音了没有、问候语还等着念没有。
+        self._uplink_ready = True
+        self._uplink_real_run = 0
+        # 0 = 不等（单测里专测门的那些用例用它，省得每条都先灌 5 帧真声音）。
+        self._uplink_ready_frames = max(0, call_uplink_ready_frames)
+        self._greeting_pending = False
         self._gate: SpeechGate | None = None
         # 上一句念完的时刻：念完之后再闭门一小会儿，等手机那头的回声尾巴散掉。
         self._last_say_end: float | None = None
@@ -1480,6 +1505,9 @@ class CallSession:
             # 门都关着——状态栏不许写「在听你说」（2026-09-29 真机：首包慢了
             # 10 秒，网关一口气推完就报了「在听」，手机上汇报才开始响）。
             return PHASE_SPEAKING
+        if self._connecting() and not self._call_ptt:
+            # 通话刚建起来：问候语还没开念、或者手机麦克风还只送全 0（2026-09-30）。
+            return PHASE_CONNECTING
         if self._acting or (self._ptt_flush is not None and not self._ptt_flush.done()):
             return PHASE_THINKING
         if self._ptt_active:
@@ -1541,14 +1569,51 @@ class CallSession:
         self._call_active = True
         self._call_stats = CallUplinkStats()
         self._last_activity = time.monotonic()
+        # 正在接通（2026-09-30）：手机麦克风送来真声音、问候语念完之前门关着，
+        # 状态栏写「正在接通…」——以前这一刻直接发 listening，接着问候语一开念
+        # 又变 speaking，用户看到的是「在听你说」闪一下。
+        self._uplink_ready = self._uplink_ready_frames == 0
+        self._uplink_real_run = 0
+        self._greeting_pending = bool(greet and self._call_greeting)
         self._log.info("进入持续通话", t=self._t, 应一声=greet)
         self._call_tasks.append(
             asyncio.create_task(self._check_call_uplink(), name="call-uplink-check")
         )
+        self._call_tasks.append(
+            asyncio.create_task(self._connecting_deadline(), name="call-connecting")
+        )
         await self._publish_call_state()
-        if greet and self._call_greeting:
+        if self._greeting_pending:
             self._call_tasks.append(
-                asyncio.create_task(self.say(self._call_greeting), name="call-greeting")
+                asyncio.create_task(self._say_call_greeting(), name="call-greeting")
+            )
+
+    def _connecting(self) -> bool:
+        """通话还在「接通中」：麦克风没送来真声音，或者问候语还没开念。"""
+        return self._call_active and (not self._uplink_ready or self._greeting_pending)
+
+    async def _say_call_greeting(self) -> None:
+        try:
+            await self.say(self._call_greeting)
+        finally:
+            self._greeting_pending = False
+            await self._publish_call_state()
+
+    async def _mark_uplink_ready(self, why: str, *, warn: bool = False) -> None:
+        if self._uplink_ready:
+            return
+        self._uplink_ready = True
+        if warn:
+            self._log.warning(f"不再显示接通中：{why}", t=self._t)
+        else:
+            self._log.info(f"上行接通了：{why}", t=self._t)
+        await self._publish_call_state()
+
+    async def _connecting_deadline(self) -> None:
+        await asyncio.sleep(CONNECTING_MAX_SECONDS)
+        if self._call_active and not self._uplink_ready:
+            await self._mark_uplink_ready(
+                f"{CONNECTING_MAX_SECONDS:g} 秒了手机的麦克风还没送来真声音", warn=True
             )
 
     async def _stop_call(self, reason: str) -> None:
@@ -1568,6 +1633,8 @@ class CallSession:
             self._end_ptt()
             await self._finish_utterance("挂断时说到一半")
         self._call_active = False
+        self._uplink_ready = True
+        self._greeting_pending = False
         self._expected_reports.clear()
         self._heard_onset = None
         stats, self._call_stats = self._call_stats, None
@@ -1587,6 +1654,14 @@ class CallSession:
             pass
         if self._call_stats is not None:
             self._call_stats.note_in(pcm, getattr(vad, "last_probability", None))
+        if not self._uplink_ready:
+            # 接通中：等手机的麦克风送来连续几帧真声音（不是全 0）。
+            if pcm_peak(pcm) > DIGITAL_SILENCE_PEAK:
+                self._uplink_real_run += 1
+            else:
+                self._uplink_real_run = 0
+            if self._uplink_real_run >= self._uplink_ready_frames:
+                await self._mark_uplink_ready("手机的麦克风送来真声音了")
         if self._call_ptt:
             await self._call_ptt_audio(pcm)
             return
@@ -1599,7 +1674,10 @@ class CallSession:
             await self._publish_call_state()
             return
         # 门的规则表（gate.voice_gate_open）：agent 在说、或者任务在跑，门都关着。
-        muted = not voice_gate_open(self._agent_state_now(), speaking=self._agent_speaking())
+        # 接通中（问候语没念完、麦克风还没真声音）门也关着（2026-09-30）。
+        muted = self._connecting() or not voice_gate_open(
+            self._agent_state_now(), speaking=self._agent_speaking()
+        )
         for step in gate.feed(pcm, voiced=vad.is_speaking, muted=muted):
             if step.action is GateAction.OPEN:
                 now = time.monotonic()

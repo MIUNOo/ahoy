@@ -20,7 +20,10 @@
 3. **是子串，并且开口紧贴着那句播完**：``len(u) >= 4``、``u`` 是 ``s`` 的子串、开口
    时刻不晚于那句估计播完之后 ``ONSET_SECONDS`` 秒。回声的尾巴总是一开门就进来。
 4. **几乎相同**（ASR 把回声听错一两个字）：``len(u) >= 4``、和整句或某个分句
-   长度差不超过五分之一（至少容 1 个字）、相似度 ``>= FUZZY_RATIO``。
+   长度差不超过五分之一（至少容 1 个字）、相似度 ``>= FUZZY_RATIO``，**并且**
+   （2026-09-30）开口紧贴着那句播完、错的字数不超过每 8 个字 1 个——真机上用户
+   接 agent 的话「删掉这个 test 文件」（agent 刚说「你说"这个 test 文件"」）
+   被这一条当成回声扔过。
 
 **取舍**（宁可让用户偶尔重说一遍，也别让 agent 自己给自己派活）：
 
@@ -53,6 +56,9 @@ ONSET_SECONDS = 2.0
 MIN_CHARS = 4
 # 近似相同的阈值：4~5 个字允许错 1 个（0.8 = 4/5）。
 FUZZY_RATIO = 0.8
+# 近似规则最多容几个字错：每这么多个字容 1 个（至少 1 个）。8 个字以内只容 1 个，
+# 16 个字容 2 个（2026-09-30，见 RecentSpeech.match 里「错的字数也有上限」）。
+FUZZY_CHARS_PER_EDIT = 8
 # 最多记几句。一通电话里 12 秒之内念不了这么多句。
 MAX_RECENT = 16
 
@@ -125,11 +131,35 @@ class RecentSpeech:
                 return EchoMatch(item.text, "是其中一个分句")
             if tight and u in item.norm:
                 return EchoMatch(item.text, "是刚念完那句的一截")
+            if not tight:
+                # 近似规则只管「开口紧贴着播完」的（2026-09-30）：回声是跟着播放
+                # 同时进来的，门一开就在；隔了好几秒才开口、又只是「差不多」，
+                # 多半是用户在接 agent 的话。
+                continue
             for cand in (item.norm, *item.parts):
                 # 只认「长度差不多、错了一两个字」：长度差得多的是截了一段，
                 # 那归上面的子串规则管（它要求开口紧贴着播完）。
                 if abs(len(cand) - len(u)) > max(1, len(cand) // 5):
                     continue
-                if SequenceMatcher(None, u, cand).ratio() >= FUZZY_RATIO:
+                if SequenceMatcher(None, u, cand).ratio() < FUZZY_RATIO:
+                    continue
+                # 错的字数也有上限（2026-09-30）：真机上 agent 问「你说"这个 test
+                # 文件"……想怎么处理」，用户答「删掉这个 test 文件」——10 个字差 2 个，
+                # 相似度正好 0.8，被当成回声扔了，用户只好再说一遍。ASR 把回声听错
+                # 通常是零星一个字；用户接话则是把 agent 的原话换掉一整个词。
+                if _edits(u, cand) <= max(1, len(cand) // FUZZY_CHARS_PER_EDIT):
                     return EchoMatch(item.text, "几乎相同")
         return None
+
+
+def _edits(a: str, b: str) -> int:
+    """编辑距离（增删改各算一次）。句子都很短，朴素 DP 足够。"""
+    if a == b:
+        return 0
+    prev = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        cur = [i]
+        for j, cb in enumerate(b, 1):
+            cur.append(min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (ca != cb)))
+        prev = cur
+    return prev[-1]

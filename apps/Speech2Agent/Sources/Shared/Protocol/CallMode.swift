@@ -16,6 +16,10 @@ enum CallPhase: String, Equatable, Sendable {
     /// 任务停下来等你决定，门也关着（2026-09-28 晚）：只认拨号键 1 / 2 / 5 和
     /// 屏幕上的按钮。按住打断 = 拒绝这次请求、停掉任务、录新指令。
     case waiting
+    /// 正在接通（2026-09-30）：拨出去到「问候语念完、麦克风送上真声音」之间。门关着，
+    /// 这时说话 Mac 听不见——以前这一段先写「在听你说」、再跳「agent 在说」，
+    /// 用户照着开口，第一句就被吞了。
+    case connecting
 
     init(wire: String) {
         self = CallPhase(rawValue: wire) ?? .listening
@@ -23,6 +27,7 @@ enum CallPhase: String, Equatable, Sendable {
 
     var label: String {
         switch self {
+        case .connecting: return "正在接通…"
         case .listening: return "在听你说"
         case .thinking: return "在想"
         case .speaking: return "agent 在说"
@@ -31,13 +36,19 @@ enum CallPhase: String, Equatable, Sendable {
         }
     }
 
+    /// 刚发起 / 刚接起一通电话、服务端的 `call_state` 还没到时状态栏写什么。
+    /// 外呼：正在接通（门关着，问候语还没念）。接听回拨转过来的：汇报正在念。
+    static func initial(greet: Bool) -> CallPhase {
+        greet ? .connecting : .speaking
+    }
+
     /// 状态栏实际显示哪一档。服务端的 `call_state` 只在它那边的状态变化时才来，
     /// 而 agent 开始干活 / 停下来等你的消息（`session_event`）App 这边可能先到——
     /// 那一刻服务端还说「在听」，门其实已经关了。门关着的两档（干活 / 等你）
     /// 以 App 看得到的会话状态为准；服务端说「在想」「在说」时照服务端。
     static func shown(wire: CallPhase, agent: AgentActivity) -> CallPhase {
         switch wire {
-        case .thinking, .speaking:
+        case .thinking, .speaking, .connecting:
             return wire
         case .listening, .working, .waiting:
             switch agent {

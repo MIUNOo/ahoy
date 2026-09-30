@@ -168,6 +168,33 @@ class PendingDecision:
 
 
 @dataclass(frozen=True, slots=True)
+class SessionProgress:
+    """按 3 听进度：一个 agent 会话此刻在干什么（2026-10-01 第九轮）。
+
+    ``state``：idle / queued / running / waiting / unheard（做完了汇报还没念）。
+    老 task-server 没有这个接口时网关退回全局的 ``/status``，``state`` 是空串。
+    """
+
+    spoken: str
+    state: str = ""
+    task_id: str | None = None
+    status: str | None = None
+    waiting_kind: str | None = None
+    others_waiting: int = 0
+
+    @classmethod
+    def of(cls, data: dict) -> SessionProgress:
+        return cls(
+            spoken=data.get("spoken") or "",
+            state=data.get("state") or "",
+            task_id=data.get("task_id"),
+            status=data.get("status"),
+            waiting_kind=data.get("waiting_kind"),
+            others_waiting=int(data.get("others_waiting") or 0),
+        )
+
+
+@dataclass(frozen=True, slots=True)
 class PendingAnnouncement:
     task_id: str
     status: str
@@ -257,6 +284,12 @@ class TaskClient:
 
     async def status(self) -> SpokenReply:
         return SpokenReply.of(await self._get("/status"))  # type: ignore[arg-type]
+
+    async def session_progress(self, agent_session_id: str) -> SessionProgress:
+        """一个会话的进度（``GET /sessions/{id}/progress``，2026-10-01）。"""
+        return SessionProgress.of(
+            await self._get(f"/sessions/{agent_session_id}/progress")  # type: ignore[arg-type]
+        )
 
     async def approve(self, task_id: str) -> SpokenReply:
         return SpokenReply.of(await self._post(f"/tasks/{task_id}/approve"))

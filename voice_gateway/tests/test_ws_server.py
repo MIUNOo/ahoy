@@ -1178,6 +1178,9 @@ class TestGreetingWaitsForTheSessionPage:
             async def expect_report(self, task_id: str) -> None:
                 pass
 
+            def retract_progress(self, task_id, status) -> None:
+                pass
+
             async def run(self) -> None:
                 for msg in script:
                     await self.on_control(msg)
@@ -1322,6 +1325,9 @@ class TestGreetingWaitsForTheSessionPage:
                     await after()
 
             async def expect_report(self, task_id: str) -> None:
+                pass
+
+            def retract_progress(self, task_id, status) -> None:
                 pass
 
             async def run(self) -> None:

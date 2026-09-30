@@ -63,6 +63,16 @@ def _fixed_phrases() -> frozenset[str]:
         WAITING_IGNORES_VOICE,
     )
 
+    from .recall import (
+        NOTHING_TO_REPEAT,
+        REPEAT_ALLOWED,
+        REPEAT_AUTO,
+        REPEAT_CANCELLED,
+        REPEAT_CHOSEN,
+        REPEAT_DENIED,
+        REPEAT_HANDLED,
+    )
+
     return frozenset(
         {
             # ── 网关自己的字面量 ──
@@ -88,6 +98,16 @@ def _fixed_phrases() -> frozenset[str]:
             "刚才没说什么。",
             "现在没有可选的问题。",
             "抱歉，后台服务连不上，稍后再试。",
+            # 按 3 进度 / 按 0 重听（2026-10-01 第九轮）
+            NOTHING_TO_REPEAT,
+            REPEAT_ALLOWED,
+            REPEAT_DENIED,
+            REPEAT_CHOSEN,
+            REPEAT_AUTO,
+            REPEAT_CANCELLED,
+            REPEAT_HANDLED,
+            "现在没有在做的事。",
+            "现在没有在跑的任务。",
             # session.py 的兜底
             "抱歉，这个按键没处理成功。",
             "抱歉，我这边出了点问题。",
@@ -105,9 +125,11 @@ def _fixed_phrases() -> frozenset[str]:
 
 def _fixed_suffixes() -> tuple[str, ...]:
     from .dialog import APP_DECISION_HELP, HOTKEY_HELP, REPORT_DONE
+    from .recall import WAITING_HELP_TAILS
 
     # 顺序无所谓：split_fixed 会反复剥，直到尾巴不再是其中任何一个。
-    return (REPORT_DONE, HOTKEY_HELP, APP_DECISION_HELP)
+    # 进度「在等你」那几句末尾的按键提示也是固定尾巴（2026-10-01）。
+    return (REPORT_DONE, HOTKEY_HELP, APP_DECISION_HELP, *WAITING_HELP_TAILS)
 
 
 FIXED_PHRASES: frozenset[str] = frozenset()

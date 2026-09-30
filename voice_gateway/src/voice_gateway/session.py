@@ -174,6 +174,18 @@ REPORT_CUT = "cut"
 # 走 say() 的播放锁，照样排在这段汇报后面念，不抢音频通道。
 IMMEDIATE_DIGITS = frozenset({"5"})
 
+# 按 3 听进度 / 按 0 重听（2026-10-01 第九轮）。这两个键的回话不是按下那一刻就拼好
+# 的快照，而是**轮到它念的那一刻**（拿到播放锁之后）才现查现拼（:class:`LazySpeech`）：
+# 按下时要是正在念一条汇报，等它念完再去问进度，念出来的才是此刻的真话。
+PROGRESS_DIGIT = "3"
+REPEAT_DIGIT = "0"
+# 按 0 让正在念的那条从头来：这么短的间隔里又按了一次，当作同一下（连按去重）。
+RESTART_DEBOUNCE_SECONDS = 0.8
+# 进度 / 重听排着队时，有一条汇报已经认领了（或者 task 事件说马上要念）：先让它念，
+# 最多等这么久（比「等汇报被认领」的 5 秒兜底多一点）。
+LAZY_WAIT_FOR_REPORT_SECONDS = 6.0
+LAZY_KEY_FAILED = "抱歉，这个按键没处理成功。"
+
 # 半双工「为什么此刻门关着」的几种理由（:meth:`CallSession._half_duplex_hold`）。
 # 前四种状态栏都写「agent 在说」，最后一种写「在想」。
 HOLD_SAYING = "在合成或推送"
@@ -181,6 +193,55 @@ HOLD_CLAIMED = "汇报已认领，准备念"
 HOLD_PLAYOUT = "手机还在播"
 HOLD_GUARD = "回声保护期"
 HOLD_EXPECTING = "等汇报被认领"
+
+
+# 回放留着的音频时一次吐多大一片（Player 自己按 20ms 切帧限速）。
+REPLAY_CHUNK_BYTES = 3200
+
+
+class _Tee:
+    """一句话的音频源，可以从头再读一遍（按 0 从头重念，2026-10-01）。
+
+    底下的生成器（TTS 流或者留着的 PCM）只读一次；读过的片段存在 ``chunks`` 里，
+    每个 :meth:`reader` 都从第 0 片开始：先吐存着的，吐完了再去底下要新的。
+    ``complete`` = 底下那条流正常读到了头（没被撤回、没被关掉）。
+    """
+
+    def __init__(self, source: AsyncIterator[bytes]) -> None:
+        self._source = source
+        self.chunks: list[bytes] = []
+        self.complete = False
+        self._ended = False
+        self._lock = asyncio.Lock()
+
+    async def reader(self) -> AsyncIterator[bytes]:
+        index = 0
+        while True:
+            if index < len(self.chunks):
+                yield self.chunks[index]
+                index += 1
+                continue
+            if self._ended:
+                return
+            async with self._lock:
+                if index < len(self.chunks) or self._ended:
+                    continue
+                try:
+                    chunk = await self._source.__anext__()
+                except StopAsyncIteration:
+                    self._ended = True
+                    self.complete = True
+                    return
+                except BaseException:
+                    self._ended = True
+                    raise
+                self.chunks.append(chunk)
+
+    async def aclose(self) -> None:
+        self._ended = True
+        aclose = getattr(self._source, "aclose", None)
+        if aclose is not None:
+            await aclose()
 
 
 @dataclass(eq=False)
@@ -205,16 +266,50 @@ class ReportTopic:
     # 走完了「念 → 撤回检查 → 确认句」这一段：再撤回它已经没人替它念确认了。
     closed: bool = False
     retracted: asyncio.Event = field(default_factory=asyncio.Event)
+    # report：分发器念的汇报 / 请求（以及按 0 重听它）；progress：按 3 念的进度
+    # （2026-10-01）。进度说的是「那个任务此刻在 status」，任务一换状态它就过时了
+    # （:meth:`CallSession.retract_progress`）；说的是「在等你批准」的那种进度同时也
+    # 是一条「等你决定」，决定下来照样按 :meth:`CallSession.retract` 撤回、念确认。
+    kind: str = "report"
 
     @property
     def is_decision(self) -> bool:
         return self.status in DECISION_STATUSES
 
 
+@dataclass(eq=False)
+class SpeechItem:
+    """一段要念的话，以及怎么念（2026-10-01 第九轮）。
+
+    - ``audio``：有就直接回放这段 PCM，不走 TTS（按 0 重听、连按 3 进度没变）；
+    - ``topic``：这段话说的是哪件事，过时了就撤回（见 :class:`ReportTopic`）；
+    - ``remember``：完整念完之后把这段音频交回去（下次重听直接回放）。被打断、
+      被撤回、挂断截掉的不交——半句话存下来以后每次都只念半句；
+    - ``restartable``：念着的时候按 0 从头重念它（汇报、请求、进度都是；
+      「还没有可以重听的内容」这种固定句不是）。
+    """
+
+    text: str
+    audio: bytes | None = None
+    topic: ReportTopic | None = None
+    remember: Callable[[bytes], None] | None = None
+    restartable: bool = True
+
+
+@dataclass(eq=False)
+class LazySpeech:
+    """按 3 / 按 0 的回话：**拿到播放锁之后**才调 ``prepare`` 现查现拼（2026-10-01）。
+
+    ``prepare`` 返回 ``None`` = 什么都不念。
+    """
+
+    prepare: Callable[[], Awaitable[SpeechItem | None]]
+
+
 Responder = Callable[[str], Awaitable[str | None]]
 # (是否在持续通话中, 阶段)
 CallStateHook = Callable[[bool, str], Awaitable[None]]
-DtmfHandler = Callable[[str], Awaitable[str | None]]
+DtmfHandler = Callable[[str], Awaitable["str | LazySpeech | None"]]
 # App 字幕回推用的钩子，SIP 路径不传（AudioSocket 没有文本信道）。
 AsrHook = Callable[[Transcript], Awaitable[None]]
 SayHook = Callable[[str], Awaitable[None]]
@@ -259,7 +354,20 @@ class CallSession:
         on_interrupt: Callable[[], Awaitable[None]] | None = None,
         on_say_abort: Callable[[str], Awaitable[None]] | None = None,
         on_call_started: Callable[[], None] | None = None,
+        lazy_digits: frozenset[str] = frozenset(),
     ) -> None:
+        # ── 按 3 进度 / 按 0 重听（2026-10-01 第九轮）────────────
+        # 这几个键的 dtmf_handler 回的是 LazySpeech：排在播放锁上，轮到了才现查现念；
+        # 念着汇报时按 0 从头重念这一条、按 3 排到它后面；连按去重。App 路径传
+        # {"3", "0"}，SIP 路径不传（照老规矩）。
+        self._lazy_digits = lazy_digits
+        # 已经按下、还没轮到念的键（同一个键再按一次就丢掉）。
+        self._lazy_queued: set[str] = set()
+        # 正在念的是哪个键的回话。
+        self._lazy_current: str | None = None
+        # 此刻正在念的那句能不能被按 0 从头重念：能就是一个 Event，置位即重来。
+        self._current_restart: asyncio.Event | None = None
+        self._restart_at = 0.0
         # ── 过时的播报要撤回（2026-09-29）────────────────────
         # 排着队 / 正在念的播报各自说的是哪件事，见 ReportTopic。
         self._topics: list[ReportTopic] = []
@@ -480,6 +588,7 @@ class CallSession:
         topic: ReportTopic | None = None,
         *,
         ended: asyncio.Event | None = None,
+        remember: Callable[[bytes], None] | None = None,
     ) -> bool | str:
         """念一段话，念完了才做善后。
 
@@ -516,7 +625,10 @@ class CallSession:
                         原因=topic.reason,
                     )
                 else:
-                    spoken = await self._say_locked(text, topic=topic, ended=ended)
+                    # restartable：念着的时候按 0 = 从头重念这一条（2026-10-01）。
+                    spoken = await self._say_locked(
+                        text, topic=topic, ended=ended, remember=remember, restartable=True
+                    )
                     cut = self._last_say_cut
                 if topic is not None:
                     if topic.stale and topic.confirmation and not cut:
@@ -551,7 +663,12 @@ class CallSession:
         return spoken or stale
 
     async def report(
-        self, text: str, after=None, *, topic: ReportTopic | None = None
+        self,
+        text: str,
+        after=None,
+        *,
+        topic: ReportTopic | None = None,
+        remember: Callable[[bytes], None] | None = None,
     ) -> bool:
         """会话中途插播一段播报稿（M6 的 WS 回拨）。
 
@@ -576,7 +693,7 @@ class CallSession:
             # 等的那条汇报开念了：保持期到此为止。
             self._expected_reports.pop(topic.task_id, None)
         try:
-            return await self._speak_opening(text, after, topic, ended=ended)
+            return await self._speak_opening(text, after, topic, ended=ended, remember=remember)
         finally:
             if topic is not None:
                 self.untrack_report(topic)
@@ -735,7 +852,13 @@ class CallSession:
         """
         return any(t.is_decision and not t.stale for t in self._topics)
 
-    async def say(self, text: str, *, topic: ReportTopic | None = None) -> None:
+    async def say(
+        self,
+        text: str,
+        *,
+        topic: ReportTopic | None = None,
+        call_ended: asyncio.Event | None | object = ...,
+    ) -> None:
         """合成并播放一段话，边合成边播，全程可被打断。
 
         **念完必打一行账**（M7）：真机上反复出现「文字出来了、声音没有」，
@@ -750,7 +873,12 @@ class CallSession:
             # 稿子被上游清洗成空串时，这是唯一的线索。
             self._log.warning("没有内容可念", t=self._t)
             return
-        ended = self._call_ended_event if self._call_active else None
+        # call_ended：这句属于哪一通电话（按键在通话里按下、回话挂断之后才出来的，
+        # 由 on_dtmf 在按下那一刻取好传进来；2026-10-01）。不传就按此刻算。
+        if call_ended is ...:
+            ended = self._call_ended_event if self._call_active else None
+        else:
+            ended = call_ended  # type: ignore[assignment]
         async with self._speaking:
             await self._say_locked(text, topic=topic, ended=ended)
         await self._publish_call_state()
@@ -761,12 +889,20 @@ class CallSession:
         *,
         topic: ReportTopic | None = None,
         ended: asyncio.Event | None = None,
+        audio: bytes | None = None,
+        remember: Callable[[bytes], None] | None = None,
+        restartable: bool = False,
     ) -> bool:
         """:meth:`say` 的本体，调用方已经拿着播放锁。
 
         返回 False 只有一种情况：TTS 合成彻底失败（重连重试都用完了）。被打断、
         被撤回、到了花费上限只出文字、对端挂断都算 True——那些不是「没念出来
         就该再念一遍」的情况。
+
+        ``audio``（2026-10-01）：直接回放这段 PCM，不调 TTS（重听不再花钱）。
+        ``remember``：从头到尾完整念完才把音频交回去。``restartable``：念着的时候
+        按 0 从头重念（:meth:`request_restart`）——音频留在内存里从头再推一遍，
+        合成不重来、不多花一个字。
         """
         self._last_say_cut = False
         if not text.strip():
@@ -800,17 +936,54 @@ class CallSession:
                     synthesized += len(chunk)
                     yield chunk
 
-        chunks = timed()
+        async def replay():
+            nonlocal first_byte, synthesized
+            assert audio is not None
+            first_byte = 0.0
+            for offset in range(0, len(audio), REPLAY_CHUNK_BYTES):
+                if topic is not None and topic.stale:
+                    return
+                chunk = audio[offset : offset + REPLAY_CHUNK_BYTES]
+                synthesized += len(chunk)
+                yield chunk
+                await asyncio.sleep(0)
+
+        if audio is not None:
+            self._log.info("直接回放留着的音频，不合成", t=self._t, 字节=len(audio), 稿子=text[:30])
+        source = _Tee(replay() if audio is not None else timed())
         # 挂断时当场停（2026-09-30 问题 2）：_stop_call 置位它。
         cut = asyncio.Event()
         self._current_say_cut = cut
+        restart = asyncio.Event() if restartable else None
+        self._current_restart = restart
         await self._notify_say_start(text)
         self._saying_topic = topic
         await self._publish_call_state()
         result = None
         ok = True
+        restarts = 0
         try:
-            result = await self._play_retractable(chunks, topic, cut=cut)
+            while True:
+                result = await self._play_retractable(
+                    source.reader(), topic, cut=cut, restart=restart
+                )
+                if (
+                    restart is not None
+                    and restart.is_set()
+                    and not cut.is_set()
+                    and not (topic is not None and topic.stale)
+                ):
+                    # 按 0：从头重念这一条（2026-10-01）。App 先把缓冲清掉，再当成
+                    # 新的一句从头推——字幕照样有一帧 say_start。
+                    restart.clear()
+                    restarts += 1
+                    self._log.info("按 0：从头重念这一句", t=self._t, 第几次=restarts, 稿子=text[:30])
+                    await self._notify_say_abort("重听，从头念")
+                    self.player.drop_playout()
+                    await self._notify_say_end()
+                    await self._notify_say_start(text)
+                    continue
+                break
         except TtsBudgetExceeded:
             # 今天的合成字数到上限了：文字已经随 say_start 到了 App，
             # 这句只是不出声。人话横幅由 CachedTts 那边送。
@@ -831,12 +1004,15 @@ class CallSession:
             self._saying_topic = None
             if self._current_say_cut is cut:
                 self._current_say_cut = None
+            if self._current_restart is restart:
+                self._current_restart = None
             # 被打断时合成还开着：关掉它，别在后台接着要 TTS 的字。
             with contextlib.suppress(Exception):
-                await chunks.aclose()
+                await source.aclose()
             self._last_say_end = time.monotonic()
             hung_up = cut.is_set() and result is not PlaybackResult.COMPLETED
-            if topic is not None and topic.stale:
+            stale = topic is not None and topic.stale
+            if stale:
                 # 这句作废了：App 那边已经缓冲的也不许再响（say_end 之前到）。
                 await self._notify_say_abort(topic.reason or "这句说的事已经过去了")
                 self.player.drop_playout()
@@ -846,6 +1022,19 @@ class CallSession:
                 await self._notify_say_abort("挂断了")
                 self.player.drop_playout()
             self._last_say_cut = hung_up
+            if (
+                remember is not None
+                and result is PlaybackResult.COMPLETED
+                and source.complete
+                and not stale
+                and not hung_up
+                and source.chunks
+            ):
+                # 从头到尾念完了：音频交回去，下次重听直接回放（2026-10-01）。
+                try:
+                    remember(b"".join(source.chunks))
+                except Exception:
+                    self._log.exception("留音频的回调失败")
             RecentSpeech.finished(
                 spoken, max(self._last_say_end, self.player.playout_ends_at)
             )
@@ -854,23 +1043,56 @@ class CallSession:
             await self._notify_say_end()
         return ok
 
+    def request_restart(self) -> bool:
+        """按 0：正在念的是汇报 / 请求 / 进度的话，从头重念它（2026-10-01）。
+
+        返回有没有接下（没有正在念的、或者正在念的是确认句这类，返回 False，
+        调用方把「重听」排到后面）。刚重来过又按的（连按）接下但不再重来。
+        """
+        restart = self._current_restart
+        if restart is None:
+            return False
+        now = time.monotonic()
+        if restart.is_set() or now - self._restart_at < RESTART_DEBOUNCE_SECONDS:
+            self._log.info("连按 0，当作同一下", t=self._t)
+            return True
+        self._restart_at = now
+        restart.set()
+        return True
+
     async def _play_retractable(
         self,
         chunks: AsyncIterator[bytes],
         topic: ReportTopic | None,
         *,
         cut: asyncio.Event | None = None,
+        restart: asyncio.Event | None = None,
     ) -> PlaybackResult:
-        """播一句可能中途作废的话：播报过时撤回了、或者挂断了，就停，不等念完。"""
+        """播一句可能中途作废的话：播报过时撤回了、或者挂断了，就停，不等念完。
+
+        ``restart``（按 0 从头重念）也停，但**不取消**底下的合成：卡在等首包时
+        取消会把 TTS 那条流一起掐断，重来就没东西可念了。等首包到了、推第一帧
+        之前播放器自己看到打断就停（那时一个字都还没出去）。
+        """
         play = asyncio.create_task(self.player.play_stream(chunks), name="say-play")
         waits = [e for e in ((topic.retracted if topic is not None else None), cut) if e is not None]
         stoppers = {asyncio.create_task(e.wait(), name="say-stop") for e in waits}
+        restarter = (
+            asyncio.create_task(restart.wait(), name="say-restart") if restart is not None else None
+        )
         try:
-            done, _ = await asyncio.wait(
-                {play, *stoppers}, return_when=asyncio.FIRST_COMPLETED
-            )
+            watch = {play, *stoppers}
+            if restarter is not None:
+                watch.add(restarter)
+            done, _ = await asyncio.wait(watch, return_when=asyncio.FIRST_COMPLETED)
             if play in done:
                 return play.result()
+            if not (done & stoppers):
+                # 只是按 0 要从头来：停下这一遍，合成留着。
+                self.player.interrupt()
+                done, _ = await asyncio.wait({play, *stoppers}, return_when=asyncio.FIRST_COMPLETED)
+                if play in done:
+                    return play.result()
             # 撤回了。先温和地停：正在推帧的话下一帧之前就停（20ms 内），不会把
             # 一帧写到一半；卡在等 TTS 首包上的话等不到，直接取消。
             self.player.interrupt()
@@ -884,6 +1106,8 @@ class CallSession:
         finally:
             for stopper in stoppers:
                 stopper.cancel()
+            if restarter is not None:
+                restarter.cancel()
             if not play.done():
                 play.cancel()
                 with contextlib.suppress(asyncio.CancelledError, Exception):
@@ -1148,6 +1372,11 @@ class CallSession:
         """
         if self._dtmf_handler is None:
             return
+        # 这个键是在哪一通电话里按的（2026-10-01）：回话挂断之后才出来的就不念了。
+        ended = self._call_ended_event if self._call_active else None
+        if digit in self._lazy_digits:
+            await self._on_lazy_digit(digit, ended)
+            return
         if (
             self._report_in_progress
             and not self._report_takes_keys()
@@ -1164,7 +1393,120 @@ class CallSession:
             self._log.exception("按键处理失败", digit=digit)
             reply = "抱歉，这个按键没处理成功。"
         if reply:
-            await self.say(reply)
+            await self.say(reply, call_ended=ended)
+
+    async def _on_lazy_digit(self, digit: str, ended: asyncio.Event | None) -> None:
+        """按 3 / 按 0（2026-10-01 第九轮）。规则表见决策记录第九轮。
+
+        - 按 0，正在念的是汇报 / 请求 / 进度：从头重念这一条（不另排一遍）；
+        - 同一个键已经排着、还没轮到：这一下丢掉（连按去重）；按 3 时正在念的就是
+          进度：也丢掉（念的就是刚查的）；
+        - 其余：排到播放锁上，**不押后、不插队**——正在念的汇报念完才轮到它，
+          轮到了才现查现拼（:class:`LazySpeech`）。
+        """
+        if digit == REPEAT_DIGIT and self.request_restart():
+            self._log.info("按 0：正在念的这条从头重念", t=self._t)
+            return
+        if digit in self._lazy_queued:
+            self._log.info("连按去重：这个键的回话已经排着了", t=self._t, digit=digit)
+            return
+        if digit == PROGRESS_DIGIT and self._lazy_current == PROGRESS_DIGIT:
+            self._log.info("连按去重：正在念的就是进度", t=self._t)
+            return
+        self._lazy_queued.add(digit)
+        try:
+            try:
+                reply = await self._dtmf_handler(digit)  # type: ignore[misc]
+            except Exception:
+                self._log.exception("按键处理失败", digit=digit)
+                reply = LAZY_KEY_FAILED
+            if isinstance(reply, LazySpeech):
+                await self._say_lazy(reply, digit, ended)
+            elif reply:
+                self._lazy_queued.discard(digit)
+                await self.say(reply, call_ended=ended)
+        finally:
+            self._lazy_queued.discard(digit)
+
+    async def _say_lazy(self, lazy: LazySpeech, digit: str, ended: asyncio.Event | None) -> None:
+        """轮到了再拼、再念。一条汇报已经认领（或马上要念）时先让它。"""
+        deadline = time.monotonic() + LAZY_WAIT_FOR_REPORT_SECONDS
+        while (
+            (self._claimed_reports or self._expecting_report())
+            and not self._report_in_progress
+            and time.monotonic() < deadline
+        ):
+            await asyncio.sleep(0.02)
+        async with self._speaking:
+            self._lazy_queued.discard(digit)
+            if ended is not None and ended.is_set():
+                self._log.info("按键是在刚挂断的那通电话里按的，回话不念了", t=self._t, digit=digit)
+                return
+            self._lazy_current = digit
+            topic: ReportTopic | None = None
+            try:
+                try:
+                    item = await lazy.prepare()
+                except Exception:
+                    self._log.exception("按键回话没拼出来", digit=digit)
+                    item = SpeechItem(LAZY_KEY_FAILED, restartable=False)
+                if item is None or not item.text.strip():
+                    return
+                topic = item.topic
+                if topic is not None:
+                    self.track_report(topic)
+                await self._say_locked(
+                    item.text,
+                    topic=topic,
+                    ended=ended,
+                    audio=item.audio,
+                    remember=item.remember,
+                    restartable=item.restartable,
+                )
+                cut = self._last_say_cut
+                if topic is not None and topic.stale and topic.confirmation and not cut:
+                    # 念的是「在等你批准」、途中决定了：同一把锁里紧跟确认句。
+                    topic.generic = False
+                    self._log.info("念决定确认", t=self._t, task=topic.task_id, 稿子=topic.confirmation)
+                    await self._say_locked(topic.confirmation)
+            finally:
+                self._lazy_current = None
+                if topic is not None:
+                    topic.closed = True
+                    self.untrack_report(topic)
+        await self._publish_call_state()
+
+    def retract_progress(self, task_id: str | None, status: str | None) -> None:
+        """按 3 念的进度说的那个任务换了状态（做完了、出错了、又要批准了）：撤回，
+        不念确认——接下来那条汇报 / 请求由分发器照常念（2026-10-01）。
+
+        「在等你批准」那种进度不归这里管：决定下来由 :meth:`retract` 撤回并念确认。
+        """
+        if not task_id or not status:
+            return
+        for topic in list(self._topics):
+            if (
+                topic.kind != "progress"
+                or topic.stale
+                or topic.task_id != task_id
+                or topic.status == status
+                or topic.is_decision
+            ):
+                continue
+            topic.stale = True
+            topic.confirmation = None
+            topic.reason = f"进度过时：任务已经 {status}"
+            topic.retracted.set()
+            self._log.info(
+                "进度过时，撤回",
+                t=self._t,
+                task=task_id,
+                念的是=topic.status,
+                现在=status,
+                正在念=self._saying_topic is topic,
+            )
+            if self._saying_topic is topic:
+                self.player.interrupt()
 
     async def _flush_deferred_digit(self) -> None:
         digit, self._deferred_digit = self._deferred_digit, None

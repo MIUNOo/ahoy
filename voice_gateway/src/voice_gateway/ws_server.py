@@ -145,6 +145,7 @@ from .notifier import (
     ReportSpeechFailed,
     WsNotifier,
 )
+from .recall import KeyDesk, RecallBook, recall_book
 from .registry import CallContext
 from .session import DECISION_STATUSES, REPORT_CUT, CallSession, ReportTopic
 from .speech_policy import report_category
@@ -498,6 +499,11 @@ class AppClient:
         self.on_decision: Callable[[str | None, str | None, str | None, bool], Awaitable[None]] | None = None
         # 有一条汇报马上要念（task 事件先到了）：通话里先别开门、别闪「在听」。
         self.on_report_expected: Callable[[str], Awaitable[None]] | None = None
+        # ── 按 3 进度 / 按 0 重听（2026-10-01 第九轮）──────────
+        # 念汇报 / 请求时把它记成这个会话的「上一条」（重听用、音频念完留着）。
+        self.recall: KeyDesk | None = None
+        # 任务换了状态 (task_id, status)：按 3 念着的进度说的要是它，就撤回。
+        self.on_task_status: Callable[[str, str], None] | None = None
 
     # ── 下行 ────────────────────────────────────────────
 
@@ -690,6 +696,11 @@ class AppClient:
         status = str(data.get("status") or "")
         if task_id is None:
             return
+        if self.on_task_status is not None and status:
+            try:
+                self.on_task_status(task_id, status)
+            except Exception:
+                log.exception("on_task_status 钩子失败", task=task_id)
         decision = data.get("decision")
         if self.on_decision is not None:
             if isinstance(decision, str) and decision:
@@ -845,17 +856,25 @@ class AppClient:
                 kind=item.status,
             )
         topic = await self._track_decision_report(item)
+        # 记成这个会话的「上一条」（2026-10-01）：按 0 重听的就是它；念完整了音频留着。
+        memo = (
+            self.recall.remember_report(item, script, self.agent_session_id)
+            if self.recall is not None
+            else None
+        )
         if topic is not None and topic.stale:
             log.info("这条「要你批准」开念之前就已经决定了，不念", task=item.task_id)
         else:
             log.info(
                 "开始合成播报稿", task=item.task_id, 字数=len(script), 稿子=script[:60]
             )
+        extra: dict = {}
+        if topic is not None:
+            extra["topic"] = topic
+        if memo is not None:
+            extra["remember"] = memo.keep_audio
         try:
-            if topic is None:
-                spoken = await self.on_report(script, mark)
-            else:
-                spoken = await self.on_report(script, mark, topic=topic)
+            spoken = await self.on_report(script, mark, **extra)
         finally:
             if topic is not None and self.report_tracker is not None:
                 self.report_tracker.untrack_report(topic)
@@ -1375,10 +1394,18 @@ class DecisionFeedback:
     - 事件流先到一步、已经有人念了确认的，本连接这边不再念第二遍。
     """
 
-    def __init__(self, session: Callable[[], CallSession], client: AppClient) -> None:
+    def __init__(
+        self,
+        session: Callable[[], CallSession],
+        client: AppClient,
+        book: RecallBook | None = None,
+    ) -> None:
         self._session = session
         self._client = client
         self._tasks: set[asyncio.Task] = set()
+        # 重听那本账（2026-10-01）：决定记在说那条请求的「上一条」上，按 0 时念
+        # 「那条请求已经批准了」而不是原样重念。
+        self._book = book
 
     def local_confirmation(self, task_id: str | None, kind: str | None) -> str | None:
         """本连接自己做了个决定：撤回过时的播报，返回还得自己念的确认句（没有就 None）。"""
@@ -1399,6 +1426,10 @@ class DecisionFeedback:
         self, task_id: str | None, session_id: str | None, kind: str | None, local: bool
     ) -> None:
         session = self._session()
+        if self._book is not None:
+            self._book.note_decision(
+                task_id, session_id or (None if task_id else self._client.agent_session_id), kind
+            )
         if not local:
             session.retract(
                 task_id=task_id,
@@ -1419,6 +1450,12 @@ class DecisionFeedback:
         """拨号键的回话：做成了决定就换成固定确认句（正在念的请求接下了就不重复）。"""
         if decided is None:
             return reply
+        if self._book is not None:
+            self._book.note_decision(
+                decided.task_id,
+                None if decided.task_id else self._client.agent_session_id,
+                decided.kind,
+            )
         confirmation = self.local_confirmation(decided.task_id, decided.kind)
         if decided.remaining:
             tail = f"还有 {decided.remaining} 个等你处理。{APP_DECISION_HELP}"
@@ -1430,6 +1467,48 @@ class DecisionFeedback:
             task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await task
+
+
+PROGRESS_REPEAT_DIGITS = frozenset({"3", "0"})
+
+
+def app_dtmf_handler(
+    router: DialogRouter,
+    session: Callable[[], CallSession],
+    client: AppClient,
+    feedback: DecisionFeedback,
+    desk: KeyDesk | None = None,
+):
+    """App 这条连接上一个热键（屏幕按钮、通话里的拨号键——同一帧 ``hotkey``）怎么处理。
+
+    - 3 / 0（2026-10-01 第九轮）：交给 :class:`~voice_gateway.recall.KeyDesk`，回一个
+      ``LazySpeech``——轮到它念时才现查现拼，规则见 recall 模块；
+    - 其余走 DialogRouter；做成了决定就换成固定确认句（:class:`DecisionFeedback`）。
+    """
+
+    async def handle(digit: str):
+        if desk is not None and digit in PROGRESS_REPEAT_DIGITS:
+            lazy = desk.lazy(digit)
+            if lazy is not None:
+                return lazy
+        router.take_decision()
+        try:
+            reply = await router.handle_dtmf(digit)
+        finally:
+            # 按了 5（或者 1 / 2 让状态变了）：状态栏的「自动批准已开」跟上。
+            # 状态本身会随 session 事件变，这里只补「状态没变、开关变了」那一种。
+            # 放 finally：开关在服务端已经切了、网关这头却抛了异常时，
+            # 标记也得按真实状态刷（2026-09-30，之前抛了就不刷，关掉了
+            # 标记还挂着「已开」）。
+            await session().refresh_call_state()
+            if digit == "5":
+                # 通话外也要让「自动」按钮跟上真实状态——不管这次切成功
+                # 没有、网关这头有没有抛（2026-09-30）。
+                await client.send_auto_state()
+        decided = router.take_decision()
+        return feedback.dtmf_reply(reply, decided)
+
+    return handle
 
 
 class BudgetNotice:
@@ -1465,6 +1544,7 @@ def _make_session(
     on_interrupt=None,
     tasks: TaskClient | None = None,
     dtmf_handler=None,
+    lazy_digits: frozenset[str] = frozenset(),
 ) -> CallSession:
     on_asr, on_say_start, on_say_end = _notifiers(conn)
     return CallSession(
@@ -1500,6 +1580,7 @@ def _make_session(
         on_interrupt=on_interrupt,
         on_say_abort=_say_abort_notifier(conn),
         on_call_started=poke_dispatcher,
+        lazy_digits=lazy_digits,
     )
 
 
@@ -1617,26 +1698,20 @@ async def run_session(conn: WsConnection) -> None:
             router = DialogRouter(tasks, context.caller_number, voice_decisions=False)
             router.awaiting_decision = lambda: client.agent_status == AGENT_WAITING
 
-            # 决定下来之后：撤回过时的播报、念确认（2026-09-29）。
-            feedback = DecisionFeedback(lambda: session, client)
+            # 按 3 进度 / 按 0 重听（2026-10-01 第九轮）：只看这条连接绑着的会话。
+            desk = KeyDesk(
+                tasks,
+                lambda: client.agent_session_id or router.agent_session_id,
+                recall_book(),
+            )
+            client.recall = desk
+            # 说出口的「进度怎么样了」和按 3 同一份话术（只看绑着的会话）。
+            router.progress_text = desk.progress_text
 
-            async def handle_dtmf(digit: str) -> str | None:
-                router.take_decision()
-                try:
-                    reply = await router.handle_dtmf(digit)
-                finally:
-                    # 按了 5（或者 1 / 2 让状态变了）：状态栏的「自动批准已开」跟上。
-                    # 状态本身会随 session 事件变，这里只补「状态没变、开关变了」那一种。
-                    # 放 finally：开关在服务端已经切了、网关这头却抛了异常时，
-                    # 标记也得按真实状态刷（2026-09-30，之前抛了就不刷，关掉了
-                    # 标记还挂着「已开」）。
-                    await session.refresh_call_state()
-                    if digit == "5":
-                        # 通话外也要让「自动」按钮跟上真实状态——不管这次切成功
-                        # 没有、网关这头有没有抛（2026-09-30）。
-                        await client.send_auto_state()
-                decided = router.take_decision()
-                return feedback.dtmf_reply(reply, decided)
+            # 决定下来之后：撤回过时的播报、念确认（2026-09-29）。
+            feedback = DecisionFeedback(lambda: session, client, desk.book)
+
+            handle_dtmf = app_dtmf_handler(router, lambda: session, client, feedback, desk)
 
             async def interrupt_agent() -> None:
                 # 派活对准的是 router 那个会话（没 session_open 就派活时服务端
@@ -1657,12 +1732,14 @@ async def run_session(conn: WsConnection) -> None:
                 on_interrupt=interrupt_agent,
                 tasks=tasks,
                 dtmf_handler=handle_dtmf,
+                lazy_digits=PROGRESS_REPEAT_DIGITS,
             )
             client.on_agent_status = session.agent_state_changed
             # 过时的播报要撤回、汇报马上要念时别闪「在听」（2026-09-29）。
             client.report_tracker = session
             client.on_decision = feedback.on_decision
             client.on_report_expected = session.expect_report
+            client.on_task_status = session.retract_progress
             # 问候语的任务。留着引用有两个用处：不留的话 asyncio 只持弱引用，
             # 任务可能在念完前被回收；连接断了也要把它取消掉，否则 run_session
             # 已经返回了还有人在往一条死连接上推音频。

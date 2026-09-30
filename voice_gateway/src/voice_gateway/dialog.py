@@ -398,6 +398,9 @@ class DialogRouter:
         # 最近一次按键做成的决定（2026-09-29）。ws_server 读完就清：拿它把
         # task-server 那句回执换成固定确认句，并撤回正在念的那条「要你批准」。
         self.last_decision: DecisionMade | None = None
+        # 说出口的「进度怎么样了」用哪份话术（2026-10-01）：App 路径接成 KeyDesk 的
+        # 按会话进度（和按 3 同一份）；不接就是老的全局 /status（SIP 电话）。
+        self.progress_text: Callable[[], Awaitable[str]] | None = None
         # 决策处理期间再按键的挡板。电话上听不到反馈就会重复按，
         # 而重复的那几下曾经答"没有需要确认的任务"—— 明明刚批准成功。
         self._deciding = False
@@ -500,6 +503,8 @@ class DialogRouter:
             return "好的，有需要再打给我。"
 
         if decision.intent is Intent.STATUS:
+            if self.progress_text is not None:
+                return await self.progress_text()
             return (await self._client.status()).spoken
 
         if decision.intent is Intent.AUTO:

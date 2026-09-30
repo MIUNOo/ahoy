@@ -419,6 +419,31 @@ final class AudioIO: @unchecked Sendable {
     /// 最省事，全都是幂等操作。
     func resumeForeground() {
         queue.async { [self] in
+            #if os(iOS)
+            // **通话中回到前台只接上界面**（2026-09-30 问题 4）：锁屏接听、解锁回
+            // App 那一下以前整条 `repair()` 都跑——起主引擎、按「采集走引擎」去装
+            // tap（通话里被挡掉）。现在通话里一概不动会话和主引擎；兜底采集确实
+            // 没在跑才按既有规矩当场起一次（它不在音频图上，通话中允许）。
+            switch CaptureRecoveryPolicy.onForeground(
+                phase: callCapturePhase,
+                engineInputHopeless: engineInputHopeless,
+                captureRunning: captureSession?.isRunning ?? false
+            ) {
+            case .fullRepair:
+                break
+            case .nothing:
+                AppLog.info("响铃中回到前台：音频归系统来电，什么都不动，等接通")
+                return
+            case .captureOnly(let restart):
+                AppLog.info(
+                    "通话中回到前台：只接上界面，不碰会话、不起主引擎、不装 tap"
+                    + (restart ? "；兜底采集没在跑，当场起一次" : "；采集在跑，不动")
+                    + "。\(captureDiagnostics())"
+                )
+                if restart { reviveCaptureInCall(reason: "通话中回到前台，采集没在跑") }
+                return
+            }
+            #endif
             activateSession(reason: "回到前台")
             // 上一轮放弃过就再给一次机会：用户很可能正是去系统设置里把麦克风
             // 打开了才切回来的。
@@ -509,6 +534,16 @@ final class AudioIO: @unchecked Sendable {
             // 在 iPhone 15 上验过，不管用；而它每次都要把正在跑的主引擎停一下，
             // 纯属白折腾。通话内的报告音频改走下面这台全新的通话专用引擎。
             makeCallPlaybackEngine()
+            // 麦克风回到我们手上了（2026-09-30 问题 4）：响铃时兜底采集被系统来电
+            // 打断、重起被挡着的，这一刻当场起。采集在跑（哪怕还在送全 0）就交给
+            // 断流巡查，不在这一刻去拆它。
+            if CaptureRecoveryPolicy.startOnActivation(
+                engineInputHopeless: engineInputHopeless,
+                captureRunning: captureSession?.isRunning ?? false,
+                deferred: captureDeferredToCall
+            ) {
+                reviveCaptureInCall(reason: "CallKit 交出会话，麦克风回到我们手上")
+            }
             #endif
             // `repair()` 留着：它只补播、只把停着的引擎拉起来，不 stop、不换
             // 实例。通话中 `flushStash()` 会把响铃期间攒下的音频送进通话专用
@@ -583,6 +618,13 @@ final class AudioIO: @unchecked Sendable {
             let already = keepingAlive.withLock { $0 }
             guard already != on else { return }
             keepingAlive.withLock { $0 = on }
+            // 通话中（锁屏接听、通话里切后台）不为保活去起主引擎、挂静音（2026-09-30
+            // 问题 4）：进程有这通电话吊着，不会被回收；主 rig 通话里一根手指都不动。
+            // 只记下意愿，收线时 `endCallKitCall` → `repair()` → `restoreKeepAlive()` 补上。
+            guard CallKitAudioPolicy.mayTouchSession(callKitOwnsSession: callKitOwnsSession) else {
+                AppLog.info("值班保活\(on ? "开" : "关")：通话中不动主引擎，只记下，收线后补上")
+                return
+            }
             if on {
                 // `playbackWanted: true`：保活本来就是「一直播一段静音」，
                 // 它就是个播放需求。不给这个的话，麦克风权限被拒的机器上
@@ -840,6 +882,12 @@ final class AudioIO: @unchecked Sendable {
             engineInputHopeless: engineInputHopeless,
             captureRoute: captureRoute
         ) else { return false }
+        // 通话中不换实例（音频铁律 `mayReshapeGraph`）：通话里把兜底采集救回来那一下
+        // （2026-09-30）不许顺手把主 rig 换掉，收线之后的 `repair()` 会再走到这里。
+        guard CallKitAudioPolicy.mayReshapeGraph(callKitActive: callKitActive, isDidActivate: false) else {
+            AppLog.info("采集在用兜底，本该换纯播放引擎，但通话中不动音频图，收线后再换（\(reason)）")
+            return false
+        }
         AppLog.info(
             "采集已经在用 AVCaptureSession 兜底，播放引擎换成一台终身不碰 "
             + "inputNode 的纯播放引擎（\(reason)）"
@@ -1735,12 +1783,29 @@ final class AudioIO: @unchecked Sendable {
         // 间，播放节点上排着的整句播报跟着旧实例一起消失，而账本上 `scheduled`
         // 早就记满了。「字节全排进队列却一声不响」的形状正是这个。麦克风等收
         // 线之后再装：这通电话是来听播报的，不是来说话的。
+        #if os(iOS)
+        // 纯播放引擎在役时采集只走 `AVCaptureSession`，它不在音频图上：通话中照样
+        // 能起（2026-09-30 问题 4，以前这里一刀切，通话里采集死了就再没人起）。
+        // 响铃中不起（麦克风归系统来电）。
+        let installPlan = EngineInputAccessPolicy.plan(
+            rigIsPure: rig?.neverTouchInput ?? false, engineInputHopeless: engineInputHopeless
+        )
+        guard CaptureRecoveryPolicy.mayInstallInput(plan: installPlan, phase: callCapturePhase) else {
+            if callCapturePhase == .ringing {
+                AppLog.info("响铃中，先不装麦克风——麦克风归系统来电，接通后再装")
+            } else {
+                AppLog.info("通话中（\(callKitActive)），先不装麦克风 tap——动音频图会把正在播的这一句拆掉")
+            }
+            return
+        }
+        #else
         guard CallKitAudioPolicy.mayReshapeGraph(
             callKitActive: callKitActive, isDidActivate: false
         ) else {
             AppLog.info("通话中（\(callKitActive)），先不装麦克风 tap——动音频图会把正在播的这一句拆掉")
             return
         }
+        #endif
         guard Self.microphoneAuthorization == .authorized else {
             AppLog.warn("麦克风还没授权，这次进会话只能听不能说")
             return
@@ -2126,6 +2191,9 @@ final class AudioIO: @unchecked Sendable {
     private var lastCaptureRestartAt: TimeInterval?
     private var captureRestartsInARow = 0
     private var captureGaveUp = false
+    /// 响铃中想重起兜底采集、被挡下了（麦克风归系统来电）：`didActivate` 那一刻当场起
+    /// （2026-09-30，见 `CaptureRecoveryPolicy`）。
+    private var captureDeferredToCall = false
     private var captureHealthTimer: DispatchSourceTimer?
     private var captureObservers: [NSObjectProtocol] = []
 
@@ -2301,8 +2369,30 @@ final class AudioIO: @unchecked Sendable {
         }
     }
 
+    /// 此刻和 CallKit 的关系（见 `CaptureRecoveryPolicy`）。只在 `queue` 上读。
+    private var callCapturePhase: CallKitCapturePhase {
+        CallKitCapturePhase(callKitPending: callKitPending, callKitActive: callKitActive)
+    }
+
     /// 拆掉当前这一代采集会话，重起一个新的。
     private func restartCaptureSession(reason: String) {
+        switch CaptureRecoveryPolicy.restart(
+            phase: callCapturePhase, engineInputHopeless: engineInputHopeless,
+            haveSession: captureSession != nil
+        ) {
+        case .notOurs:
+            return
+        case .afterActivation:
+            // 响铃中：麦克风归系统来电，这时起必然失败（2026-09-30 13:36:57 真机）。
+            // 记一笔，`didActivate` 那一刻当场起。
+            if !captureDeferredToCall {
+                AppLog.info("兜底采集要重起（\(reason)），但正在响铃——麦克风归系统来电，等接通（didActivate）再起；\(captureDiagnostics())")
+            }
+            captureDeferredToCall = true
+            return
+        case .now:
+            break
+        }
         captureRestartsInARow += 1
         lastCaptureRestartAt = ProcessInfo.processInfo.systemUptime
         AppLog.warn("兜底采集断流，拆了重起（连着第 \(captureRestartsInARow) 次）：\(reason)；\(captureDiagnostics())")
@@ -2313,6 +2403,53 @@ final class AudioIO: @unchecked Sendable {
         if !startCaptureSessionFallback(reason: "断流重起") {
             AppLog.error("兜底采集重起失败，采集标成没活着")
             setCaptureAlive(false)
+            scheduleCaptureRetryIfHopeless(reason: reason)
+        }
+    }
+
+    /// 兜底重起失败之后：引擎输入没救的机器上兜底是唯一的采集路，别把它判给引擎
+    /// tap 就不管了（`stopCaptureSessionFallback` 把路由翻回了 `.audioEngine`、巡查
+    /// 计时器也撤了——2026-09-30 之前就停在这儿，整通电话一帧都没送出去）。
+    /// 隔一会儿再试，次数受 `CaptureFlowPolicy.maxRestartsInARow` 管。
+    private func scheduleCaptureRetryIfHopeless(reason: String) {
+        guard CaptureRecoveryPolicy.keepTryingAfterFailure(engineInputHopeless: engineInputHopeless) else { return }
+        queue.asyncAfter(deadline: .now() + CaptureFlowPolicy.minRestartInterval) { [self] in
+            guard wantsInput.withLock({ $0 }), captureSession?.isRunning != true, !captureGaveUp else { return }
+            if callCapturePhase == .ringing {
+                captureDeferredToCall = true
+                AppLog.info("兜底采集等重试时还在响铃，留到接通（didActivate）再起")
+                return
+            }
+            guard captureRestartsInARow < CaptureFlowPolicy.maxRestartsInARow else {
+                captureGaveUp = true
+                AppLog.error("兜底采集连着 \(captureRestartsInARow) 次起不来，停手（按住说话 / 点「重试」会再来一轮）")
+                return
+            }
+            captureRestartsInARow += 1
+            lastCaptureRestartAt = ProcessInfo.processInfo.systemUptime
+            AppLog.warn("兜底采集上次没起来（\(reason)），再试一次（连着第 \(captureRestartsInARow) 次）")
+            if !startCaptureSessionFallback(reason: "重起失败后再试") {
+                scheduleCaptureRetryIfHopeless(reason: reason)
+            }
+        }
+    }
+
+    /// 通话中（`didActivate` 之后、回前台时、体检要求时）把没在跑的兜底采集起起来。
+    /// 不碰会话、不碰主 rig、不碰通话专用播放引擎。只在 `queue` 上调。
+    private func reviveCaptureInCall(reason: String) {
+        captureDeferredToCall = false
+        captureGaveUp = false
+        captureRestartsInARow = 0
+        if captureSession != nil {
+            restartCaptureSession(reason: reason)
+            return
+        }
+        captureRestartsInARow = 1
+        lastCaptureRestartAt = ProcessInfo.processInfo.systemUptime
+        if !startCaptureSessionFallback(reason: reason) {
+            AppLog.error("兜底采集起不来（\(reason)）")
+            setCaptureAlive(false)
+            scheduleCaptureRetryIfHopeless(reason: reason)
         }
     }
 
@@ -2320,12 +2457,28 @@ final class AudioIO: @unchecked Sendable {
     /// 顺带把帧账清零，下一次体检看的是重起之后的数。
     func restartCapture(reason: String) {
         queue.async { [self] in
-            guard captureRoute == .captureSession, captureSession != nil else {
+            // 引擎输入没救的机器上，兜底就是采集——哪怕上一次重起失败、会话对象已经
+            // 没了，也照样起（2026-09-30 之前这里看见「没有会话」就不动）。
+            switch CaptureRecoveryPolicy.restart(
+                phase: callCapturePhase, engineInputHopeless: engineInputHopeless,
+                haveSession: captureSession != nil
+            ) {
+            case .notOurs:
                 AppLog.info("要求重起采集（\(reason)），但采集走的不是 AVCaptureSession 兜底，不动")
                 return
+            case .afterActivation:
+                captureDeferredToCall = true
+                AppLog.info("要求重起采集（\(reason)），正在响铃，等接通再起")
+                return
+            case .now:
+                break
             }
             tally.withLock { $0.reset() }
-            restartCaptureSession(reason: reason)
+            if captureSession == nil {
+                reviveCaptureInCall(reason: reason)
+            } else {
+                restartCaptureSession(reason: reason)
+            }
         }
     }
 

@@ -8,6 +8,7 @@
 
 /* Begin PBXBuildFile section */
 		0219F2614F5CDC7C6A460FE6 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 39FC0F568B60D6003BC9DCBD /* SettingsView.swift */; };
+		03D8312FBBEEBE5BED0154E3 /* LockScreenCallTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1716CFD0DB2B02500A1DC6AC /* LockScreenCallTests.swift */; };
 		04EDD3F828985796779ADFF1 /* GatewayClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9D9B76238220EAB7F8CBDD7F /* GatewayClient.swift */; };
 		0B327EF426125D691BB82C6D /* SpendTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9FB8F32818231AD241998E5F /* SpendTests.swift */; };
 		0E2829AC5A01B4D76ED1320D /* ProtocolTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CF47C5798915795BCA7F85E9 /* ProtocolTests.swift */; };
@@ -118,6 +119,7 @@
 
 /* Begin PBXFileReference section */
 		15DEE1D77FE1C15130D90B7E /* AppModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppModel.swift; sourceTree = "<group>"; };
+		1716CFD0DB2B02500A1DC6AC /* LockScreenCallTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LockScreenCallTests.swift; sourceTree = "<group>"; };
 		1ACAE302F88A63E92A0AB420 /* SessionView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionView.swift; sourceTree = "<group>"; };
 		1BAD3E7E13C084515D4099C8 /* AudioIO.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioIO.swift; sourceTree = "<group>"; };
 		1BE87A6450FB1F62B2D10391 /* NetworkWatcher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NetworkWatcher.swift; sourceTree = "<group>"; };
@@ -200,6 +202,7 @@
 				F58481B973EA501924EFDD63 /* ConnectionTests.swift */,
 				C1E727FEA826D375F0374767 /* ConsoleHomeTests.swift */,
 				9697AAA64008234F872A0B79 /* ConsolePairingTests.swift */,
+				1716CFD0DB2B02500A1DC6AC /* LockScreenCallTests.swift */,
 				CF47C5798915795BCA7F85E9 /* ProtocolTests.swift */,
 				69D0B33B6239D9A34D5E2AD7 /* SayAbortTests.swift */,
 				9FB8F32818231AD241998E5F /* SpendTests.swift */,
@@ -494,6 +497,7 @@
 				633E0AD2CC9D793238E94A75 /* ConsolePairingTests.swift in Sources */,
 				93AE0C6DC3623519AD5D00D7 /* GatewayConsole.swift in Sources */,
 				249544651AD27E671145B830 /* JSONValue.swift in Sources */,
+				03D8312FBBEEBE5BED0154E3 /* LockScreenCallTests.swift in Sources */,
 				9C0F0F05F67559AA443B34C4 /* MainThread.swift in Sources */,
 				E1B4025138DEC70679878B0B /* Models.swift in Sources */,
 				CDDE4934A2B705AA57906147 /* PairingLink.swift in Sources */,

@@ -260,6 +260,112 @@ enum EngineInputAccessPolicy {
     }
 }
 
+// ── 系统电话前后，兜底采集怎么救（2026-09-30）───────────────
+
+/// 此刻和 CallKit 的关系：没有通话 / 响铃中（报了来电、还没接或还没 didActivate）/ 通话中。
+enum CallKitCapturePhase: Equatable {
+    case none
+    case ringing
+    case active
+
+    init(callKitPending: Bool, callKitActive: Bool) {
+        if callKitActive {
+            self = .active
+        } else if callKitPending {
+            self = .ringing
+        } else {
+            self = .none
+        }
+    }
+}
+
+/// 兜底采集（`AVCaptureSession`）碰上系统电话时的救法。
+///
+/// **真机 2026-09-30 13:36（问题 4「锁屏接听后解锁回 App 要重来」）的形状**：
+///
+/// ```
+/// 13:36:53.743 CallKit 已报来电（回拨汇报）                 ← App 在后台、手机锁屏
+/// 13:36:54.736 WARN 兜底采集被系统打断（reason=2，麦克风被别的客户端占着）
+/// 13:36:55.540 WARN 兜底采集断流，拆了重起：采集会话停了   ← 响铃中就去重起
+/// 13:36:57.388 ERROR 兜底采集也起不来：startRunning() 之后仍然没在跑
+/// 13:36:57.394 ERROR 兜底采集重起失败，采集标成没活着       ← 路由被翻回 audioEngine
+/// 13:36:57.596 持续通话开始（didActivate）                   ← 麦克风其实回来了，没人再试
+/// 13:37:02.649 要求重起采集…但采集走的不是 AVCaptureSession 兜底，不动
+/// 13:37:14.551 回到前台：通话中，先不装麦克风 tap          ← 解锁回 App 也救不回来
+/// 13:37:39.583 持续通话 43 秒，已送出 0 帧                   ← 只好挂断重拨
+/// ```
+///
+/// 三处错：①响铃期间麦克风归系统来电，这时去重起必然失败；②重起失败把
+/// `captureRoute` 翻回 `.audioEngine`、巡查计时器也撤了，之后「5 秒体检要求重起」
+/// 「回前台」「didActivate」全都以为采集不归兜底管；③通话中 `installInputIfPossible`
+/// 一律不动，连不碰音频图的 `AVCaptureSession` 也不起。
+///
+/// 规矩：纯播放引擎在役（引擎输入没救）时，采集**永远**归兜底；响铃中不重起、
+/// 记一笔等 `didActivate`；`didActivate` 那一刻采集没在跑就当场起；通话中起
+/// `AVCaptureSession` 是允许的（它不在 `AVAudioEngine` 那张图上，设了
+/// `automaticallyConfiguresApplicationAudioSession = false`，不碰会话配置）。
+enum CaptureRecoveryPolicy {
+    enum Restart: Equatable {
+        /// 现在就拆了重起。
+        case now
+        /// 响铃中：麦克风归系统来电，等 `didActivate` 再起。
+        case afterActivation
+        /// 采集不走兜底（引擎 tap 那条路），这里不管。
+        case notOurs
+    }
+
+    /// 要把兜底采集重起一次（断流、体检要求、打断结束）时该怎么办。
+    static func restart(phase: CallKitCapturePhase, engineInputHopeless: Bool, haveSession: Bool) -> Restart {
+        guard engineInputHopeless || haveSession else { return .notOurs }
+        return phase == .ringing ? .afterActivation : .now
+    }
+
+    /// 兜底重起失败之后，还要不要接着试（而不是把采集判给引擎 tap）。
+    /// 引擎输入没救的机器上，兜底是唯一的采集路——放弃它等于整通电话听不见。
+    static func keepTryingAfterFailure(engineInputHopeless: Bool) -> Bool { engineInputHopeless }
+
+    /// `didActivate` 那一刻要不要当场起兜底采集。采集在跑（哪怕还在送全 0）就交给
+    /// 断流巡查（`CaptureFlowPolicy`），不在这一刻去拆它。
+    static func startOnActivation(
+        engineInputHopeless: Bool, captureRunning: Bool, deferred: Bool
+    ) -> Bool {
+        guard engineInputHopeless else { return false }
+        return deferred || !captureRunning
+    }
+
+    /// 通话中能不能为了采集去起 `AVCaptureSession`：纯播放引擎在役时只有这条路、
+    /// 而它不动音频图——允许；别的装法（引擎 tap）通话中一律不许（`mayReshapeGraph`）。
+    /// 响铃中不许（麦克风归系统来电）。
+    static func mayInstallInput(plan: EngineInputAccessPolicy.Plan, phase: CallKitCapturePhase) -> Bool {
+        switch phase {
+        case .none: return true
+        case .ringing: return false
+        case .active: return plan == .captureSessionOnly
+        }
+    }
+
+    /// 回到前台时做什么。
+    enum Foreground: Equatable {
+        /// 平常：会话、引擎、stash、保活、麦克风整条复查（全是幂等的）。
+        case fullRepair
+        /// 通话中（问题 4）：**只接上界面**，不碰会话、不起主引擎、不装 tap；
+        /// 兜底采集确实没在跑才按既有规矩当场起一次。
+        case captureOnly(restartCapture: Bool)
+        /// 响铃中：什么都不动，等 `didActivate`。
+        case nothing
+    }
+
+    static func onForeground(
+        phase: CallKitCapturePhase, engineInputHopeless: Bool, captureRunning: Bool
+    ) -> Foreground {
+        switch phase {
+        case .none: return .fullRepair
+        case .ringing: return .nothing
+        case .active: return .captureOnly(restartCapture: engineInputHopeless && !captureRunning)
+        }
+    }
+}
+
 // ── 引擎实例的生死 ──────────────────────────────────────
 
 /// 此刻该不该造引擎，造出来的是哪一种。

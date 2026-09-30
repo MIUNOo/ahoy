@@ -366,6 +366,64 @@ enum CaptureRecoveryPolicy {
     }
 }
 
+// ── 挂断之后、重拨之前：旧通话的声音到此为止（2026-09-30 问题 2）──────
+
+/// 下行音频的一道闸：一通电话挂断（或者马上要拨下一通）之后，到服务端下一句
+/// `say_start` 之前来的音频一律不播。
+///
+/// **真机 2026-09-30 13:38**：用户说完一句随即挂断，网关挂断之后才派活、把「收到，
+/// 我这就去办……」推下来；手机在普通播放里响起这句，还没播完用户就重拨了——这句
+/// 剩下的 7 段被当成「响铃期间攒下的音频」补进了新通话，和新通话的「在呢，你说。」
+/// 叠在一起，通话专用播放引擎随后 1.5 秒一帧都没播出。网关那头已经改成挂断即撤回，
+/// 这里是 App 这头的保险：路上还在飞的、stash 里压着的，属于旧通话的一律不要。
+struct StaleCallAudioGate: Equatable {
+    private(set) var dropping = false
+    /// 这一段扔了多少字节（打日志用）。
+    private(set) var droppedBytes = 0
+
+    /// 通话挂了 / 马上要拨下一通：从现在起到下一句开念，来的都是旧的。
+    mutating func close() {
+        dropping = true
+        droppedBytes = 0
+    }
+
+    /// 服务端开念新的一句（`say_start`）：之后来的是这一句的。返回刚才扔了多少字节。
+    @discardableResult
+    mutating func open() -> Int {
+        let dropped = droppedBytes
+        dropping = false
+        droppedBytes = 0
+        return dropped
+    }
+
+    /// 这一段下行音频放不放行。
+    mutating func admit(bytes: Int) -> Bool {
+        guard dropping else { return true }
+        droppedBytes += bytes
+        return false
+    }
+}
+
+/// 挂断之后立刻重拨：等旧通话的音频彻底收干净（我们这边收了线、通话专用播放
+/// 引擎放掉了、系统也把会话收回去了）才打下一通；最多等 `maxWait`，系统迟迟不给
+/// `didDeactivate` 也照打（外呼 5 秒等不到 didActivate 有自己的闹钟兜着）。
+enum CallRedialPolicy {
+    static let maxWait: TimeInterval = 2.0
+    static let pollInterval: TimeInterval = 0.1
+
+    enum Decision: Equatable {
+        case dialNow
+        case wait
+        /// 等满了：照打，日志里记一笔。
+        case dialAnyway
+    }
+
+    static func decide(previousCallAudioBusy: Bool, waited: TimeInterval) -> Decision {
+        if !previousCallAudioBusy { return .dialNow }
+        return waited >= maxWait ? .dialAnyway : .wait
+    }
+}
+
 // ── 引擎实例的生死 ──────────────────────────────────────
 
 /// 此刻该不该造引擎，造出来的是哪一种。

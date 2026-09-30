@@ -41,6 +41,13 @@ transcript 里本来就有）并交给 ``on_speech_give_up`` 给 App 发一条�
 自己的时刻表，不走 120 秒冷却——用户就在电话上等着，两分钟太久；也不转 Bark。
 重念前走的还是完整的一轮：重新拉队列（任务状态变了、稿子换了就不再是这一条）、
 重新认领、``play_report`` 开念前再 GET 一次（「要你批准」已经决定了就按过时不念）。
+
+**念到一半挂断的汇报留给下一通电话**（2026-09-30 问题 2）：持续通话里念着汇报，
+用户按了挂断（:class:`~voice_gateway.notifier.ReportCutByHangup`）。没听完不能销账；
+可也不能像合成失败那样 5 秒后重念——那时他不在通话里，重念就是一通来电响起来，
+正好撞上他紧跟着的重拨。所以留着：冷却期内**只要有连接进入持续通话**（重拨进来，
+ws_server 会戳醒分发器）就当场从头念这一条，不看冷却；一直没人打进来，冷却过了
+照常走响铃 / Bark。
 """
 
 from __future__ import annotations
@@ -52,7 +59,7 @@ from collections.abc import Awaitable, Callable
 
 import structlog
 
-from .notifier import MAX_ANNOUNCE_ATTEMPTS, Notifier, ReportSpeechFailed
+from .notifier import MAX_ANNOUNCE_ATTEMPTS, Notifier, ReportCutByHangup, ReportSpeechFailed
 from .speech_policy import report_category
 from .taskclient import PendingAnnouncement, TaskClient, TaskServerError
 
@@ -114,6 +121,9 @@ class AnnouncementDispatcher:
         self._speech_failures: dict[tuple[str, str, str], int] = {}
         self._retry_at: dict[tuple[str, str, str], float] = {}
         self._retry_timers: list[asyncio.TimerHandle] = []
+        # 念到一半挂断的汇报：键 → 截止时刻。截止前只在「有连接正在持续通话」时念
+        # （不看冷却），过了截止就回到普通规则。
+        self._held_for_call: dict[tuple[str, str, str], float] = {}
 
     def poke(self) -> None:
         """有播报该念了（task 事件刚到）：不等轮询周期，马上再看一轮队列。
@@ -181,7 +191,15 @@ class AnnouncementDispatcher:
             key = (item.task_id, item.status)
             retry_key = self._retry_key(item)
             retry_at = self._retry_at.get(retry_key)
-            if retry_at is not None:
+            held_until = self._held_for_call.get(retry_key)
+            if held_until is not None and time.monotonic() >= held_until:
+                self._held_for_call.pop(retry_key, None)
+                held_until = None
+            if held_until is not None:
+                # 挂断时没念完：只在有人正在通话里时接着念，不看冷却。
+                if not self._someone_in_call(item):
+                    continue
+            elif retry_at is not None:
                 # 合成失败等重念：按退避时刻表，不看 120 秒冷却。
                 if time.monotonic() < retry_at:
                     continue
@@ -194,9 +212,13 @@ class AnnouncementDispatcher:
 
             self._last_attempt[key] = time.monotonic()
             self._retry_at.pop(retry_key, None)
+            self._held_for_call.pop(retry_key, None)
             for channel in channels:
                 try:
                     delivered = await channel.notify(item)
+                except ReportCutByHangup:
+                    self._hold_for_next_call(item)
+                    return 0
                 except ReportSpeechFailed:
                     # 念了，没念出来：不销账、不转下一条通道，按退避重念。
                     await self._speech_failed(item)
@@ -211,6 +233,26 @@ class AnnouncementDispatcher:
             return 0
         return 0
 
+    def _someone_in_call(self, item: PendingAnnouncement) -> bool:
+        if self._preempt is None:
+            return False
+        try:
+            return bool(self._preempt(item))
+        except Exception:
+            log.exception("持续通话判断失败，按不在通话处理", task=item.task_id)
+            return False
+
+    def _hold_for_next_call(self, item: PendingAnnouncement) -> None:
+        """念到一半挂断：不销账、不马上重念，留到下一通电话（见模块文档）。"""
+        key = self._retry_key(item)
+        self._held_for_call[key] = time.monotonic() + self._cooldown
+        log.info(
+            "汇报念到一半挂断了，不销账；再打进来就接着念，否则冷却过了照常送",
+            task=item.task_id,
+            kind=item.status,
+            最多留秒=self._cooldown,
+        )
+
     @staticmethod
     def _retry_key(item: PendingAnnouncement) -> tuple[str, str, str]:
         return (item.task_id, item.status, (item.announcement or "").strip())
@@ -222,6 +264,8 @@ class AnnouncementDispatcher:
         是另一个状态（或者根本不在了），旧的那一条永远不会再被挑出来念。
         """
         live = {self._retry_key(item) for item in pending}
+        for key in [k for k in self._held_for_call if k not in live]:
+            self._held_for_call.pop(key, None)
         for key in [k for k in self._speech_failures if k not in live]:
             self._speech_failures.pop(key, None)
             self._retry_at.pop(key, None)

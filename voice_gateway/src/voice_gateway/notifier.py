@@ -93,6 +93,20 @@ class ReportSpeechFailed(Exception):
 # ── WS 直推：App 在线时的主力 ──────────────────────────────
 
 
+class ReportCutByHangup(Exception):
+    """这条汇报在持续通话里念到一半，用户挂断了（2026-09-30 问题 2）。
+
+    和 :class:`ReportSpeechFailed` 不同：TTS 没坏，是用户挂了。没销账（没听完不能算
+    念过），也**不**马上重念或转响铃——他刚挂断，五秒后手机又响一通来电只会和他
+    紧跟着的重拨撞在一起。分发器把它留着：他重拨进来（任一连接进入持续通话）就
+    当场接着念；一直没回来，冷却过了照常走响铃 / Bark。
+    """
+
+    def __init__(self, item: PendingAnnouncement) -> None:
+        super().__init__(f"汇报念到一半挂断了：{item.task_id}")
+        self.item = item
+
+
 class ReportTarget(Protocol):
     """一条能响铃、能念播报的 App 连接。
 

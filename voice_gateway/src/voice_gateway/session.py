@@ -164,6 +164,10 @@ EXPECT_REPORT_SECONDS = 5.0
 # 真是我说的」有个交代。
 ECHO_DROPPED_NOTICE = "刚才录到的像是 agent 自己念的话（回声），没当指令。是你说的就再说一遍。"
 
+# CallSession.report 的返回值之一：汇报念到一半挂断了（2026-09-30 问题 2）。没销账，
+# 也不是合成失败——ws_server 据此抛 ReportCutByHangup，分发器留着它等下一通电话。
+REPORT_CUT = "cut"
+
 # 汇报念着的时候也当场处理的按键（2026-09-30）。5 是自动批准开关：App 会话页上
 # 它是个切换按钮，按下去就要看到服务端切没切——押到一段二十几秒的汇报念完才切，
 # 按钮只能干等、或者先弹回去再跳过来。开关本身当场切；回话（「自动批准已打开…」）
@@ -254,6 +258,7 @@ class CallSession:
         agent_state: Callable[[], str | None] | None = None,
         on_interrupt: Callable[[], Awaitable[None]] | None = None,
         on_say_abort: Callable[[str], Awaitable[None]] | None = None,
+        on_call_started: Callable[[], None] | None = None,
     ) -> None:
         # ── 过时的播报要撤回（2026-09-29）────────────────────
         # 排着队 / 正在念的播报各自说的是哪件事，见 ReportTopic。
@@ -275,6 +280,20 @@ class CallSession:
         self._hold_recheck_at = 0.0
         # 一句话作废了：告诉 App 把已经缓冲的也清掉（ws_server 接成 say_abort 帧）。
         self._on_say_abort = on_say_abort
+        # ── 挂断即撤回（2026-09-30 问题 2）────────────────────
+        # 这一通持续通话挂断时置位（每通电话一个新的）。排着队、还没开念的话要是属于
+        # 刚挂断的那通电话，就不念了；正在念的那句由 ``_current_say_cut`` 当场停。
+        self._call_ended_event: asyncio.Event | None = None
+        # 此刻正在念的那句：挂断时置位 → 当场停、给 App 发 say_abort。
+        self._current_say_cut: asyncio.Event | None = None
+        # 上一次 _say_locked 是不是被挂断截掉了（汇报据此不销账，见 REPORT_CUT）。
+        self._last_say_cut = False
+        # 这一句（门开的那一刻 / 按住打断按下时）是哪一通电话里说的：挂断之后才派出去
+        # 的话，回话不念（只派活），免得「收到，我这就去办」追着用户响到下一通电话里。
+        self._heard_call: asyncio.Event | None = None
+        # 进入持续通话时调（ws_server 接到播报分发器上：挂断时没念完的汇报，重拨进来
+        # 当场接着念，不等轮询、不等冷却）。
+        self._on_call_started = on_call_started
         # 此刻正在念的那句属于哪条播报（没有就是 None）。
         self._saying_topic: ReportTopic | None = None
         # ── 按住打断（2026-09-28）──────────────────────────
@@ -455,8 +474,13 @@ class CallSession:
     # ── 出向 ────────────────────────────────────────────
 
     async def _speak_opening(
-        self, text: str, after, topic: ReportTopic | None = None
-    ) -> bool:
+        self,
+        text: str,
+        after,
+        topic: ReportTopic | None = None,
+        *,
+        ended: asyncio.Event | None = None,
+    ) -> bool | str:
         """念一段话，念完了才做善后。
 
         「善后」对回电播报来说就是销账：呼叫没接通、播放中途失败都走不到这里，
@@ -480,6 +504,7 @@ class CallSession:
         返回：这段话算不算送到了（False 只在合成彻底失败时）。
         """
         spoken = True
+        cut = False
         try:
             async with self._speaking:
                 if topic is not None and topic.stale:
@@ -491,9 +516,10 @@ class CallSession:
                         原因=topic.reason,
                     )
                 else:
-                    spoken = await self._say_locked(text, topic=topic)
+                    spoken = await self._say_locked(text, topic=topic, ended=ended)
+                    cut = self._last_say_cut
                 if topic is not None:
-                    if topic.stale and topic.confirmation:
+                    if topic.stale and topic.confirmation and not cut:
                         confirmation = topic.confirmation
                         topic.generic = False  # 开念了，不再换
                         self._log.info(
@@ -508,6 +534,12 @@ class CallSession:
             if topic is not None:
                 topic.closed = True
         stale = topic is not None and topic.stale
+        if cut and not stale:
+            # 挂断时没念完（2026-09-30 问题 2）：不销账——用户没听完，不能算念过；
+            # 也不算合成失败（不转去重念 / 响铃），交给分发器等他重拨进来接着念。
+            self._log.info("汇报念到一半挂断了，不销账，等下一通电话再念", t=self._t)
+            await self._flush_deferred_digit()
+            return REPORT_CUT
         if not spoken and not stale:
             self._log.warning("这段没念出来（合成失败），不销账，留着重念", t=self._t)
         if after is not None and spoken and not stale:
@@ -538,12 +570,13 @@ class CallSession:
         返回 False = 合成彻底失败、没销账（见 :meth:`_speak_opening`）。
         """
         self._report_in_progress = True
+        ended = self._call_ended_event if self._call_active else None
         if topic is not None:
             self.track_report(topic)
             # 等的那条汇报开念了：保持期到此为止。
             self._expected_reports.pop(topic.task_id, None)
         try:
-            return await self._speak_opening(text, after, topic)
+            return await self._speak_opening(text, after, topic, ended=ended)
         finally:
             if topic is not None:
                 self.untrack_report(topic)
@@ -717,19 +750,34 @@ class CallSession:
             # 稿子被上游清洗成空串时，这是唯一的线索。
             self._log.warning("没有内容可念", t=self._t)
             return
+        ended = self._call_ended_event if self._call_active else None
         async with self._speaking:
-            await self._say_locked(text, topic=topic)
+            await self._say_locked(text, topic=topic, ended=ended)
         await self._publish_call_state()
 
-    async def _say_locked(self, text: str, *, topic: ReportTopic | None = None) -> bool:
+    async def _say_locked(
+        self,
+        text: str,
+        *,
+        topic: ReportTopic | None = None,
+        ended: asyncio.Event | None = None,
+    ) -> bool:
         """:meth:`say` 的本体，调用方已经拿着播放锁。
 
         返回 False 只有一种情况：TTS 合成彻底失败（重连重试都用完了）。被打断、
         被撤回、到了花费上限只出文字、对端挂断都算 True——那些不是「没念出来
         就该再念一遍」的情况。
         """
+        self._last_say_cut = False
         if not text.strip():
             self._log.warning("没有内容可念", t=self._t)
+            return True
+        if ended is not None and ended.is_set():
+            # 排着队的时候那通电话挂了（2026-09-30 问题 2）：这句是说给那通电话的
+            # （回话、应答、汇报），挂了就不念——念出去会落进 App 的普通播放、甚至
+            # 被带进紧跟着重拨的下一通电话里，两路声音叠在一起。
+            self._log.info("这句属于刚挂断的那通电话，不念了", t=self._t, 稿子=text[:30])
+            self._last_say_cut = True
             return True
         spoken = self._recent_speech.started(text)
         started = time.monotonic()
@@ -753,16 +801,16 @@ class CallSession:
                     yield chunk
 
         chunks = timed()
+        # 挂断时当场停（2026-09-30 问题 2）：_stop_call 置位它。
+        cut = asyncio.Event()
+        self._current_say_cut = cut
         await self._notify_say_start(text)
         self._saying_topic = topic
         await self._publish_call_state()
         result = None
         ok = True
         try:
-            if topic is None:
-                result = await self.player.play_stream(chunks)
-            else:
-                result = await self._play_retractable(chunks, topic)
+            result = await self._play_retractable(chunks, topic, cut=cut)
         except TtsBudgetExceeded:
             # 今天的合成字数到上限了：文字已经随 say_start 到了 App，
             # 这句只是不出声。人话横幅由 CachedTts 那边送。
@@ -781,14 +829,23 @@ class CallSession:
             self._log.exception("合成或播放失败")
         finally:
             self._saying_topic = None
+            if self._current_say_cut is cut:
+                self._current_say_cut = None
             # 被打断时合成还开着：关掉它，别在后台接着要 TTS 的字。
             with contextlib.suppress(Exception):
                 await chunks.aclose()
             self._last_say_end = time.monotonic()
+            hung_up = cut.is_set() and result is not PlaybackResult.COMPLETED
             if topic is not None and topic.stale:
                 # 这句作废了：App 那边已经缓冲的也不许再响（say_end 之前到）。
                 await self._notify_say_abort(topic.reason or "这句说的事已经过去了")
                 self.player.drop_playout()
+            elif hung_up:
+                # 挂断了：当场停、App 那边缓冲的也清掉（它已经在收线，这一帧是保险）。
+                self._log.info("挂断了，这句没念完就停", t=self._t, 稿子=text[:30])
+                await self._notify_say_abort("挂断了")
+                self.player.drop_playout()
+            self._last_say_cut = hung_up
             RecentSpeech.finished(
                 spoken, max(self._last_say_end, self.player.playout_ends_at)
             )
@@ -798,14 +855,19 @@ class CallSession:
         return ok
 
     async def _play_retractable(
-        self, chunks: AsyncIterator[bytes], topic: ReportTopic
+        self,
+        chunks: AsyncIterator[bytes],
+        topic: ReportTopic | None,
+        *,
+        cut: asyncio.Event | None = None,
     ) -> PlaybackResult:
-        """播一条可能中途过时的播报：一撤回就停，不等念完。"""
+        """播一句可能中途作废的话：播报过时撤回了、或者挂断了，就停，不等念完。"""
         play = asyncio.create_task(self.player.play_stream(chunks), name="say-play")
-        retracted = asyncio.create_task(topic.retracted.wait(), name="say-retracted")
+        waits = [e for e in ((topic.retracted if topic is not None else None), cut) if e is not None]
+        stoppers = {asyncio.create_task(e.wait(), name="say-stop") for e in waits}
         try:
             done, _ = await asyncio.wait(
-                {play, retracted}, return_when=asyncio.FIRST_COMPLETED
+                {play, *stoppers}, return_when=asyncio.FIRST_COMPLETED
             )
             if play in done:
                 return play.result()
@@ -820,7 +882,8 @@ class CallSession:
                     await play
                 return PlaybackResult.INTERRUPTED
         finally:
-            retracted.cancel()
+            for stopper in stoppers:
+                stopper.cancel()
             if not play.done():
                 play.cancel()
                 with contextlib.suppress(asyncio.CancelledError, Exception):
@@ -994,6 +1057,7 @@ class CallSession:
         self._utt_opened = False
         # 用户按着按钮说的：明确的意图，不做回声比对。
         self._heard_onset = None
+        self._heard_call = None
 
     def _agent_state_now(self) -> str | None:
         if self._agent_state is None:
@@ -1041,6 +1105,7 @@ class CallSession:
             await self._finish_utterance("按住打断之前那一句")
         self._call_ptt = True
         self._press_talk()
+        self._heard_call = self._call_ended_event
         await self._publish_call_state()
 
     async def _run_interrupt(self) -> None:
@@ -1212,7 +1277,9 @@ class CallSession:
         用户明确按了按钮，不比。规则和取舍见 ``echo_guard`` 模块文档。
         """
         onset, self._heard_onset = self._heard_onset, None
-        if self._call_active and onset is not None:
+        call, self._heard_call = self._heard_call, None
+        # 门自己开的那句都要比（挂断之后才收尾的也比，2026-09-30）。
+        if onset is not None:
             echo = self._recent_speech.match(text, onset=onset)
             if echo is not None:
                 self._log.warning(
@@ -1225,10 +1292,16 @@ class CallSession:
                 await self._notify(ECHO_DROPPED_NOTICE)
                 await self._publish_call_state()
                 return
-        await self._act_on(text)
+        # 这句是在一通已经挂断的电话里说的：照常派活，回话不念（2026-09-30 问题 2）。
+        await self._act_on(text, quiet=call is not None and call.is_set())
 
-    async def _act_on(self, text: str) -> None:
-        """把一句完整的话交给 responder，并念出回复。"""
+    async def _act_on(self, text: str, *, quiet: bool = False) -> None:
+        """把一句完整的话交给 responder，并念出回复。
+
+        ``quiet``：这句是在一通已经挂断的电话里说的（挂断时说到一半）。话照样派出去
+        （不白说），回话只进日志不念——念出去就是「收到，我这就去办」追着用户响到
+        App 的普通播放里、甚至被带进他紧跟着重拨的下一通电话。
+        """
         think_started = time.monotonic()
         self._acting += 1
         await self._publish_call_state()
@@ -1241,6 +1314,10 @@ class CallSession:
             self._acting -= 1
         if not reply:
             await self._publish_call_state()
+        if reply and quiet:
+            self._log.info("挂断之后才派出去，回话不念", t=self._t, 回话=reply[:40])
+            await self._publish_call_state()
+            return
         if reply:
             self._log.info("开始合成", t=self._t, 思考耗时=round(time.monotonic() - think_started, 2))
             await self.say(reply)
@@ -1574,6 +1651,8 @@ class CallSession:
         # 又变 speaking，用户看到的是「在听你说」闪一下。
         self._uplink_ready = self._uplink_ready_frames == 0
         self._uplink_real_run = 0
+        # 这一通电话的「挂断了」信号（2026-09-30 问题 2）。
+        self._call_ended_event = asyncio.Event()
         self._greeting_pending = bool(greet and self._call_greeting)
         self._log.info("进入持续通话", t=self._t, 应一声=greet)
         self._call_tasks.append(
@@ -1587,6 +1666,12 @@ class CallSession:
             self._call_tasks.append(
                 asyncio.create_task(self._say_call_greeting(), name="call-greeting")
             )
+        if self._on_call_started is not None:
+            # 挂断时没念完的汇报：重拨进来就接着念（分发器被戳醒，见 announcer）。
+            try:
+                self._on_call_started()
+            except Exception:
+                self._log.exception("on_call_started 钩子失败")
 
     def _connecting(self) -> bool:
         """通话还在「接通中」：麦克风没送来真声音，或者问候语还没开念。"""
@@ -1603,6 +1688,10 @@ class CallSession:
         if self._uplink_ready:
             return
         self._uplink_ready = True
+        if self._call_vad is not None and not warn:
+            # 麦克风真接上了：VAD 从干净状态开始认人声（之前喂过的只有系统电话切换
+            # 那一两秒的杂音，别让它拖累第一句）。
+            self._call_vad.reset()
         if warn:
             self._log.warning(f"不再显示接通中：{why}", t=self._t)
         else:
@@ -1619,6 +1708,14 @@ class CallSession:
     async def _stop_call(self, reason: str) -> None:
         if not self._call_active:
             return
+        # 挂断即撤回（2026-09-30 问题 2）：正在念的当场停（App 那边缓冲的随 say_abort
+        # 清掉），排着队、属于这通电话的不念了。以前挂断之后网关照样把这句推完，
+        # App 在普通播放里接着响；用户紧跟着重拨，这半句被带进了新通话，和新通话的
+        # 「在呢，你说」叠在一起，通话专用播放引擎随后整段哑掉。
+        if self._call_ended_event is not None:
+            self._call_ended_event.set()
+        if self._current_say_cut is not None:
+            self._current_say_cut.set()
         gate, self._gate = self._gate, None
         if self._call_ptt:
             # 按着「按住打断」挂了：说过的那段照常处理。
@@ -1636,7 +1733,9 @@ class CallSession:
         self._uplink_ready = True
         self._greeting_pending = False
         self._expected_reports.clear()
-        self._heard_onset = None
+        # 不清 _heard_onset / _heard_call：挂断时说到一半的那句还要收尾、派出去，
+        # 派之前照样过回声兜底（真机 05:38:56：挂断那一刻门里录的是 agent 念的
+        # 「汇报完毕。」，没过兜底就被派成了一条指令）。
         stats, self._call_stats = self._call_stats, None
         fields = stats.log_fields() if stats is not None else {}
         if stats is not None and stats.frames_in == 0:
@@ -1650,13 +1749,20 @@ class CallSession:
         vad, gate = self._call_vad, self._gate
         if vad is None or gate is None:
             return
-        for _ in vad.feed(pcm):
-            pass
+        # 数字静音（全 0）不喂 VAD（2026-09-30）：iPhone 上每通电话开头兜底采集都先送
+        # 1.5~2 秒全 0，喂进 silero 之后它对紧跟着的真人声打分明显偏低（本机实测同一段
+        # 人声：直接喂 0.96 分、第 15 帧认出；前面垫 1.5 秒全 0 之后 0.43~0.81 分、晚
+        # 60~220ms 才认出，有一次整句没认出来）——开口第一句就这么被吞了。全 0 帧里
+        # 本来就没有声音，对门来说就是「不是人声」。
+        digital_silence = pcm_peak(pcm) <= DIGITAL_SILENCE_PEAK
+        if not digital_silence:
+            for _ in vad.feed(pcm):
+                pass
         if self._call_stats is not None:
             self._call_stats.note_in(pcm, getattr(vad, "last_probability", None))
         if not self._uplink_ready:
             # 接通中：等手机的麦克风送来连续几帧真声音（不是全 0）。
-            if pcm_peak(pcm) > DIGITAL_SILENCE_PEAK:
+            if not digital_silence:
                 self._uplink_real_run += 1
             else:
                 self._uplink_real_run = 0
@@ -1678,7 +1784,8 @@ class CallSession:
         muted = self._connecting() or not voice_gate_open(
             self._agent_state_now(), speaking=self._agent_speaking()
         )
-        for step in gate.feed(pcm, voiced=vad.is_speaking, muted=muted):
+        voiced = vad.is_speaking and not digital_silence
+        for step in gate.feed(pcm, voiced=voiced, muted=muted):
             if step.action is GateAction.OPEN:
                 now = time.monotonic()
                 self._ptt_active = True
@@ -1688,6 +1795,7 @@ class CallSession:
                 self._cancel_ptt_flush()
                 self._log.info("听到人声，开一条识别请求", t=self._t)
                 self._heard_onset = now
+                self._heard_call = self._call_ended_event
                 self._utt = UtteranceTally()
                 self._utt_opened = True
                 if self._call_stats is not None:

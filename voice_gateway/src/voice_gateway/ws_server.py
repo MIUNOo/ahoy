@@ -138,9 +138,15 @@ from .usage import process_ledger
 from .vad import VoiceActivityDetector
 from .dialog import APP_DECISION_HELP, DialogRouter, decision_confirmation, render_announcement
 from .gate import AGENT_WAITING
-from .notifier import BarkNotifier, ReportBroker, ReportSpeechFailed, WsNotifier
+from .notifier import (
+    BarkNotifier,
+    ReportBroker,
+    ReportCutByHangup,
+    ReportSpeechFailed,
+    WsNotifier,
+)
 from .registry import CallContext
-from .session import DECISION_STATUSES, CallSession, ReportTopic
+from .session import DECISION_STATUSES, REPORT_CUT, CallSession, ReportTopic
 from .speech_policy import report_category
 from .taskclient import (
     AgentSession,
@@ -858,6 +864,9 @@ class AppClient:
             # 处理完了——返回 False 的话它会转头去 Bark 推一条过时的「要你批准」。
             log.info("过时的「要你批准」已撤回", task=item.task_id, 原因=topic.reason)
             return True
+        if spoken == REPORT_CUT:
+            # 念到一半挂断了（2026-09-30 问题 2）：没销账，交给分发器留到下一通电话。
+            raise ReportCutByHangup(item)
         if spoken is False:
             # 合成彻底失败（2026-09-29 第七轮）：没销账。交给分发器按退避重念——
             # 返回 False 的话它会转头去 Bark 推通知，可用户就在 App 上，缺的是声音。
@@ -928,6 +937,8 @@ class AppClient:
             return
         try:
             await self.play_report(item)
+        except ReportCutByHangup:
+            log.info("直接取的播报念到一半挂断了，留在队列里", task=task_id)
         except ReportSpeechFailed:
             # 没分发器在管这一次：稿子没销账，还在队列里，分发器下一轮会接着试。
             log.warning("直接取的播报没念出来（合成失败），留在队列里", task=task_id)
@@ -1190,6 +1201,16 @@ def report_broker() -> ReportBroker:
     return _broker
 
 
+# 这个进程里的播报分发器（serve_forever 起的那一个）。进入持续通话时戳它一下：
+# 挂断时没念完的汇报，重拨进来当场接着念（2026-09-30 问题 2）。
+_dispatcher: AnnouncementDispatcher | None = None
+
+
+def poke_dispatcher() -> None:
+    if _dispatcher is not None:
+        _dispatcher.poke()
+
+
 def app_dispatcher(hub: EventHub, tasks: TaskClient) -> AnnouncementDispatcher:
     """这个进程里的播报分发器：WS 直推 → Bark 兜底。
 
@@ -1222,6 +1243,8 @@ def app_dispatcher(hub: EventHub, tasks: TaskClient) -> AnnouncementDispatcher:
     # 以前最多干等一个轮询周期（3 秒），通话里这段空当门是开着的、状态栏写
     # 「在听你说」，汇报随后才冒出来。
     hub.add_listener(lambda event: dispatcher.poke() if wakes_dispatcher(event) else None)
+    global _dispatcher
+    _dispatcher = dispatcher
     return dispatcher
 
 
@@ -1476,6 +1499,7 @@ def _make_session(
         agent_state=agent_state,
         on_interrupt=on_interrupt,
         on_say_abort=_say_abort_notifier(conn),
+        on_call_started=poke_dispatcher,
     )
 
 

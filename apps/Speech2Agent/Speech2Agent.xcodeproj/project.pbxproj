@@ -37,6 +37,7 @@
 		4974930BAEEADBE1969C9173 /* MacMainView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F57506284FF5BCA1B836A0ED /* MacMainView.swift */; };
 		4BB6C16B3BABA9A84E17D222 /* TerminalLine.swift in Sources */ = {isa = PBXBuildFile; fileRef = E2CC79BDE81F265D7806D928 /* TerminalLine.swift */; };
 		50920D8A2E781F4130190311 /* TalkInterruptTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 28A68C70523616643340BE27 /* TalkInterruptTests.swift */; };
+		50A7EE3E0B76B177F7F4DED7 /* HangUpRedialTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0F15511390FBD2F00001D8CF /* HangUpRedialTests.swift */; };
 		51EEAADD3F54D3DE2EBC9AC2 /* AutoApprove.swift in Sources */ = {isa = PBXBuildFile; fileRef = 931B5447806DE13D1B907AC1 /* AutoApprove.swift */; };
 		55A237F2B74FCF1884B9EA05 /* AutoApprove.swift in Sources */ = {isa = PBXBuildFile; fileRef = 931B5447806DE13D1B907AC1 /* AutoApprove.swift */; };
 		561D7BD5BA771B4FC9D47C58 /* LocalSpeech.swift in Sources */ = {isa = PBXBuildFile; fileRef = 59FBFA39421E16C35E4FC3D4 /* LocalSpeech.swift */; };
@@ -118,6 +119,7 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+		0F15511390FBD2F00001D8CF /* HangUpRedialTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HangUpRedialTests.swift; sourceTree = "<group>"; };
 		15DEE1D77FE1C15130D90B7E /* AppModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppModel.swift; sourceTree = "<group>"; };
 		1716CFD0DB2B02500A1DC6AC /* LockScreenCallTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LockScreenCallTests.swift; sourceTree = "<group>"; };
 		1ACAE302F88A63E92A0AB420 /* SessionView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionView.swift; sourceTree = "<group>"; };
@@ -202,6 +204,7 @@
 				F58481B973EA501924EFDD63 /* ConnectionTests.swift */,
 				C1E727FEA826D375F0374767 /* ConsoleHomeTests.swift */,
 				9697AAA64008234F872A0B79 /* ConsolePairingTests.swift */,
+				0F15511390FBD2F00001D8CF /* HangUpRedialTests.swift */,
 				1716CFD0DB2B02500A1DC6AC /* LockScreenCallTests.swift */,
 				CF47C5798915795BCA7F85E9 /* ProtocolTests.swift */,
 				69D0B33B6239D9A34D5E2AD7 /* SayAbortTests.swift */,
@@ -496,6 +499,7 @@
 				A48E720BF8E9AB7E5F79835C /* ConsoleModel.swift in Sources */,
 				633E0AD2CC9D793238E94A75 /* ConsolePairingTests.swift in Sources */,
 				93AE0C6DC3623519AD5D00D7 /* GatewayConsole.swift in Sources */,
+				50A7EE3E0B76B177F7F4DED7 /* HangUpRedialTests.swift in Sources */,
 				249544651AD27E671145B830 /* JSONValue.swift in Sources */,
 				03D8312FBBEEBE5BED0154E3 /* LockScreenCallTests.swift in Sources */,
 				9C0F0F05F67559AA443B34C4 /* MainThread.swift in Sources */,

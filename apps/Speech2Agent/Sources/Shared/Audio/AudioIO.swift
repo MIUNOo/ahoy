@@ -259,6 +259,12 @@ final class AudioIO: @unchecked Sendable {
     /// 而 `callKitActive` 从头到尾是 false。只盯 active 的话看门狗根本不上弦，
     /// 这条路就永远没人兜底。
     private let callKitOwnsMirror = OSAllocatedUnfairLock(initialState: false)
+    /// 挂断之后 / 重拨之前、下一句开念之前的下行音频一律不播（2026-09-30 问题 2，
+    /// 见 `StaleCallAudioGate`）。任何线程都能读写。
+    private let staleCallAudio = OSAllocatedUnfairLock(initialState: StaleCallAudioGate())
+    /// 系统此刻是不是还把会话交在我们手上（`didActivate` 之后、`didDeactivate` 之前）。
+    /// 重拨要等它收回去（`CallRedialPolicy`）。
+    private let callSessionHeld = OSAllocatedUnfairLock(initialState: false)
 
     #if DEBUG
     /// 联调后门（仅 DEBUG）：`-forceCallKitDegrade YES` = 不管通话内播放是不是
@@ -511,6 +517,7 @@ final class AudioIO: @unchecked Sendable {
     /// 怀疑过是这条 gate 卡住的），所以这里不是"第一次启动"，而是：
     /// 系统刚换过路由、刚把会话激活，复查引擎并把停摆期间攒下的音频补播出去。
     func handleCallKitActivation() {
+        callSessionHeld.withLock { $0 = true }
         queue.async { [self] in
             callKitActive = true
             callKitPending = false
@@ -560,6 +567,7 @@ final class AudioIO: @unchecked Sendable {
     func handleCallKitDeactivation() {
         #if os(iOS)
         queue.async { [self] in
+            callSessionHeld.withLock { $0 = false }
             callKitActive = false
             callKitOwnsMirror.withLock { $0 = callKitOwnsSession }
             sessionActive = false
@@ -2812,6 +2820,8 @@ final class AudioIO: @unchecked Sendable {
     /// 引擎——录音权限还没下来也建，只是标记成「只播放」，权限一到手再整个换。
     func play(_ pcm: Data) {
         guard pcm.count >= 2 else { return }
+        // 挂断之后 / 重拨之前、下一句开念之前来的，都是旧通话的（2026-09-30 问题 2）。
+        guard staleCallAudio.withLock({ $0.admit(bytes: pcm.count) }) else { return }
         playbackTally.withLock { $0.addReceived(pcm.count) }
         // **整段留一份副本**：通话内播放要是没出声，降级之后得从头重放。
         // 不留的话降级只能救下半句，用户听到的是一句拦腰砍断的播报。
@@ -2854,6 +2864,10 @@ final class AudioIO: @unchecked Sendable {
 
     /// 一句下行播报开始了（收到 `say_start`）。账清零。
     func beginUtterance(text: String) {
+        let dropped = staleCallAudio.withLock { $0.open() }
+        if dropped > 0 {
+            AppLog.info("上一通电话剩下的 \(dropped) 字节下行音频没播（挂断 / 重拨之后到的），从这一句起照常播")
+        }
         playbackTally.withLock { $0.begin(text: text) }
         // 新的一句：上一句的副本放掉（内存），看门狗重新上弦。
         recording.withLock { $0.reset() }
@@ -3005,6 +3019,61 @@ final class AudioIO: @unchecked Sendable {
         }
         rig.player.stop()
         rig.player.play()
+    }
+
+    // ── 挂断 / 重拨：旧通话的声音到此为止（2026-09-30 问题 2）──────
+
+    /// 这通电话挂了：它的声音到此为止。stash 里压着的扔掉、通话这半边排着的清掉，
+    /// 服务端下一句开念（`say_start`）之前来的下行音频一律不播。
+    ///
+    /// **要排在 `endCallKitCall` 前面调**（同一条串行队列，先来先做）：那边收线之后
+    /// 的 `repair()` 会把 stash 补播到主 rig 上——真机 13:38 正是这样，旧通话的半句
+    /// 回话在普通播放里响了起来，又被带进了紧跟着重拨的下一通电话。
+    func endCallAudio(reason: String) {
+        staleCallAudio.withLock { $0.close() }
+        recording.withLock { $0.reset() }
+        watchdog.withLock { $0.reset() }
+        queue.async { [self] in
+            let dropped = drainStash().reduce(0) { $0 + $1.count }
+            #if os(iOS)
+            callRig?.interrupt()
+            #endif
+            AppLog.info(
+                "通话结束（\(reason)）：旧通话的声音到此为止——stash 扔掉 \(dropped) 字节，"
+                + "下一句开念之前来的下行音频一律不播"
+            )
+        }
+    }
+
+    /// 马上要打下一通电话：主 rig 上还排着的旧声音清掉、stash 清掉、下一句开念之前
+    /// 不播。两路声音（主 rig 在放上一通的尾巴、新通话的专用引擎在起）不许同时占着。
+    func prepareForNewCall() {
+        staleCallAudio.withLock { $0.close() }
+        recording.withLock { $0.reset() }
+        watchdog.withLock { $0.reset() }
+        queue.async { [self] in
+            let dropped = drainStash().reduce(0) { $0 + $1.count }
+            var cleared = false
+            if !callKitOwnsSession, let rig, rig.engine.isRunning, rig.player.isPlaying {
+                rig.player.stop()
+                rig.player.play()
+                cleared = true
+            }
+            AppLog.info(
+                "要打下一通电话：主 rig 上排着的旧声音\(cleared ? "清掉了" : "没有")、"
+                + "stash 扔掉 \(dropped) 字节——新通话从干净状态开始"
+            )
+        }
+    }
+
+    /// 上一通电话的音频还没收干净：我们这边还没收线、通话专用播放引擎 / 兜底文件播放
+    /// 还在、或者系统还没把会话收回去（`didDeactivate`）。重拨看它（`CallRedialPolicy`）。
+    var callAudioBusy: Bool {
+        #if os(iOS)
+        return callKitOwnsMirror.withLock { $0 } || callSessionHeld.withLock { $0 } || callPlaybackOwnsAudio
+        #else
+        return false
+        #endif
     }
 
     // ── 通话内发声自检（第七轮）────────────────────────

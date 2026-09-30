@@ -173,6 +173,8 @@ final class AppModel: ObservableObject {
     /// 外呼发出去之后等 `didActivate` 的闹钟；以及发出 call_start 之后查麦克风有没有声音的闹钟。
     private var callActivationTimeout: Task<Void, Never>?
     private var callCaptureCheck: Task<Void, Never>?
+    /// 刚挂断就重拨时，等上一通音频收干净的那个循环（`CallRedialPolicy`）。
+    private var redialWait: Task<Void, Never>?
 
     /// 已收到的最大 transcript seq。断线重连时带回去补齐（`session_open.after_seq`）。
     private(set) var lastSeq = 0
@@ -1091,13 +1093,49 @@ final class AppModel: ObservableObject {
         }
         speech.stop()
         beginCallState(greet: true)
+        // 新通话从干净状态开始（2026-09-30 问题 2）：主 rig 上还在放的上一通的尾巴、
+        // stash 里压着的，一律清掉；下一句开念之前不播。
+        audio.prepareForNewCall()
+        let busy = audio.callAudioBusy
+        guard busy else {
+            placeOutgoingCall()
+            return
+        }
+        // 刚挂断就重拨：等上一通的音频彻底收干净（系统收回会话）再打。
+        AppLog.info("通话派活：上一通电话的音频还没收干净，等它收完再拨（最多 \(CallRedialPolicy.maxWait) 秒）")
+        redialWait?.cancel()
+        redialWait = Task { @MainActor [weak self] in
+            var waited: TimeInterval = 0
+            while !Task.isCancelled {
+                guard let self, self.inCall, !self.callStartSent else { return }
+                switch CallRedialPolicy.decide(previousCallAudioBusy: self.audio.callAudioBusy, waited: waited) {
+                case .dialNow:
+                    AppLog.info("上一通电话的音频收干净了（等了 \(Int(waited * 1000)) 毫秒），开始拨")
+                    self.placeOutgoingCall()
+                    return
+                case .dialAnyway:
+                    AppLog.warn("等了 \(CallRedialPolicy.maxWait) 秒上一通的音频还没收干净（系统没给 didDeactivate），照样拨")
+                    self.placeOutgoingCall()
+                    return
+                case .wait:
+                    try? await Task.sleep(for: .milliseconds(Int(CallRedialPolicy.pollInterval * 1000)))
+                    waited += CallRedialPolicy.pollInterval
+                }
+            }
+        }
+        #endif
+    }
+
+    #if os(iOS)
+    /// 真的打出去（`startCall` 的后半段，可能等过上一通收干净）。
+    private func placeOutgoingCall() {
         // 报外呼之前把 category 配好，从这一刻起会话归 CallKit（和报来电同一条规矩）。
         audio.prepareForCallKitCall()
         calls.startOutgoing(title: boundSession?.displayTitle ?? "Mac")
         AppLog.info("通话派活：发起外呼")
         armCallActivationTimeout()
-        #endif
     }
+    #endif
 
     /// 「挂断」按钮、空闲自动挂断、连接断了——我们自己要挂。
     func hangUpCall(why: String) {
@@ -1168,10 +1206,15 @@ final class AppModel: ObservableObject {
         // 自动批准的状态**不跟着通话清掉**（2026-09-30）：它是服务端的开关，
         // 通话外按钮照样要显示它。以前这里清成 nil，挂断后标记就没了。
         callIdle = nil
-        for task in [callIdleTask, callActivationTimeout, callCaptureCheck] { task?.cancel() }
+        for task in [callIdleTask, callActivationTimeout, callCaptureCheck, redialWait] { task?.cancel() }
+        redialWait = nil
         callIdleTask = nil
         callActivationTimeout = nil
         callCaptureCheck = nil
+        // 挂断 = 这通电话的声音到此为止（2026-09-30 问题 2）。**排在收线前面**：
+        // 收线后的 repair 会把 stash 里压着的补播到主 rig 上（真机 13:38 旧通话的
+        // 半句回话就是这么响起来、又被带进下一通电话的）。
+        audio.endCallAudio(reason: why)
         endCallKitOwnership(why: why)
     }
 

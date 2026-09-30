@@ -52,7 +52,7 @@ def _call(conn, asr, *, states, tts=None, guard_ms=40, ready_frames=5, **kw):
         vad=None,
         greeting="",
         ptt_endpoint_seconds=0.01,
-        call_vad_factory=FakeCallVad,
+        call_vad_factory=kw.pop("call_vad_factory", FakeCallVad),
         call_greeting="在呢，你说。",
         call_hangover_ms=100,
         call_preroll_ms=60,
@@ -239,3 +239,65 @@ async def test_call_end_resets_connecting(ready_frames):
     assert states[-1] == (False, "listening")
     conn.close()
     await run
+
+
+class RecordingVad(FakeCallVad):
+    def __init__(self) -> None:
+        super().__init__()
+        self.fed: list[bytes] = []
+
+    def feed(self, pcm):
+        self.fed.append(pcm)
+        return super().feed(pcm)
+
+
+class TestDigitalSilenceStaysOutOfTheVad:
+    """每通电话开头那 1.5~2 秒全 0 不喂 silero（本机实测喂了之后紧跟着的人声打分
+    从 0.96 掉到 0.43~0.81、晚 60~220ms 才认出，有一次整句没认出来），麦克风真接上
+    的那一刻 VAD 从干净状态开始。"""
+
+    async def test_zeros_are_not_fed_and_the_vad_restarts_when_the_line_is_live(self):
+        vads: list[RecordingVad] = []
+
+        def factory():
+            vads.append(RecordingVad())
+            return vads[-1]
+
+        asr, conn, states = ScriptedAsr(), ScriptedTransport(), []
+        s = _call(conn, asr, states=states, call_vad_factory=factory)
+        run = asyncio.create_task(s.run())
+        conn.push(CallStart(greet=False))
+        for _ in range(75):
+            conn.push(AudioIn(QUIET))
+        await _settle(40)
+        vad = vads[0]
+        assert vad.fed == [], "全 0 一帧都不喂 VAD"
+        resets_before = vad.resets
+        for _ in range(5):
+            conn.push(AudioIn(NOISE))
+        await _settle(30)
+        assert vad.resets == resets_before + 1, "麦克风真接上：VAD 从头来"
+        for i in range(10):
+            conn.push(AudioIn(word(i)))
+        for _ in range(6):
+            conn.push(AudioIn(NOISE))
+        await _settle(60)
+        assert asr.utterances == 1
+        conn.close()
+        await run
+
+    async def test_zeros_in_the_middle_of_a_sentence_count_as_quiet(self):
+        """说到一半采集掉了（全 0）：对门来说就是没人声，照常数停顿收尾，不会一直开着烧钱。"""
+        asr, conn, states = ScriptedAsr(), ScriptedTransport(), []
+        s = _call(conn, asr, states=states, ready_frames=0)
+        run = asyncio.create_task(s.run())
+        conn.push(CallStart(greet=False))
+        for i in range(5):
+            conn.push(AudioIn(word(i)))
+        for _ in range(6):
+            conn.push(AudioIn(QUIET))
+        await _settle(60)
+        assert asr.utterances == 1
+        assert not asr.utterance_open, "全 0 算安静，停顿够了就收"
+        conn.close()
+        await run

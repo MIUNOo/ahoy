@@ -91,6 +91,41 @@ final class CallModeTests: XCTestCase {
         XCTAssertEqual(CallDtmf.route("0", choicePending: true), .hotkey(.repeatLast))
     }
 
+    func testChoiceOnlyTakesTheDigitsItHas() {
+        // 2026-10-01：只有 2 个选项时，拨号键 3 还是「听进度」，不是「选第 3 个」。
+        XCTAssertEqual(CallDtmf.route("1", choiceOptions: 2), .choice(1))
+        XCTAssertEqual(CallDtmf.route("2", choiceOptions: 2), .choice(2))
+        XCTAssertEqual(CallDtmf.route("3", choiceOptions: 2), .hotkey(.status))
+        XCTAssertEqual(CallDtmf.route("3", choiceOptions: 3), .choice(3))
+        XCTAssertEqual(CallDtmf.route("0", choiceOptions: 4), .hotkey(.repeatLast))
+        XCTAssertEqual(CallDtmf.route("3", choiceOptions: 0), .hotkey(.status))
+        XCTAssertEqual(CallDtmf.routes("13", choiceOptions: 2), [.choice(1), .hotkey(.status)])
+    }
+
+    func testScreenButtonsForProgressAndRepeatAreAlwaysThemselves() {
+        // 屏幕上写着「进度」「重听」：岔路口挂着也不能变成「选第 3 个」「选第 0 个」。
+        for options in [0, 2, 3, 4] {
+            XCTAssertEqual(ScreenHotkey.route(.status, choiceOptions: options), .hotkey(.status))
+            XCTAssertEqual(ScreenHotkey.route(.repeatLast, choiceOptions: options), .hotkey(.repeatLast))
+            XCTAssertEqual(ScreenHotkey.route(.auto, choiceOptions: options), .hotkey(.auto))
+        }
+        // 「批准」「否决」照旧：岔路口挂着时是 1 / 2 号选项（和拨号键同一条规则）。
+        XCTAssertEqual(ScreenHotkey.route(.approve, choiceOptions: 3), .choice(1))
+        XCTAssertEqual(ScreenHotkey.route(.deny, choiceOptions: 3), .choice(2))
+        XCTAssertEqual(ScreenHotkey.route(.approve, choiceOptions: 0), .hotkey(.approve))
+        XCTAssertEqual(ScreenHotkey.route(.deny, choiceOptions: 1), .hotkey(.deny))
+    }
+
+    func testDialKeyAndScreenButtonSendTheSameHotkeyFor3And0() throws {
+        // 通话里拨号键 3 / 0 和屏幕上的「进度」「重听」走同一帧 hotkey（网关同一条路）。
+        XCTAssertEqual(CallDtmf.route("3", choiceOptions: 0), ScreenHotkey.route(.status, choiceOptions: 0))
+        XCTAssertEqual(CallDtmf.route("0", choiceOptions: 0), ScreenHotkey.route(.repeatLast, choiceOptions: 0))
+        XCTAssertEqual(
+            try ClientFrame.hotkey(key: "3").jsonString(),
+            try ClientFrame.hotkey(key: Hotkey.status.rawValue).jsonString()
+        )
+    }
+
     func testSeveralDigitsAtOnce() {
         XCTAssertEqual(CallDtmf.routes("13", choicePending: false), [.hotkey(.approve), .hotkey(.status)])
     }

@@ -191,17 +191,48 @@ enum CallDtmf {
         case ignored
     }
 
-    static func route(_ digit: Character, choicePending: Bool) -> Route {
-        if choicePending, let n = digit.wholeNumberValue, (1...4).contains(n) {
+    /// `choiceOptions`：挂着的岔路口有几个选项（0 = 没挂着）。
+    ///
+    /// **只占用真有的那几个数字**（2026-10-01 第九轮）：以前 choice 挂着时 1–4 一律
+    /// 当选项，只有 2 个选项时按 3 发出去的是「选第 3 个」，服务端不认；现在 3 还是
+    /// 「听进度」。电话上念选项时说的就是「按 1 选…，按 2 选…」，没念到的数字不该被吞。
+    static func route(_ digit: Character, choiceOptions: Int) -> Route {
+        if let n = digit.wholeNumberValue, n >= 1, n <= min(4, choiceOptions) {
             return .choice(n)
         }
         guard let key = Hotkey(rawValue: String(digit)) else { return .ignored }
         return .hotkey(key)
     }
 
+    /// 老写法：只知道「有没有挂着」时按 4 个选项算。
+    static func route(_ digit: Character, choicePending: Bool) -> Route {
+        route(digit, choiceOptions: choicePending ? 4 : 0)
+    }
+
     /// `CXPlayDTMFCallAction.digits` 可能一次带好几个键。
+    static func routes(_ digits: String, choiceOptions: Int) -> [Route] {
+        digits.map { route($0, choiceOptions: choiceOptions) }
+    }
+
     static func routes(_ digits: String, choicePending: Bool) -> [Route] {
-        digits.map { route($0, choicePending: choicePending) }
+        routes(digits, choiceOptions: choicePending ? 4 : 0)
+    }
+}
+
+/// 会话页那排热键按钮 → 发什么（2026-10-01 第九轮）。
+///
+/// 和拨号键不一样：屏幕上的按钮**写着字**。「进度」「重听」无论什么时候都是进度和
+/// 重听——以前岔路口挂着时「进度」发出去的是「选第 3 个」（一个不可逆的选择），
+/// 「重听」发出去的是「选第 0 个」（服务端报错）。岔路口有自己那排选项按钮。
+/// 「批准」「否决」在岔路口挂着时照旧当 1 / 2 号选项（和拨号键一致，没改）。
+enum ScreenHotkey {
+    static func route(_ key: Hotkey, choiceOptions: Int) -> CallDtmf.Route {
+        switch key {
+        case .status, .repeatLast, .auto:
+            return .hotkey(key)
+        case .approve, .deny:
+            return CallDtmf.route(Character(key.rawValue), choiceOptions: choiceOptions)
+        }
     }
 }
 

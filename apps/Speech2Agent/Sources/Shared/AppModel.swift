@@ -1014,16 +1014,19 @@ final class AppModel: ObservableObject {
     /// 和电话上的规则一致（`dialog.hotkeys_for`）：choice 挂着的那个窗口里
     /// 「批准/否决」本来就无事可批，1234 临时变成选项不算抢了什么。
     func sendDigit(_ digit: String) {
-        if let request = pendingChoice, let index = Int(digit) {
-            choose(request, index: index)
-            return
-        }
-        if digit == Hotkey.auto.rawValue {
+        guard let key = Hotkey(rawValue: digit) else { return }
+        // 屏幕按钮写着字：「进度」「重听」永远是进度和重听（2026-10-01，ScreenHotkey）。
+        switch ScreenHotkey.route(key, choiceOptions: pendingChoice?.options.count ?? 0) {
+        case .choice(let index):
+            if let request = pendingChoice { choose(request, index: index) }
+        case .hotkey(.auto):
             toggleAutoApprove()
-            return
+        case .hotkey(let key):
+            client.send(.hotkey(key: key.rawValue))
+            AppLog.info("热键 \(key.rawValue)（\(key.label)）")
+        case .ignored:
+            break
         }
-        client.send(.hotkey(key: digit))
-        AppLog.info("热键 \(digit)")
     }
 
     // ── 自动批准切换按钮（2026-09-30）──────────────────
@@ -1285,7 +1288,7 @@ final class AppModel: ObservableObject {
     /// 通话里的拨号键。1 批准 / 2 否决 / 3 进度 / 5 自动 / 0 重听；岔路口挂着时 1–4 是选项。
     private func handleDtmf(_ digits: String) {
         noteCallActivity()
-        for route in CallDtmf.routes(digits, choicePending: pendingChoice != nil) {
+        for route in CallDtmf.routes(digits, choiceOptions: pendingChoice?.options.count ?? 0) {
             switch route {
             case .hotkey(let key):
                 client.send(.hotkey(key: key.rawValue))

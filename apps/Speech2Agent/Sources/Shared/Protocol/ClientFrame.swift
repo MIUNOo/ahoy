@@ -20,6 +20,11 @@ enum ClientFrame: Equatable {
     case talkStart
     /// 松开。服务端把攒着的尾巴补一帧再判端点。
     case talkEnd
+    /// 不是用户松的手，是 App 替他松的（切后台 / 上滑退出，2026-10-01）：
+    /// `talk_end {reason: "forced"}`。没松手 = 没说完，服务端把这句丢掉、不派活——
+    /// 被截断的半句（「删掉这个……」）派给 agent 只能猜着执行。老网关不认 reason，
+    /// 照常当松手。
+    case talkEndForced
     /// 「按住打断」按下（2026-09-28）：agent 在干活时按住说话。服务端先停掉
     /// 当前任务、再停掉正在念的，然后像按住说话一样开始录；松开照旧 `talkEnd`。
     /// 持续通话里也认（通话里 `talkStart` 是被忽略的）。
@@ -90,6 +95,8 @@ enum ClientFrame: Equatable {
             return ["type": .string("talk_start")]
         case .talkEnd:
             return ["type": .string("talk_end")]
+        case .talkEndForced:
+            return ["type": .string("talk_end"), "reason": .string("forced")]
         case .talkInterrupt:
             return ["type": .string("talk_interrupt")]
         case .hotkey(let key):

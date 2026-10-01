@@ -443,6 +443,13 @@ class CallSession:
         # 这一句的 ASR 请求开出来没有。按住说话改成**收到第一帧音频才开**：
         # 一帧都没来就不开，省掉一次必然报 `fail to resample` 的空请求。
         self._utt_opened = False
+        # ── 没说完就挂断：丢弃（2026-10-01，用户否决第八轮「照常派活」）────
+        # 这一句（含「等尾巴时又开口」续上的）开过哪几条 ASR 请求（``request_no``）。
+        self._sentence_requests: list[int] = []
+        # 被丢弃的那几句的请求：已经在路上的识别结果按 ``Transcript.request`` 扔掉。
+        self._dropped_requests: set[int] = set()
+        # 这一句最近一条中间结果（丢弃时写进日志：丢的是什么）。
+        self._utt_partial = ""
         # 这一通持续通话的上行账。
         self._call_stats: CallUplinkStats | None = None
         # 给 App 送一句人话（ws_server 接成 error 帧，横幅上显示）。
@@ -1220,6 +1227,8 @@ class CallSession:
                     self._log.debug("持续通话中收到 talk_end，忽略", t=self._t)
                 elif isinstance(event, TalkInterrupt):
                     await self._interrupt_and_listen()
+                elif isinstance(event, TalkEnd) and self._call_ptt and event.discard:
+                    await self._drop_call_ptt("被 App 强制松开（切后台），", "按住打断")
                 elif isinstance(event, TalkEnd) and self._call_ptt:
                     self._log.info("松开按住打断，收掉这条 ASR 请求", t=self._t)
                     await self._release_call_ptt("按住打断")
@@ -1234,7 +1243,10 @@ class CallSession:
                     # ASR 自己判停 —— 那套保活正是烧光配额的元凶。
                     #
                     # 没按过 talk_start 的孤立 talk_end 仍然忽略。
-                    if self._ptt_active:
+                    if self._ptt_active and event.discard:
+                        # App 替用户松的手（切后台 / 上滑退出）：没松手 = 没说完，丢掉。
+                        await self._discard_utterance("被 App 强制松开（切后台），", "按住说话")
+                    elif self._ptt_active:
                         self._log.info("松开说话，收掉这条 ASR 请求", t=self._t)
                         self._end_ptt()
                         await self._finish_utterance("按住说话")
@@ -1250,6 +1262,12 @@ class CallSession:
                     self._log.warning("通话超过时长上限，主动挂断")
                     break
         finally:
+            # 连接断了（2026-10-01）：和挂断一样判这句说完没有——门还开着 / 还按着就
+            # 丢掉；说完了、定稿在路上的照常派（回话不念）。
+            if self._call_active:
+                await self._stop_call("连接断开", when="连接断开时")
+            elif self._ptt_active and self._ptt_mode:
+                await self._discard_utterance("连接断开时", "按住说话")
             # 收工前先把节拍器和还没跑完的收尾停掉：finish() 会把压着的那片
             # 当结束包发出去，此时若还有人在动这条上行流，结束包后面又冒出
             # 音频包，服务端直接报错。
@@ -1269,6 +1287,7 @@ class CallSession:
             self._log.info("未按住期间丢弃的音频帧", t=self._t, frames=self._ptt_dropped)
             self._ptt_dropped = 0
         # 松手后的等待期内又按下：当作同一句话的续，攒着的不动。
+        self._new_sentence()
         self._cancel_ptt_flush()
         self._log.info(
             "按住说话", t=self._t, 正在播放=self.player.is_playing
@@ -1340,6 +1359,14 @@ class CallSession:
             self._log.exception("按住打断：停任务失败", t=self._t)
             # 横幅上说人话：404 = 任务服务还是没有取消接口的旧进程，要重启。
             await self._notify(interrupt_failure_message(exc))
+
+    async def _drop_call_ptt(self, when: str, how: str) -> None:
+        """持续通话里「按住打断」被 App 强制松开（切后台）：没松手 = 没说完，丢掉。"""
+        self._call_ptt = False
+        if self._gate is not None:
+            self._gate.force_close()
+        await self._discard_utterance(when, how)
+        await self._publish_call_state()
 
     async def _release_call_ptt(self, how: str) -> None:
         """持续通话里「按住打断」松开（或超时被替它松开）：这一句收尾，门回到规则表。"""
@@ -1571,10 +1598,13 @@ class CallSession:
         async for transcript in self._asr.results():
             if transcript.is_empty:
                 continue
+            if self._is_dropped(transcript):
+                continue
             self._last_activity = time.monotonic()
             await self._notify_asr(transcript)
 
             if not transcript.definite:
+                self._utt_partial = transcript.text
                 self._partial_count += 1
                 # 首个中间结果说明 ASR 已经在出字了。它和定稿之间的差值
                 # 就是端点检测的耗时，是判断"卡在哪"的关键一段。
@@ -1586,6 +1616,9 @@ class CallSession:
                 continue
 
             self._definite_count += 1
+            if self._is_dropped(transcript):
+                # 推字幕那一下的工夫里，这一句被丢弃了（挂断时没说完）。
+                continue
             if self._report_in_progress:
                 # 汇报期间说的话不当指令。实测这时候 ASR 收到的基本都是听筒里
                 # 漏回来的回声 —— 把自己念的内容当成新指令派出去过。
@@ -1604,6 +1637,7 @@ class CallSession:
             if self._ptt_mode:
                 if self._ptt_active:
                     self._ptt_pending.append(transcript.text)
+                    self._utt_partial = ""
                     self._log.info("按住中，定稿先攒着等松手", t=self._t)
                     continue
                 # 松手后的尾巴到了，不用再等超时。
@@ -1634,15 +1668,17 @@ class CallSession:
                 await self._notify(ECHO_DROPPED_NOTICE)
                 await self._publish_call_state()
                 return
-        # 这句是在一通已经挂断的电话里说的：照常派活，回话不念（2026-09-30 问题 2）。
-        await self._act_on(text, quiet=call is not None and call.is_set())
+        # 这句是在哪一通电话里说的：挂断之后才派出去 / 派的路上挂断了的，照常派活，
+        # 回话不念（2026-09-30 问题 2；挂断时没说完的那句已经丢掉了，走不到这里）。
+        await self._act_on(text, call=call)
 
-    async def _act_on(self, text: str, *, quiet: bool = False) -> None:
+    async def _act_on(self, text: str, *, call: asyncio.Event | None = None) -> None:
         """把一句完整的话交给 responder，并念出回复。
 
-        ``quiet``：这句是在一通已经挂断的电话里说的（挂断时说到一半）。话照样派出去
-        （不白说），回话只进日志不念——念出去就是「收到，我这就去办」追着用户响到
-        App 的普通播放里、甚至被带进他紧跟着重拨的下一通电话。
+        ``call``：这句是在哪一通持续通话里说的。那通电话挂断了（派之前、或者派的路上
+        挂的）：话照样派出去（已经说完了，不白说），回话只进日志不念——念出去就是
+        「收到，我这就去办」追着用户响到 App 的普通播放里、甚至被带进他紧跟着重拨的
+        下一通电话。挂断时**没说完**的那句不会走到这里（2026-10-01，见 _discard_utterance）。
         """
         think_started = time.monotonic()
         self._acting += 1
@@ -1656,13 +1692,13 @@ class CallSession:
             self._acting -= 1
         if not reply:
             await self._publish_call_state()
-        if reply and quiet:
+        if reply and call is not None and call.is_set():
             self._log.info("挂断之后才派出去，回话不念", t=self._t, 回话=reply[:40])
             await self._publish_call_state()
             return
         if reply:
             self._log.info("开始合成", t=self._t, 思考耗时=round(time.monotonic() - think_started, 2))
-            await self.say(reply)
+            await self.say(reply, call_ended=call if call is not None else ...)
             self._log.info("播放完毕", t=self._t)
 
     # ── 按住说话 ────────────────────────────────────────
@@ -1686,9 +1722,75 @@ class CallSession:
         await self._await_utterance_close()
         async with self._asr_feeding:
             await self._asr.begin_utterance()
+        request = getattr(self._asr, "request_no", None)
+        if isinstance(request, int) and request > 0 and request not in self._sentence_requests:
+            self._sentence_requests.append(request)
+
+    def _new_sentence(self) -> None:
+        """开口 / 按下：上一句已经收完（没有在等尾巴定稿）的话，这是新的一句。
+
+        还在等尾巴时又开口是「同一句话的续」（见 ``_cancel_ptt_flush`` 的调用处）：
+        之前那条请求也算这一句的，挂断时没说完要一起丢。
+        """
+        if self._ptt_flush is None or self._ptt_flush.done():
+            self._sentence_requests = []
+            self._utt_partial = ""
+
+    def _is_dropped(self, transcript: Transcript) -> bool:
+        request = getattr(transcript, "request", None)
+        if request is None or request not in self._dropped_requests:
+            return False
+        self._log.info(
+            "被丢弃那一句的识别结果，不当指令",
+            t=self._t,
+            定稿=transcript.definite,
+            text=transcript.text[:40],
+        )
+        return True
+
+    async def _discard_utterance(self, when: str, how: str) -> None:
+        """这一句没说完就作废（2026-10-01，用户否决第八轮「挂断时说到一半照常派活」）。
+
+        「没说完」= 门还开着（还没因 800ms 静音收尾）、按住说话 / 按住打断还按着、
+        或者是被 App 强制松开的（切后台）。用户原话：「半句直接丢掉」——挂断时被截断的
+        「删掉这个……」派给 agent，它只能猜着执行。
+
+        不派活、不等定稿；ASR 请求不发结束包直接关掉（``AsrSession.abort_utterance``，
+        压着没送出去的音频不送、不记账）；已经在路上的识别结果按请求号扔掉；
+        「等尾巴时又开口」续上的前半句一起丢（同一句话）。
+        """
+        self._ptt_active = False
+        self._ptt_started_at = None
+        self._cancel_ptt_flush()
+        heard = self._take_ptt_pending(self._utt_partial)
+        self._utt_partial = ""
+        self._heard_onset = None
+        self._heard_call = None
+        self._dropped_requests.update(self._sentence_requests)
+        self._sentence_requests = []
+        tally, self._utt = self._utt, None
+        opened, self._utt_opened = self._utt_opened, False
+        fields = tally.log_fields() if tally is not None else {}
+        self._log.info(
+            f"{when}这句没说完，丢弃：{heard or '（还没出字）'}",
+            t=self._t,
+            方式=how,
+            已开识别请求=opened,
+            **fields,
+        )
+        if opened and self._ptt_mode:
+            # 和松手收尾一样挪到后台：读事件的循环不等它。下一次开请求之前会等它关干净。
+            self._ptt_close = asyncio.create_task(self._abort_utterance(), name="ptt-abort")
+
+    async def _abort_utterance(self) -> None:
+        async with self._asr_feeding:
+            try:
+                await self._asr.abort_utterance()
+            except Exception:
+                self._log.exception("取消 ASR 请求失败", t=self._t)
 
     async def _finish_utterance(self, how: str) -> None:
-        """一句话说完了（松手 / 门关了 / 挂断时说到一半）：收掉这条 ASR 请求。
+        """一句话说完了（松手 / 门因停顿关了）：收掉这条 ASR 请求，等定稿。
 
         **一帧音频都没收到就不去收**——那条请求压根没开（见 `_utt_opened`），
         也就没有空的结束包要发。改成记一条响亮的 warning，再给 App 送一句
@@ -2047,7 +2149,7 @@ class CallSession:
                 f"{CONNECTING_MAX_SECONDS:g} 秒了手机的麦克风还没送来真声音", warn=True
             )
 
-    async def _stop_call(self, reason: str) -> None:
+    async def _stop_call(self, reason: str, *, when: str = "挂断时") -> None:
         if not self._call_active:
             return
         # 挂断即撤回（2026-09-30 问题 2）：正在念的当场停（App 那边缓冲的随 say_abort
@@ -2059,25 +2161,24 @@ class CallSession:
         if self._current_say_cut is not None:
             self._current_say_cut.set()
         gate, self._gate = self._gate, None
+        # 挂断那一刻这句说完没有（2026-10-01，用户否决第八轮的「说到一半照常派活」）：
+        # - 门已经因为停顿够久关上了（这句交给 ASR 收尾、定稿在路上）= 说完了，照常
+        #   派活（回话不念，见 _act_on_heard）；
+        # - 门还开着 / 还按着「按住打断」= 没说完，整句丢掉，不派、不等定稿。
         if self._call_ptt:
-            # 按着「按住打断」挂了：说过的那段照常处理。
             self._call_ptt = False
             if gate is not None:
                 gate.force_close()
-            if self._ptt_active:
-                self._end_ptt()
-            await self._finish_utterance("挂断时按着打断")
+            await self._discard_utterance(when, "还按着按住打断")
         elif gate is not None and gate.force_close() and self._ptt_active:
-            # 说到一半挂了：说过的那段照常处理，不白说。
-            self._end_ptt()
-            await self._finish_utterance("挂断时说到一半")
+            await self._discard_utterance(when, "门还开着，没停顿够")
         self._call_active = False
         self._uplink_ready = True
         self._greeting_pending = False
         self._expected_reports.clear()
-        # 不清 _heard_onset / _heard_call：挂断时说到一半的那句还要收尾、派出去，
+        # 不清 _heard_onset / _heard_call：挂断前已经说完、定稿还在路上的那句还要派出去，
         # 派之前照样过回声兜底（真机 05:38:56：挂断那一刻门里录的是 agent 念的
-        # 「汇报完毕。」，没过兜底就被派成了一条指令）。
+        # 「汇报完毕。」，没过兜底就被派成了一条指令）。没说完被丢弃的那句已经清掉了。
         stats, self._call_stats = self._call_stats, None
         fields = stats.log_fields() if stats is not None else {}
         if stats is not None and stats.frames_in == 0:
@@ -2134,6 +2235,7 @@ class CallSession:
                 self._ptt_started_at = now
                 self._last_activity = now
                 # 上一句还在等尾巴定稿时又开口：当作同一句话的续。
+                self._new_sentence()
                 self._cancel_ptt_flush()
                 self._log.info("听到人声，开一条识别请求", t=self._t)
                 self._heard_onset = now

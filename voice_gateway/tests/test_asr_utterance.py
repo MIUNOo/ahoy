@@ -264,3 +264,72 @@ class TestDailyCap:
         assert told == [ASR_CAP_MESSAGE]
         assert ledger.totals()[0] == 10
         await session.aclose()
+
+
+def _server_response(utterances: list[dict]) -> bytes:
+    """FULL_SERVER_RESPONSE：头 + 序列号 + 长度 + JSON（不压缩）。"""
+    import json
+    import struct
+
+    body = json.dumps({"result": {"text": "", "utterances": utterances}}).encode()
+    return (
+        bytes([0x11, (MessageType.FULL_SERVER_RESPONSE << 4) | 0x01, 0x10, 0x00])
+        + struct.pack(">i", 1)
+        + struct.pack(">I", len(body))
+        + body
+    )
+
+
+class TestAbortUtterance:
+    """挂断时这句没说完（2026-10-01）：不发结束包、直接关掉，账照实记。"""
+
+    async def test_abort_sends_no_final_packet_and_drops_the_unsent_tail(self, sockets):
+        from voice_gateway.usage import UsageLedger
+
+        ledger = UsageLedger(None, owner="t")
+        session = _app_session(usage=ledger)
+        await session.begin_utterance()
+        await session.feed(b"\x07" * CHUNK * 3)  # 两片发出，第三片压着
+        await session.abort_utterance()
+
+        socket = sockets[0]
+        assert socket.closed, "这条请求关掉了"
+        assert not socket.last_is_final, "不发结束包：不要服务端把半句定稿吐回来"
+        assert len(socket.audio) == 2, "压着的那片不再送"
+        assert ledger.totals()[0] == pytest.approx(0.2), "账只记真送出去的两片"
+        await session.aclose()
+
+    async def test_abort_right_after_opening_sends_no_empty_packet(self, sockets):
+        """门刚开、一片音频都还没发出去就挂了：不发空的结束包（那会换回 fail to resample）。"""
+        session = _app_session()
+        await session.begin_utterance()
+        await session.feed(b"\x07" * (CHUNK // 2))
+        await session.abort_utterance()
+        assert sockets[0].audio == [], "一个音频包都没发"
+        await session.aclose()
+
+    async def test_next_utterance_opens_a_fresh_request_with_a_new_number(self, sockets):
+        session = _app_session()
+        await session.begin_utterance()
+        assert session.request_no == 1
+        await session.feed(b"\x07" * CHUNK * 3)
+        await session.abort_utterance()
+        await session.begin_utterance()
+        assert session.request_no == 2
+        assert len(sockets) == 2
+        await session.feed(b"\x08" * CHUNK * 2)
+        await session.end_utterance()
+        assert {bytes(p[:1]) for p in sockets[1].audio} == {b"\x08"}, "上一句的尾巴没混进来"
+        assert sockets[1].last_is_final
+        await session.aclose()
+
+    async def test_results_carry_their_request_number(self, sockets):
+        session = _app_session()
+        await session.begin_utterance()
+        sockets[0]._queue.put_nowait(
+            _server_response([{"text": "删掉这个", "definite": True, "start_time": 0, "end_time": 900}])
+        )
+        stream = session.results()
+        got = await asyncio.wait_for(stream.__anext__(), 1.0)
+        assert got.text == "删掉这个" and got.request == 1
+        await session.aclose()

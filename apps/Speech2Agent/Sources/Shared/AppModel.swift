@@ -888,22 +888,29 @@ final class AppModel: ObservableObject {
         armTalkWatchdog()
     }
 
-    func stopTalking() {
+    func stopTalking(_ release: TalkRelease = .user) {
         guard isTalking else { return }
         talkWatchdog?.cancel()
         talkWatchdog = nil
         isTalking = false
+        if release.discards {
+            // 没松手 = 没说完（2026-10-01）：网关丢掉这句，字幕上那半句也别留着。
+            asrPartial = ""
+        }
         if talkIsCallInterrupt {
             // 通话里松开「按住打断」：只告诉服务端这一句说完了。上行那道闸
             // 和帧账都属于这通电话，接着送、接着数。
             talkIsCallInterrupt = false
             talkStartedAt = nil
-            client.send(.talkEnd)
-            AppLog.info("通话中松开按住打断，新指令发出")
+            client.send(release.frame)
+            AppLog.info(release.discards ? "通话中按住打断被强制松开，这句丢掉不派" : "通话中松开按住打断，新指令发出")
             return
         }
         audio.isTalking = false
-        client.send(.talkEnd)
+        client.send(release.frame)
+        if release.discards {
+            AppLog.info("按住说话被强制松开，这句丢掉不派")
+        }
         // **这一行是为了下一次排查**：以前松开只打「松开」两个字，于是
         // 「一帧都没发出去」和「发了但服务端没识别」在日志上完全一样，
         // 只能猜。现在按下清零、松开报数，N=0 就是采集断了的铁证。
@@ -944,10 +951,10 @@ final class AppModel: ObservableObject {
     ///
     /// 每一次强行松开都记一行 warn：这条路走到了就说明有个手势没收住，
     /// 沉默地修好等于把下一个 bug 也一起藏了。
-    func forceStopTalking(why: String) {
+    func forceStopTalking(why: String, release: TalkRelease) {
         guard isTalking else { return }
         AppLog.warn("替用户松开「按住说话」：\(why)")
-        stopTalking()
+        stopTalking(release)
     }
 
     /// 场景相位变了。**只管麦克风这一件事**，值班保活那条规则在
@@ -964,7 +971,8 @@ final class AppModel: ObservableObject {
         }
         #endif
         guard let why = PttSafety.releaseReason(on: phase) else { return }
-        forceStopTalking(why: why)
+        // 离开前台时替他松的手：没松手 = 没说完，这句丢（2026-10-01）。
+        forceStopTalking(why: why, release: .leftForeground)
     }
 
     /// 按下就上闹钟：按够 `PttSafety.maxHoldSeconds` 还没松，当作手势丢了。
@@ -979,7 +987,7 @@ final class AppModel: ObservableObject {
             guard !Task.isCancelled, let self, self.isTalking else { return }
             let held = Date().timeIntervalSince(armedAt)
             guard PttSafety.heldTooLong(held) else { return }
-            self.forceStopTalking(why: "按住 \(Int(held)) 秒还没松开，手势多半已经被系统吞了")
+            self.forceStopTalking(why: "按住 \(Int(held)) 秒还没松开，手势多半已经被系统吞了", release: .watchdog)
         }
     }
 

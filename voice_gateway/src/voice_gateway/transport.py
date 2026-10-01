@@ -52,7 +52,13 @@ class TalkEnd:
 
     这一刻就是权威端点。SIP 路径要等 800ms 静音、还会被手机静音抑制骗到，
     这里全都不存在——松手即定稿。
+
+    ``discard``（2026-10-01）：不是用户自己松的手，是 App 替他松的（切后台 /
+    上滑退出时强制松开，``talk_end {reason: "forced"}``）。没松手 = 没说完，
+    这一句丢掉、不派活——半句话派出去 agent 只能猜着执行。
     """
+
+    discard: bool = False
 
 
 @dataclass(frozen=True, slots=True)

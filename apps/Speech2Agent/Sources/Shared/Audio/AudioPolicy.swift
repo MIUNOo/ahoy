@@ -1015,6 +1015,28 @@ enum PttSafety {
     }
 }
 
+/// 「按住说话 / 按住打断」是怎么松开的，决定这句话派不派（2026-10-01）。
+///
+/// 用户定的规则：**没松手 = 没说完，丢掉**。网关以前分不清「用户主动松手」和
+/// 「切后台被我们强制松开」——两条路发的都是普通 `talk_end`，被截断的半句照样
+/// 派活。现在强制松开发 `talk_end {reason: "forced"}`，网关丢掉这一句。
+enum TalkRelease: Equatable {
+    /// 手指抬起来了：说完了，照常派。
+    case user
+    /// 按住 `PttSafety.maxHoldSeconds` 还没松：多半是手势被系统吞了、用户其实早
+    /// 松了手，当作松开照常派（和网关那道 `MAX_PTT_SECONDS` 同一个取舍：扔掉等于
+    /// 让他白说一遍，而他不知道发生过什么）。
+    case watchdog
+    /// App 离开前台（切后台 / 上滑退出 / inactive）时替他松的：没松手 = 没说完，丢。
+    case leftForeground
+
+    /// 这一句要不要丢。
+    var discards: Bool { self == .leftForeground }
+
+    /// 发给网关的那一帧。
+    var frame: ClientFrame { discards ? .talkEndForced : .talkEnd }
+}
+
 /// 一次按住说话发了多少帧的账本。
 ///
 /// **为什么要数**：「一帧都没发出去」和「发了但服务端没识别」在日志上长得

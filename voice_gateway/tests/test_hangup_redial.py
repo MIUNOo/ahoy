@@ -14,8 +14,9 @@
   估计的晚），挂断后收尾，没过回声兜底就被派成了一条指令。
 - 以前挂断时正在念的汇报会被推完、然后销账——用户没听完，这条就丢了。
 
-规则：挂断 = 当场撤回正在念的（say_abort）、排着的属于这通电话的不念；挂断时说到
-一半的那句照常派出去但回话不念、照样过回声兜底；念到一半的汇报不销账、不马上重念
+规则：挂断 = 当场撤回正在念的（say_abort）、排着的属于这通电话的不念；挂断前已经
+说完（门因停顿关上了）的那句照常派出去但回话不念、照样过回声兜底，没说完（门还开着 /
+还按着）的整句丢掉（2026-10-01 用户否决了第八轮的「说到一半照常派活」）；念到一半的汇报不销账、不马上重念
 也不转响铃，重拨进来当场从头念，一直没回来冷却过了照常送。
 """
 
@@ -35,7 +36,7 @@ from voice_gateway.asr import Transcript
 from voice_gateway.notifier import ReportCutByHangup
 from voice_gateway.session import REPORT_CUT
 from voice_gateway.taskclient import PendingAnnouncement
-from voice_gateway.transport import AudioIn, CallEnd, CallStart
+from voice_gateway.transport import AudioIn, CallEnd, CallStart, TalkEnd, TalkInterrupt, TalkStart
 from voice_gateway.ws_server import AppClient, WsConnection
 
 from test_session import _session
@@ -147,57 +148,257 @@ class TestHangUpMidReport:
         await run
 
 
+def _asker(reply: str = "收到，我这就去办，完成之后回拨给你。"):
+    asked: list[str] = []
+
+    async def responder(text):
+        asked.append(text)
+        return reply
+
+    return asked, responder
+
+
+async def _speak(conn, frames: int = 5) -> None:
+    for pcm in [VOICE] * frames:
+        conn.push(AudioIn(pcm))
+    await _settle(30)
+
+
+async def _pause(conn, frames: int = 6) -> None:
+    """停顿够久（hangover 100ms = 5 帧）：门因静音收尾关上。"""
+    for pcm in [QUIET] * frames:
+        conn.push(AudioIn(pcm))
+    await _settle(30)
+
+
 class TestHangUpMidSentence:
-    async def test_words_said_before_hanging_up_are_dispatched_but_the_reply_is_silent(self):
-        """说完一句随即挂断（真机 05:38:13）：话照样派出去，「收到，我这就去办」不念。"""
+    """挂断那一刻这句说完没有（2026-10-01，用户否决第八轮「说到一半照常派活」）。
+
+    用户原话：「半句直接丢掉」——挂断时被截断的「删掉这个……」派给 agent，它只能猜着
+    执行。说完 = 门已经因为停顿够久关上了（定稿还在路上也算）；没说完 = 门还开着、
+    还按着按住打断、或者是被 App 强制松开的。
+    """
+
+    async def test_finished_then_hung_up_is_dispatched_but_the_reply_is_silent(self):
+        """说完一句（门已因停顿关上）随即挂断，定稿挂断之后才到（真机 05:38:13）：照常派，回话不念。"""
         tl = Timeline()
-        asked: list[str] = []
-
-        async def responder(text):
-            asked.append(text)
-            return "收到，我这就去办，完成之后回拨给你。"
-
+        asked, responder = _asker()
         s, conn, asr = _call(tl, responder=responder)
         run = asyncio.create_task(s.run())
         conn.push(CallStart(greet=False))
-        for pcm in [VOICE] * 5:
-            conn.push(AudioIn(pcm))
+        await _speak(conn)
+        await _pause(conn)
+        assert not asr.utterance_open and asr.ended == [1], "门关了：这句已经交给 ASR 收尾"
+        conn.push(CallEnd())
         await _settle(30)
-        assert asr.utterance_open
-        conn.push(CallEnd())  # 说到一半（还没停顿够）就挂了
-        await _settle(30)
-        asr.push(Transcript(text="帮我看一下当前磁盘有哪些文件？", definite=True))
+        asr.push(Transcript(text="帮我看一下当前磁盘有哪些文件？", definite=True, request=1))
         await _until(lambda: asked)
         await asyncio.sleep(0.05)
-        assert asked == ["帮我看一下当前磁盘有哪些文件？"], "说过的话不白说"
+        assert asked == ["帮我看一下当前磁盘有哪些文件？"], "说完了的话不白说"
+        assert asr.aborted == []
         assert not any(item[0] == "say_start" for item in tl.items), "挂断之后回话不念"
         assert not any(item[0] == "frame" for item in tl.items)
         conn.close()
         await run
 
-    async def test_echo_heard_at_hang_up_is_still_dropped(self):
-        """挂断那一刻门里录的是 agent 刚念的「汇报完毕。」：收尾之后照样过回声兜底。"""
+    async def test_hung_up_mid_sentence_is_dropped_and_the_request_cancelled(self, capsys):
+        """说到一半（门还开着）就挂了：不派、不等定稿、ASR 请求不发结束包直接取消。"""
+        tl = Timeline()
+        asked, responder = _asker()
+        s, conn, asr = _call(tl, responder=responder)
+        run = asyncio.create_task(s.run())
+        conn.push(CallStart(greet=False))
+        await _speak(conn)
+        assert asr.utterance_open
+        asr.push(Transcript(text="帮我删掉这个", definite=False, request=1))
+        await _settle(10)
+        conn.push(CallEnd())
+        await _settle(30)
+        assert asr.aborted == [1] and asr.ended == [], "取消，不是收尾（不要服务端把半句定稿吐回来）"
+        # 取消之前已经在路上的定稿：认出是被丢的那一句，扔掉。
+        asr.push(Transcript(text="帮我删掉这个。", definite=True, request=1))
+        await asyncio.sleep(0.9 + 0.05)  # 比松手后等尾巴的兜底（0.8 秒）还久
+        assert asked == [], "半句话不派活"
+        assert "挂断时这句没说完，丢弃：帮我删掉这个" in capsys.readouterr().out
+        assert not any(item[0] == "say_start" for item in tl.items)
+        conn.close()
+        await run
+
+    async def test_a_dispatch_already_on_its_way_goes_through(self):
+        """定稿到了、正在派活的路上时挂断：已经说完了，照常派，回话不念。"""
         tl = Timeline()
         asked: list[str] = []
+        release = asyncio.Event()
 
         async def responder(text):
             asked.append(text)
-            return "收到。"
+            await release.wait()
+            return "收到，我这就去办。"
 
+        s, conn, asr = _call(tl, responder=responder)
+        run = asyncio.create_task(s.run())
+        conn.push(CallStart(greet=False))
+        await _speak(conn)
+        await _pause(conn)
+        asr.push(Transcript(text="跑一下测试。", definite=True, request=1))
+        await _until(lambda: asked)
+        conn.push(CallEnd())
+        await _settle(30)
+        release.set()
+        await asyncio.sleep(0.05)
+        assert asked == ["跑一下测试。"]
+        assert asr.aborted == []
+        assert not any(item[0] == "say_start" for item in tl.items), "挂断之后回话不念"
+        conn.close()
+        await run
+
+    async def test_a_continuation_cut_off_by_hanging_up_drops_the_whole_sentence(self):
+        """「删掉这个」停顿 → 还在等尾巴时接着说「test 文件」→ 没说完就挂了：
+        续上的是同一句话（门的规则），前半句也不单独派出去。"""
+        tl = Timeline()
+        asked, responder = _asker()
+        s, conn, asr = _call(tl, responder=responder)
+        run = asyncio.create_task(s.run())
+        conn.push(CallStart(greet=False))
+        await _speak(conn)
+        await _pause(conn)
+        await _speak(conn)  # 等尾巴（0.8 秒兜底）期间又开口：同一句话的续
+        assert asr.utterance_open and asr.request_no == 2
+        conn.push(CallEnd())
+        await _settle(30)
+        asr.push(Transcript(text="删掉这个。", definite=True, request=1))
+        asr.push(Transcript(text="test 文件。", definite=True, request=2))
+        await asyncio.sleep(0.9 + 0.05)
+        assert asked == [], "整句没说完：前半句也不派"
+        assert asr.aborted == [2]
+        conn.close()
+        await run
+
+    async def test_connection_lost_mid_sentence_is_dropped(self):
+        """连接断开（没来 call_end）时门还开着：一样丢，不派。"""
+        tl = Timeline()
+        asked, responder = _asker()
+        s, conn, asr = _call(tl, responder=responder)
+        run = asyncio.create_task(s.run())
+        conn.push(CallStart(greet=False))
+        await _speak(conn)
+        conn.close()
+        await asyncio.wait_for(run, 2.0)
+        assert asr.aborted == [1] and asr.ended == []
+        assert asked == []
+        assert not s.call_active
+
+    async def test_echo_heard_before_hanging_up_is_still_dropped(self):
+        """挂断前门里录到的是 agent 刚念的「汇报完毕。」、停顿关门之后才挂：照样过回声兜底。"""
+        tl = Timeline()
+        asked, responder = _asker("收到。")
         s, conn, asr = _call(tl, responder=responder, tts=LongTts(long_frames=5, short_frames=5))
         run = asyncio.create_task(s.run())
         conn.push(CallStart(greet=False))
         await _settle(10)
         await s.say("文件都看过了。 汇报完毕。")
         await _settle(10)
-        for pcm in [VOICE] * 5:
-            conn.push(AudioIn(pcm))
+        await _speak(conn)
+        await _pause(conn)
+        conn.push(CallEnd())
+        await _settle(30)
+        asr.push(Transcript(text="汇报完毕。", definite=True, request=1))
+        await asyncio.sleep(0.1)
+        assert asked == [], "agent 自己念的话不许派成指令"
+        conn.close()
+        await run
+
+
+class TestHangUpWhileHolding:
+    """按住打断 / 按住说话：没松手 = 没说完（2026-10-01）。"""
+
+    async def test_hanging_up_while_holding_interrupt_drops_it(self):
+        tl = Timeline()
+        asked, responder = _asker()
+        s, conn, asr = _call(tl, responder=responder)
+        run = asyncio.create_task(s.run())
+        conn.push(CallStart(greet=False))
+        await _settle(10)
+        conn.push(TalkInterrupt())
+        await _speak(conn)
+        assert asr.utterance_open
+        conn.push(CallEnd())
+        await _settle(30)
+        asr.push(Transcript(text="停下来改成", definite=True, request=1))
+        await asyncio.sleep(0.9 + 0.05)
+        assert asked == [] and asr.aborted == [1]
+        conn.close()
+        await run
+
+    async def test_forced_release_of_interrupt_drops_it_and_the_call_goes_on(self):
+        """通话里切后台，App 替用户松开按住打断（talk_end reason=forced）：丢，通话照旧。"""
+        tl = Timeline()
+        asked, responder = _asker()
+        s, conn, asr = _call(tl, responder=responder)
+        run = asyncio.create_task(s.run())
+        conn.push(CallStart(greet=False))
+        await _settle(10)
+        conn.push(TalkInterrupt())
+        await _speak(conn)
+        conn.push(TalkEnd(discard=True))
+        await _settle(30)
+        asr.push(Transcript(text="停下来改成", definite=True, request=1))
+        await asyncio.sleep(0.9 + 0.05)
+        assert asked == [] and asr.aborted == [1]
+        assert s.call_active, "只丢这一句，电话不挂"
+        conn.close()
+        await run
+
+    async def test_released_interrupt_then_hung_up_is_dispatched(self):
+        """主动松开按住打断之后才挂：说完了，照常派，回话不念。"""
+        tl = Timeline()
+        asked, responder = _asker()
+        s, conn, asr = _call(tl, responder=responder)
+        run = asyncio.create_task(s.run())
+        conn.push(CallStart(greet=False))
+        await _settle(10)
+        conn.push(TalkInterrupt())
+        await _speak(conn)
+        conn.push(TalkEnd())
         await _settle(30)
         conn.push(CallEnd())
         await _settle(30)
-        asr.push(Transcript(text="汇报完毕。", definite=True))
-        await asyncio.sleep(0.1)
-        assert asked == [], "agent 自己念的话不许派成指令"
+        asr.push(Transcript(text="改成只看 src 目录。", definite=True, request=1))
+        await _until(lambda: asked)
+        await asyncio.sleep(0.05)
+        assert asked == ["改成只看 src 目录。"] and asr.ended == [1] and asr.aborted == []
+        assert not any(item[0] == "say_start" for item in tl.items), "挂断之后回话不念"
+        conn.close()
+        await run
+
+    async def test_push_to_talk_forced_release_drops_it(self):
+        """不在通话里按住说话，切后台被 App 强制松开：丢。"""
+        tl = Timeline()
+        asked, responder = _asker()
+        s, conn, asr = _call(tl, responder=responder)
+        run = asyncio.create_task(s.run())
+        conn.push(TalkStart())
+        await _speak(conn)
+        conn.push(TalkEnd(discard=True))
+        await _settle(30)
+        asr.push(Transcript(text="把这个文件", definite=True, request=1))
+        await asyncio.sleep(0.9 + 0.05)
+        assert asked == [] and asr.aborted == [1] and asr.ended == []
+        conn.close()
+        await run
+
+    async def test_push_to_talk_released_by_the_user_is_dispatched(self):
+        tl = Timeline()
+        asked, responder = _asker("好。")
+        s, conn, asr = _call(tl, responder=responder)
+        run = asyncio.create_task(s.run())
+        conn.push(TalkStart())
+        await _speak(conn)
+        conn.push(TalkEnd())
+        await _settle(30)
+        asr.push(Transcript(text="看一下进度。", definite=True, request=1))
+        await _until(lambda: asked)
+        assert asked == ["看一下进度。"] and asr.ended == [1] and asr.aborted == []
         conn.close()
         await run
 

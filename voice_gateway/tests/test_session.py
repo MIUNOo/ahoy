@@ -52,13 +52,24 @@ class FakeAsr:
         # 2026-09-17 烧光配额那件事的判据。
         self.utterances = 0
         self.utterance_open = False
+        # 第几条请求（和 AsrSession.request_no 一样，开一条加一）；被取消的有哪几条。
+        self.request_no = 0
+        self.aborted: list[int] = []
+        self.ended: list[int] = []
 
     async def begin_utterance(self) -> None:
         self.utterances += 1
+        self.request_no += 1
         self.utterance_open = True
 
     async def end_utterance(self) -> None:
         self.utterance_open = False
+        self.ended.append(self.request_no)
+
+    async def abort_utterance(self) -> None:
+        """挂断时没说完：不发结束包，直接关掉这条请求（2026-10-01）。"""
+        self.utterance_open = False
+        self.aborted.append(self.request_no)
 
     async def feed(self, pcm: bytes) -> None:
         self.fed.append(pcm)

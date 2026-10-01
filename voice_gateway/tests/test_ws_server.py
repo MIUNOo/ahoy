@@ -239,6 +239,13 @@ class TestInboundTranslation:
         fake = FakeServerConn([json.dumps({"type": "talk_end"})])
         assert await _drain(fake) == [TalkEnd()]
 
+    async def test_a_forced_talk_end_is_marked_for_discarding(self):
+        """App 替用户松的手（切后台）：talk_end reason=forced → 这句丢（2026-10-01）。"""
+        fake = FakeServerConn(
+            [json.dumps({"type": "talk_end", "reason": "forced"}), json.dumps({"type": "talk_end"})]
+        )
+        assert await _drain(fake) == [TalkEnd(discard=True), TalkEnd(discard=False)]
+
     async def test_hotkey_becomes_a_dtmf_event(self):
         fake = FakeServerConn([json.dumps({"type": "hotkey", "key": "1"})])
         assert await _drain(fake) == [DtmfIn("1")]

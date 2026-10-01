@@ -35,6 +35,9 @@ final class ClientFrameTests: XCTestCase {
     func testTalkFrames() throws {
         XCTAssertEqual(try ClientFrame.talkStart.jsonString(), #"{"type":"talk_start"}"#)
         XCTAssertEqual(try ClientFrame.talkEnd.jsonString(), #"{"type":"talk_end"}"#)
+        XCTAssertEqual(
+            try ClientFrame.talkEndForced.jsonString(), #"{"reason":"forced","type":"talk_end"}"#
+        )
         XCTAssertEqual(try ClientFrame.bye.jsonString(), #"{"type":"bye"}"#)
     }
 
@@ -778,6 +781,16 @@ final class AudioPolicyTests: XCTestCase {
         // 只是让用户再按一次，漏放就是这次的 bug。
         XCTAssertEqual(ScenePhasePolicy.dutyIntent(for: .inactive, onDutyEnabled: true), .ignore)
         XCTAssertNotNil(PttSafety.releaseReason(on: .inactive))
+    }
+
+    func testForcedReleaseTellsTheGatewayToDiscardTheSentence() {
+        // 怎么松开的决定这句派不派（2026-10-01）：切后台被强制松开 = 没说完，发
+        // reason=forced 让网关丢掉；用户松手、看门狗（手势多半被吞、其实早松了）照常。
+        XCTAssertEqual(TalkRelease.leftForeground.frame, .talkEndForced)
+        XCTAssertTrue(TalkRelease.leftForeground.discards)
+        XCTAssertEqual(TalkRelease.user.frame, .talkEnd)
+        XCTAssertEqual(TalkRelease.watchdog.frame, .talkEnd)
+        XCTAssertFalse(TalkRelease.watchdog.discards)
     }
 
     func testTheHoldWatchdogOnlyFiresWellBeyondRealSpeech() {

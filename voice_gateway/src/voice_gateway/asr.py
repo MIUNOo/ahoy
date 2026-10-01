@@ -19,7 +19,7 @@ import contextlib
 import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import structlog
 import websockets
@@ -221,6 +221,10 @@ class Transcript:
     definite: bool
     start_ms: int | None = None
     end_ms: int | None = None
+    # 这条结果属于第几条 ASR 请求（``AsrSession.request_no``）。挂断时没说完、被
+    # 丢掉的那一句（:meth:`AsrSession.abort_utterance`），已经在路上的结果靠它认出来
+    # 一起扔掉（2026-10-01）。None = 不知道（电话路径、单测里手推的）。
+    request: int | None = None
 
     @property
     def is_empty(self) -> bool:
@@ -361,6 +365,9 @@ class AsrSession:
         # 剩下的攒成一个数收尾时报。2026-09-17 那晚同一条报错刷了 37 万行。
         self._error_counts: dict[int | None, int] = {}
         self._inband_errors = 0
+        # 第几条 ASR 请求（每次 begin_utterance 开新的一条加一）。识别结果带着它
+        # （``Transcript.request``），上层据此认出属于被丢掉那一句的结果。
+        self.request_no = 0
 
     async def __aenter__(self) -> AsrSession:
         if self._connect_on_enter:
@@ -517,6 +524,7 @@ class AsrSession:
         if self._ws is not None:
             # 上一条还开着（松手收尾还没跑完，或者用户连着按了两下）。
             return
+        self.request_no += 1
         self._budget_blocked = False
         if self._usage is not None and self._usage.asr_blocked():
             # 花费上限：新的付费调用一律不开。这一句之后 feed() 也不许补开。
@@ -563,6 +571,24 @@ class AsrSession:
                 await asyncio.wait_for(
                     asyncio.shield(self._reader), FINAL_RESULT_TIMEOUT
                 )
+        await self._teardown()
+        self._reset_connection_state()
+        self._idle = True
+
+    async def abort_utterance(self) -> None:
+        """这一句作废（挂断时没说完，2026-10-01）：**不发结束包**，直接关掉这条请求。
+
+        和 :meth:`end_utterance` 的区别：那边要服务端把最后一句定稿吐回来，这边恰恰
+        不要——半句话（「删掉这个……」）定了稿派出去，agent 只能猜着执行。
+
+        - 压着的那片和缓冲区里的尾巴**不发**：没送出去的不花钱，用量账本只记
+          已经送出去的秒数（``_send_audio`` 发一片记一片，这里不用补账）。
+        - 不发空的结束包、不开新请求：不会换回 ``fail to resample`` 那类报错。
+        - 先停读循环再关连接：这条请求之后的结果一条都不会再进队列；已经在
+          队列里的由上层按 ``Transcript.request`` 扔掉。
+        """
+        self._pending, self._buffer = None, bytearray()
+        self._budget_blocked = False
         await self._teardown()
         self._reset_connection_state()
         self._idle = True
@@ -750,6 +776,8 @@ class AsrSession:
 
     async def _read_loop(self) -> None:
         assert self._ws is not None
+        # 这条连接是第几条请求的（中途重连仍算同一条）。
+        request = self.request_no or None
         responses = 0
         started = time.monotonic()
         # 服务端每个响应都带 audio_info.duration：它已经消化到音频的第几毫秒。
@@ -800,7 +828,7 @@ class AsrSession:
                     )
 
                 for transcript in _extract(payload, self._emitted):
-                    await self._results.put(transcript)
+                    await self._results.put(replace(transcript, request=request))
         except websockets.ConnectionClosed as exc:
             if exc.code not in (1000,):
                 log.warning("ASR 连接异常关闭", code=exc.code, reason=exc.reason)

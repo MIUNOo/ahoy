@@ -12,7 +12,7 @@
   方向       消息                                   语义
   =========  =====================================  ===================================
   C→S        ``hello {token, platform?, device_token?}`` 鉴权 + 报平台（ios/macos）+ APNs 令牌（M4 才用）
-  C→S        ``talk_start`` / ``talk_end``           按住说话按钮按下 / 松开
+  C→S        ``talk_start`` / ``talk_end {reason?}`` 按住说话按钮按下 / 松开；``reason=forced`` = App 替用户松的手（切后台），这句丢弃不派活
   C→S        ``hotkey {key}``                        1/2/3/5/0 等热键，等价于电话按键
   C→S        ``session_open {session_id, after_seq}`` 绑定这条连接的当前 agent 会话
   C→S        ``session_close``                       退出会话页，解绑（连接不断）
@@ -381,7 +381,9 @@ class WsTransport:
                     )
                     self._pcm.clear()
                     yield AudioIn(tail)
-                yield TalkEnd()
+                # reason=forced：App 替用户松的手（切后台 / 上滑退出），这句丢掉
+                # （2026-10-01）。老 App 不带 reason，照常当松手。
+                yield TalkEnd(discard=msg.get("reason") == "forced")
             elif kind == "talk_interrupt":
                 yield TalkInterrupt()
             elif kind == "call_start":

@@ -143,6 +143,22 @@ class TestAgentSessions:
         events = await _client(handler).agent_session_transcript("s1", after=12)
         assert events == [{"seq": 13}]
 
+    async def test_diff_is_fetched_by_session_and_id(self):
+        def handler(request: httpx.Request) -> httpx.Response:
+            assert request.url.path == "/sessions/s1/diffs/d9"
+            return httpx.Response(200, json={"diff_id": "d9", "rows": [["+", None, 1, "x"]]})
+
+        data = await _client(handler).agent_session_diff("s1", "d9")
+        assert data["rows"] == [["+", None, 1, "x"]]
+
+    async def test_a_missing_diff_keeps_its_status_code(self):
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(404, json={"detail": "没有这份 diff"})
+
+        with pytest.raises(TaskServerError) as info:
+            await _client(handler).agent_session_diff("s1", "nope")
+        assert info.value.status_code == 404
+
     async def test_an_error_is_reported_not_swallowed(self):
         def handler(request: httpx.Request) -> httpx.Response:
             return httpx.Response(404, text="没有这个会话")

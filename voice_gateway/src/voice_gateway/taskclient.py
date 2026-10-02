@@ -333,6 +333,14 @@ class TaskClient:
 
     # ── 权限：App 按钮的路径 ────────────────────────────
 
+    async def agent_session_diff(self, agent_session_id: str, diff_id: str) -> dict:
+        """一次文件改动的完整 diff（2026-10-02）。transcript 里只有摘要，App 点
+        「全屏查看」才取这个。``rows`` 每行 ``[kind, old_no, new_no, text]``。"""
+        data = await self._get(f"/sessions/{agent_session_id}/diffs/{diff_id}")
+        if not isinstance(data, dict):
+            raise TaskServerError("task-server 返回的 diff 不是对象")
+        return data
+
     async def cancel_agent_session(self, agent_session_id: str) -> SpokenReply:
         """打断这个会话里正在做的事（按住打断，2026-09-28）。
 

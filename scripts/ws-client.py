@@ -278,6 +278,19 @@ class Terminal:
             print(f"  ✔ 回合结束  {seconds:.0f}s{money}")
         elif kind == "error":
             print(f"  ✖ {payload.get('message', '')}")
+        elif kind == "file_diff":
+            # 文件改动（2026-10-02）：只打一行摘要；完整 diff 走 diff_fetch 帧。
+            note = "  内容已隐藏" if payload.get("sensitive") else ""
+            print(
+                f"    ✎ {payload.get('path', '')}  "
+                f"+{payload.get('added', 0)} −{payload.get('removed', 0)}{note}"
+            )
+        elif kind == "change_summary":
+            files = payload.get("files") or []
+            print(
+                f"  本次改了 {len(files)} 个文件  "
+                f"+{payload.get('added', 0)} −{payload.get('removed', 0)}"
+            )
         elif kind == "permission_request":
             # 按钮那一行由专门的 permission_request 帧打（它才带 request_id）
             pass

@@ -23,13 +23,15 @@
   C→S        ``status``                             查这个网关进程此刻谁连着（Mac 控制台）
   C→S        ``call_start {greet?}`` / ``call_end``  进出持续通话（iOS「通话派活」，2026-09-28）
   C→S        ``talk_interrupt``                      「按住打断」按下：停掉当前任务 + 停 TTS + 开始录音；松开照旧 ``talk_end``
+  C→S        ``diff_fetch {diff_id, session_id?}``   取一次文件改动的完整 diff（「全屏查看」，2026-10-02）；session_id 缺省用这条连接绑着的会话
   C→S        ``bye``                                 主动结束会话
   S→C        ``asr_partial {text}`` / ``asr_final``  实时字幕
   S→C        ``say_start {text}`` / ``say_end``      agent 回复的文字版，随 TTS 音频同步
   S→C        ``say_abort {reason}``                  这句作废（说的事已经过去了）：已经缓冲的音频立刻清掉，紧接着 ``say_end``
   S→C        ``session_list {sessions}``             握手后的会话列表快照
   S→C        ``session_event {session}``             单个会话的状态变化（全量推）
-  S→C        ``transcript {session_id, seq, event}`` 终端式逐条事件（只推当前会话）
+  S→C        ``transcript {session_id, seq, event}`` 终端式逐条事件（只推当前会话）。文件改动是 ``kind=file_diff``（摘要 + 十几行预览）和 ``kind=change_summary``（一轮的净改动），完整 diff 按需走 ``diff_fetch``
+  S→C        ``diff {diff_id, session_id, path, name, dir, change, added, removed, truncated, omitted_rows, notebook, rows}`` 答 ``diff_fetch``；``rows`` 每行 ``[kind, old_no, new_no, text]``。取不到时 ``diff {diff_id, error}``
   S→C        ``permission_request {...}``            agent 卡在一次要授权的调用上（全量推）
   S→C        ``task_event {task}``                   任务状态变化
   S→C        ``report {session_id, task_id, text, kind}`` 有播报要念，响铃
@@ -192,6 +194,8 @@ CONTROL_TYPES = frozenset(
         # 掉进「未知的 WS 文本帧」——控制台从来没收到过回帧，今日花费也就
         # 一直是空的（2026-09-28 补上）。
         "status",
+        # 「全屏查看」一次文件改动的完整 diff（2026-10-02）。
+        "diff_fetch",
     }
 )
 
@@ -987,11 +991,43 @@ class AppClient:
                 # 不打日志：Mac 控制台的面板开着时按秒来一帧，记下来只会把
                 # 日志刷成一片没有信息量的 status。
                 await self.send_status()
+            elif kind == "diff_fetch":
+                await self._diff_fetch(msg)
         except TaskServerError as exc:
             log.warning("控制帧处理失败", type=kind, error=str(exc))
             # 不关连接：这不是握手失败，是一次操作没成功。关掉的话用户会
             # 以为整条链路断了，而其实再按一次就好。
             await self._conn.send_text("error", message=str(exc))
+
+    async def _diff_fetch(self, msg: dict) -> None:
+        """``diff_fetch {diff_id, session_id?}`` → ``diff {...}``。
+
+        transcript 帧里只带摘要（文件、+/−、十几行预览），完整 diff 可能几千行，
+        随每次重连补齐整段重传不划算，所以单独一对帧、点了才取。
+
+        取不到（task-server 404、连不上）也回一帧 ``diff``，带 ``error``——App
+        那边全屏页在转圈等它，回一句 ``error`` 横幅它不知道是哪一份没取到。
+        """
+        diff_id = str(msg.get("diff_id") or "")
+        agent_session_id = str(msg.get("session_id") or self.agent_session_id or "")
+        if not diff_id or not agent_session_id:
+            await self._conn.send_text("diff", diff_id=diff_id, error="没有指明要看哪一份改动")
+            return
+        try:
+            data = await self._tasks.agent_session_diff(agent_session_id, diff_id)
+        except TaskServerError as exc:
+            log.warning("取 diff 失败", diff=diff_id, error=str(exc))
+            message = (
+                "这份改动的详情已经不在了"
+                if getattr(exc, "status_code", None) == 404
+                else "取改动详情失败，稍后再试"
+            )
+            await self._conn.send_text("diff", diff_id=diff_id, error=message)
+            return
+        data.pop("type", None)  # 帧类型是我们定的，别让正文盖掉
+        data["diff_id"] = diff_id
+        data["session_id"] = agent_session_id
+        await self._conn.send_text("diff", **data)
 
     async def _open(self, msg: dict) -> None:
         """``session_open{session_id | "new" | "latest", workdir?, after_seq?}``"""

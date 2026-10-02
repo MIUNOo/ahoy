@@ -513,6 +513,9 @@ class FakeTasks:
         self.announcements: list[PendingAnnouncement] = []
         self.marked: list[str] = []
         self.closed = False
+        # (agent_session_id, diff_id) -> 完整 diff（2026-10-02，全屏查看）
+        self.diffs: dict[tuple[str, str], dict] = {}
+        self.diff_calls: list[tuple[str, str]] = []
 
     async def list_agent_sessions(self):
         return list(self.sessions)
@@ -555,6 +558,13 @@ class FakeTasks:
 
     async def answer_permission(self, request_id, choice):
         self.answered.append((request_id, choice))
+
+    async def agent_session_diff(self, agent_session_id, diff_id):
+        self.diff_calls.append((agent_session_id, diff_id))
+        found = self.diffs.get((agent_session_id, diff_id))
+        if found is None:
+            raise TaskServerError("GET 返回 404：没有这份 diff", status_code=404)
+        return dict(found)
 
     async def aclose(self):
         self.closed = True
@@ -2142,3 +2152,73 @@ class TestPlayReportSettlesOnlyTheRoundItRead:
         client, _spoken = _report_client(fake, tasks)
         await client.play_report(_announcement(status="needs_confirm", text="要我删吗？"))
         assert seen == [("t-1", "needs_confirm")]
+
+
+class TestDiffFetch:
+    """文件改动：transcript 里只走摘要，完整 diff 点了才取（2026-10-02）。"""
+
+    FULL = {
+        "session_id": "s1", "diff_id": "d1", "path": "src/a.py", "name": "a.py",
+        "dir": "src/", "change": "modified", "added": 1, "removed": 1,
+        "truncated": False, "omitted_rows": 0, "notebook": False,
+        "rows": [["@", 3, 3, ""], ["-", 3, None, "old"], ["+", None, 3, "new"]],
+    }
+
+    async def test_fetch_uses_the_bound_session(self):
+        fake = FakeServerConn()
+        tasks = FakeTasks([_session("s1")])
+        tasks.diffs[("s1", "d1")] = self.FULL
+        client = _client(fake, tasks)
+        await client.handle_control({"type": "session_open", "session_id": "s1"})
+        fake.sent.clear()
+        await client.handle_control({"type": "diff_fetch", "diff_id": "d1"})
+        [frame] = fake.text_frames
+        assert frame["type"] == "diff"
+        assert frame["diff_id"] == "d1" and frame["rows"] == self.FULL["rows"]
+        assert tasks.diff_calls == [("s1", "d1")]
+
+    async def test_explicit_session_wins(self):
+        fake = FakeServerConn()
+        tasks = FakeTasks()
+        tasks.diffs[("s7", "d1")] = self.FULL
+        await _client(fake, tasks).handle_control(
+            {"type": "diff_fetch", "diff_id": "d1", "session_id": "s7"}
+        )
+        assert fake.text_frames[0]["type"] == "diff" and "error" not in fake.text_frames[0]
+        assert fake.text_frames[0]["session_id"] == "s7"
+
+    async def test_a_missing_diff_answers_with_an_error_on_the_same_frame(self):
+        fake = FakeServerConn()
+        await _client(fake, FakeTasks()).handle_control(
+            {"type": "diff_fetch", "diff_id": "gone", "session_id": "s1"}
+        )
+        [frame] = fake.text_frames
+        assert frame == {"type": "diff", "diff_id": "gone", "error": "这份改动的详情已经不在了"}
+
+    async def test_no_session_no_request(self):
+        fake = FakeServerConn()
+        tasks = FakeTasks()
+        await _client(fake, tasks).handle_control({"type": "diff_fetch", "diff_id": "d1"})
+        assert tasks.diff_calls == []
+        assert fake.text_frames[0]["type"] == "diff" and fake.text_frames[0]["error"]
+
+    async def test_diff_fetch_is_a_control_frame(self):
+        from voice_gateway.ws_server import CONTROL_TYPES
+
+        assert "diff_fetch" in CONTROL_TYPES
+
+    async def test_file_diff_summary_rides_the_transcript_frame_untouched(self):
+        fake = FakeServerConn()
+        summary = {
+            "diff_id": "d1", "name": "a.py", "added": 1, "removed": 1,
+            "preview": [["-", 3, None, "old"], ["+", None, 3, "new"]], "has_full": True,
+        }
+        tasks = FakeTasks(
+            [_session("s1")],
+            {"s1": [{"seq": 1, "kind": "file_diff", "ts": "t", "task_id": "t1",
+                     "payload": summary}]},
+        )
+        await _client(fake, tasks).handle_control({"type": "session_open", "session_id": "s1"})
+        frames = [f for f in fake.text_frames if f["type"] == "transcript"]
+        assert frames[0]["event"]["kind"] == "file_diff"
+        assert frames[0]["event"]["payload"] == summary

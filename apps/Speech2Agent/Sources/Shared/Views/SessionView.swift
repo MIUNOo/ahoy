@@ -7,6 +7,11 @@ import SwiftUI
 /// 「挂断只是收起音频，终端继续滚」说的就是这个不分页。
 struct SessionView: View {
     @EnvironmentObject private var model: AppModel
+    /// 正在全屏看的那份 diff（2026-10-02）。
+    @State private var openDiff: DiffTarget?
+    #if DEBUG
+    @State private var autoOpenedDiff = false
+    #endif
 
     var body: some View {
         VStack(spacing: 0) {
@@ -33,6 +38,17 @@ struct SessionView: View {
             Divider()
             controls
         }
+        // 全屏 diff 页用 cover / sheet 盖上来，**不 push**：push 会触发这一页的
+        // onDisappear → leaveSession，看个 diff 回来会话就解绑了。
+        #if os(iOS)
+        .fullScreenCover(item: $openDiff) { target in
+            DiffScreen(target: target, model: model)
+        }
+        #else
+        .sheet(item: $openDiff) { target in
+            DiffScreen(target: target, model: model)
+        }
+        #endif
         .navigationTitle(model.boundSession?.displayTitle ?? "会话")
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
@@ -54,7 +70,12 @@ struct SessionView: View {
                     ForEach(model.items) { item in
                         switch item {
                         case .line(let line):
-                            TranscriptRowView(line: line).id(item.id)
+                            TranscriptRowView(
+                                line: line,
+                                sessionID: model.boundSession?.id,
+                                onOpenDiff: { openDiff = $0 }
+                            )
+                            .id(item.id)
                         case .permission(let request):
                             PermissionRowView(
                                 request: request,
@@ -79,9 +100,29 @@ struct SessionView: View {
             // 警告骂的是「被观察的值一帧里变了好几次」，不是 action 干了什么。
             .onChange(of: model.scrollTick) {
                 withAnimation { proxy.scrollTo("bottom", anchor: .bottom) }
+                #if DEBUG
+                autoOpenDiffIfAsked()
+                #endif
             }
         }
     }
+
+    #if DEBUG
+    /// `-autoOpenDiff`（见 `DiffDebug`）：截图 / CLI 验收时不点屏幕也能打开全屏 diff。
+    private func autoOpenDiffIfAsked() {
+        guard !autoOpenedDiff, let wanted = DiffDebug.openTarget else { return }
+        for case .line(let line) in model.items {
+            guard let diff = line.diff, diff.hasFull else { continue }
+            if wanted == "first" || wanted == diff.name || wanted == diff.diffID {
+                autoOpenedDiff = true
+                openDiff = DiffTarget(diffID: diff.diffID, path: diff.path, name: diff.name,
+                                      dir: diff.dir, added: diff.added, removed: diff.removed,
+                                      sessionID: model.boundSession?.id)
+                return
+            }
+        }
+    }
+    #endif
 
     // ── 下半：通话 ──────────────────────────────────────
 

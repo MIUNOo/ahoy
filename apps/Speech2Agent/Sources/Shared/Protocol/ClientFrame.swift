@@ -57,6 +57,9 @@ enum ClientFrame: Equatable {
     case callStart(greet: Bool)
     /// 挂断持续通话，回到按住说话。连接不断。
     case callEnd
+    /// 取一次文件改动的完整 diff（「全屏查看」，2026-10-02）。服务端回一帧 `diff`。
+    /// `sessionID` 为空就不带，服务端用这条连接绑着的会话。
+    case diffFetch(diffID: String, sessionID: String?)
     /// 主动结束会话。服务端的读循环收到就 return。
     case bye
 
@@ -133,6 +136,13 @@ enum ClientFrame: Equatable {
             return ["type": .string("call_start"), "greet": .bool(greet)]
         case .callEnd:
             return ["type": .string("call_end")]
+        case .diffFetch(let diffID, let sessionID):
+            var fields: [String: JSONValue] = [
+                "type": .string("diff_fetch"),
+                "diff_id": .string(diffID),
+            ]
+            if let sessionID, !sessionID.isEmpty { fields["session_id"] = .string(sessionID) }
+            return fields
         case .bye:
             return ["type": .string("bye")]
         }

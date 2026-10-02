@@ -11,6 +11,10 @@ import SwiftUI
 /// ```
 struct TranscriptRowView: View {
     let line: TerminalLine
+    /// 绑着的会话：全屏 diff 页按它去取完整 diff。
+    var sessionID: String? = nil
+    /// 「全屏查看」/ 汇总里点了某个文件。
+    var onOpenDiff: (DiffTarget) -> Void = { _ in }
     @State private var expanded = false
 
     var body: some View {
@@ -87,6 +91,14 @@ struct TranscriptRowView: View {
             Text("✖ \(line.text)")
                 .font(.callout).foregroundStyle(.red)
                 .padding(.leading, 12)
+        case .fileDiff:
+            if let diff = line.diff {
+                FileDiffRowView(diff: diff, sessionID: sessionID, onOpen: onOpenDiff)
+            }
+        case .changeSummary:
+            if let changes = line.changes {
+                ChangeSummaryRowView(changes: changes, sessionID: sessionID, onOpen: onOpenDiff)
+            }
         }
     }
 }

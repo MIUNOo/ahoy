@@ -15,6 +15,10 @@ struct TerminalLine: Identifiable, Equatable {
         case decision(allow: Bool)
         case turnResult
         case error
+        /// 一次文件改动（2026-10-02）：折叠行，点开看预览，再点全屏看完整 diff。
+        case fileDiff
+        /// 一轮任务的「本次改动」汇总，挂在回合结束那行下面。
+        case changeSummary
     }
 
     /// seq 就是会话内唯一且递增的号，直接拿来当 id。
@@ -26,6 +30,14 @@ struct TerminalLine: Identifiable, Equatable {
     var detail: String = ""
     var toolName: String = ""
     var ts: String = ""
+    /// `.fileDiff` 的摘要。
+    var diff: FileDiffSummary? = nil
+    /// `.changeSummary` 的内容。
+    var changes: ChangeSummary? = nil
+    /// 这一行要**顶替**掉的那一行的 id（同一次工具调用的 tool_use 行）。
+    /// 一次 Edit 在终端里原本是「· Edit 路径」+「→ 已更新」两行；有了 diff，
+    /// 这两行换成一个「✎ 文件名 +12 −3」，transcript 的节奏不变。
+    var replaces: Int? = nil
 
     var isExpandable: Bool { !detail.isEmpty && detail != text }
 }
@@ -39,8 +51,16 @@ final class TerminalRenderer {
     static let summaryLimit = 72
 
     private var toolNames: [String: String] = [:]
+    /// tool_use_id → 那一行 tool_use 的 seq（file_diff 到了要顶替它）。
+    private var toolUseSeqs: [String: Int] = [:]
+    /// 已经有 diff 的工具调用：它们的「文件已更新」结果行不再单画。
+    private var diffed: Set<String> = []
 
-    func reset() { toolNames.removeAll() }
+    func reset() {
+        toolNames.removeAll()
+        toolUseSeqs.removeAll()
+        diffed.removeAll()
+    }
 
     /// 一条事件 → 一行；`nil` 表示这条不显示。
     ///
@@ -60,11 +80,18 @@ final class TerminalRenderer {
             return TerminalLine(id: event.seq, style: .assistantText, text: text, ts: event.ts)
         case "tool_use":
             let name = p["name"]?.stringValue ?? "?"
-            if let useID = p["tool_use_id"]?.stringValue { toolNames[useID] = name }
+            if let useID = p["tool_use_id"]?.stringValue {
+                toolNames[useID] = name
+                toolUseSeqs[useID] = event.seq
+            }
             return TerminalLine(id: event.seq, style: .toolUse,
                                 text: Self.toolSummary(p["input"]?.objectValue ?? [:]),
                                 toolName: name, ts: event.ts)
         case "tool_result":
+            let isError = p["is_error"]?.boolValue ?? false
+            if let useID = p["tool_use_id"]?.stringValue, diffed.contains(useID), !isError {
+                return nil  // diff 那一行已经说了「改成了什么」
+            }
             let name = (p["tool_use_id"]?.stringValue).flatMap { toolNames[$0] } ?? ""
             let full = p["content"]?.stringValue ?? ""
             return TerminalLine(id: event.seq,
@@ -85,6 +112,20 @@ final class TerminalRenderer {
         case "error":
             return TerminalLine(id: event.seq, style: .error,
                                 text: event.text("message"), ts: event.ts)
+        case "file_diff":
+            let diff = FileDiffSummary(json: p)
+            var replaces: Int?
+            if !diff.toolUseID.isEmpty {
+                diffed.insert(diff.toolUseID)
+                replaces = toolUseSeqs[diff.toolUseID]
+            }
+            return TerminalLine(id: event.seq, style: .fileDiff, text: diff.path,
+                                toolName: diff.tool, ts: event.ts, diff: diff, replaces: replaces)
+        case "change_summary":
+            let changes = ChangeSummary(json: p)
+            guard !changes.files.isEmpty else { return nil }
+            return TerminalLine(id: event.seq, style: .changeSummary, text: changes.headline,
+                                ts: event.ts, changes: changes)
         default:
             return nil
         }

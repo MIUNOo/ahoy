@@ -35,6 +35,9 @@ enum ServerFrame: Equatable {
     /// 自动批准开关的真实值（2026-09-30）：连上时、每次按 5 之后、谁切了开关时各来
     /// 一帧，通话内外都有。会话页的「自动」切换按钮照它显示（`AutoApproveToggle`）。
     case autoState(enabled: Bool)
+    /// 一次文件改动的完整 diff（2026-10-02），答 C→S 的 `diff_fetch`。取不到时
+    /// 是 `.failed`（帧里带 `error`）。
+    case diff(id: String, load: DiffLoad)
     case error(message: String)
     /// 握手时 token 不对：`error {code: "unauthorized"}`，服务端紧接着以 close
     /// code 4003 关连接（2026-09-24）。单拆一个 case，因为客户端对它的反应和
@@ -98,6 +101,13 @@ enum ServerFrame: Equatable {
             )
         case "auto_state":
             return .autoState(enabled: root["enabled"]?.boolValue ?? false)
+        case "diff":
+            // 平铺的（`send_text("diff", **data)`）。
+            let id = str("diff_id")
+            if let message = root["error"]?.stringValue {
+                return .diff(id: id, load: .failed(message))
+            }
+            return .diff(id: id, load: .loaded(FileDiffDetail(json: root)))
         case "error":
             if str("code") == unauthorizedCode {
                 return .unauthorized(message: str("message"))

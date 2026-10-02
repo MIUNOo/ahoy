@@ -188,6 +188,8 @@ final class AppModel: ObservableObject {
     private var shown: Set<String> = []
     /// 已经答过的，按钮换成结果文字。
     @Published private(set) var answered: Set<String> = []
+    /// 全屏 diff 页取到的完整 diff（2026-10-02），按 diff_id。换会话时清掉。
+    @Published private(set) var diffLoads: [String: DiffLoad] = [:]
     private let renderer = TerminalRenderer()
     /// 想进的会话。`session_open` 发出去到 `bound` 回来之间用它顶着。
     private var desiredSessionID: String?
@@ -790,6 +792,25 @@ final class AppModel: ObservableObject {
 
     /// 退出会话页。**不断连接**：连接是 App 级的，断了就收不到别的会话的
     /// 状态变化，列表页会停在过期的快照上。
+    /// 全屏 diff 页要完整 diff（2026-10-02）。取过的不再取；没连上就直接说。
+    ///
+    /// 回帧（`diff`）落进 `diffLoads`，全屏页盯着它。15 秒还没回来就算失败——
+    /// 不然断线时那一页会一直转圈。
+    func loadDiff(_ diffID: String, sessionID: String?) {
+        if case .loaded = diffLoads[diffID] { return }
+        guard connection == .connected else {
+            diffLoads[diffID] = .failed("没连上 Mac，连上之后再点一次")
+            return
+        }
+        diffLoads[diffID] = .loading
+        client.send(.diffFetch(diffID: diffID, sessionID: sessionID ?? boundSession?.id))
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 15_000_000_000)
+            guard let self, self.diffLoads[diffID] == .loading else { return }
+            self.diffLoads[diffID] = .failed("等了 15 秒没取到，稍后再试")
+        }
+    }
+
     func leaveSession() {
         stopTalking()
         // 告诉服务端别再推这个会话的 transcript（M5）。不发这一帧的话，
@@ -1714,6 +1735,10 @@ final class AppModel: ObservableObject {
             }
         case .autoState(let enabled):
             applyAutoApprove(enabled, resolvesPress: true)
+        case .diff(let id, let load):
+            guard !id.isEmpty else { break }
+            diffLoads[id] = load
+            if case .failed(let message) = load { AppLog.warn("取 diff \(id) 失败：\(message)") }
         case .error(let message):
             serverError = message
             AppLog.warn("服务端 error：\(message)")
@@ -1744,6 +1769,7 @@ final class AppModel: ObservableObject {
             items.removeAll()
             renderer.reset()
             lastSeq = 0
+            diffLoads.removeAll()
         }
         boundSession = session
         desiredSessionID = session.id
@@ -1762,6 +1788,14 @@ final class AppModel: ObservableObject {
         // 每条都记一行。日志噪不噪是次要的 —— 会话页上滚过去的东西，
         // 事后只能从这里回看（ws-client 那边是直接打在终端上的）。
         AppLog.info("transcript #\(event.seq) \(event.kind) \(line.toolName) \(TerminalRenderer.short(line.text, limit: 60))")
+        if let target = line.replaces,
+           let index = items.firstIndex(where: { $0.id == "line-\(target)" }) {
+            // 文件改动顶替掉它那一行「· Edit 路径」，位置不变（见 `TerminalLine.replaces`）。
+            var merged = line
+            merged.id = target
+            items[index] = .line(merged)
+            return
+        }
         items.append(.line(line))
         requestScrollToBottom()
         // 权限那一行的按钮，在决定下来之后就该消失。

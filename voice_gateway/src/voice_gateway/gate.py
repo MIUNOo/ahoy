@@ -6,7 +6,7 @@
 - **关着**的时候只在内存里留最近 ``preroll`` 那么长的音频（环形缓冲），什么都
   不送。没人说话 = 门关着 = 没有 ASR 请求存在。**这是 2026-09-17 那次烧光额度
   之后必须守住的性质**，见 ``asr.py`` 的 ``begin_utterance``。
-- VAD 判定有人声 → **开门**：开一条 ASR 请求，先把预录缓冲里那 300ms 补进去
+- VAD 判定有人声 → **开门**：开一条 ASR 请求，先把预录缓冲里那一段补进去
   （人开口的第一个音节往往在 VAD 确认之前，不补就吞字），之后逐帧送。
 - 连续 ``hangover`` 那么久没有人声 → **关门**：收掉这条 ASR 请求（发结束包），
   等定稿。
@@ -76,13 +76,19 @@ class GateStep:
     action: GateAction
     # OPEN / CLOSE 不带音频；FEED 带要送的那一段（开门那一刻是预录缓冲 + 当前帧）。
     pcm: bytes = b""
+    # CLOSE 为什么关（日志用，2026-10-03）：停顿够久 / agent 在说话或门被规则关着。
+    reason: str = ""
+
+
+CLOSE_HANGOVER = "停顿够久"
+CLOSE_MUTED = "闭嘴（agent 在说话 / 在忙 / 接通中）"
 
 
 class SpeechGate:
     def __init__(
         self,
         *,
-        preroll_ms: int = 300,
+        preroll_ms: int = 1000,
         hangover_ms: int = 800,
         frame_ms: int = FRAME_MS,
     ) -> None:
@@ -115,9 +121,9 @@ class SpeechGate:
             if self._open:
                 self._open = False
                 self._silent = 0
-                steps.append(GateStep(GateAction.CLOSE))
+                steps.append(GateStep(GateAction.CLOSE, reason=CLOSE_MUTED))
             # 闭嘴期间的音频一律不留：预录缓冲里要是存着回声，开门时就会
-            # 被当成用户开口前那 300ms 补进去。
+            # 被当成用户开口前那一段补进去。
             self._ring.clear()
             return steps
 
@@ -149,7 +155,7 @@ class SpeechGate:
         if self._silent >= self.hangover_frames:
             self._open = False
             self._silent = 0
-            steps.append(GateStep(GateAction.CLOSE))
+            steps.append(GateStep(GateAction.CLOSE, reason=CLOSE_HANGOVER))
         return steps
 
     def force_close(self) -> list[GateStep]:

@@ -31,7 +31,15 @@ import structlog
 from .asr import AsrSession, Transcript
 from .echo_guard import RecentSpeech
 from .audio import _Pacer, PlaybackResult, Player, pcm_duration_seconds, silence_pcm, write_wav
-from .gate import AGENT_RUNNING, AGENT_WAITING, GateAction, SpeechGate, voice_gate_open
+from .constants import FRAME_MS, SAMPLE_RATE, SAMPLE_WIDTH
+from .gate import (
+    AGENT_RUNNING,
+    AGENT_WAITING,
+    CLOSE_HANGOVER,
+    GateAction,
+    SpeechGate,
+    voice_gate_open,
+)
 from .registry import CallContext
 from .transport import (
     AudioIn,
@@ -61,6 +69,19 @@ CALL_UPLINK_CHECK_SECONDS = 5.0
 # 通话里收到的全是数字静音时给 App 的那句话。原因多半是系统电话刚切换、
 # 手机麦克风还没接回来（App 会自己重起采集），不是「被别的程序占着」。
 CALL_UPLINK_SILENT_NOTICE = "手机送来的全是静音：系统电话刚切换，麦克风在恢复，稍等两秒再说；一直这样就挂断重拨。"
+
+# ── 持续通话吞字（2026-10-03）的诊断与修法 ─────────────────────
+# 上行连着这么多帧全 0 才在日志里记一段「全 0」（100ms）：零星一两帧不刷屏。
+ZERO_RUN_LOG_FRAMES = 5
+# 采集「真的断了」：连着这么久全 0（和 App 那头「兜底采集断流」的 1.5 秒同一个口径），
+# 真声音回来的那一刻 VAD 从干净状态开始认。**一句话进行中不重置**——说话中途夹的
+# 那一小段全 0 对门来说就是静音（照常数停顿），VAD 接着上一刻往下认。
+CAPTURE_GAP_RESET_FRAMES = 75
+# 「等尾巴时又开口」续上的那句：前面已经送过 ASR 的音频整段补进新开的请求，由新请求
+# 出一份完整的字（真机 16:17「在 test 四文件里加一行，叫你好」被劈成三条请求，第一条认
+# 成「泰式按摩」，最后一条的结果没回来）。再长就退回老办法（各条请求的字拼起来）——
+# 补进去的音频要再花一遍钱。
+CARRY_MAX_SECONDS = 30.0
 
 log = structlog.get_logger(__name__)
 
@@ -450,6 +471,21 @@ class CallSession:
         self._dropped_requests: set[int] = set()
         # 这一句最近一条中间结果（丢弃时写进日志：丢的是什么）。
         self._utt_partial = ""
+        # ── 持续通话吞字（2026-10-03）────────────────────────
+        # 这通电话里门开过第几句（日志里的「句号」，和 ASR 的「请求号」一起打）。
+        self._call_utt_no = 0
+        # 上行连着几帧全 0、这一段在日志里打过「开始」没有。
+        self._zero_run = 0
+        self._zero_run_logged = False
+        # 这一句（含续上的）门开着送进 ASR 的音频，和它们来自哪几条请求。续上时整段
+        # 补进新请求，那几条请求的结果作废（「被替换」，不是「被丢弃」）。
+        self._sentence_audio = bytearray()
+        self._carry_requests: list[int] = []
+        self._superseded_requests: set[int] = set()
+        # 被替换的那几条请求出过的定稿：新请求要是一个字都没回来，退回用它们。
+        self._superseded_texts: list[str] = []
+        # 开门那一刻算好、要垫在第一段音频前面的前文。
+        self._pending_carry = b""
         # 这一通持续通话的上行账。
         self._call_stats: CallUplinkStats | None = None
         # 给 App 送一句人话（ws_server 接成 error 帧，横幅上显示）。
@@ -476,6 +512,8 @@ class CallSession:
         # 电话路径（有 VAD）维持原逻辑：定稿即行动。
         self._ptt_mode = vad is None
         self._ptt_pending: list[str] = []
+        # 每条攒着的定稿来自哪条 ASR 请求（和 _ptt_pending 一一对应）。
+        self._ptt_pending_from: list[int | None] = []
         self._ptt_flush: asyncio.Task | None = None
         self._ptt_dropped = 0
         # 按住说话模式下的节拍器，见 PTT_TICK_MS。它只管那道「按住超时」的闸，
@@ -1289,6 +1327,9 @@ class CallSession:
         # 松手后的等待期内又按下：当作同一句话的续，攒着的不动。
         self._new_sentence()
         self._cancel_ptt_flush()
+        # 按钮开的这条请求直送全部音频；门那边攒的前文到此为止（不跨按钮补音频）。
+        self._sentence_audio = bytearray()
+        self._carry_requests = []
         self._log.info(
             "按住说话", t=self._t, 正在播放=self.player.is_playing
         )
@@ -1600,6 +1641,8 @@ class CallSession:
                 continue
             if self._is_dropped(transcript):
                 continue
+            if self._is_superseded(transcript):
+                continue
             self._last_activity = time.monotonic()
             await self._notify_asr(transcript)
 
@@ -1637,6 +1680,7 @@ class CallSession:
             if self._ptt_mode:
                 if self._ptt_active:
                     self._ptt_pending.append(transcript.text)
+                    self._ptt_pending_from.append(getattr(transcript, "request", None))
                     self._utt_partial = ""
                     self._log.info("按住中，定稿先攒着等松手", t=self._t)
                     continue
@@ -1735,6 +1779,61 @@ class CallSession:
         if self._ptt_flush is None or self._ptt_flush.done():
             self._sentence_requests = []
             self._utt_partial = ""
+            self._sentence_audio = bytearray()
+            self._carry_requests = []
+            self._superseded_texts = []
+
+    def _is_superseded(self, transcript: Transcript) -> bool:
+        """这条结果来自一条「已经整段补进新请求」的旧请求：不用它，由新请求出字。
+
+        它要是这句话还在进行中时到的定稿，留作兜底（新请求一个字都没回来时用）。
+        """
+        request = getattr(transcript, "request", None)
+        if request is None or request not in self._superseded_requests:
+            return False
+        if transcript.definite and transcript.text.strip() and request in self._sentence_requests:
+            self._superseded_texts.append(transcript.text)
+            self._log.info(
+                "旧请求的定稿不用（它的音频已补进新请求），留作兜底",
+                t=self._t,
+                请求号=request,
+                text=transcript.text[:40],
+            )
+        return True
+
+    def _take_carry(self, continuing: bool) -> bytes:
+        """门又开了：是续上一句的话，把这句前面送过 ASR 的音频整段拿出来补进新请求。"""
+        if not continuing or not self._sentence_audio:
+            return b""
+        seconds = len(self._sentence_audio) / (SAMPLE_RATE * SAMPLE_WIDTH)
+        if seconds > CARRY_MAX_SECONDS:
+            self._log.info(
+                "续上的这句前面太长，不补音频，只把字拼起来",
+                t=self._t,
+                前文秒=round(seconds, 2),
+                上限秒=CARRY_MAX_SECONDS,
+            )
+            self._sentence_audio = bytearray()
+            self._carry_requests = []
+            return b""
+        replaced = set(self._carry_requests)
+        self._superseded_requests.update(replaced)
+        keep: list[tuple[str, int | None]] = []
+        for text, request in zip(self._ptt_pending, self._ptt_pending_from):
+            if request is not None and request in replaced:
+                self._superseded_texts.append(text)
+            else:
+                keep.append((text, request))
+        self._ptt_pending = [text for text, _ in keep]
+        self._ptt_pending_from = [request for _, request in keep]
+        self._utt_partial = ""
+        self._log.info(
+            "续上一句：前面的音频整段补进新请求，旧请求的结果不用",
+            t=self._t,
+            被替换的请求号=sorted(replaced),
+            补进前文秒=round(seconds, 2),
+        )
+        return bytes(self._sentence_audio)
 
     def _is_dropped(self, transcript: Transcript) -> bool:
         request = getattr(transcript, "request", None)
@@ -1766,8 +1865,12 @@ class CallSession:
         self._utt_partial = ""
         self._heard_onset = None
         self._heard_call = None
+        dropped_requests = list(self._sentence_requests)
         self._dropped_requests.update(self._sentence_requests)
         self._sentence_requests = []
+        self._sentence_audio = bytearray()
+        self._carry_requests = []
+        self._pending_carry = b""
         tally, self._utt = self._utt, None
         opened, self._utt_opened = self._utt_opened, False
         fields = tally.log_fields() if tally is not None else {}
@@ -1776,6 +1879,7 @@ class CallSession:
             t=self._t,
             方式=how,
             已开识别请求=opened,
+            丢弃的请求号=dropped_requests,
             **fields,
         )
         if opened and self._ptt_mode:
@@ -1888,7 +1992,19 @@ class CallSession:
     def _take_ptt_pending(self, tail: str = "") -> str:
         parts = [*self._ptt_pending, tail]
         self._ptt_pending = []
-        return "".join(part.strip() for part in parts if part.strip())
+        self._ptt_pending_from = []
+        text = "".join(part.strip() for part in parts if part.strip())
+        fallback = "".join(p.strip() for p in self._superseded_texts if p.strip())
+        self._superseded_texts = []
+        if not text and fallback:
+            # 前文补进了新请求，新请求却一个字都没回来（超时 / 断线）：别让这句白说。
+            self._log.warning(
+                "补进前文的新请求没出字，退回用被替换那几条请求的结果", t=self._t, text=fallback
+            )
+            # 新请求的定稿要是之后才到，别再派一遍。
+            self._dropped_requests.update(self._sentence_requests)
+            return fallback
+        return text
 
     def _end_ptt(self) -> None:
         """松手：按钮就是端点，攒着的定稿等尾巴到齐就行动。
@@ -2054,9 +2170,12 @@ class CallSession:
         """
         if self._on_call_state is None:
             return
-        state = (self._call_active, self._phase() if self._call_active else PHASE_LISTENING)
+        # **先排补发的定时器、再算相位**（2026-10-03）：反过来的话，算相位时手机还差几
+        # 微秒播完（判 speaking），排定时器时已经播完（不排）——状态栏就一直停在「agent
+        # 在说」，再没人补一帧。本机 test_progress_repeat 偶发失败就是它。
         if self._call_active:
             self._schedule_hold_recheck()
+        state = (self._call_active, self._phase() if self._call_active else PHASE_LISTENING)
         if state == self._published_state and not force:
             return
         if not self._call_active and self._published_state is None:
@@ -2084,6 +2203,10 @@ class CallSession:
             self._call_vad = self._call_vad_factory()
         else:
             self._call_vad.reset()
+            self._log.info("VAD 重置", t=self._t, 原因="新的一通电话")
+        self._zero_run = 0
+        self._zero_run_logged = False
+        self._call_utt_no = 0
         self._gate = SpeechGate(
             preroll_ms=self._call_preroll_ms, hangover_ms=self._call_hangover_ms
         )
@@ -2132,10 +2255,10 @@ class CallSession:
         if self._uplink_ready:
             return
         self._uplink_ready = True
-        if self._call_vad is not None and not warn:
+        if not warn:
             # 麦克风真接上了：VAD 从干净状态开始认人声（之前喂过的只有系统电话切换
             # 那一两秒的杂音，别让它拖累第一句）。
-            self._call_vad.reset()
+            self._reset_call_vad("麦克风真接上了（接通中第一次连着收到真声音）")
         if warn:
             self._log.warning(f"不再显示接通中：{why}", t=self._t)
         else:
@@ -2187,6 +2310,53 @@ class CallSession:
             self._log.info("退出持续通话", t=self._t, 原因=reason, **fields)
         await self._publish_call_state()
 
+    def _reset_call_vad(self, reason: str) -> None:
+        """VAD 从干净状态开始。**一句话进行中（门开着 / 按着按住打断）不重置**（2026-10-03）。"""
+        vad, gate = self._call_vad, self._gate
+        if vad is None:
+            return
+        if (gate is not None and gate.is_open) or self._call_ptt:
+            self._log.info(
+                "VAD 不重置：一句话正在进行", t=self._t, 原因=reason, 句号=self._call_utt_no
+            )
+            return
+        vad.reset()
+        self._log.info("VAD 重置", t=self._t, 原因=reason)
+
+    def _open_utterance_no(self) -> int | None:
+        gate = self._gate
+        return self._call_utt_no if gate is not None and gate.is_open else None
+
+    def _note_zero_run(self, zero: bool) -> None:
+        """上行全 0 段的开始 / 结束各打一行；采集真的断了很久之后恢复，VAD 重置。"""
+        if zero:
+            self._zero_run += 1
+            if self._zero_run == ZERO_RUN_LOG_FRAMES:
+                self._zero_run_logged = True
+                self._log.info(
+                    "上行开始全 0（数字静音）",
+                    t=self._t,
+                    已连续毫秒=ZERO_RUN_LOG_FRAMES * FRAME_MS,
+                    句号=self._open_utterance_no(),
+                    请求号=self._utt.request if self._utt is not None else None,
+                )
+            return
+        run, self._zero_run = self._zero_run, 0
+        if run == 0:
+            return
+        if self._zero_run_logged:
+            self._zero_run_logged = False
+            self._log.info(
+                "上行全 0 结束，真声音回来了",
+                t=self._t,
+                持续秒=round(run * FRAME_MS / 1000, 2),
+                句号=self._open_utterance_no(),
+                请求号=self._utt.request if self._utt is not None else None,
+            )
+        # 接通中那一段由「麦克风真接上了」那一下重置（_mark_uplink_ready），这里不重复。
+        if run >= CAPTURE_GAP_RESET_FRAMES and self._uplink_ready:
+            self._reset_call_vad(f"采集断了 {run * FRAME_MS / 1000:.1f} 秒（全 0）之后恢复")
+
     async def _call_audio(self, pcm: bytes) -> None:
         """持续通话里的一帧：过 VAD，过门，门说送才送。"""
         vad, gate = self._call_vad, self._gate
@@ -2198,6 +2368,7 @@ class CallSession:
         # 60~220ms 才认出，有一次整句没认出来）——开口第一句就这么被吞了。全 0 帧里
         # 本来就没有声音，对门来说就是「不是人声」。
         digital_silence = pcm_peak(pcm) <= DIGITAL_SILENCE_PEAK
+        self._note_zero_run(digital_silence)
         if not digital_silence:
             for _ in vad.feed(pcm):
                 pass
@@ -2217,7 +2388,12 @@ class CallSession:
         if gate.is_open and not self._ptt_active:
             # 按住超时的闸（MAX_PTT_SECONDS）替它松了手：门也得跟着关，
             # 并且要先等到一段安静才许再开，不然一直有人声（电视）就一直烧。
-            self._log.warning("持续通话里一句话太长，强制收尾", t=self._t)
+            self._log.warning(
+                "持续通话里一句话太长，强制收尾",
+                t=self._t,
+                句号=self._call_utt_no,
+                请求号=self._utt.request if self._utt is not None else None,
+            )
             gate.force_close()
             await self._finish_utterance("持续通话·超时强制收尾")
             await self._publish_call_state()
@@ -2231,32 +2407,68 @@ class CallSession:
         for step in gate.feed(pcm, voiced=voiced, muted=muted):
             if step.action is GateAction.OPEN:
                 now = time.monotonic()
+                # 上一句还在等尾巴定稿时又开口：当作同一句话的续。
+                continuing = self._ptt_flush is not None and not self._ptt_flush.done()
                 self._ptt_active = True
                 self._ptt_started_at = now
                 self._last_activity = now
-                # 上一句还在等尾巴定稿时又开口：当作同一句话的续。
                 self._new_sentence()
                 self._cancel_ptt_flush()
-                self._log.info("听到人声，开一条识别请求", t=self._t)
+                self._call_utt_no += 1
+                self._pending_carry = self._take_carry(continuing)
+                self._log.info(
+                    "听到人声，开一条识别请求",
+                    t=self._t,
+                    句号=self._call_utt_no,
+                    续上一句=continuing,
+                    VAD分=round(float(getattr(vad, "last_probability", 0.0) or 0.0), 2),
+                )
                 self._heard_onset = now
                 self._heard_call = self._call_ended_event
-                self._utt = UtteranceTally()
+                self._utt = UtteranceTally(utterance=self._call_utt_no)
                 self._utt_opened = True
                 if self._call_stats is not None:
                     self._call_stats.utterances += 1
                 await self._begin_utterance()
+                request = getattr(self._asr, "request_no", None)
+                if isinstance(request, int) and request > 0:
+                    self._utt.request = request
+                    self._carry_requests.append(request)
+                self._log.info(
+                    "识别请求开好了",
+                    t=self._t,
+                    句号=self._call_utt_no,
+                    请求号=self._utt.request,
+                    开请求用时秒=round(time.monotonic() - now, 2),
+                )
                 await self._publish_call_state()
             elif step.action is GateAction.FEED:
                 if self._utt is not None:
                     self._utt.note_in(step.pcm)
                 self._captured.extend(step.pcm)
-                await self._feed_asr(step.pcm)
+                carry, self._pending_carry = self._pending_carry, b""
+                if carry and self._utt is not None:
+                    self._utt.carried_bytes += len(carry)
+                self._sentence_audio.extend(step.pcm)
+                await self._feed_asr(carry + step.pcm if carry else step.pcm)
             elif step.action is GateAction.CLOSE:
                 if self._ptt_active:
-                    self._log.info("停顿够久了，收掉这条识别请求", t=self._t)
+                    fields = {
+                        "t": self._t,
+                        "句号": self._call_utt_no,
+                        "请求号": self._utt.request if self._utt is not None else None,
+                    }
+                    if step.reason == CLOSE_HANGOVER:
+                        self._log.info("停顿够久了，收掉这条识别请求", **fields)
+                    else:
+                        self._log.info(
+                            "门被规则关上，收掉这条识别请求", 原因=step.reason, **fields
+                        )
                     self._end_ptt()
                     await self._finish_utterance("持续通话")
                 await self._publish_call_state()
+        if digital_silence and gate.is_open and self._utt is not None:
+            self._utt.zero_frames += 1
 
     async def _call_ptt_audio(self, pcm: bytes) -> None:
         """持续通话里按着「按住打断」：绕过门，像按住说话一样直送。"""

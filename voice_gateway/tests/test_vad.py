@@ -179,3 +179,65 @@ class TestConstruction:
         detector = FakeDetector()
         assert detector.window == 256
         assert detector.window_ms == 32
+
+
+class TestInputLevel:
+    """喂 VAD 之前的自动增益（2026-10-03）：真机人声只有 -30 dBFS 上下，silero 8k 在
+    这个音量上认得又晚又断续。只改 VAD 的输入，送 ASR 的音频不动。"""
+
+    @staticmethod
+    def _frame(amplitude: int) -> bytes:
+        import numpy as np
+
+        samples = np.full(160, amplitude, dtype=np.int16)
+        samples[::2] *= -1
+        return samples.tobytes()
+
+    @staticmethod
+    def _peak(pcm: bytes) -> int:
+        import numpy as np
+
+        return int(np.abs(np.frombuffer(pcm, dtype=np.int16).astype(np.int32)).max())
+
+    def test_quiet_speech_is_brought_up_to_the_target(self):
+        from voice_gateway.vad import AGC_TARGET_PEAK, InputLevel
+
+        level = InputLevel(max_gain=10)
+        out = level.apply(self._frame(1000))  # ≈ -30 dBFS
+        assert abs(self._peak(out) - AGC_TARGET_PEAK) <= 2
+
+    def test_gain_is_capped(self):
+        from voice_gateway.vad import InputLevel
+
+        level = InputLevel(max_gain=10)
+        out = level.apply(self._frame(50))  # 底噪：最多放大 10 倍
+        assert self._peak(out) == 500
+
+    def test_loud_speech_is_turned_down_not_clipped(self):
+        from voice_gateway.vad import AGC_TARGET_PEAK, InputLevel
+
+        level = InputLevel(max_gain=10)
+        out = level.apply(self._frame(20000))
+        assert self._peak(out) <= AGC_TARGET_PEAK + 2
+
+    def test_gain_recovers_slowly_after_a_loud_word(self):
+        from voice_gateway.vad import InputLevel
+
+        level = InputLevel(max_gain=10)
+        level.apply(self._frame(20000))
+        loud_gain = level.gain
+        level.apply(self._frame(1000))
+        assert level.gain < 1.0, "紧跟着的轻音节不该被一下放大十倍"
+        assert level.gain >= loud_gain
+        level.reset()
+        assert level.gain == 10
+
+    def test_detector_feeds_the_model_the_levelled_audio(self):
+        from voice_gateway.vad import InputLevel
+
+        detector = FakeDetector()
+        detector._level = InputLevel(max_gain=10)
+        seen: list[bytes] = []
+        detector._process_window = lambda chunk: (seen.append(chunk), iter(()))[1]
+        list(detector.feed(self._frame(1000) * 2))
+        assert seen and self._peak(seen[0]) > 1000

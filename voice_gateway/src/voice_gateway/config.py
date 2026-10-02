@@ -110,6 +110,9 @@ class Settings(BaseSettings):
     vad_end_threshold: float = 0.2
     vad_start_windows: int = 2
     vad_min_silence_ms: int = 600
+    # 持续通话里喂 VAD 之前最多放大多少 dB（自动增益，见 vad.InputLevel；2026-10-03）。
+    # 只影响「像不像人声」的判断，送进 ASR 的音频不动。0 = 不做。
+    vad_input_max_gain_db: float = 20.0
 
     # 安全边界
     allowed_caller_ids: str = ""
@@ -132,7 +135,9 @@ class Settings(BaseSettings):
     # ── 持续通话的门控（Mac 上的 VAD 决定哪几秒送给火山）──
     # 开口前保留多少毫秒（别吞第一个字）、停顿多久算这句说完、
     # agent 念完之后再闭门多久（手机端播放有缓冲，回声会比服务端晚一点结束）。
-    call_preroll_ms: int = 300
+    # 预录 300ms → 1000ms（2026-10-03）：VAD 晚认出人声时开头那几个字靠它补回来。
+    # 门关着时它只在内存里滚动、不送 ASR；agent 说话 / 回声保护期的帧不进。
+    call_preroll_ms: int = 1000
     call_hangover_ms: int = 800
     call_unmute_guard_ms: int = 600
 

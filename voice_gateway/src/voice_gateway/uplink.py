@@ -68,6 +68,12 @@ class UtteranceTally:
     bytes_in: int = 0
     bytes_to_asr: int = 0
     peak: int = 0
+    # 持续通话里门开的那种（2026-10-03）：这通电话里门开的第几句、对应第几条 ASR 请求、
+    # 「等尾巴时又开口」续上时把前面多少字节一起补进了这条请求、门开着时收到几帧全 0。
+    utterance: int | None = None
+    request: int | None = None
+    carried_bytes: int = 0
+    zero_frames: int = 0
 
     def note_in(self, pcm: bytes) -> None:
         """从 App 收到一段（通常就是一帧 320 字节）。"""
@@ -96,12 +102,21 @@ class UtteranceTally:
         return self.bytes_in // BYTES_PER_FRAME
 
     def log_fields(self) -> dict[str, object]:
-        return {
+        fields: dict[str, object] = {
             "收到帧": self.frames_in,
             "收到字节": self.bytes_in,
             "送进ASR秒": self.seconds_to_asr,
             "峰值": describe_peak(self.peak),
         }
+        if self.utterance is not None:
+            fields["句号"] = self.utterance
+        if self.request is not None:
+            fields["请求号"] = self.request
+        if self.carried_bytes:
+            fields["补进前文秒"] = round(self.carried_bytes / (SAMPLE_RATE * SAMPLE_WIDTH), 2)
+        if self.zero_frames:
+            fields["全0帧"] = self.zero_frames
+        return fields
 
 
 @dataclass(slots=True)

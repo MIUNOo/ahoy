@@ -62,7 +62,7 @@ Mac app 自己也连着 127.0.0.1，不认平台就会把自己数成「1 个客
 **持续通话（2026-09-28）**：同一条连接用 ``call_start`` / ``call_end`` 在
 「按住说话」和「持续通话」之间切换。通话中 App 一直送麦克风音频，服务端用
 silero-vad 当门（:mod:`voice_gateway.gate`）：有人声才开一条 ASR 请求（带
-300ms 预录），停顿 800ms 收尾；agent 说话时门关着（半双工）。**没人说话时
+1 秒预录，2026-10-03 起；VAD 的输入先过自动增益），停顿 800ms 收尾；agent 说话时门关着（半双工）。**没人说话时
 没有 ASR 请求存在**——这条性质和按住说话一样。``call_start.greet`` 缺省为
 真：主动拨过来的先应一声「在呢，你说。」；接听回拨后转过来的传 false。
 通话中的连接有播报时**不响铃、直接念**。``talk_start`` / ``talk_end`` 在通话
@@ -1418,6 +1418,8 @@ def _call_vad() -> VoiceActivityDetector:
         end_threshold=settings.vad_end_threshold,
         start_windows=settings.vad_start_windows,
         min_silence_ms=64,
+        # 真机上人声只有 -30 dBFS 上下，silero 8k 在这个音量上认得又晚又断续（2026-10-03）。
+        input_max_gain=10 ** (settings.vad_input_max_gain_db / 20),
     )
 
 

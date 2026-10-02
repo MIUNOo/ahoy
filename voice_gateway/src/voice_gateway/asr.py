@@ -381,6 +381,7 @@ class AsrSession:
         request_id = str(uuid.uuid4())
         headers = self._creds.headers(request_id, connect_id=str(uuid.uuid4()))
         log.debug("连接 ASR", request_id=request_id)
+        started = time.monotonic()
 
         try:
             self._ws = await asyncio.wait_for(
@@ -426,7 +427,14 @@ class AsrSession:
                 compression=Compression.GZIP,
             )
         )
-        log.info("ASR 会话已建立", end_window_ms=self._end_window_size_ms)
+        # 用时（2026-10-03）：真机那天建一条请求要 3~8 秒，持续通话读音频的循环全程等着它，
+        # 之后积压的音频一口气过门——没有这个数，日志里看起来像门在乱开乱关。
+        log.info(
+            "ASR 会话已建立",
+            end_window_ms=self._end_window_size_ms,
+            请求号=self.request_no or None,
+            用时秒=round(time.monotonic() - started, 2),
+        )
         # 连上了就不再是「闲着」的状态。
         self._idle = False
         self._inband_errors = 0

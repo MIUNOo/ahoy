@@ -39,6 +39,57 @@ def default_model_path() -> Path:
     return Path(sysconfig.get_paths()["purelib"]) / "silero_vad" / "data" / "silero_vad.onnx"
 
 
+# ── 喂 VAD 之前先把音量拉到一个固定的档位（2026-10-03，持续通话吞字）──────────
+#
+# 真机（iPhone 15 兜底采集）上用户说话的峰值只有 -29~-36 dBFS（网关「这一句收尾」那行的
+# 峰值），而 silero 的 8kHz 模型对音量很挑：本机拿 13 句真人声 TTS 缩放到不同音量实测
+# （scratchpad r11/agc.py），-30 dBFS 时平均晚 0.3 秒才认出、一句话里一大段被判成「不是
+# 人声」；-36 dBFS 晚 0.5~0.7 秒、最差只有 4% 的人声被认出来；-40 dBFS 13 句里 4 句整句
+# 没认出；反过来 -3 dBFS 那么响它也会漏。门靠它开关——晚认出就吞开头，中途掉线就把一句话
+# 劈成两三条识别请求（真机 16:17 那句被劈成三条，最后一条的结果没回来）。
+#
+# 所以只给 **VAD 的输入** 做自动增益：峰值包络跟着声音走（来得快、退得慢），把每一帧拉到
+# 目标峰值附近，最多放大 ``max_gain`` 倍、最少缩到 1/4。实测同一批人声 -3~-46 dBFS 都在
+# 0.1~0.3 秒内认出、整句覆盖；高斯底噪 -61/-41/-30 dBFS 各 10 秒一次都没误认。
+# **送进 ASR 的音频不动**——这里改的只是「像不像人声」那道判断的输入。
+AGC_TARGET_PEAK = 5800  # ≈ -15 dBFS
+AGC_MIN_GAIN = 0.25
+# 包络退一半要多久：一句话里的轻音节靠它不被放大过头，停下来之后再慢慢把增益放回去。
+AGC_RELEASE_SECONDS = 2.0
+
+
+class InputLevel:
+    """VAD 输入的自动增益。纯函数式的小状态机，单测直接喂帧。"""
+
+    def __init__(
+        self,
+        *,
+        max_gain: float = 10.0,
+        target_peak: float = AGC_TARGET_PEAK,
+        frame_ms: int = 20,
+    ) -> None:
+        self.max_gain = max(1.0, max_gain)
+        self.target_peak = target_peak
+        self._decay = 0.5 ** (frame_ms / 1000 / AGC_RELEASE_SECONDS)
+        self._floor = target_peak / self.max_gain
+        self._level = self._floor
+        self.gain = self.max_gain
+
+    def reset(self) -> None:
+        self._level = self._floor
+        self.gain = self.max_gain
+
+    def apply(self, pcm: bytes) -> bytes:
+        usable = len(pcm) - len(pcm) % 2
+        if usable <= 0:
+            return pcm
+        x = np.frombuffer(pcm[:usable], dtype=np.int16).astype(np.float32)
+        peak = float(np.abs(x).max())
+        self._level = max(peak, self._level * self._decay, self._floor)
+        self.gain = min(self.max_gain, max(AGC_MIN_GAIN, self.target_peak / self._level))
+        return np.clip(x * self.gain, -32768, 32767).astype(np.int16).tobytes()
+
+
 class VadEvent(Enum):
     SPEECH_START = auto()
     SPEECH_END = auto()
@@ -81,6 +132,7 @@ class VoiceActivityDetector:
         min_silence_ms: int = 600,
         min_speech_ms: int = 120,
         model_path: Path | None = None,
+        input_max_gain: float | None = None,
     ) -> None:
         if sample_rate not in WINDOW_SAMPLES:
             raise ValueError(f"不支持的采样率 {sample_rate}，只支持 {list(WINDOW_SAMPLES)}")
@@ -93,6 +145,13 @@ class VoiceActivityDetector:
         self.start_windows = max(1, start_windows)
         self.min_silence_windows = max(1, min_silence_ms // self.window_ms)
         self.min_speech_windows = max(1, min_speech_ms // self.window_ms)
+
+        # 输入自动增益（见 InputLevel）。None / <=1 = 不做，原样喂（电话链路、老配置）。
+        self._level = (
+            InputLevel(max_gain=input_max_gain)
+            if input_max_gain is not None and input_max_gain > 1
+            else None
+        )
 
         self._session = _load_session(model_path or default_model_path())
         self._state = np.zeros((2, 1, 128), dtype=np.float32)
@@ -122,6 +181,8 @@ class VoiceActivityDetector:
         self._speech_windows = 0
         self._silence_windows = 0
         self._last_probability = 0.0
+        if getattr(self, "_level", None) is not None:
+            self._level.reset()
 
     def feed(self, pcm: bytes) -> Iterator[VadResult]:
         """喂入任意长度的 PCM，产出这段音频里发生的事件。
@@ -129,6 +190,9 @@ class VoiceActivityDetector:
         AudioSocket 的帧是 20ms（160 采样），而模型窗口是 32ms（256 采样），
         对不齐，所以内部攒够一个窗口才推理一次。
         """
+        level = getattr(self, "_level", None)
+        if level is not None:
+            pcm = level.apply(pcm)
         self._buffer.extend(pcm)
         frame_bytes = self.window * SAMPLE_WIDTH
 

@@ -322,6 +322,20 @@ CREATE TABLE IF NOT EXISTS transcript_events (
     payload_json TEXT NOT NULL,
     PRIMARY KEY (task_id, seq)
 );
+
+-- 完整的文件 diff（2026-10-02）。transcript 里的 file_diff 事件只带摘要，
+-- App 点「全屏查看」才按 id 来取这里的 rows_json。敏感 / 二进制 / 太大的文件
+-- 没有完整 diff，这里也就没有它的行。
+CREATE TABLE IF NOT EXISTS file_diffs (
+    id           TEXT PRIMARY KEY,
+    task_id      TEXT NOT NULL,
+    session_id   TEXT,
+    path         TEXT NOT NULL,
+    created_at   TEXT NOT NULL,
+    summary_json TEXT NOT NULL,
+    rows_json    TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_file_diffs_session ON file_diffs(session_id);
 """
 
 # 建在"迁移之后才一定存在"的列上的索引。
@@ -352,6 +366,10 @@ TRANSCRIPT_KINDS = frozenset(
         "permission_decision",
         "result",
         "error",
+        # 2026-10-02：一次文件改动的摘要（完整 diff 在 file_diffs 表）、
+        # 一轮任务结束时的「本次改动」汇总。
+        "file_diff",
+        "change_summary",
     }
 )
 
@@ -912,6 +930,44 @@ class TaskStore:
                 (session_id, after, limit),
             ).fetchall()
         return [self._row_to_event(r) for r in rows]
+
+    # ── 文件 diff ───────────────────────────────────────
+
+    def save_diff(self, task_id: str, diff_id: str, summary: dict, rows: list) -> None:
+        """存一份完整 diff。会话 ID 跟着任务走，取的时候按会话校验。"""
+        with self._write() as conn:
+            row = conn.execute(
+                "SELECT session_id FROM tasks WHERE id = ?", (task_id,)
+            ).fetchone()
+            session_id = row["session_id"] if row is not None else None
+            conn.execute(
+                "INSERT OR REPLACE INTO file_diffs (id, task_id, session_id, path,"
+                " created_at, summary_json, rows_json) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (
+                    diff_id,
+                    task_id,
+                    session_id,
+                    str(summary.get("path") or ""),
+                    _now(),
+                    json.dumps(summary, ensure_ascii=False, default=str),
+                    json.dumps(rows, ensure_ascii=False, separators=(",", ":")),
+                ),
+            )
+
+    def get_diff(self, session_id: str, diff_id: str) -> dict | None:
+        """按会话取一份完整 diff：``{summary, rows, task_id}``。不是这个会话的当没有。"""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM file_diffs WHERE id = ? AND session_id = ?",
+                (diff_id, session_id),
+            ).fetchone()
+        if row is None:
+            return None
+        return {
+            "task_id": row["task_id"],
+            "summary": json.loads(row["summary_json"]),
+            "rows": json.loads(row["rows_json"]),
+        }
 
     def record_announce_attempt(self, task_id: str) -> Task:
         """记一次回拨尝试。达到上限后调度器就不再拨了。"""

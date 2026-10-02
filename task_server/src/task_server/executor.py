@@ -37,6 +37,7 @@ from pathlib import Path
 
 import structlog
 
+from .diffs import SensitiveRules
 from .events import (
     EVENT_PERMISSION_REQUEST,
     EVENT_SESSION,
@@ -230,7 +231,10 @@ class TaskExecutor:
         permission_timeout: float = PERMISSION_TIMEOUT_SECONDS,
         bus: EventBus | None = None,
         max_sessions: int = MAX_CONCURRENT_SESSIONS,
+        sensitive: SensitiveRules | None = None,
     ) -> None:
+        # 哪些文件的改动只报行数、不给看内容（见 diffs.SensitiveRules）。
+        self._sensitive = sensitive or SensitiveRules()
         self._auto = auto_mode or AutoMode()
         self._plan = plan_mode or PlanMode()
         self._store = store
@@ -423,6 +427,10 @@ class TaskExecutor:
                 claude_bin=self._claude_bin,
                 task_model=self._task_model,
                 on_event=lambda kind, payload: self._record(task, kind, payload),
+                save_diff=lambda diff_id, summary, rows: self._store.save_diff(
+                    task.id, diff_id, summary, rows
+                ),
+                sensitive=self._sensitive,
             )
         except ClaudeNotFound as exc:
             bound.error("找不到 claude 可执行文件", error=str(exc))

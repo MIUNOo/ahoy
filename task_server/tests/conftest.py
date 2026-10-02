@@ -124,6 +124,8 @@ class FakeAgent:
         on_event=None,
         cancel: asyncio.Event | None = None,
         preface: str | None = None,
+        save_diff=None,
+        sensitive=None,
     ) -> RunResult:
         self.runs += 1
         self.cancels.append(cancel)

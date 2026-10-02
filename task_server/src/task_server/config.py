@@ -56,6 +56,12 @@ class Settings(BaseSettings):
 
     log_level: str = "INFO"
 
+    # 文件改动展示里的敏感文件规则（2026-10-02，见 diffs.SensitiveRules）。
+    # 逗号或分号分隔的 glob：不含 "/" 的比文件名，含 "/" 的比整条路径，不分大小写。
+    # DIFF_SENSITIVE_PATTERNS 非空就**替换**默认规则；DIFF_SENSITIVE_EXTRA 追加。
+    diff_sensitive_patterns: str = ""
+    diff_sensitive_extra: str = ""
+
     @property
     def db_path(self) -> Path:
         p = Path(self.task_db_path)

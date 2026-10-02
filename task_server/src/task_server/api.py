@@ -506,6 +506,37 @@ def create_app(
             ],
         }
 
+    @app.get("/sessions/{session_id}/diffs/{diff_id}")
+    async def session_diff(session_id: str, diff_id: str) -> dict[str, Any]:
+        """一次文件改动的完整 diff（2026-10-02）。
+
+        transcript 里的 ``file_diff`` / ``change_summary`` 只带摘要和十几行预览，
+        App 点「全屏查看」才来取全文——几千行的 diff 不该随每一次重连补齐整段
+        重传。敏感、二进制、太大的文件从来没存过完整 diff，这里一律 404。
+
+        ``rows`` 的每一行是 ``[kind, old_no, new_no, text]``，见 :mod:`task_server.diffs`。
+        """
+        _get_session(session_id)
+        found = store.get_diff(session_id, diff_id)
+        if found is None:
+            raise HTTPException(status_code=404, detail="没有这份 diff")
+        summary = found["summary"]
+        return {
+            "session_id": session_id,
+            "diff_id": diff_id,
+            "task_id": found["task_id"],
+            "path": summary.get("path", ""),
+            "name": summary.get("name", ""),
+            "dir": summary.get("dir", ""),
+            "change": summary.get("change", "modified"),
+            "added": summary.get("added", 0),
+            "removed": summary.get("removed", 0),
+            "notebook": bool(summary.get("notebook")),
+            "truncated": bool(summary.get("truncated")),
+            "omitted_rows": int(summary.get("omitted_rows") or 0),
+            "rows": found["rows"],
+        }
+
     @app.get("/project")
     async def get_project() -> dict[str, Any]:
         return {

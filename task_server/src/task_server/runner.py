@@ -55,6 +55,14 @@ from typing import Any
 
 import structlog
 
+from .diffs import (
+    HIDDEN_TEXT,
+    DiffTracker,
+    FileDiff,
+    SensitiveRules,
+    redact_input,
+    target_path,
+)
 from .policy import (
     EXTRA_SYSTEM_PROMPT,
     PATH_TOOLS,
@@ -133,6 +141,9 @@ class Decision:
 
 Decider = Callable[[ToolRequest], Awaitable[Decision]]
 EventSink = Callable[[str, dict[str, Any]], None]
+# 存一份完整 diff：``(diff_id, 摘要, 完整行)``。transcript 里只走摘要，
+# 完整的按需取（见 diffs 模块文件头）。
+DiffSink = Callable[[str, dict[str, Any], list[Any]], None]
 
 
 @dataclass(slots=True)
@@ -251,9 +262,16 @@ class _PermissionBridge:
     超时判定要把它减掉。等人不该算进任务超时——那是在等人，不是在跑。
     """
 
-    def __init__(self, decide: Decider, on_event: EventSink | None) -> None:
+    def __init__(
+        self,
+        decide: Decider,
+        on_event: EventSink | None,
+        rules: SensitiveRules | None = None,
+    ) -> None:
         self._decide = decide
         self._on_event = on_event
+        # 敏感文件的入参（old/new_string、content）不进权限请求——那一帧会推到 App。
+        self._rules = rules or SensitiveRules()
         self.waited_seconds: float = 0.0
         # 连接建立后由 run_task 填上。plan 被批准时要立刻用它把权限模式切回
         # default —— 放到消息循环里做会晚一拍（下一条消息到达才切），而模型
@@ -310,7 +328,8 @@ class _PermissionBridge:
             description=describe_request(
                 tool_name, input_data, getattr(context, "description", None) or ""
             ),
-            input=input_data,
+            # 只给人看的那一份；放行时回给 SDK 的仍是原始 input_data。
+            input=redact_input(input_data, self._rules),
             plan_text=plan_text if isinstance(plan_text, str) else None,
         )
         decision = await self._ask(request)
@@ -470,6 +489,8 @@ async def run_task(
     on_event: EventSink | None = None,
     cancel: asyncio.Event | None = None,
     preface: str | None = None,
+    save_diff: DiffSink | None = None,
+    sensitive: SensitiveRules | None = None,
 ) -> RunResult:
     """跑一条任务，直到模型结束、超时，或用户 deny 掉整轮。
 
@@ -484,6 +505,12 @@ async def run_task(
 
     ``preface``：只送给模型、不进 transcript 的一段话，放在指令前面（比如
     「上一条被打断了」）。
+
+    文件改动（2026-10-02）：每次 Edit / Write / NotebookEdit 前后各读一次文件，
+    成功的那几次在工具结果**之前**推一条 ``file_diff``（摘要），完整 diff 交给
+    ``save_diff`` 存起来按需取；这一轮结束后推一条 ``change_summary``（本次净改动）。
+    ``sensitive`` 匹配上的文件只报行数，内容不出去——连 tool_use 的入参、
+    tool_result 的正文都换成「已隐藏」。见 :mod:`task_server.diffs`。
     """
     from claude_agent_sdk import ClaudeAgentOptions, ClaudeSDKClient
     from claude_agent_sdk.types import (
@@ -497,7 +524,9 @@ async def run_task(
         UserMessage,
     )
 
-    bridge = _PermissionBridge(decide, on_event)
+    rules = sensitive or SensitiveRules()
+    bridge = _PermissionBridge(decide, on_event, rules)
+    tracker = DiffTracker(policy.workdir, rules)
     options = ClaudeAgentOptions(
         cwd=str(policy.workdir),
         add_dirs=[str(p) for p in policy.dir_whitelist],
@@ -505,7 +534,13 @@ async def run_task(
         disallowed_tools=list(policy.disallowed_tools),
         permission_mode="plan" if plan_mode else "default",
         can_use_tool=bridge,
-        hooks={"PreToolUse": [HookMatcher(matcher=None, hooks=[build_path_guard(policy)])]},
+        hooks={
+            "PreToolUse": [
+                HookMatcher(matcher=None, hooks=[build_path_guard(policy), tracker.pre_hook])
+            ],
+            # 只在工具成功时来：被拒绝 / 执行失败 / 被打断的改动自然没有 diff。
+            "PostToolUse": [HookMatcher(matcher=None, hooks=[tracker.post_hook])],
+        },
         # 逐字流式：M2 只是打开它，partial 不落库（终端页的最终文本以
         # AssistantMessage 为准，那本来就是合并后的结果）。M3 转推 WS 时要用。
         include_partial_messages=True,
@@ -535,6 +570,36 @@ async def run_task(
 
     state = RunResult(ok=False)
     started = time.monotonic()
+    # 碰过敏感文件的那几次工具调用：它们的结果正文也不能出去（Edit 的结果
+    # 里带着 `cat -n` 片段，Read 的结果就是全文）。
+    hidden_results: set[str] = set()
+
+    def emit_diff(diff: FileDiff, kind: str = "file_diff") -> None:
+        if diff.rows is not None and save_diff is not None:
+            try:
+                save_diff(diff.diff_id, diff.summary, diff.rows)
+            except Exception:  # 存不下来就别让 App 去取一个不存在的 id
+                log.warning("存完整 diff 失败", exc_info=True)
+                diff.summary["has_full"] = False
+        if kind and on_event is not None:
+            on_event(kind, diff.summary)
+
+    def emit_changes() -> None:
+        """这一轮收尾：没来得及报的改动补上，再报一次本次净改动。"""
+        try:
+            for diff in tracker.leftovers():
+                emit_diff(diff)
+            summary = tracker.summary()
+        except Exception:
+            log.warning("汇总本次改动失败", exc_info=True)
+            return
+        if summary is None:
+            return
+        payload, diffs = summary
+        for diff in diffs:
+            emit_diff(diff, kind="")
+        if on_event is not None:
+            on_event("change_summary", payload)
 
     async def pump(client) -> None:
         async for message in client.receive_response():
@@ -548,19 +613,31 @@ async def run_task(
                             path = block.input.get("file_path")
                             if isinstance(path, str) and path not in state.changed_files:
                                 state.changed_files.append(path)
+                        shown = block.input
+                        path = target_path(block.input)
+                        if path is not None and rules.matches(path):
+                            hidden_results.add(block.id)
+                            shown = redact_input(block.input, rules)
                         if on_event is not None:
                             on_event(
                                 "tool_use",
                                 {
                                     "tool_use_id": block.id,
                                     "name": block.name,
-                                    "input": block.input,
+                                    "input": shown,
                                 },
                             )
             elif isinstance(message, UserMessage) and isinstance(message.content, list):
                 for block in message.content:
                     if isinstance(block, ToolResultBlock) and on_event is not None:
+                        # diff 排在结果前面：App 收到 diff 就知道这次改成了，
+                        # 紧跟着的那条「文件已更新」结果行可以不画。
+                        diff = tracker.settle(block.tool_use_id, ok=not block.is_error)
+                        if diff is not None:
+                            emit_diff(diff)
                         text, truncated = _truncate(_as_text(block.content))
+                        if block.tool_use_id in hidden_results:
+                            text, truncated = HIDDEN_TEXT, False
                         on_event(
                             "tool_result",
                             {
@@ -671,6 +748,7 @@ async def run_task(
         raise
     except Exception as exc:  # SDK 的异常种类很多，统一收成一次失败
         log.exception("Agent SDK 执行失败")
+        emit_changes()
         if on_event is not None:
             on_event("error", {"message": str(exc)})
         return RunResult(
@@ -679,6 +757,8 @@ async def run_task(
             changed_files=state.changed_files,
             error=str(exc) or exc.__class__.__name__,
         )
+
+    emit_changes()
 
     if state.timed_out:
         state.ok = False

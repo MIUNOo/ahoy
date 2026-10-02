@@ -14,6 +14,7 @@ import uvicorn
 
 from .api import ActiveProject, create_app
 from .config import settings
+from .diffs import SensitiveRules
 from .executor import TaskExecutor
 from .runtime_state import build_switches
 from .store import TaskStore
@@ -76,6 +77,9 @@ def main() -> None:
         timeout_seconds=settings.task_timeout_seconds,
         auto_mode=auto,
         plan_mode=plan,
+        sensitive=SensitiveRules.from_config(
+            settings.diff_sensitive_patterns, settings.diff_sensitive_extra
+        ),
     )
     active = ActiveProject(settings.db_path.parent / "active_project.txt")
     app = create_app(store, executor, active)

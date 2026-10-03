@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import time
 import uuid
 from collections.abc import AsyncIterator
 
@@ -43,9 +44,18 @@ from .volc_protocol import (
 log = structlog.get_logger(__name__)
 
 TTS_URL = "wss://openspeech.bytedance.com/api/v3/tts/bidirection"
-# 与控制台开通的「语音合成大模型 字符版」对应
-TTS_RESOURCE_ID = "volc.service_type.10029"
-DEFAULT_VOICE = "zh_female_wanwanxiaohe_moon_bigtts"
+# 豆包语音合成 2.0（2026-10-03）。和 2026-09-22 的 ASR 一样：1.0 的
+# ``volc.service_type.10029``（= ``seed-tts-1.0``）那份**账号级终身试用额度**烧光了
+# （``45000292 quota exceeded for types: text_words_lifetime``），新建的应用开通的
+# 2.0 是独立的另一份。同一个 App ID、同一对凭据、同一个端点，换资源 id + 换音色。
+#
+# **资源 id 和音色必须同一代**：2.0 资源配 1.0 音色（``*_moon_bigtts``）被拒
+# ``55000000 resource ID is mismatched with speaker related resource``。所以资源 id
+# 按音色推（见 :func:`resource_id_for_voice`），不单独配。
+TTS_RESOURCE_ID = "seed-tts-2.0"
+TTS_RESOURCE_ID_V1 = "volc.service_type.10029"
+# 「小何 2.0」：和原来的「湾湾小何」（1.0）同一个声音的 2.0 版。
+DEFAULT_VOICE = "zh_female_xiaohe_uranus_bigtts"
 
 NAMESPACE = "BidirectionalTTS"
 
@@ -67,6 +77,160 @@ CLOSE_TIMEOUT_SECONDS = 1.0
 
 class TtsError(Exception):
     pass
+
+
+class TtsFatalError(TtsError):
+    """服务端说的这个「不行」，过一会儿再试也还是不行（2026-10-03）。
+
+    额度用完（``45000292 quota exceeded``）、鉴权不过、资源没开通。和 ASR 的
+    :class:`~voice_gateway.asr.AsrFatalError` 同一个道理：**不重试**——以前它被当成
+    普通合成失败，每条汇报重念三遍、三遍都白打一次火山，然后静默放弃。现在撞上就
+    记进 :class:`TtsHealth`，这一句只出文字，App 收到一条人话横幅。
+    """
+
+    def __init__(self, code: int | None, detail: str) -> None:
+        self.code = code
+        self.detail = detail
+        self.user_message = tts_user_message_for(code, detail)
+        super().__init__(f"[{code}] {detail}")
+
+
+class TtsSuspended(TtsFatalError):
+    """刚撞过永久错误、还在冷静期：这一句不去打火山，直接当「合成不了」。
+
+    不往 :class:`TtsHealth` 里再记一笔——记了就会把冷静期无限往后推，永远不再试。
+    """
+
+    def __init__(self, health: TtsHealth) -> None:
+        self.code = None
+        self.detail = "语音合成刚撞过永久性错误，冷静期内不再去合成"
+        self.user_message = health.last_error or tts_user_message_for(None, "quota")
+        Exception.__init__(self, self.detail)
+
+
+TTS_QUOTA_MESSAGE = "语音合成的额度用完了，去火山引擎控制台看一下。文字在 App 里能看到。"
+TTS_AUTH_MESSAGE = (
+    "语音合成没通过鉴权（或者这个资源没开通），检查一下火山引擎的 App ID、"
+    "Access Token 和语音合成的开通情况。文字在 App 里能看到。"
+)
+# 握手阶段被这些 HTTP 状态码拒：凭据不对、资源没开通。实测给没开通的资源 id
+# （``volc.service_type.10048``）握手是 403。
+_AUTH_HTTP_STATUSES = frozenset({401, 403})
+
+
+def is_permanent_tts_error(code: int | None, detail: str = "") -> bool:
+    """这条 TTS 报错是不是「再试也没用」的那种。
+
+    和 ASR 的 :func:`~voice_gateway.asr.is_permanent_error` 不同，这里**只认有把握
+    的**：配额字眼、鉴权字眼。别的服务端拒绝（音色不对、参数不对）照旧是普通
+    :class:`TtsError`——TtsClient 本来就不重试它们，交给汇报那层有限次重念，
+    不会烧出一个十小时；而误判成永久的代价是整个网关的合成停十分钟。
+    """
+    text = detail.lower()
+    if "quota" in text or "exceeded" in text:
+        return True
+    if any(word in text for word in ("unauthorized", "authenticat", "access denied", "invalid token")):
+        return True
+    return False
+
+
+def tts_user_message_for(code: int | None, detail: str) -> str:
+    """给 App 横幅的人话。**不念**——TTS 都坏了，念不出来。"""
+    text = detail.lower()
+    if "quota" in text or "exceeded" in text:
+        return TTS_QUOTA_MESSAGE
+    return TTS_AUTH_MESSAGE
+
+
+def resource_id_for_voice(voice: str) -> str:
+    """音色是哪一代，就用哪一代的资源 id（见 :data:`TTS_RESOURCE_ID` 的注释）。
+
+    2.0 的预置音色带 ``_uranus_`` 或以 ``saturn_`` 开头；1.0 的带 ``_moon_`` /
+    ``_mars_``。认不出的按 2.0——现在开通着的是它。
+    """
+    v = voice.lower()
+    if "_uranus_" in v or v.startswith("saturn_"):
+        return TTS_RESOURCE_ID
+    if "_moon_" in v or "_mars_" in v:
+        return TTS_RESOURCE_ID_V1
+    return TTS_RESOURCE_ID
+
+
+def tts_provider_label(resource_id: str) -> str | None:
+    rid = resource_id.lower()
+    if rid in ("seed-tts-2.0", "seed-icl-2.0"):
+        return "豆包 2.0"
+    if rid in ("seed-tts-1.0", "volc.service_type.10029", "volc.service_type.10048"):
+        return "豆包 1.0"
+    return None
+
+
+# 撞上永久错误之后，多久内不再去合成。到点放一句过去试试：额度充上了就自己恢复
+# （控制台跟着变回「正常」），没充就再记一笔、再等这么久。网关重启也会清掉。
+TTS_RETRY_AFTER_SECONDS = 600.0
+
+
+class TtsHealth:
+    """这个网关进程里语音合成最近是好是坏（Mac 控制台「服务状态」那一行；2026-10-03）。
+
+    和 :class:`~voice_gateway.asr.AsrHealth` 同一套：最近一次合成成功的时刻、最近
+    一次永久性错误（人话 + 时刻），谁更晚谁说了算。多一件事：:meth:`suspended`
+    ——永久错误之后 :data:`TTS_RETRY_AFTER_SECONDS` 内不再去打火山，免得每条汇报
+    都换一次一样的报错。
+
+    进程级单例 ``TTS_HEALTH`` 由网关显式传给 :class:`TtsClient`（不传就不记、不拦，
+    单测之间不会互相串）。
+    """
+
+    def __init__(
+        self,
+        resource_id: str = TTS_RESOURCE_ID,
+        *,
+        retry_after: float = TTS_RETRY_AFTER_SECONDS,
+    ) -> None:
+        self.provider = tts_provider_label(resource_id)
+        self.retry_after = retry_after
+        self.last_ok_at: float | None = None
+        self.last_error_at: float | None = None
+        self.last_error: str | None = None
+
+    def set_resource(self, resource_id: str) -> None:
+        self.provider = tts_provider_label(resource_id)
+
+    def note_ok(self, now: float | None = None) -> None:
+        self.last_ok_at = time.time() if now is None else now
+
+    def note_fatal(self, error: TtsFatalError, now: float | None = None) -> None:
+        self.last_error = error.user_message
+        self.last_error_at = time.time() if now is None else now
+
+    @property
+    def state(self) -> str:
+        if self.last_error_at is not None and (
+            self.last_ok_at is None or self.last_ok_at < self.last_error_at
+        ):
+            return "error"
+        if self.last_ok_at is not None:
+            return "ok"
+        return "unknown"
+
+    def suspended(self, now: float | None = None) -> bool:
+        if self.state != "error" or self.last_error_at is None:
+            return False
+        now = time.time() if now is None else now
+        return now - self.last_error_at < self.retry_after
+
+    def snapshot(self) -> dict:
+        state = self.state
+        return {
+            "state": state,
+            "provider": self.provider,
+            "error": self.last_error if state == "error" else None,
+            "error_at": int(self.last_error_at) if state == "error" and self.last_error_at else None,
+        }
+
+
+TTS_HEALTH = TtsHealth()
 
 
 class TtsUnavailable(TtsError):
@@ -93,7 +257,10 @@ class TtsClient:
         connect_timeout: float = 10.0,
         response_timeout: float = 6.0,
         usage: UsageLedger | None = None,
+        health: TtsHealth | None = None,
     ) -> None:
+        # 永久错误的记录与冷静期（2026-10-03）。None = 不记、不拦。
+        self._health = health
         # 用量账本（2026-09-28）：每开一次合成记一笔字数。None = 不记。
         self._usage = usage
         self._creds = credentials
@@ -192,6 +359,12 @@ class TtsClient:
                 ),
                 self._connect_timeout,
             )
+        except websockets.InvalidStatus as exc:
+            status = getattr(getattr(exc, "response", None), "status_code", None)
+            if status in _AUTH_HTTP_STATUSES:
+                # 凭据不对 / 资源没开通：重连一百次也是 403。
+                raise self._fatal(None, f"HTTP {status} unauthorized: {exc}") from exc
+            raise TtsUnavailable(f"连接 TTS 失败：{exc}") from exc
         except (OSError, asyncio.TimeoutError, websockets.WebSocketException) as exc:
             raise TtsUnavailable(f"连接 TTS 失败：{exc}") from exc
 
@@ -213,6 +386,9 @@ class TtsClient:
         """
         if not text.strip():
             return
+        if self._health is not None and self._health.suspended():
+            # 刚撞过额度用完 / 鉴权失败：冷静期内不去打火山（见 TtsHealth）。
+            raise TtsSuspended(self._health)
 
         # 上一句被中途放弃、它的生成器还没来得及收尾（Python 把没关掉的异步生成器
         # 交给事件循环稍后再关）：这里先把脏连接扔掉，别让这一句的握手读到
@@ -356,7 +532,7 @@ class TtsClient:
                 ) from exc
 
             if message.is_error:
-                raise TtsError(f"TTS 报错：{message.error_text()}")
+                raise self._server_error(message)
 
             if message.type == MessageType.AUDIO_ONLY_RESPONSE and message.payload:
                 yield message.payload
@@ -366,9 +542,28 @@ class TtsClient:
                 # "汇报说到一半就没了"。只有 SessionFinished 才是真的念完。
                 yield SENTENCE_BOUNDARY
             elif message.event == TtsEvent.SESSION_FINISHED:
+                if self._health is not None:
+                    self._health.note_ok()
                 return
             elif message.event == TtsEvent.SESSION_FAILED:
-                raise TtsError(f"TTS 会话失败：{message.error_text() or message.payload[:200]!r}")
+                detail = message.error_text() or repr(message.payload[:200])
+                if is_permanent_tts_error(message.error_code, detail):
+                    raise self._fatal(message.error_code, detail)
+                raise TtsError(f"TTS 会话失败：{detail}")
+
+    def _server_error(self, message) -> TtsError:
+        """服务端的错误帧 → 永久的（记进健康状态）或普通的 TtsError。"""
+        detail = message.error_text()
+        if is_permanent_tts_error(message.error_code, detail):
+            return self._fatal(message.error_code, detail)
+        return TtsError(f"TTS 报错：{detail}")
+
+    def _fatal(self, code: int | None, detail: str) -> TtsFatalError:
+        error = TtsFatalError(code, detail)
+        if self._health is not None:
+            self._health.note_fatal(error)
+        log.error("语音合成永久性错误，冷静期内不再合成", detail=detail[:200], 人话=error.user_message)
+        return error
 
     async def _send_event(
         self, event: TtsEvent, payload: dict, *, session_id: str | None = None
@@ -400,7 +595,7 @@ class TtsClient:
 
         message = parse(raw)
         if message.is_error:
-            raise TtsError(f"TTS 报错：{message.payload[:200]!r}")
+            raise self._server_error(message)
         if message.event not in {int(e) for e in expected}:
             # 连接层面的故障，不是服务端拒绝：一个 websocket 要念很多句，上一句
             # 若提前收工（播放被打断、上层抛异常），剩下的音频帧还留在 socket 里，
@@ -437,8 +632,11 @@ def _abort_transport(ws) -> None:
 
 
 def credentials_from_settings(settings) -> Credentials:
+    resource_id = resource_id_for_voice(settings.volc_tts_voice_type)
+    # 控制台那一行的服务商标注跟着实际用的资源 id 走。
+    TTS_HEALTH.set_resource(resource_id)
     return Credentials(
         app_id=settings.volc_app_id,
         access_token=settings.volc_access_token,
-        resource_id=TTS_RESOURCE_ID,
+        resource_id=resource_id,
     )

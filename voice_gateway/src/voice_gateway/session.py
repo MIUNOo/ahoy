@@ -52,7 +52,7 @@ from .transport import (
     Transport,
 )
 from .taskclient import interrupt_failure_message
-from .tts import TtsClient, TtsError
+from .tts import TtsClient, TtsError, TtsFatalError
 from .tts_cache import TtsBudgetExceeded
 from .uplink import (
     DIGITAL_SILENCE_PEAK,
@@ -976,7 +976,8 @@ class CallSession:
         """:meth:`say` 的本体，调用方已经拿着播放锁。
 
         返回 False 只有一种情况：TTS 合成彻底失败（重连重试都用完了）。被打断、
-        被撤回、到了花费上限只出文字、对端挂断都算 True——那些不是「没念出来
+        被撤回、到了花费上限只出文字、语音合成永久不可用（额度用完，2026-10-03）只出文字、
+        对端挂断都算 True——那些不是「没念出来
         就该再念一遍」的情况。
 
         ``audio``（2026-10-01）：直接回放这段 PCM，不调 TTS（重听不再花钱）。
@@ -1074,6 +1075,15 @@ class CallSession:
             # 这是正常结束，记成 error 会让日志看起来「老是出故障」，真正的
             # 故障反而淹在里面 —— 实测 62 通电话里 7 次全是这个。
             self._log.info("对端已挂断，停止播报", t=self._t)
+        except TtsFatalError as exc:
+            # 语音合成永久不可用（额度用完、鉴权失败，或还在冷静期；2026-10-03）：
+            # 和到了花费上限同一个处理——文字已经随 say_start 到了 App，这句只是
+            # 不出声；汇报照常销账，不重念（重念也是同一个报错，白打一次火山）。
+            # 人话横幅由 CachedTts 那边送。
+            self._log.warning(
+                "语音合成不可用，这句只出文字", t=self._t, 字数=len(text), 原因=exc.user_message
+            )
+            synthesized = -1
         except TtsError:
             # 合成彻底失败（TtsClient 已经重连重试过）。汇报据此不销账、稍后重念。
             self._log.exception("合成或播放失败")

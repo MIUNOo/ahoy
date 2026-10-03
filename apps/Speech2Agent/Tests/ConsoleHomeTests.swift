@@ -125,6 +125,26 @@ final class ServiceHealthTests: XCTestCase {
         XCTAssertNil(status.asr)
     }
 
+    /// 语音合成那一行（2026-10-03）：和语音识别同一个判法，「没用过」的说法不同。
+    func testTtsRow() throws {
+        let frame = try XCTUnwrap(ServerFrame.decode(#"""
+        {"type":"status","count":0,"clients":[],
+         "tts":{"state":"error","provider":"豆包 2.0","error":"语音合成的额度用完了，去火山引擎控制台看一下。文字在 App 里能看到。","error_at":1700000000}}
+        """#))
+        guard case .status(let status) = frame else { return XCTFail("\(frame)") }
+        XCTAssertNil(status.asr)
+        let health = ServiceHealth.tts(status.tts, gateway: .on)
+        XCTAssertEqual(health.tone, .bad)
+        XCTAssertEqual(health.label, "异常")
+        XCTAssertTrue(health.detail?.hasPrefix("豆包 2.0 · 语音合成的额度用完了") ?? false, "\(String(describing: health.detail))")
+
+        let untested = ServiceHealth.tts(AsrHealthReport(state: .unknown, provider: "豆包 2.0"), gateway: .on)
+        XCTAssertEqual(untested.detail, "豆包 2.0 · 网关启动后还没合成过")
+        XCTAssertEqual(ServiceHealth.tts(nil, gateway: .on).label, "未知")
+        XCTAssertEqual(ServiceHealth.tts(AsrHealthReport(state: .ok, provider: "豆包 2.0"), gateway: .on),
+                       ServiceHealth(tone: .ok, label: "正常", detail: "豆包 2.0"))
+    }
+
     func testAnUnrecognisedAsrStateIsUnknown() {
         let report = AsrHealthReport(json: ["state": .string("weird")])
         XCTAssertEqual(report?.state, .unknown)

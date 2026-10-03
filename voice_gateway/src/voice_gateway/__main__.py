@@ -44,7 +44,7 @@ from .notifier import SipNotifier
 from .registry import CallContext, CallRegistry
 from .session import CallSession
 from .taskclient import PendingAnnouncement, TaskClient, TaskServerError
-from .tts import TtsClient, credentials_from_settings as tts_credentials
+from .tts import TTS_HEALTH, TtsClient, credentials_from_settings as tts_credentials
 from .usage import process_ledger
 from .vad import VoiceActivityDetector
 
@@ -157,6 +157,7 @@ class Gateway:
                     speed_ratio=settings.volc_tts_speed_ratio,
                     response_timeout=settings.volc_tts_response_timeout,
                     usage=process_ledger("sip"),
+                    health=TTS_HEALTH,
                 ) as tts,
             ):
                 router = DialogRouter(self.tasks, context.caller_number)

@@ -168,7 +168,7 @@ from .transport import (
     TalkStart,
     TransportEvent,
 )
-from .tts import TtsClient, credentials_from_settings as tts_credentials
+from .tts import TTS_HEALTH, TtsClient, credentials_from_settings as tts_credentials
 
 log = structlog.get_logger(__name__)
 
@@ -1217,6 +1217,7 @@ def gateway_health(now: float | None = None) -> dict:
     - ``uptime_seconds``：网关进程跑了多久。**给秒数不给启动时刻**——Mac 那边
       拿自己的时钟去减一个服务端时刻，两边时钟一差就是负数。
     - ``asr``：识别服务最近是好是坏，见 :class:`voice_gateway.asr.AsrHealth`。
+    - ``tts``：合成服务同一套，见 :class:`voice_gateway.tts.TtsHealth`。
     - ``usage``：今日用量与估算金额，见 :meth:`voice_gateway.usage.UsageLedger.snapshot`。
 
     老客户端不认这两个键，照旧只读 ``count`` / ``clients``。
@@ -1225,6 +1226,8 @@ def gateway_health(now: float | None = None) -> dict:
     return {
         "uptime_seconds": max(0, int(now - PROCESS_STARTED_AT)),
         "asr": ASR_HEALTH.snapshot(),
+        # 语音合成同一套（2026-10-03）：控制台「语音合成」那一行。
+        "tts": TTS_HEALTH.snapshot(),
         # 今日花费（2026-09-28）。控制台「服务状态」那一行显示它。
         "usage": process_ledger().snapshot(),
     }
@@ -1551,15 +1554,22 @@ def app_dtmf_handler(
     return handle
 
 
+# 语音合成永久不可用（额度用完、鉴权失败）时给 App 的横幅（2026-10-03）。
+TTS_UNAVAILABLE_CODE = "tts_unavailable"
+
+
 class BudgetNotice:
     """超限人话的节流：同一句话一分钟内只给这条连接送一次。
 
     按住说话每按一次都会撞一次上限，每次都弹一条一样的横幅只是噪音。
     """
 
-    def __init__(self, conn: WsConnection, *, interval: float = 60.0) -> None:
+    def __init__(
+        self, conn: WsConnection, *, interval: float = 60.0, code: str = "budget"
+    ) -> None:
         self._conn = conn
         self._interval = interval
+        self._code = code
         self._sent: dict[str, float] = {}
 
     async def __call__(self, message: str) -> None:
@@ -1568,8 +1578,8 @@ class BudgetNotice:
         if last is not None and now - last < self._interval:
             return
         self._sent[message] = now
-        log.warning("花费上限挡下了一次付费调用", 人话=message[:30])
-        await self._conn.send_text("error", message=message, code="budget")
+        log.warning("给 App 发横幅", code=self._code, 人话=message[:30])
+        await self._conn.send_text("error", message=message, code=self._code)
 
 
 def _make_session(
@@ -1699,6 +1709,9 @@ async def run_session(conn: WsConnection) -> None:
 
         ledger = process_ledger()
         budget_notice = BudgetNotice(conn)
+        # 语音合成额度用完的横幅（2026-10-03）：冷静期里每条汇报都会撞一次，
+        # 同一条连接五分钟内只弹一次。
+        tts_notice = BudgetNotice(conn, code=TTS_UNAVAILABLE_CODE, interval=300.0)
 
         async with (
             AsrSession(
@@ -1722,6 +1735,8 @@ async def run_session(conn: WsConnection) -> None:
                 speed_ratio=settings.volc_tts_speed_ratio,
                 response_timeout=settings.volc_tts_response_timeout,
                 usage=ledger,
+                # 额度用完 / 鉴权失败记进进程级健康状态，冷静期内不再去合成（2026-10-03）。
+                health=TTS_HEALTH,
             ) as volc_tts,
         ):
             # 固定句走磁盘缓存，命中不花钱（2026-09-28）。
@@ -1732,6 +1747,7 @@ async def run_session(conn: WsConnection) -> None:
                 speed_ratio=settings.volc_tts_speed_ratio,
                 usage=ledger,
                 on_budget=budget_notice,
+                on_fatal=tts_notice,
             )
             # voice_decisions=False：App 这条路上批准 / 否决只认按键和屏幕按钮，
             # 说出口的话不再被当成批准（2026-09-28 晚，见 dialog.DialogRouter）。

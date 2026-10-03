@@ -35,6 +35,7 @@ from typing import Protocol
 import structlog
 
 from .constants import SAMPLE_RATE
+from .tts import TtsFatalError
 from .usage import TTS_CAP_MESSAGE, UsageLedger
 
 log = structlog.get_logger(__name__)
@@ -207,8 +208,11 @@ class CachedTts:
         speed_ratio: float,
         usage: UsageLedger | None = None,
         on_budget: Callable[[str], Awaitable[None]] | None = None,
+        on_fatal: Callable[[str], Awaitable[None]] | None = None,
     ) -> None:
         self._inner = inner
+        # 语音合成永久不可用（额度用完、鉴权失败；2026-10-03）：人话交给它（App 横幅）。
+        self._on_fatal = on_fatal
         self._dir = Path(directory) if directory else None
         self._voice = voice
         self._speed = speed_ratio
@@ -244,16 +248,26 @@ class CachedTts:
                 except Exception:
                     log.exception("用量上限回调失败")
             raise TtsBudgetExceeded(TTS_CAP_MESSAGE)
-        for seg, cacheable in parts:
-            if cacheable:
-                async for chunk in self._through_cache(seg):
-                    yield chunk
-            else:
-                # aclosing：这一句被中途放弃时，里面的合成当场收尾（TtsClient 据此
-                # 扔掉那条还挂着半句话的连接），不留给垃圾回收。
-                async with contextlib.aclosing(self._inner.synthesize(seg)) as inner:
-                    async for chunk in inner:
+        try:
+            for seg, cacheable in parts:
+                if cacheable:
+                    async for chunk in self._through_cache(seg):
                         yield chunk
+                else:
+                    # aclosing：这一句被中途放弃时，里面的合成当场收尾（TtsClient 据此
+                    # 扔掉那条还挂着半句话的连接），不留给垃圾回收。
+                    async with contextlib.aclosing(self._inner.synthesize(seg)) as inner:
+                        async for chunk in inner:
+                            yield chunk
+        except TtsFatalError as exc:
+            # 额度用完 / 鉴权失败（或还在冷静期）：缓存里有的照常念过了，没缓存的
+            # 念不了。人话送到 App 横幅上，异常照抛，CallSession 按「只出文字」处理。
+            if self._on_fatal is not None:
+                try:
+                    await self._on_fatal(exc.user_message)
+                except Exception:
+                    log.exception("语音合成不可用的回调失败")
+            raise
 
     def _cached(self, seg: str, cacheable: bool) -> bool:
         if not cacheable:

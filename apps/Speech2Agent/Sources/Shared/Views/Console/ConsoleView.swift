@@ -9,7 +9,7 @@ import SwiftUI
 ///
 /// 1. 网关：大开关 + 状态行（运行中 · 已运行多久）+ 关掉的代价；重启在「…」里
 /// 2. 手机：连没连上、连了多久 / 没连的原因、地址、显示配对码
-/// 3. 服务状态：任务服务、语音识别——拿不到就是「未知」，不装成「正常」
+/// 3. 服务状态：任务服务、语音识别、语音合成——拿不到就是「未知」，不装成「正常」
 ///
 /// 状态全部来自 `AppModel`（和菜单栏共用一份），这里不存任何状态副本，只存
 /// 「码有没有在显示」和「地址问到了没有」这两样纯界面的东西。
@@ -223,6 +223,10 @@ struct ConsoleView: View {
             serviceRow(
                 "语音识别",
                 ServiceHealth.asr(model.gatewayStatus?.asr, gateway: model.console.switchState)
+            )
+            serviceRow(
+                "语音合成",
+                ServiceHealth.tts(model.gatewayStatus?.tts, gateway: model.console.switchState)
             )
             serviceRow(
                 "今日花费",

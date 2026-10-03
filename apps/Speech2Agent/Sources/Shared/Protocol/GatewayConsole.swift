@@ -155,6 +155,9 @@ struct GatewayStatus: Equatable, Sendable {
     /// 网关进程跑了多少秒。
     var uptimeSeconds: Int?
     var asr: AsrHealthReport?
+    /// 语音合成好不好（2026-10-03）：和 `asr` 同一个形状，服务端 `voice_gateway.tts.TtsHealth`。
+    /// 老网关不带就是 nil，控制台显示「未知」。
+    var tts: AsrHealthReport?
     /// 今日花费（2026-09-28）。老网关不带就是 nil，控制台显示「未知」。
     var usage: UsageReport?
 
@@ -166,17 +169,19 @@ struct GatewayStatus: Equatable, Sendable {
         count = json["count"]?.intValue ?? clients.count
         uptimeSeconds = json["uptime_seconds"]?.intValue
         asr = AsrHealthReport(json: json["asr"]?.objectValue)
+        tts = AsrHealthReport(json: json["tts"]?.objectValue)
         usage = UsageReport(json: json["usage"]?.objectValue)
     }
 
     init(
         count: Int, clients: [GatewayPeer], uptimeSeconds: Int? = nil,
-        asr: AsrHealthReport? = nil, usage: UsageReport? = nil
+        asr: AsrHealthReport? = nil, tts: AsrHealthReport? = nil, usage: UsageReport? = nil
     ) {
         self.count = count
         self.clients = clients
         self.uptimeSeconds = uptimeSeconds
         self.asr = asr
+        self.tts = tts
         self.usage = usage
     }
 

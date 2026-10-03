@@ -116,6 +116,27 @@ struct ServiceHealth: Equatable, Sendable {
         now: Date = Date(),
         calendar: Calendar = .current
     ) -> ServiceHealth {
+        speech(report, gateway: gateway, idle: "网关启动后还没识别过", fallbackError: "最近一次识别出了永久性错误", now: now, calendar: calendar)
+    }
+
+    /// 语音合成（2026-10-03）：看网关 `status` 帧里的 `tts`，判法和语音识别一样。
+    static func tts(
+        _ report: AsrHealthReport?,
+        gateway: GatewayConsole.SwitchState,
+        now: Date = Date(),
+        calendar: Calendar = .current
+    ) -> ServiceHealth {
+        speech(report, gateway: gateway, idle: "网关启动后还没合成过", fallbackError: "最近一次合成出了永久性错误", now: now, calendar: calendar)
+    }
+
+    private static func speech(
+        _ report: AsrHealthReport?,
+        gateway: GatewayConsole.SwitchState,
+        idle: String,
+        fallbackError: String,
+        now: Date,
+        calendar: Calendar
+    ) -> ServiceHealth {
         guard gateway == .on else {
             return ServiceHealth(tone: .unknown, label: "未知", detail: gateway == .off ? "网关关着" : nil)
         }
@@ -128,10 +149,10 @@ struct ServiceHealth: Equatable, Sendable {
             return ServiceHealth(
                 tone: .unknown,
                 label: "未知",
-                detail: [provider, "网关启动后还没识别过"].compactMap { $0 }.joined(separator: " · ")
+                detail: [provider, idle].compactMap { $0 }.joined(separator: " · ")
             )
         case .error:
-            var why = report.error ?? "最近一次识别出了永久性错误"
+            var why = report.error ?? fallbackError
             if let at = report.errorAt {
                 why += "（\(ConsoleText.clock(at, now: now, calendar: calendar))）"
             }

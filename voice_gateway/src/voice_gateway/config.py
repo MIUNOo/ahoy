@@ -57,7 +57,9 @@ class Settings(BaseSettings):
     volc_asr_ws_url: str = "wss://openspeech.bytedance.com/api/v2/asr"
     volc_tts_ws_url: str = "wss://openspeech.bytedance.com/api/v1/tts/ws_binary"
     volc_tts_cluster: str = "volcano_tts"
-    volc_tts_voice_type: str = "zh_female_wanwanxiaohe_moon_bigtts"
+    # 2.0 音色（2026-10-03）。资源 id 跟着音色的代际走（tts.resource_id_for_voice）：
+    # 1.0 那份终身试用额度已经用完，换回 *_moon_bigtts 就会撞 45000292。
+    volc_tts_voice_type: str = "zh_female_xiaohe_uranus_bigtts"
     volc_tts_speed_ratio: float = 1.0
 
     # 等多久算「服务端不吐音频了」，超过就断开重连重念。

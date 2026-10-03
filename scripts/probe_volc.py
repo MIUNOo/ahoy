@@ -44,7 +44,7 @@ from voice_gateway.volc_protocol import (  # noqa: E402
 ASR_URL = "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async"
 ASR_RESOURCE = "volc.seedasr.sauc.duration"
 TTS_URL = "wss://openspeech.bytedance.com/api/v3/tts/bidirection"
-TTS_RESOURCE = "volc.service_type.10029"
+TTS_RESOURCE = "seed-tts-2.0"
 
 # 每次上行的音频时长，100ms 是流式识别常见的分片粒度
 CHUNK_MS = 100
@@ -272,7 +272,7 @@ def main() -> None:
 
     tts = sub.add_parser("tts", help="合成一段文字")
     tts.add_argument("text")
-    tts.add_argument("--voice", default="zh_female_wanwanxiaohe_moon_bigtts")
+    tts.add_argument("--voice", default="zh_female_xiaohe_uranus_bigtts")
 
     args = parser.parse_args()
     env = load_env()

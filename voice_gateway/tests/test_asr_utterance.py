@@ -73,7 +73,7 @@ def sockets(monkeypatch):
     """把 websockets.connect 换掉，记下开过几条连接。"""
     made: list[FakeSocket] = []
 
-    async def fake_connect(url, additional_headers=None, max_size=None):
+    async def fake_connect(url, additional_headers=None, max_size=None, **_kw):
         socket = FakeSocket()
         made.append(socket)
         return socket

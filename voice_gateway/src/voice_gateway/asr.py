@@ -23,6 +23,7 @@ from dataclasses import dataclass, replace
 
 import structlog
 import websockets
+from websockets.protocol import State
 
 from .constants import SAMPLE_RATE, SAMPLE_WIDTH
 from .usage import ASR_CAP_MESSAGE, UsageLedger
@@ -68,6 +69,26 @@ MAX_INBAND_ERRORS = 20
 # 发回来然后关连接。等不到就别吊着 —— 上层 `_flush_ptt_after` 还有一道兜底，
 # 在这儿死等只会让下一次按下说话也跟着卡住。
 FINAL_RESULT_TIMEOUT = 2.0
+# 服务端还没消化完的音频要多等的上限（2026-10-03 第二轮）。
+#
+# 真机：退出会话再进去，第一句的请求开了 4~5 秒，这期间积压的几秒音频开好后一口气
+# 送过去、紧接着就发了结束包；那会儿到火山的链路正慢，2 秒里服务端一个中间结果都没
+# 回，我们就把连接拆了——整句白说。现在按「送了多少 − 服务端说它消化到哪」多等，
+# 最多等到这个数（下一句的请求不再堵读音频的循环，多等不吞后面的话）。
+FINAL_RESULT_MAX_WAIT = 8.0
+# 我们这头关连接时等对方回关闭帧的上限。websockets 默认 10 秒：真机上一条收尾的请求
+# 关了 10 秒，下一句的请求跟着在后面排了 8 秒。
+CLOSE_TIMEOUT = 1.0
+# 预先握好手的备用连接（2026-10-03 第二轮）：**只做 WebSocket 握手、不发配置包、不送
+# 一帧音频**。实测火山 v3 bigmodel_async（本机 2026-10-03，各两次）：
+# - 发了配置包、不送音频：8.4 秒回 45000081（waiting next packet timeout）；
+# - 只握手不发配置包：90 秒以上都不断（600 秒那次见实施记录）。
+# 慢的正是握手（TLS 那几个来回，真机上 1.5~5 秒），配置包往返只要 0.4 秒。所以备用
+# 连接停在「握了手、还没开请求」这一步：不计费（计费按送进去的音频时长），也不用
+# 喂静音保活。放久了换一条新的（见 SPARE_MAX_AGE），绝不往里送静音。
+SPARE_MAX_AGE = 60.0
+# 备用连接被对面关掉时，至少挂过这么久才自己续一条（防止那头一握就关、这头一秒一握）。
+SPARE_MIN_LIFE = 5.0
 
 # 带内错误里**重试有意义**的那些。名单以外一律当永久，理由见 `is_permanent_error`。
 #
@@ -368,6 +389,18 @@ class AsrSession:
         # 第几条 ASR 请求（每次 begin_utterance 开新的一条加一）。识别结果带着它
         # （``Transcript.request``），上层据此认出属于被丢掉那一句的结果。
         self.request_no = 0
+        # 已经发出去的最大请求号（含 reserve_request 预订、还没开出来的）。
+        self._reserved_no = 0
+        # 服务端说它消化到了这条请求音频的第几毫秒（响应里的 audio_info.duration）。
+        self._server_ms = 0
+        # 备用连接（见 SPARE_MAX_AGE）：握手任务、握好的连接、握好的时刻。
+        self._spare_keeper: asyncio.Task | None = None
+        self._spare_job: asyncio.Task | None = None
+        self._spare: websockets.ClientConnection | None = None
+        self._spare_at = 0.0
+        # 备用连接过期时要不要自己再握一条（持续通话里 = True；按住说话只在「预计要用」
+        # 的时刻握，过期就扔）。
+        self.keep_warm = False
 
     async def __aenter__(self) -> AsrSession:
         if self._connect_on_enter:
@@ -382,14 +415,16 @@ class AsrSession:
         headers = self._creds.headers(request_id, connect_id=str(uuid.uuid4()))
         log.debug("连接 ASR", request_id=request_id)
         started = time.monotonic()
-
-        try:
-            self._ws = await asyncio.wait_for(
-                websockets.connect(ASR_URL, additional_headers=headers, max_size=None),
-                self._connect_timeout,
-            )
-        except (OSError, asyncio.TimeoutError, websockets.WebSocketException) as exc:
-            raise AsrError(f"连接 ASR 失败：{exc}") from exc
+        spare = await self._take_spare()
+        if spare is not None:
+            self._ws = spare
+        else:
+            try:
+                self._ws = await asyncio.wait_for(
+                    self._handshake(headers), self._connect_timeout
+                )
+            except (OSError, asyncio.TimeoutError, websockets.WebSocketException) as exc:
+                raise AsrError(f"连接 ASR 失败：{exc}") from exc
 
         config = {
             "user": {"uid": self._uid},
@@ -417,16 +452,33 @@ class AsrSession:
                 "force_to_speech_time": self._force_to_speech_time_ms,
             },
         }
-        await self._ws.send(
-            build(
-                MessageType.FULL_CLIENT_REQUEST,
-                json_payload(config),
-                flags=Flags.POSITIVE_SEQUENCE,
-                sequence=self._sequence,
-                serialization=Serialization.JSON,
-                compression=Compression.GZIP,
-            )
+        request = build(
+            MessageType.FULL_CLIENT_REQUEST,
+            json_payload(config),
+            flags=Flags.POSITIVE_SEQUENCE,
+            sequence=self._sequence,
+            serialization=Serialization.JSON,
+            compression=Compression.GZIP,
         )
+        try:
+            await self._ws.send(request)
+        except (OSError, websockets.WebSocketException) as exc:
+            if spare is None:
+                raise AsrError(f"连接 ASR 失败：{exc}") from exc
+            # 备用连接看着是开的、其实已经被那头关了：当场新握一条，这一句照常。
+            log.info("备用 ASR 连接已失效，当场新握一条", error=str(exc))
+            with contextlib.suppress(Exception):
+                await self._ws.close()
+            self._ws = None
+            spare = None
+            try:
+                self._ws = await asyncio.wait_for(
+                    self._handshake(headers), self._connect_timeout
+                )
+                await self._ws.send(request)
+            except (OSError, asyncio.TimeoutError, websockets.WebSocketException) as exc2:
+                self._ws = None
+                raise AsrError(f"连接 ASR 失败：{exc2}") from exc2
         # 用时（2026-10-03）：真机那天建一条请求要 3~8 秒，持续通话读音频的循环全程等着它，
         # 之后积压的音频一口气过门——没有这个数，日志里看起来像门在乱开乱关。
         log.info(
@@ -434,11 +486,128 @@ class AsrSession:
             end_window_ms=self._end_window_size_ms,
             请求号=self.request_no or None,
             用时秒=round(time.monotonic() - started, 2),
+            用了备用连接=spare is not None,
         )
+        self._server_ms = 0
         # 连上了就不再是「闲着」的状态。
         self._idle = False
         self._inband_errors = 0
         self._reader = asyncio.create_task(self._read_loop(), name="asr-reader")
+
+    async def _handshake(self, headers: dict) -> websockets.ClientConnection:
+        return await websockets.connect(
+            ASR_URL, additional_headers=headers, max_size=None, close_timeout=CLOSE_TIMEOUT
+        )
+
+    # ── 备用连接（2026-10-03 第二轮，见 SPARE_MAX_AGE）────────────
+
+    def prewarm(self, reason: str) -> None:
+        """预计马上要用（进了会话页 / 通话开始 / 一句刚收尾）：先把下一条的手握好。
+
+        只握手：不发配置包、不送音频，不花钱、不会被 45000081 判超时。已经有一条
+        握好的 / 正在握，什么都不做。花费上限到了、撞过永久错误，也不握。
+        """
+        if self._finished or self.fatal is not None:
+            return
+        if self._usage is not None and self._usage.asr_blocked():
+            return
+        if self._spare is not None:
+            return
+        job = self._spare_job
+        if job is not None and not job.done():
+            return
+        keeper = self._spare_keeper
+        if keeper is not None and not keeper.done():
+            # 上一条备用连接已经被拿去用了、守着它的任务还在睡：换一个新的守。
+            keeper.cancel()
+        self._spare_keeper = asyncio.create_task(self._keep_spare(reason), name="asr-spare")
+
+    async def _keep_spare(self, reason: str) -> None:
+        while True:
+            started = time.monotonic()
+            job = asyncio.create_task(self._spare_handshake(), name="asr-spare-handshake")
+            self._spare_job = job
+            try:
+                ws = await asyncio.shield(job)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                # 握不上就算了：真要开请求时照常现握，不在这儿重试刷屏。
+                log.info("备用 ASR 连接没握上，用时再现握", 原因=reason, error=str(exc))
+                return
+            log.info(
+                "备用 ASR 连接握好了（只握手，不开请求、不送音频）",
+                原因=reason,
+                用时秒=round(time.monotonic() - started, 2),
+            )
+            held_from = time.monotonic()
+            closed_by_peer = await self._hold_spare(ws)
+            if self._spare is not ws:
+                return  # 被拿去用了
+            self._spare = None
+            with contextlib.suppress(Exception):
+                await ws.close()
+            held = round(time.monotonic() - held_from, 1)
+            if not self.keep_warm or self._finished or self.fatal is not None:
+                log.info(
+                    "备用 ASR 连接扔掉（不送静音保活，用时再握）",
+                    原因="被对面关了" if closed_by_peer else "放久了",
+                    放了秒=held,
+                )
+                return
+            if closed_by_peer and held < SPARE_MIN_LIFE:
+                # 刚握好就被关：那头不让挂，别在这儿一秒一次地握。
+                log.info("备用 ASR 连接刚握好就被对面关了，不再续", 放了秒=held)
+                return
+            reason = "被对面关了，换一条新的" if closed_by_peer else "放久了，换一条新的"
+
+    async def _hold_spare(self, ws) -> bool:
+        """守着备用连接，到 SPARE_MAX_AGE 或者被对面关掉为止。返回「是不是被对面关的」。"""
+        wait_closed = getattr(ws, "wait_closed", None)
+        if not callable(wait_closed):
+            await asyncio.sleep(SPARE_MAX_AGE)
+            return False
+        closed = asyncio.ensure_future(wait_closed())
+        try:
+            done, _ = await asyncio.wait({closed}, timeout=SPARE_MAX_AGE)
+            return bool(done)
+        finally:
+            if not closed.done():
+                closed.cancel()
+
+    async def _spare_handshake(self) -> websockets.ClientConnection:
+        headers = self._creds.headers(str(uuid.uuid4()), connect_id=str(uuid.uuid4()))
+        ws = await asyncio.wait_for(self._handshake(headers), self._connect_timeout)
+        self._spare, self._spare_at = ws, time.monotonic()
+        return ws
+
+    async def _take_spare(self) -> websockets.ClientConnection | None:
+        """有握好的备用连接就拿来用；正在握就等它握完（比现握一条省一截）。"""
+        job = self._spare_job
+        if self._spare is None and job is not None and not job.done():
+            with contextlib.suppress(Exception, asyncio.CancelledError):
+                await asyncio.wait_for(asyncio.shield(job), self._connect_timeout)
+        ws, self._spare = self._spare, None
+        if ws is None:
+            return None
+        age = time.monotonic() - self._spare_at
+        if age > SPARE_MAX_AGE or getattr(ws, "state", State.OPEN) is not State.OPEN:
+            with contextlib.suppress(Exception):
+                await ws.close()
+            return None
+        return ws
+
+    async def _drop_spare(self) -> None:
+        for task in (self._spare_keeper, self._spare_job):
+            if task is not None and not task.done():
+                task.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await task
+        self._spare_keeper = self._spare_job = None
+        ws, self._spare = self._spare, None
+        if ws is not None:
+            with contextlib.suppress(Exception):
+                await ws.close()
 
     async def feed(self, pcm: bytes) -> None:
         """送一段音频。会话已结束时静默忽略。
@@ -515,7 +684,16 @@ class AsrSession:
 
     # ── 一次「按住说话」= 一条 ASR 请求 ──────────────────
 
-    async def begin_utterance(self) -> None:
+    def reserve_request(self) -> int:
+        """先把下一条请求的号要下来，请求本身稍后（后台）再开（2026-10-03 第二轮）。
+
+        上层不再等请求开好才接着读音频：开请求放到后台，这一句的请求号却得当场知道
+        （挂断时没说完要按号丢弃、续句要按号替换）。
+        """
+        self._reserved_no = max(self._reserved_no, self.request_no) + 1
+        return self._reserved_no
+
+    async def begin_utterance(self, request: int | None = None) -> None:
         """用户按下说话：把 ASR 请求开出来。
 
         **这是止血的那一刀**。在这之前，ASR 会话跟着 WS 连接活一辈子，空闲期
@@ -532,7 +710,9 @@ class AsrSession:
         if self._ws is not None:
             # 上一条还开着（松手收尾还没跑完，或者用户连着按了两下）。
             return
-        self.request_no += 1
+        if request is None:
+            request = self.reserve_request()
+        self.request_no = request
         self._budget_blocked = False
         if self._usage is not None and self._usage.asr_blocked():
             # 花费上限：新的付费调用一律不开。这一句之后 feed() 也不许补开。
@@ -573,15 +753,32 @@ class AsrSession:
         # 等读循环自己结束：服务端发完最终结果就关连接。等的是「结果到齐」，
         # 不是一个拍脑袋的定时器。等不到也不能一直吊着，上层还有兜底。
         if self._reader is not None and not self._reader.done():
+            wait = self.final_wait_seconds()
+            waited_from = time.monotonic()
             with contextlib.suppress(
                 asyncio.TimeoutError, asyncio.CancelledError, Exception
             ):
-                await asyncio.wait_for(
-                    asyncio.shield(self._reader), FINAL_RESULT_TIMEOUT
+                await asyncio.wait_for(asyncio.shield(self._reader), wait)
+            if self._reader is not None and not self._reader.done():
+                log.warning(
+                    "等定稿超时，收掉这条请求",
+                    请求号=self.request_no or None,
+                    等了秒=round(time.monotonic() - waited_from, 2),
+                    送进去秒=round(self._sent_ms / 1000, 2),
+                    服务端消化到秒=round(self._server_ms / 1000, 2),
                 )
         await self._teardown()
         self._reset_connection_state()
         self._idle = True
+
+    def final_wait_seconds(self) -> float:
+        """发完结束包之后最多等多久（见 FINAL_RESULT_MAX_WAIT）。
+
+        平时服务端紧跟着上行，落后不到半秒，等的还是那 2 秒；请求开得慢、积压的音频
+        刚一口气送过去时，服务端还没消化完的那几秒照数多等。
+        """
+        behind = max(0.0, (self._sent_ms - self._server_ms) / 1000)
+        return min(FINAL_RESULT_MAX_WAIT, FINAL_RESULT_TIMEOUT + behind)
 
     async def abort_utterance(self) -> None:
         """这一句作废（挂断时没说完，2026-10-01）：**不发结束包**，直接关掉这条请求。
@@ -639,6 +836,7 @@ class AsrSession:
         self._emitted.clear()
         self._first_audio_at = None
         self._sent_ms = 0
+        self._server_ms = 0
 
     async def _teardown(self) -> None:
         """停读循环、关连接。不动 `_finished`，所以结果流还能接着用。"""
@@ -742,6 +940,7 @@ class AsrSession:
         if self._finished:
             return
         self._finished = True
+        await self._drop_spare()
         if self._ws is None:
             # 连接已断且不再重连，直接收掉结果流免得消费者永远等下去
             await self._results.put(None)
@@ -821,6 +1020,9 @@ class AsrSession:
 
                 # 服务端正常回话了：识别这条路此刻是通的。
                 self._health.note_ok()
+                duration = (payload.get("audio_info") or {}).get("duration")
+                if isinstance(duration, (int, float)):
+                    self._server_ms = max(self._server_ms, int(duration))
 
                 now = time.monotonic()
                 if now - last_report >= 5.0:
@@ -864,6 +1066,7 @@ class AsrSession:
                 await self._results.put(None)
 
     async def aclose(self) -> None:
+        await self._drop_spare()
         await self._teardown()
 
 

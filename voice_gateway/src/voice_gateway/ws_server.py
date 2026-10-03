@@ -1805,6 +1805,11 @@ async def run_session(conn: WsConnection) -> None:
                 nonlocal greeted
                 # 之后这条连接派的活都归这个会话
                 router.agent_session_id = agent_session_id
+                # 进了会话页，多半马上要说话：先把 ASR 的手握好（只握手、不开请求、
+                # 不送音频——不花钱；2026-10-03 第二轮，见 asr.SPARE_MAX_AGE）。
+                prewarm = getattr(session, "prewarm_asr", None)
+                if callable(prewarm):
+                    prewarm("进入会话")
                 # 只问候「这次进来」的第一次。换会话（列表页点进另一个）也走
                 # 这条路，每换一次说一遍「你好，我在」就成了复读机。
                 if greeted:

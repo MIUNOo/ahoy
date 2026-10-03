@@ -57,9 +57,14 @@ class FakeAsr:
         self.aborted: list[int] = []
         self.ended: list[int] = []
 
-    async def begin_utterance(self) -> None:
+    def reserve_request(self) -> int:
+        """和 AsrSession 一样：请求号先要下来，请求在后台开（2026-10-03 第二轮）。"""
+        self._reserved = max(getattr(self, "_reserved", 0), self.request_no) + 1
+        return self._reserved
+
+    async def begin_utterance(self, request: int | None = None) -> None:
         self.utterances += 1
-        self.request_no += 1
+        self.request_no = request if request is not None else self.reserve_request()
         self.utterance_open = True
 
     async def end_utterance(self) -> None:

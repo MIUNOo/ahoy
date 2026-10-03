@@ -98,6 +98,9 @@ PTT_ENDPOINT_SILENCE_SECONDS = 1.1
 # 松手之后再多等这么久，等 ASR 把尾巴那句定稿吐出来。过了还没来，
 # 就认为按住期间攒下的定稿已经是全部内容，直接行动。
 PTT_FLUSH_GRACE_SECONDS = 0.8
+# 松手后那道兜底到点时请求还在收尾，最多再等多久（2026-10-03 第二轮）：盖过「开一条请求
+# 的超时（10 秒）+ 等定稿的上限（asr.FINAL_RESULT_MAX_WAIT）」。
+PTT_FLUSH_MAX_EXTRA_SECONDS = 20.0
 
 # 「按住说话」模式下那个节拍器的周期。
 #
@@ -263,6 +266,35 @@ class _Tee:
         aclose = getattr(self._source, "aclose", None)
         if aclose is not None:
             await aclose()
+
+
+@dataclass(eq=False)
+class _AsrOpening:
+    """一条正在后台开的 ASR 请求（2026-10-03 第二轮）。
+
+    真机：火山开一条请求要 1.5~5 秒（慢在 TLS 握手），以前读音频的循环全程等着它——
+    持续通话里积压的几秒音频开好后一口气过门、紧接着发结束包，链路慢的时候 2 秒里
+    一个字都没回来，整句白说（退出会话再进来的第一句最容易撞上：那一刻的握手最慢）。
+    现在请求放到后台开，读循环照常收帧、过 VAD、过门；这段时间要送 ASR 的音频按顺序
+    攒在 ``backlog`` 里，开好后原样补送，补完才改成直送。
+    """
+
+    request: int | None
+    started: float
+    utterance: int | None = None
+    backlog: list[bytes] = field(default_factory=list)
+    # 补送完了（之后的音频直送）。
+    drained: bool = False
+    # 这一句被丢弃了（挂断时没说完）：别开了 / 开好了也不补送。
+    discarded: bool = False
+    task: asyncio.Task | None = None
+    # 开之前要等它收完的上一条请求（开的那一刻就定下来：之后才排上的收尾是这一条
+    # 自己的，等它就是自己等自己）。
+    previous_close: asyncio.Task | None = None
+
+    @property
+    def backlog_seconds(self) -> float:
+        return round(sum(len(b) for b in self.backlog) / (SAMPLE_RATE * SAMPLE_WIDTH), 2)
 
 
 @dataclass(eq=False)
@@ -523,6 +555,8 @@ class CallSession:
         # 收尾要等服务端把最后一句吐回来（最多 FINAL_RESULT_TIMEOUT），
         # 堵在那儿的话这期间的入向事件全都读不到。
         self._ptt_close: asyncio.Task | None = None
+        # 最近一次在后台开的 ASR 请求（见 _AsrOpening）。
+        self._asr_opening: _AsrOpening | None = None
         # 往同一条 ASR 上行流里动手的有好几处（读音频、按下开请求、松手收请求），
         # 而 AsrSession 那几个方法内部都有 await。交错进去会把分片序号写乱，
         # 服务端看到的是一条乱序的流。一把锁按住所有写者即可。
@@ -613,6 +647,7 @@ class CallSession:
                 *self._interrupt_tasks,
                 self._ptt_flush,
                 self._ptt_close,
+                self._asr_opening.task if self._asr_opening is not None else None,
                 self._ptt_ticker,
                 consumer,
                 reader,
@@ -1748,27 +1783,103 @@ class CallSession:
     # ── 按住说话 ────────────────────────────────────────
 
     async def _feed_asr(self, pcm: bytes) -> None:
-        """往 ASR 送一段音频。所有写者都走这里，序号才不会被写乱。"""
+        """往 ASR 送一段音频。所有写者都走这里，序号才不会被写乱。
+
+        请求还在后台开（或者开好了、积压的还没补送完）：先按顺序攒着，由开请求的
+        那个任务补送（见 ``_AsrOpening``）。
+        """
         if self._utt is not None:
             self._utt.note_fed(pcm)
+        opening = self._asr_opening
+        if opening is not None and not opening.drained:
+            if not opening.discarded:
+                opening.backlog.append(pcm)
+            return
         async with self._asr_feeding:
             await self._asr.feed(pcm)
 
-    async def _begin_utterance(self) -> None:
-        """按下说话：开一条 ASR 请求。
+    async def _begin_utterance(self) -> int | None:
+        """按下说话 / 门开了：开一条 ASR 请求——**不等它开好**（2026-10-03 第二轮）。
 
-        先等上一次的收尾跑完 —— 两条请求在同一个 AsrSession 上重叠着开，
-        序列号和去重键会互相踩。等待有上限（收尾那头自己限了
-        ``FINAL_RESULT_TIMEOUT``），不会把读事件的循环永久吊住。
+        请求号当场要下来（挂断丢半句、续句替换都按号认），开请求本身放到后台：先等
+        上一次的收尾跑完（两条请求在同一个 AsrSession 上重叠着开，序列号和去重键会
+        互相踩），再开，再把这期间攒下的音频按顺序补送。读事件的循环一刻都不等。
+        返回请求号（拿不到时 None，开好后再登记）。
         """
         if not self._ptt_mode:
-            return
-        await self._await_utterance_close()
-        async with self._asr_feeding:
-            await self._asr.begin_utterance()
-        request = getattr(self._asr, "request_no", None)
-        if isinstance(request, int) and request > 0 and request not in self._sentence_requests:
+            return None
+        reserve = getattr(self._asr, "reserve_request", None)
+        request = reserve() if callable(reserve) else None
+        opening = _AsrOpening(
+            request=request,
+            started=time.monotonic(),
+            utterance=self._call_utt_no if self._call_active and not self._call_ptt else None,
+            previous_close=self._ptt_close,
+        )
+        if request is not None:
+            self._register_request(request)
+        self._asr_opening = opening
+        opening.task = asyncio.create_task(self._open_asr(opening), name="asr-open")
+        return request
+
+    def _register_request(self, request: int) -> None:
+        if request not in self._sentence_requests:
             self._sentence_requests.append(request)
+        if self._utt is not None:
+            self._utt.request = request
+        if self._call_active and not self._call_ptt:
+            self._carry_requests.append(request)
+
+    async def _open_asr(self, opening: _AsrOpening) -> None:
+        try:
+            previous = opening.previous_close
+            opening.previous_close = None
+            if previous is not None and not previous.done():
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await asyncio.shield(previous)
+            if opening.discarded:
+                return
+            async with self._asr_feeding:
+                if opening.request is not None:
+                    await self._asr.begin_utterance(request=opening.request)
+                else:
+                    await self._asr.begin_utterance()
+            if opening.request is None:
+                request = getattr(self._asr, "request_no", None)
+                if isinstance(request, int) and request > 0:
+                    opening.request = request
+                    if not opening.discarded:
+                        self._register_request(request)
+            if opening.discarded:
+                return
+            self._log.info(
+                "识别请求开好了",
+                t=self._t,
+                句号=opening.utterance,
+                请求号=opening.request,
+                开请求用时秒=round(time.monotonic() - opening.started, 2),
+                积压待补送秒=opening.backlog_seconds,
+            )
+            # 补送积压：补的工夫里新来的帧照样追加到 backlog，一直补到空为止；
+            # 「补空了」和「改直送」之间没有 await，不会有帧插到前面去。
+            while opening.backlog and not opening.discarded:
+                chunk = opening.backlog.pop(0)
+                async with self._asr_feeding:
+                    await self._asr.feed(chunk)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            self._log.exception("后台开 ASR 请求失败", t=self._t, 请求号=opening.request)
+        finally:
+            opening.backlog.clear()
+            opening.drained = True
+
+    async def _await_opening(self, opening: _AsrOpening | None) -> None:
+        """收尾 / 丢弃之前先等这条请求开好、积压补送完（结束包必须在所有音频之后）。"""
+        if opening is None or opening.task is None or opening.task.done():
+            return
+        with contextlib.suppress(asyncio.CancelledError, Exception):
+            await asyncio.shield(opening.task)
 
     def _new_sentence(self) -> None:
         """开口 / 按下：上一句已经收完（没有在等尾巴定稿）的话，这是新的一句。
@@ -1873,6 +1984,13 @@ class CallSession:
         self._pending_carry = b""
         tally, self._utt = self._utt, None
         opened, self._utt_opened = self._utt_opened, False
+        opening = self._asr_opening
+        if opened and opening is not None and not opening.drained:
+            # 还在后台开 / 还没补送完：攒着的不送了（没送出去的不花钱）。
+            opening.discarded = True
+            opening.backlog.clear()
+            if opening.request is not None:
+                self._dropped_requests.add(opening.request)
         fields = tally.log_fields() if tally is not None else {}
         self._log.info(
             f"{when}这句没说完，丢弃：{heard or '（还没出字）'}",
@@ -1884,9 +2002,12 @@ class CallSession:
         )
         if opened and self._ptt_mode:
             # 和松手收尾一样挪到后台：读事件的循环不等它。下一次开请求之前会等它关干净。
-            self._ptt_close = asyncio.create_task(self._abort_utterance(), name="ptt-abort")
+            self._ptt_close = asyncio.create_task(
+                self._abort_utterance(opening), name="ptt-abort"
+            )
 
-    async def _abort_utterance(self) -> None:
+    async def _abort_utterance(self, opening: _AsrOpening | None = None) -> None:
+        await self._await_opening(opening)
         async with self._asr_feeding:
             try:
                 await self._asr.abort_utterance()
@@ -1911,7 +2032,7 @@ class CallSession:
             )
             await self._notify(NO_AUDIO_MESSAGE)
             return
-        self._close_utterance_soon(tally, how)
+        self._close_utterance_soon(tally, how, self._asr_opening)
 
     async def _notify(self, message: str) -> None:
         if self._on_notice is None:
@@ -1922,7 +2043,10 @@ class CallSession:
             self._log.exception("on_notice 钩子失败")
 
     def _close_utterance_soon(
-        self, tally: UtteranceTally | None = None, how: str = ""
+        self,
+        tally: UtteranceTally | None = None,
+        how: str = "",
+        opening: _AsrOpening | None = None,
     ) -> None:
         """松手：把收 ASR 请求这件事挪到后台去做。
 
@@ -1933,12 +2057,16 @@ class CallSession:
         if not self._ptt_mode:
             return
         self._ptt_close = asyncio.create_task(
-            self._close_utterance(tally, how), name="ptt-close"
+            self._close_utterance(tally, how, opening), name="ptt-close"
         )
 
     async def _close_utterance(
-        self, tally: UtteranceTally | None = None, how: str = ""
+        self,
+        tally: UtteranceTally | None = None,
+        how: str = "",
+        opening: _AsrOpening | None = None,
     ) -> None:
+        await self._await_opening(opening)
         async with self._asr_feeding:
             try:
                 await self._asr.end_utterance()
@@ -1950,6 +2078,23 @@ class CallSession:
             # 每条 ASR 请求收尾一行账：App 送了多少、火山吃了多少秒。
             # 和 App 那边「松开，本次发出 N 帧」对着看，断在哪一段一眼可见。
             self._log.info("这一句收尾", t=self._t, 方式=how, **tally.log_fields())
+        # 一句刚说完，下一句多半紧跟着：先把下一条的手握好。
+        self.prewarm_asr("一句刚收尾")
+
+    def prewarm_asr(self, reason: str) -> None:
+        """预计马上要开 ASR 请求：让 AsrSession 先握好一条备用连接（不花钱，见 asr）。"""
+        if not self._ptt_mode:
+            return
+        prewarm = getattr(self._asr, "prewarm", None)
+        if callable(prewarm):
+            try:
+                prewarm(reason)
+            except Exception:
+                self._log.exception("预握 ASR 连接失败", t=self._t)
+
+    def _set_asr_keep_warm(self, on: bool) -> None:
+        if self._ptt_mode and hasattr(self._asr, "keep_warm"):
+            self._asr.keep_warm = on
 
     async def _await_utterance_close(self) -> None:
         task, self._ptt_close = self._ptt_close, None
@@ -2054,6 +2199,13 @@ class CallSession:
     async def _flush_ptt_after(self, delay: float) -> None:
         """松手后等尾巴定稿的兜底：等不到就用攒下的内容行动。"""
         await asyncio.sleep(delay)
+        close = self._ptt_close
+        if close is not None and not close.done():
+            # 请求还在收尾（开得慢、积压刚补送完，服务端还在消化）：等它收完再下结论
+            # （2026-10-03 第二轮）。定稿一到，_consume 会把这个任务取消掉直接行动。
+            self._log.info("松手后定稿还在路上，等这条请求收完", t=self._t)
+            with contextlib.suppress(asyncio.TimeoutError, Exception):
+                await asyncio.wait_for(asyncio.shield(close), PTT_FLUSH_MAX_EXTRA_SECONDS)
         # 先摘掉引用再行动：行动期间再来的定稿不会 cancel 到正在念的回复。
         self._ptt_flush = None
         text = self._take_ptt_pending()
@@ -2222,6 +2374,9 @@ class CallSession:
         self._call_ended_event = asyncio.Event()
         self._greeting_pending = bool(greet and self._call_greeting)
         self._log.info("进入持续通话", t=self._t, 应一声=greet)
+        # 通话里随时会开口：备用 ASR 连接一直握着（只握手、不送音频，见 asr.SPARE_MAX_AGE）。
+        self._set_asr_keep_warm(True)
+        self.prewarm_asr("通话开始")
         self._call_tasks.append(
             asyncio.create_task(self._check_call_uplink(), name="call-uplink-check")
         )
@@ -2299,6 +2454,7 @@ class CallSession:
         self._uplink_ready = True
         self._greeting_pending = False
         self._expected_reports.clear()
+        self._set_asr_keep_warm(False)
         # 不清 _heard_onset / _heard_call：挂断前已经说完、定稿还在路上的那句还要派出去，
         # 派之前照样过回声兜底（真机 05:38:56：挂断那一刻门里录的是 agent 念的
         # 「汇报完毕。」，没过兜底就被派成了一条指令）。没说完被丢弃的那句已经清掉了。
@@ -2429,18 +2585,8 @@ class CallSession:
                 self._utt_opened = True
                 if self._call_stats is not None:
                     self._call_stats.utterances += 1
+                # 不等请求开好（2026-10-03 第二轮）：后面的帧照常过门，要送的先攒着。
                 await self._begin_utterance()
-                request = getattr(self._asr, "request_no", None)
-                if isinstance(request, int) and request > 0:
-                    self._utt.request = request
-                    self._carry_requests.append(request)
-                self._log.info(
-                    "识别请求开好了",
-                    t=self._t,
-                    句号=self._call_utt_no,
-                    请求号=self._utt.request,
-                    开请求用时秒=round(time.monotonic() - now, 2),
-                )
                 await self._publish_call_state()
             elif step.action is GateAction.FEED:
                 if self._utt is not None:

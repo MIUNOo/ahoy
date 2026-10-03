@@ -513,6 +513,18 @@ class TestRunTaskModel:
         )
         assert captured["options"].model is None
 
+    async def test_system_prompt_tells_the_agent_to_write_files_with_write_edit(
+        self, tmp_path, monkeypatch
+    ):
+        """追加系统提示里带着「写文件用 Write / Edit，别用 Bash 重定向」（2026-10-03）。"""
+        from task_server.runner import run_task
+
+        captured = self._capture_options(monkeypatch)
+        await run_task("测试指令", self._policy(tmp_path), decide=self._decide)
+        prompt = captured["options"].system_prompt
+        assert prompt["preset"] == "claude_code"
+        assert "新建、修改、追加文件内容一律用 Write / Edit" in prompt["append"]
+
 
 class TestRunTaskCancel:
     """用户按住说话打断（2026-09-28）：``cancel`` 置位 → ``client.interrupt()``，

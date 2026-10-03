@@ -156,6 +156,16 @@ class TestSystemPrompt:
         # 关键的一句：别停下来用文字请求授权，照常发起调用，回调会问用户
         assert "照常发起" in EXTRA_SYSTEM_PROMPT
 
+    def test_tells_the_model_to_write_files_with_write_and_edit(self):
+        """写文件走 Write / Edit（自动放行、有精确 diff），别用 Bash 重定向（每条都要批）。"""
+        assert "Write / Edit" in EXTRA_SYSTEM_PROMPT
+        for fragment in ("touch", "printf >>", "heredoc", "sed -i", "tee"):
+            assert fragment in EXTRA_SYSTEM_PROMPT
+        assert "Bash 只用来运行" in EXTRA_SYSTEM_PROMPT
+        # 删除、移动照旧走 Bash，照常请用户批准——不放宽白名单。
+        assert "删除、移动文件仍然用 Bash" in EXTRA_SYSTEM_PROMPT
+        assert not any(rule.startswith(("Bash(touch", "Bash(printf", "Bash(echo", "Bash(tee", "Bash(sed")) for rule in SAFE_TOOLS)
+
 
 class TestExecutionPolicy:
     def test_defaults_to_the_safe_set(self, sandbox):

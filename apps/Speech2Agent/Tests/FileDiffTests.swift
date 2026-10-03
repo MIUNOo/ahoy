@@ -209,6 +209,23 @@ final class FileDiffTests: XCTestCase {
         XCTAssertEqual(s.note, "重命名，内容没变")
     }
 
+    func testEmptyNewFileSaysSo() {
+        let s = FileDiffSummary(json: bashPayload([
+            "change": .string("created"), "path": .string("myfile"), "name": .string("myfile"),
+            "removed": .number(0), "added": .number(0), "empty": .bool(true),
+            "preview": .array([]), "has_full": .bool(false),
+        ]))
+        XCTAssertEqual(s.note, "新建（空文件）")
+    }
+
+    func testNewFileWithContentShowsCounts() {
+        let s = FileDiffSummary(json: bashPayload([
+            "change": .string("created"), "path": .string("myfile"), "name": .string("myfile"),
+            "removed": .number(0), "added": .number(2),
+        ]))
+        XCTAssertNil(s.note)
+    }
+
     func testBulkLine() {
         let s = FileDiffSummary(json: bashPayload([
             "change": .string("bulk"), "path": .string(""), "name": .string("120 个文件"),

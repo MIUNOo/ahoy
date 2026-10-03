@@ -197,6 +197,41 @@ class TestModifyCreateRename:
 
         assert _bash(t, "b1", "touch a.txt", apply) == []
 
+    def test_touch_creating_an_empty_file_is_reported(self, tmp_path):
+        """之前不在、之后在，就是新建——哪怕是空文件（2026-10-03 真机：新建 myfile 没显示）。"""
+        t = DiffTracker(tmp_path)
+        diffs = _bash(
+            t, "b1", "ls -la myfile 2>/dev/null || (touch myfile && ls -la myfile)",
+            lambda: (tmp_path / "myfile").touch(),
+        )
+        assert len(diffs) == 1
+        s = diffs[0].summary
+        assert (s["change"], s["name"], s["added"], s["removed"]) == ("created", "myfile", 0, 0)
+        assert s["empty"] is True
+        assert s["size_after"] == 0
+        payload, _ = t.summary()
+        assert [(f["change"], f["path"]) for f in payload["files"]] == [("created", "myfile")]
+
+    def test_creating_a_file_with_content_still_shows_all_lines(self, tmp_path):
+        t = DiffTracker(tmp_path)
+        diffs = _bash(
+            t, "b1", "printf 'a\\nb\\n' > myfile",
+            lambda: (tmp_path / "myfile").write_text("a\nb\n"),
+        )
+        s = diffs[0].summary
+        assert (s["change"], s["added"], s["removed"]) == ("created", 2, 0)
+        assert "empty" not in s
+
+    def test_touch_on_an_existing_empty_file_is_not_reported(self, tmp_path):
+        f = tmp_path / "empty"
+        f.touch()
+        t = DiffTracker(tmp_path)
+
+        def apply():
+            os.utime(f, ns=(time.time_ns() + 10**9, time.time_ns() + 10**9))
+
+        assert _bash(t, "b1", "touch empty", apply) == []
+
     def test_outside_the_workdir_is_ignored(self, tmp_path):
         work = tmp_path / "work"
         work.mkdir()

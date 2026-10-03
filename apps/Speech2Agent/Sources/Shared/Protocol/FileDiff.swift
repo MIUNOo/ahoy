@@ -337,6 +337,10 @@ enum DiffText {
         if change == "renamed", added + removed == 0, !contentUnavailable {
             return "重命名，内容没变"
         }
+        // `touch new`：新建了个空文件（2026-10-03）。不写「+0 −0」，那看着像什么都没发生。
+        if change == "created", added + removed == 0, !contentUnavailable, !binary, !tooLarge {
+            return "新建（空文件）"
+        }
         if contentUnavailable {
             return sensitive ? "改了，内容已隐藏" : "改了，之前的内容没留住"
         }

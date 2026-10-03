@@ -492,10 +492,17 @@ def build_diff(
     if old is None or new is None:
         summary["binary"] = True
         return FileDiff(summary["diff_id"], summary, None)
-    if old == new:
+    if old == new and before.exists == after.exists:
+        # 之前就在、内容没变（``touch`` 只动了 mtime）：不报。重命名例外。
         if not renamed:
             return None
         summary["sensitive"] = rules.matches(path)
+        return FileDiff(summary["diff_id"], summary, None)
+    if old == new and not before.exists:
+        # 新建了一个**空文件**（``touch new``，2026-10-03）：之前不在、之后在，就是
+        # 新建，哪怕一行内容都没有。App 看到 created + 0 行写「新建（空文件）」。
+        summary["sensitive"] = rules.matches(path)
+        summary["empty"] = True
         return FileDiff(summary["diff_id"], summary, None)
 
     notebook = name.lower().endswith(".ipynb")

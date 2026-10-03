@@ -56,6 +56,7 @@ from typing import Any
 import structlog
 
 from .diffs import (
+    BASH_TOOLS,
     HIDDEN_TEXT,
     DiffTracker,
     FileDiff,
@@ -277,6 +278,9 @@ class _PermissionBridge:
         # default —— 放到消息循环里做会晚一拍（下一条消息到达才切），而模型
         # 批准后紧接着就开始动手。
         self.client: Any = None
+        # 放行之后要做的事（run_task 填上）：Bash 要在这一刻重拍「命令跑之前」的
+        # 目录快照——PreToolUse 在等人之前就来了，人可能过了几分钟才按。
+        self.on_allow: Callable[[str, str | None], Awaitable[None]] | None = None
 
     def _emit(self, kind: str, payload: dict[str, Any]) -> None:
         if self._on_event is not None:
@@ -344,6 +348,12 @@ class _PermissionBridge:
             # 批完计划就把模式切回 default，否则后面每一次文件改动还会被 plan
             # 模式挡回回调 —— 用户批了计划还要再按十次按钮。
             await self.client.set_permission_mode("default")
+
+        if self.on_allow is not None:
+            try:
+                await self.on_allow(tool_name, request.tool_use_id)
+            except Exception:
+                log.warning("放行后的收尾失败", exc_info=True)
 
         updated_permissions = None
         if decision.remember:
@@ -527,6 +537,12 @@ async def run_task(
     rules = sensitive or SensitiveRules()
     bridge = _PermissionBridge(decide, on_event, rules)
     tracker = DiffTracker(policy.workdir, rules)
+
+    async def refresh_bash_snapshot(tool_name: str, tool_use_id: str | None) -> None:
+        if tool_name in BASH_TOOLS:
+            await asyncio.to_thread(tracker.bash_refresh, tool_use_id)
+
+    bridge.on_allow = refresh_bash_snapshot
     options = ClaudeAgentOptions(
         cwd=str(policy.workdir),
         add_dirs=[str(p) for p in policy.dir_whitelist],
@@ -540,6 +556,9 @@ async def run_task(
             ],
             # 只在工具成功时来：被拒绝 / 执行失败 / 被打断的改动自然没有 diff。
             "PostToolUse": [HookMatcher(matcher=None, hooks=[tracker.post_hook])],
+            # Bash 退出码非 0 时走这里：命令跑了一半也可能已经删了 / 改了文件，照实报；
+            # 被打断的（is_interrupt）不报。
+            "PostToolUseFailure": [HookMatcher(matcher=None, hooks=[tracker.failure_hook])],
         },
         # 逐字流式：M2 只是打开它，partial 不落库（终端页的最终文本以
         # AssistantMessage 为准，那本来就是合并后的结果）。M3 转推 WS 时要用。
@@ -635,7 +654,8 @@ async def run_task(
                         diff = tracker.settle(block.tool_use_id, ok=not block.is_error)
                         if diff is not None:
                             emit_diff(diff)
-                        text, truncated = _truncate(_as_text(block.content))
+                        raw = _as_text(block.content)
+                        text, truncated = _truncate(raw)
                         if block.tool_use_id in hidden_results:
                             text, truncated = HIDDEN_TEXT, False
                         on_event(
@@ -647,6 +667,18 @@ async def run_task(
                                 "truncated": truncated,
                             },
                         )
+                        # Bash 改的文件（2026-10-03）排在结果**后面**：命令 → 输出 →
+                        # 它改了哪些文件，和终端里看到的顺序一样。这几行不顶替
+                        # Bash 那一行（它们的 tool_use_id 是 null，挂在 via_tool_use_id 上）。
+                        try:
+                            bash_diffs = tracker.settle_bash(
+                                block.tool_use_id, ok=not block.is_error, content=raw
+                            )
+                        except Exception:
+                            log.warning("算 Bash 改动失败", exc_info=True)
+                            bash_diffs = []
+                        for bash_diff in bash_diffs:
+                            emit_diff(bash_diff)
             elif isinstance(message, SystemMessage):
                 # 开场那条 init 就带着 session_id。打断时要是等不到收尾的
                 # ResultMessage，至少还有它，下一条指令照样能 resume。

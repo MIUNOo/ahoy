@@ -18,6 +18,10 @@ import AppKit
 //                                    └────────────────────────────────┘
 // ```
 //
+// Bash 改的文件（2026-10-03）用同一套：删除是红色垃圾桶 +「已删除 −12」，展开全是
+// 红底 `−` 行；内容没留住的只说「已删除（12 字节）」；重命名是「旧名 → 新名」；
+// 一次改太多是「这一步改动了 N 个文件」，展开是文件清单。
+//
 // 再加一个全屏代码页（`DiffScreen`）和回合结束下面的「本次改动」（`ChangeSummaryRowView`）。
 // 怎么摆（行号、缩进、续行）的规则都在 `DiffLayout` 里，有单测；这里只管画。
 
@@ -57,6 +61,7 @@ struct DiffTarget: Identifiable, Equatable {
     var added: Int
     var removed: Int
     var sessionID: String?
+    var change: String = "modified"
 
     var id: String { diffID }
 }
@@ -111,21 +116,58 @@ struct DiffCounts: View {
     let added: Int
     let removed: Int
     var font: Font = .caption.monospacedDigit()
+    /// 新建 / 删除的文件只有一边有数：「−12」比「+0 −12」干脆。
+    var compact: Bool = false
 
     var body: some View {
-        (Text("+\(added)").foregroundColor(DiffPalette.addedInk)
-            + Text(" −\(removed)").foregroundColor(DiffPalette.removedInk))
+        text
             .font(font)
             .accessibilityLabel("新增 \(added) 行，删除 \(removed) 行")
     }
+
+    private var text: Text {
+        let plus = Text("+\(added)").foregroundColor(DiffPalette.addedInk)
+        let minus = Text("−\(removed)").foregroundColor(DiffPalette.removedInk)
+        if compact && added == 0 && removed > 0 { return minus }
+        if compact && removed == 0 && added > 0 { return plus }
+        return plus + Text(" ") + minus
+    }
+
+    static func isCompact(_ change: String) -> Bool { change == "created" || change == "deleted" }
 }
 
 private func changeIcon(change: String, sensitive: Bool) -> String {
-    if sensitive { return "lock" }
+    if sensitive && change != "deleted" { return "lock" }
     switch change {
     case "created": return "doc.badge.plus"
     case "deleted": return "trash"
+    case "renamed": return "arrow.right.circle"
+    case "bulk": return "square.stack.3d.up"
     default: return "pencil"
+    }
+}
+
+/// 图标颜色：删除用红色（和 `−` 同一个红，深浅两套都调过），别的灰。
+private func changeTint(_ change: String) -> Color {
+    change == "deleted" ? DiffPalette.removedInk : .secondary
+}
+
+/// 计数前面那个小标签（「已删除」「重命名」）。
+private struct ChangeTag: View {
+    let change: String
+
+    var body: some View {
+        if let tag = DiffText.tag(change: change) {
+            Text(tag)
+                .font(.caption2.weight(.medium))
+                .foregroundColor(change == "deleted" ? DiffPalette.removedInk : .secondary)
+                .padding(.horizontal, 5)
+                .padding(.vertical, 1)
+                .background(
+                    (change == "deleted" ? DiffPalette.removedBackground : DiffPalette.gutter),
+                    in: Capsule()
+                )
+        }
     }
 }
 
@@ -270,9 +312,11 @@ struct FileDiffRowView: View {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Image(systemName: changeIcon(change: diff.change, sensitive: diff.sensitive))
                         .font(.caption)
-                        .foregroundStyle(.secondary)
-                    Text(verbatim: diff.name)
-                        .font(.system(.callout, design: .monospaced).weight(.medium))
+                        .foregroundStyle(changeTint(diff.change))
+                    Text(verbatim: diff.title)
+                        .font(diff.bulk == nil
+                              ? .system(.callout, design: .monospaced).weight(.medium)
+                              : .callout)
                         .lineLimit(1)
                         .truncationMode(.middle)
                         .layoutPriority(1)
@@ -280,7 +324,9 @@ struct FileDiffRowView: View {
                     if let note = diff.note {
                         Text(note).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                     } else {
-                        DiffCounts(added: diff.added, removed: diff.removed)
+                        ChangeTag(change: diff.change)
+                        DiffCounts(added: diff.added, removed: diff.removed,
+                                   compact: DiffCounts.isCompact(diff.change))
                     }
                     if expandable {
                         Image(systemName: expanded ? "chevron.down" : "chevron.right")
@@ -291,14 +337,39 @@ struct FileDiffRowView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("\(diff.change == "created" ? "新建" : "修改")文件 \(diff.path)")
+            .accessibilityLabel(diff.bulk?.title
+                                ?? "\(DiffText.action(change: diff.change))文件 \(diff.path)")
             .accessibilityValue(diff.note ?? "新增 \(diff.added) 行，删除 \(diff.removed) 行")
             .accessibilityHint(expandable ? (expanded ? "收起预览" : "展开预览") : "")
 
-            if expanded { preview }
+            if expanded {
+                if let bulk = diff.bulk { bulkList(bulk) } else { preview }
+            }
         }
         .padding(.leading, 12)
         .padding(.vertical, 1)
+    }
+
+    /// 「这一步改动了 N 个文件」展开：几种各几个，再列几个例子。
+    private func bulkList(_ bulk: BulkChange) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            if !bulk.breakdown.isEmpty {
+                Text(bulk.breakdown).font(.caption).foregroundStyle(.secondary)
+            }
+            ForEach(bulk.samples, id: \.self) { path in
+                Text(verbatim: path)
+                    .font(.caption.monospaced())
+                    .lineLimit(1)
+                    .truncationMode(.head)
+            }
+            if bulk.more > 0 {
+                Text("… 还有 \(bulk.more) 个").font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .padding(8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(.quaternary))
     }
 
     private var preview: some View {
@@ -329,7 +400,8 @@ struct FileDiffRowView: View {
                         Button {
                             onOpen(DiffTarget(diffID: diff.diffID, path: diff.path, name: diff.name,
                                               dir: diff.dir, added: diff.added,
-                                              removed: diff.removed, sessionID: sessionID))
+                                              removed: diff.removed, sessionID: sessionID,
+                                              change: diff.change))
                         } label: {
                             Label("全屏查看", systemImage: "arrow.up.left.and.arrow.down.right")
                                 .font(.caption)
@@ -390,6 +462,16 @@ struct ChangeSummaryRowView: View {
                         fileRow(file)
                         if file.id != changes.files.last?.id { Divider().padding(.leading, 30) }
                     }
+                    if let note = changes.unlistedNote {
+                        if !changes.files.isEmpty { Divider().padding(.leading, 30) }
+                        HStack(spacing: 6) {
+                            Image(systemName: "square.stack.3d.up")
+                                .font(.caption).foregroundStyle(.secondary).frame(width: 16)
+                            Text(note).font(.caption).foregroundStyle(.secondary)
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 6)
+                    }
                 }
                 .padding(.vertical, 2)
                 .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 8))
@@ -402,13 +484,14 @@ struct ChangeSummaryRowView: View {
     private func fileRow(_ file: ChangedFile) -> some View {
         Button {
             onOpen(DiffTarget(diffID: file.diffID, path: file.path, name: file.name, dir: file.dir,
-                              added: file.added, removed: file.removed, sessionID: sessionID))
+                              added: file.added, removed: file.removed, sessionID: sessionID,
+                              change: file.change))
         } label: {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Image(systemName: changeIcon(change: file.change, sensitive: file.sensitive))
-                    .font(.caption).foregroundStyle(.secondary).frame(width: 16)
+                    .font(.caption).foregroundStyle(changeTint(file.change)).frame(width: 16)
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(verbatim: file.name)
+                    Text(verbatim: file.title)
                         .font(.system(.callout, design: .monospaced).weight(.medium))
                         .lineLimit(1).truncationMode(.middle)
                     if !file.dir.isEmpty {
@@ -422,7 +505,11 @@ struct ChangeSummaryRowView: View {
                     if let note = file.note {
                         Text(note).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                     } else {
-                        DiffCounts(added: file.added, removed: file.removed)
+                        HStack(spacing: 4) {
+                            ChangeTag(change: file.change)
+                            DiffCounts(added: file.added, removed: file.removed,
+                                       compact: DiffCounts.isCompact(file.change))
+                        }
                     }
                     if file.edits > 1 {
                         Text("改了 \(file.edits) 次").font(.caption2).foregroundStyle(.tertiary)
@@ -479,7 +566,8 @@ struct DiffScreen: View {
                         Text(verbatim: target.name)
                             .font(.system(.headline, design: .monospaced))
                             .lineLimit(1).truncationMode(.middle)
-                        DiffCounts(added: target.added, removed: target.removed)
+                        DiffCounts(added: target.added, removed: target.removed,
+                                   compact: DiffCounts.isCompact(target.change))
                     }
                 }
                 ToolbarItem(placement: .primaryAction) {

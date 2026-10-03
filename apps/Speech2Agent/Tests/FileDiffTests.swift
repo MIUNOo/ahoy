@@ -155,6 +155,108 @@ final class FileDiffTests: XCTestCase {
         XCTAssertNil(r.line(for: event(10, "change_summary", ["files": .array([])])))
     }
 
+    // ── Bash 改的文件（2026-10-03）─────────────────────
+
+    private func bashPayload(_ extra: [String: JSONValue]) -> [String: JSONValue] {
+        var p: [String: JSONValue] = [
+            "diff_id": .string("b1d"), "tool_use_id": .null, "via_tool_use_id": .string("bash1"),
+            "tool": .string("Bash"), "path": .string("hello_world.txt"),
+            "name": .string("hello_world.txt"), "dir": .string(""), "change": .string("deleted"),
+            "added": .number(0), "removed": .number(12), "sensitive": .bool(false),
+            "preview": .array([row("@", 1, nil, ""), row("-", 1, nil, "hello")]),
+            "preview_more": .number(11), "has_full": .bool(true), "size_before": .number(80),
+        ]
+        for (k, v) in extra { p[k] = v }
+        return p
+    }
+
+    func testBashDeleteDecodesWithTagAndNoNote() {
+        let s = FileDiffSummary(json: bashPayload([:]))
+        XCTAssertEqual(s.change, "deleted")
+        XCTAssertEqual(s.toolUseID, "")
+        XCTAssertEqual(s.viaToolUseID, "bash1")
+        XCTAssertNil(s.note)
+        XCTAssertEqual(DiffText.tag(change: s.change), "已删除")
+        XCTAssertEqual(s.title, "hello_world.txt")
+        XCTAssertTrue(s.hasPreview)
+        XCTAssertEqual(DiffText.action(change: s.change), "删除")
+    }
+
+    func testDeleteWithoutContentSaysHowBigItWas() {
+        let s = FileDiffSummary(json: bashPayload([
+            "content_unavailable": .bool(true), "removed": .number(0),
+            "preview": .array([]), "has_full": .bool(false), "size_before": .number(12),
+        ]))
+        XCTAssertEqual(s.note, "已删除（12 字节）")
+        XCTAssertFalse(s.hasPreview)
+    }
+
+    func testSensitiveDeleteHidesContent() {
+        let s = FileDiffSummary(json: bashPayload([
+            "name": .string(".env"), "sensitive": .bool(true), "removed": .number(2),
+            "preview": .array([]), "has_full": .bool(false),
+        ]))
+        XCTAssertEqual(s.note, "已删除 2 行，内容已隐藏")
+    }
+
+    func testRenameShowsOldAndNewName() {
+        let s = FileDiffSummary(json: bashPayload([
+            "change": .string("renamed"), "path": .string("src/new.py"), "name": .string("new.py"),
+            "old_path": .string("src/old.py"), "removed": .number(0),
+            "preview": .array([]), "has_full": .bool(false),
+        ]))
+        XCTAssertEqual(s.title, "old.py → new.py")
+        XCTAssertEqual(s.note, "重命名，内容没变")
+    }
+
+    func testBulkLine() {
+        let s = FileDiffSummary(json: bashPayload([
+            "change": .string("bulk"), "path": .string(""), "name": .string("120 个文件"),
+            "count": .number(120), "removed": .number(0), "preview": .array([]),
+            "has_full": .bool(false),
+            "counts": .object(["created": .number(118), "deleted": .number(2)]),
+            "samples": .array([.string("a.txt"), .string("b.txt")]),
+        ]))
+        let bulk = try? XCTUnwrap(s.bulk)
+        XCTAssertEqual(s.title, "这一步改动了 120 个文件")
+        XCTAssertEqual(s.note, "没有逐个列出")
+        XCTAssertEqual(bulk?.breakdown, "新建 118 · 删除 2")
+        XCTAssertEqual(bulk?.more, 118)
+        XCTAssertTrue(s.hasPreview)  // 展开是文件清单
+    }
+
+    func testBashDiffKeepsTheCommandLineAndItsOutput() throws {
+        let r = TerminalRenderer()
+        _ = r.line(for: event(1, "tool_use", [
+            "tool_use_id": .string("bash1"), "name": .string("Bash"),
+            "input": .object(["command": .string("rm hello_world.txt")]),
+        ]))
+        let result = try XCTUnwrap(r.line(for: event(2, "tool_result", [
+            "tool_use_id": .string("bash1"), "is_error": .bool(false), "content": .string(""),
+        ])))
+        XCTAssertEqual(result.style, .toolResult(isError: false))
+        let diff = try XCTUnwrap(r.line(for: event(3, "file_diff", bashPayload([:]))))
+        XCTAssertNil(diff.replaces)  // Bash 那一行还在
+    }
+
+    func testSummaryCountsUnlistedFiles() throws {
+        let r = TerminalRenderer()
+        let line = try XCTUnwrap(r.line(for: event(9, "change_summary", [
+            "files": .array([.object([
+                "diff_id": .string("n1"), "path": .string("a.txt"), "change": .string("deleted"),
+                "removed": .number(3),
+            ])]),
+            "unlisted": .number(40),
+        ])))
+        XCTAssertEqual(line.changes?.headline, "本次改了 41 个文件")
+        XCTAssertEqual(line.changes?.unlistedNote, "另有 40 个文件的改动没有逐个列出")
+        XCTAssertEqual(line.changes?.files.first?.note, nil)
+        // 只有没列出的也要有这一行
+        XCTAssertNotNil(r.line(for: event(10, "change_summary", [
+            "files": .array([]), "unlisted": .number(500),
+        ])))
+    }
+
     // ── 排版 ──────────────────────────────────────────
 
     func testSingleColumnShowsOldNumberOnlyForRemovedLines() {

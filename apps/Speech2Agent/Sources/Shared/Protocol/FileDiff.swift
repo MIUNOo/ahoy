@@ -11,6 +11,11 @@ import Foundation
 //
 // 完整 diff 不随 transcript 走，全屏页打开时发 `diff_fetch` 按需取（回帧 `diff`）。
 //
+// Bash 改的文件（2026-10-03）也是 `file_diff`：`tool=Bash`、`tool_use_id=null`（不顶替
+// Bash 那一行，挂在 `via_tool_use_id` 上），排在 Bash 的结果后面。多出几种情况：
+// `change=deleted` 且 `content_unavailable`（删之前的内容没留住，只有 `size_before`）、
+// `change=renamed`（带 `old_path`）、`change=bulk`（一次改太多，合成一行）。
+//
 // 一行 diff 在线上是四元数组 `[kind, old_no, new_no, text]`，见 `DiffRow`。
 
 /// diff 里的一行。
@@ -72,7 +77,7 @@ struct FileDiffSummary: Equatable, Sendable {
     var path: String
     var name: String
     var dir: String
-    /// created / modified / deleted
+    /// created / modified / deleted / renamed / bulk
     var change: String
     var added: Int
     var removed: Int
@@ -87,6 +92,14 @@ struct FileDiffSummary: Equatable, Sendable {
     var hasFull: Bool
     var sizeBefore: Int
     var sizeAfter: Int
+    /// 重命名之前的路径（`change == "renamed"`）。
+    var oldPath: String
+    /// 改之前的内容没留住（Bash 删掉 / 改掉的文件，缓存和 git 里都没有）。
+    var contentUnavailable: Bool
+    /// Bash 产生的改动挂在哪次调用上（`toolUseID` 留空，不顶替 Bash 那一行）。
+    var viaToolUseID: String
+    /// `change == "bulk"`：这一步一共改了几个文件、各几种、列几个例子。
+    var bulk: BulkChange?
 
     init(json p: [String: JSONValue]) {
         diffID = p["diff_id"]?.stringValue ?? ""
@@ -110,16 +123,68 @@ struct FileDiffSummary: Equatable, Sendable {
         hasFull = p["has_full"]?.boolValue ?? false
         sizeBefore = p["size_before"]?.intValue ?? 0
         sizeAfter = p["size_after"]?.intValue ?? 0
+        oldPath = p["old_path"]?.stringValue ?? ""
+        contentUnavailable = p["content_unavailable"]?.boolValue ?? false
+        viaToolUseID = p["via_tool_use_id"]?.stringValue ?? ""
+        bulk = change == "bulk" ? BulkChange(json: p) : nil
     }
 
     /// 能不能原地展开：有预览才有东西可展开（敏感 / 二进制 / 太大的只有一句说明）。
-    var hasPreview: Bool { !preview.isEmpty }
+    /// 「改动了很多文件」那一行展开是文件清单。
+    var hasPreview: Bool { !preview.isEmpty || !(bulk?.samples.isEmpty ?? true) }
 
     /// 没有逐行内容时，折叠行右边那句说明。
     var note: String? {
-        DiffText.note(sensitive: sensitive, binary: binary, tooLarge: tooLarge,
-                      added: added, removed: removed, sizeAfter: sizeAfter)
+        if let bulk { return bulk.note }
+        return DiffText.note(change: change, sensitive: sensitive, binary: binary,
+                             tooLarge: tooLarge, contentUnavailable: contentUnavailable,
+                             added: added, removed: removed,
+                             sizeBefore: sizeBefore, sizeAfter: sizeAfter)
     }
+
+    /// 折叠行上显示的名字：重命名是「旧名 → 新名」，很多文件是「这一步改动了 N 个文件」。
+    var title: String {
+        if let bulk { return bulk.title }
+        return DiffText.title(name: name, change: change, oldPath: oldPath)
+    }
+}
+
+/// 一次 Bash 改了太多文件，合成的那一行（`change == "bulk"`）。
+struct BulkChange: Equatable, Sendable {
+    var count: Int
+    var created: Int
+    var deleted: Int
+    var modified: Int
+    var renamed: Int
+    var samples: [String]
+    /// 工作目录一下子多出太多文件，连逐个检查都没做完。
+    var exploded: Bool
+
+    init(json p: [String: JSONValue]) {
+        count = p["count"]?.intValue ?? 0
+        let counts = p["counts"]?.objectValue ?? [:]
+        created = counts["created"]?.intValue ?? 0
+        deleted = counts["deleted"]?.intValue ?? 0
+        modified = counts["modified"]?.intValue ?? 0
+        renamed = counts["renamed"]?.intValue ?? 0
+        samples = (p["samples"]?.arrayValue ?? []).compactMap(\.stringValue)
+        exploded = p["exploded"]?.boolValue ?? false
+    }
+
+    var title: String { count > 0 ? "这一步改动了 \(count) 个文件" : "这一步改动了很多文件" }
+
+    var note: String { exploded ? "太多了，没有逐个检查" : "没有逐个列出" }
+
+    /// 「新建 3 · 删除 2 · 修改 1」，0 的不说。
+    var breakdown: String {
+        [("新建", created), ("删除", deleted), ("修改", modified), ("重命名", renamed)]
+            .filter { $0.1 > 0 }
+            .map { "\($0.0) \($0.1)" }
+            .joined(separator: " · ")
+    }
+
+    /// 例子之外还有几个没列。
+    var more: Int { max(0, count - samples.count) }
 }
 
 /// 「本次改动」里的一个文件。
@@ -137,6 +202,9 @@ struct ChangedFile: Equatable, Sendable, Identifiable {
     var hasFull: Bool
     /// 这一轮里改了几次（汇总按文件合并成净改动，次数单独标出来）。
     var edits: Int
+    var oldPath: String
+    var contentUnavailable: Bool
+    var sizeBefore: Int
 
     var id: String { diffID.isEmpty ? path : diffID }
 
@@ -153,12 +221,18 @@ struct ChangedFile: Equatable, Sendable, Identifiable {
         tooLarge = p["too_large"]?.boolValue ?? false
         hasFull = p["has_full"]?.boolValue ?? false
         edits = p["edits"]?.intValue ?? 1
+        oldPath = p["old_path"]?.stringValue ?? ""
+        contentUnavailable = p["content_unavailable"]?.boolValue ?? false
+        sizeBefore = p["size_before"]?.intValue ?? 0
     }
 
     var note: String? {
-        DiffText.note(sensitive: sensitive, binary: binary, tooLarge: tooLarge,
-                      added: added, removed: removed, sizeAfter: 0)
+        DiffText.note(change: change, sensitive: sensitive, binary: binary, tooLarge: tooLarge,
+                      contentUnavailable: contentUnavailable, added: added, removed: removed,
+                      sizeBefore: sizeBefore, sizeAfter: 0)
     }
+
+    var title: String { DiffText.title(name: name, change: change, oldPath: oldPath) }
 }
 
 /// 一轮任务的净改动（`change_summary` 事件的 payload）。
@@ -166,15 +240,25 @@ struct ChangeSummary: Equatable, Sendable {
     var files: [ChangedFile]
     var added: Int
     var removed: Int
+    /// Bash 一次改太多、没逐个列出的文件数（2026-10-03）。
+    var unlisted: Int
 
     init(json p: [String: JSONValue]) {
         files = (p["files"]?.arrayValue ?? []).compactMap(\.objectValue).map(ChangedFile.init(json:))
         added = p["added"]?.intValue ?? files.reduce(0) { $0 + $1.added }
         removed = p["removed"]?.intValue ?? files.reduce(0) { $0 + $1.removed }
+        unlisted = p["unlisted"]?.intValue ?? 0
     }
 
+    var isEmpty: Bool { files.isEmpty && unlisted == 0 }
+
     /// 「本次改了 3 个文件」
-    var headline: String { "本次改了 \(files.count) 个文件" }
+    var headline: String { "本次改了 \(files.count + unlisted) 个文件" }
+
+    /// 汇总清单最后一行：「另有 120 个文件的改动没有逐个列出」。
+    var unlistedNote: String? {
+        unlisted > 0 ? "另有 \(unlisted) 个文件的改动没有逐个列出" : nil
+    }
 }
 
 /// 全屏页拿到的完整 diff（`diff` 帧）。
@@ -230,13 +314,70 @@ enum DiffText {
 
     static func note(sensitive: Bool, binary: Bool, tooLarge: Bool,
                      added: Int, removed: Int, sizeAfter: Int) -> String? {
+        note(change: "modified", sensitive: sensitive, binary: binary, tooLarge: tooLarge,
+             contentUnavailable: false, added: added, removed: removed,
+             sizeBefore: 0, sizeAfter: sizeAfter)
+    }
+
+    /// 没有逐行内容（或者删除 / 重命名需要多说一句）时，折叠行右边那句话。
+    /// 返回 nil 时右边画 `+N −M`（删除的话前面再挂个「已删除」，见 `tag`）。
+    static func note(change: String, sensitive: Bool, binary: Bool, tooLarge: Bool,
+                     contentUnavailable: Bool, added: Int, removed: Int,
+                     sizeBefore: Int, sizeAfter: Int) -> String? {
+        if change == "deleted" {
+            if sensitive {
+                return removed > 0 ? "已删除 \(removed) 行，内容已隐藏" : "已删除，内容已隐藏"
+            }
+            if contentUnavailable || tooLarge {
+                return sizeBefore > 0 ? "已删除（\(bytes(sizeBefore))）" : "已删除"
+            }
+            if binary { return "已删除 · 二进制文件" }
+            return nil
+        }
+        if change == "renamed", added + removed == 0, !contentUnavailable {
+            return "重命名，内容没变"
+        }
+        if contentUnavailable {
+            return sensitive ? "改了，内容已隐藏" : "改了，之前的内容没留住"
+        }
         if sensitive { return "改了 \(added + removed) 行，内容已隐藏" }
         if binary { return "二进制文件" }
         if tooLarge {
-            let size = ByteCountFormatter.string(fromByteCount: Int64(sizeAfter), countStyle: .file)
-            return sizeAfter > 0 ? "文件太大（\(size)），没有逐行对比" : "文件太大，没有逐行对比"
+            return sizeAfter > 0 ? "文件太大（\(bytes(sizeAfter))），没有逐行对比" : "文件太大，没有逐行对比"
         }
         return nil
+    }
+
+    /// 计数前面挂的小标签：删除说「已删除」、重命名说「重命名」，别的不挂（图标已经够了）。
+    static func tag(change: String) -> String? {
+        switch change {
+        case "deleted": return "已删除"
+        case "renamed": return "重命名"
+        default: return nil
+        }
+    }
+
+    /// 折叠行上的名字：重命名写成「旧名 → 新名」。
+    static func title(name: String, change: String, oldPath: String) -> String {
+        guard change == "renamed", !oldPath.isEmpty else { return name }
+        let oldName = oldPath.split(separator: "/").last.map(String.init) ?? oldPath
+        return "\(oldName) → \(name)"
+    }
+
+    /// 给读屏的那一句：「删除文件 a.txt」。
+    static func action(change: String) -> String {
+        switch change {
+        case "created": return "新建"
+        case "deleted": return "删除"
+        case "renamed": return "重命名"
+        default: return "修改"
+        }
+    }
+
+    /// 「12 字节」「3.4 KB」。
+    static func bytes(_ count: Int) -> String {
+        if count < 1024 { return "\(count) 字节" }
+        return ByteCountFormatter.string(fromByteCount: Int64(count), countStyle: .file)
     }
 
     /// 「… 还有 9 行改动」

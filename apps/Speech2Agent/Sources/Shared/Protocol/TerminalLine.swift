@@ -123,7 +123,7 @@ final class TerminalRenderer {
                                 toolName: diff.tool, ts: event.ts, diff: diff, replaces: replaces)
         case "change_summary":
             let changes = ChangeSummary(json: p)
-            guard !changes.files.isEmpty else { return nil }
+            guard !changes.isEmpty else { return nil }
             return TerminalLine(id: event.seq, style: .changeSummary, text: changes.headline,
                                 ts: event.ts, changes: changes)
         default:

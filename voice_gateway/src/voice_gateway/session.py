@@ -99,8 +99,9 @@ PTT_ENDPOINT_SILENCE_SECONDS = 1.1
 # 就认为按住期间攒下的定稿已经是全部内容，直接行动。
 PTT_FLUSH_GRACE_SECONDS = 0.8
 # 松手后那道兜底到点时请求还在收尾，最多再等多久（2026-10-03 第二轮）：盖过「开一条请求
-# 的超时（10 秒）+ 等定稿的上限（asr.FINAL_RESULT_MAX_WAIT）」。
-PTT_FLUSH_MAX_EXTRA_SECONDS = 20.0
+# 的超时（10 秒）+ 等定稿的上限（asr.FINAL_RESULT_MAX_WAIT）」。2026-10-05 再加一轮：
+# 音频没送到火山时整段重送一次（再等一次定稿），20 → 30。
+PTT_FLUSH_MAX_EXTRA_SECONDS = 30.0
 
 # 「按住说话」模式下那个节拍器的周期。
 #
@@ -2206,6 +2207,11 @@ class CallSession:
             self._ptt_flush.cancel()
         self._ptt_flush = None
 
+    @property
+    def _closed_word(self) -> str:
+        """收尾日志的开头：持续通话里是门关了，不是松手（2026-10-05，免得排查时误当按住说话）。"""
+        return "门关后" if self._call_active and not self._call_ptt else "松手后"
+
     async def _flush_ptt_after(self, delay: float) -> None:
         """松手后等尾巴定稿的兜底：等不到就用攒下的内容行动。"""
         await asyncio.sleep(delay)
@@ -2213,17 +2219,17 @@ class CallSession:
         if close is not None and not close.done():
             # 请求还在收尾（开得慢、积压刚补送完，服务端还在消化）：等它收完再下结论
             # （2026-10-03 第二轮）。定稿一到，_consume 会把这个任务取消掉直接行动。
-            self._log.info("松手后定稿还在路上，等这条请求收完", t=self._t)
+            self._log.info(f"{self._closed_word}定稿还在路上，等这条请求收完", t=self._t)
             with contextlib.suppress(asyncio.TimeoutError, Exception):
                 await asyncio.wait_for(asyncio.shield(close), PTT_FLUSH_MAX_EXTRA_SECONDS)
         # 先摘掉引用再行动：行动期间再来的定稿不会 cancel 到正在念的回复。
         self._ptt_flush = None
         text = self._take_ptt_pending()
         if text:
-            self._log.info("松手后没等到尾巴定稿，用攒下的内容行动", t=self._t, text=text)
+            self._log.info(f"{self._closed_word}没等到尾巴定稿，用攒下的内容行动", t=self._t, text=text)
             await self._act_on_heard(text)
         else:
-            self._log.info("松手后没听到内容", t=self._t)
+            self._log.info(f"{self._closed_word}没听到内容", t=self._t)
             await self._publish_call_state()
 
     # ── 持续通话（2026-09-28）──────────────────────────

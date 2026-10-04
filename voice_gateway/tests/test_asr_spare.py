@@ -61,7 +61,7 @@ class TestSpare:
             asr.prewarm("通话开始")
             await asyncio.sleep(0.05)
             await asr.begin_utterance()
-            assert len(sockets) == 1, "握到一半的那条接着用，不另握"
+            assert len(sockets) == 1, "握到一半的那条先握好就用它，同时另握的那条撤掉（没握成）"
 
     async def test_a_stale_spare_is_dropped_without_sending_silence(self, sockets, monkeypatch):
         monkeypatch.setattr(asr_mod, "SPARE_MAX_AGE", 0.05)

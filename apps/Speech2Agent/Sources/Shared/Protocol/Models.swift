@@ -13,7 +13,8 @@ struct AgentSessionInfo: Identifiable, Equatable, Sendable {
     var archived: Bool
     /// 这个会话此刻挂着几条权限请求（模型阻塞着等人按按钮）。
     var pendingPermissions: Int
-    /// 有结果但还没念给用户听的任务数。
+    /// 有结果、但用户既没听过也没看过的汇报数（做完了 / 出错了）。2026-10-05 起
+    /// **不含「要你批准」**（那是 `pendingPermissions` 的事），会话页上看到文字就清零。
     var unreadReports: Int
 
     init(json: [String: JSONValue]) {
@@ -45,7 +46,17 @@ struct AgentSessionInfo: Identifiable, Equatable, Sendable {
     /// `status` 只有一个值；反过来，任务已经跑完但播报还没念，状态是
     /// idle，红点也该亮着 —— 那正是"有结果在等你听"。
     var needsAttention: Bool {
-        status == "waiting" || pendingPermissions > 0 || unreadReports > 0
+        needsDecision || unreadReports > 0
+    }
+
+    /// 在等你拍板（2026-10-05 起和「有新汇报」分开说）：看过不算处理，批准 /
+    /// 拒绝 / 取消之后才不等。
+    var needsDecision: Bool { waitingCount > 0 }
+
+    /// 等你拍板的件数。状态是 waiting 但计数还没跟上（老 task-server、或者推送
+    /// 顺序）时至少算一件。
+    var waitingCount: Int {
+        max(pendingPermissions, status == "waiting" ? 1 : 0)
     }
 
     /// 红点旁边那个数字。两个计数加一起 —— 用户要的是"这个会话有几件事

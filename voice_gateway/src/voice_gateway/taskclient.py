@@ -517,6 +517,14 @@ class TaskClient:
         else:
             await self._post(f"/tasks/{task_id}/announced")
 
+    async def mark_reports_seen(self, agent_session_id: str, upto_seq: int) -> list[str]:
+        """App 把这个会话的 transcript 显示到了 ``upto_seq``：文字已经在屏幕上的汇报
+        记成已读（2026-10-05）。返回这次新记成已读的任务 id。"""
+        data = await self._post(
+            f"/sessions/{agent_session_id}/reports/seen", json={"upto_seq": int(upto_seq)}
+        )
+        return [str(t) for t in (data.get("marked") or [])]
+
     async def record_announce_attempt(self, task_id: str) -> None:
         await self._post(f"/tasks/{task_id}/announce-attempted")
 

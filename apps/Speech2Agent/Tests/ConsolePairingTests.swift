@@ -293,7 +293,7 @@ final class AttentionSummaryTests: XCTestCase {
             session(["id": .string("b"), "status": .string("waiting")]),
             session(["id": .string("c"), "unread_reports": .number(2)]),
         ]
-        XCTAssertEqual(AttentionSummary.lines(for: sessions), ["2 个会话等你批准", "2 条播报还没听"])
+        XCTAssertEqual(AttentionSummary.lines(for: sessions), ["2 个会话等你批准", "2 条汇报还没看"])
     }
 
     func testArchivedSessionsDoNotCount() {

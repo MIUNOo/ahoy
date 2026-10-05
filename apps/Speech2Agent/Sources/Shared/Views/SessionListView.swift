@@ -116,13 +116,13 @@ struct SessionListView: View {
 
     private func row(_ session: AgentSessionInfo) -> some View {
         HStack(alignment: .top, spacing: 10) {
-            // 红点：这个会话有事等你 —— 挂着的权限请求，或者还没念给你听的
-            // 播报（M5 的两个计数）。列表页上漏掉它，等于模型阻塞着而屏幕上
-            // 什么都没有。
+            // 点：这个会话有事等你。**两种颜色**（2026-10-05，`AttentionDot`）：
+            // 橙 = 等你批准（看过不算，批了才灭）；蓝 = 有新汇报没看（打开会话页
+            // 看到文字就灭）。列表页上漏掉它，等于模型阻塞着而屏幕上什么都没有。
             //
-            // 数字来自服务端的计数，`attentionSessions` 只是本地兜底：
+            // 数字来自服务端的计数，`attentionSessions` 只是「等批准」的本地兜底：
             // 权限请求可能在 session_list 之前就推过来了（`send_pending_permissions`），
-            // 那一刻服务端算的计数还没重新推。两者取并集，宁可多亮不可漏。
+            // 那一刻服务端算的计数还没重新推。宁可多亮不可漏。
             dot(session)
                 .frame(width: 14, height: 14)
                 .padding(.top, 4)
@@ -143,19 +143,27 @@ struct SessionListView: View {
 
     @ViewBuilder
     private func dot(_ session: AgentSessionInfo) -> some View {
-        let count = session.attentionCount
+        switch AttentionDot.of(session, localDecision: model.attentionSessions.contains(session.id)) {
+        case .decision(let count):
+            badge(count, color: .orange).accessibilityLabel("等你批准 \(count) 件")
+        case .unread(let count):
+            badge(count, color: .blue).accessibilityLabel("\(count) 条新汇报没看")
+        case .none:
+            Color.clear
+        }
+    }
+
+    /// 攒了好几件事就把数字写出来：一个点画不出"三条在等你"，而那正是最该点进去的那一行。
+    @ViewBuilder
+    private func badge(_ count: Int, color: Color) -> some View {
         if count > 1 {
-            // 攒了好几件事：直接把数字写出来。一个点画不出"三条在等你"，
-            // 而那正是最该点进去的那一行。
             Text("\(count)")
                 .font(.system(size: 9, weight: .bold))
                 .foregroundStyle(.white)
                 .frame(width: 14, height: 14)
-                .background(Circle().fill(Color.orange))
-        } else if count == 1 || model.attentionSessions.contains(session.id) {
-            Circle().fill(Color.orange).frame(width: 8, height: 8)
+                .background(Circle().fill(color))
         } else {
-            Color.clear
+            Circle().fill(color).frame(width: 8, height: 8)
         }
     }
 

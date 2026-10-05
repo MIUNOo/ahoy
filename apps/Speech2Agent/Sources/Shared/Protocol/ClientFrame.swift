@@ -60,6 +60,13 @@ enum ClientFrame: Equatable {
     /// 取一次文件改动的完整 diff（「全屏查看」，2026-10-02）。服务端回一帧 `diff`。
     /// `sessionID` 为空就不带，服务端用这条连接绑着的会话。
     case diffFetch(diffID: String, sessionID: String?)
+    /// 这条连接此刻在**前台**看着哪个会话（2026-10-05，红点「显示过就算读过」）。
+    /// App 在前台、会话页开着、不在持续通话里时是会话 id，否则是 nil（帧里 `null`）。
+    /// 有人在看的会话，汇报来了服务端不响铃——等 App 显示出来发 `reportsSeen`。
+    case viewing(sessionID: String?)
+    /// 这个会话的 transcript 已经在前台显示到了第 `uptoSeq` 条（2026-10-05）：
+    /// 文字全在屏幕上的汇报记成已读，红点灭、不再回拨。「要你批准」不受影响。
+    case reportsSeen(sessionID: String, uptoSeq: Int)
     /// 主动结束会话。服务端的读循环收到就 return。
     case bye
 
@@ -143,6 +150,15 @@ enum ClientFrame: Equatable {
             ]
             if let sessionID, !sessionID.isEmpty { fields["session_id"] = .string(sessionID) }
             return fields
+        case .viewing(let sessionID):
+            let id: JSONValue = sessionID.map { $0.isEmpty ? .null : .string($0) } ?? .null
+            return ["type": .string("viewing"), "session_id": id]
+        case .reportsSeen(let sessionID, let uptoSeq):
+            return [
+                "type": .string("reports_seen"),
+                "session_id": .string(sessionID),
+                "upto_seq": .number(Double(uptoSeq)),
+            ]
         case .bye:
             return ["type": .string("bye")]
         }

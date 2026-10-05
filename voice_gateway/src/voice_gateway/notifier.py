@@ -192,6 +192,13 @@ class ReportBroker:
                 log.info("播报被拒接", task=item.task_id)
                 await self._dismiss(targets, item.task_id, "declined")
                 return False
+            except _Withdrawn as withdrawn:
+                # 铃还在响，用户已经在某台设备的会话页上看到了这条汇报的文字
+                # （2026-10-05）：收铃，算这条处理完了——返回 False 的话分发器会
+                # 转头去推 Bark，可用户已经知道了。
+                log.info("响铃中的播报已在 App 上看过，收铃", task=item.task_id, 原因=withdrawn.reason)
+                await self._dismiss(targets, item.task_id, withdrawn.reason)
+                return True
         finally:
             self._offers.pop(item.task_id, None)
 
@@ -208,6 +215,15 @@ class ReportBroker:
         if offer is None or offer.future.done():
             return False
         offer.future.set_result(target)
+        return True
+
+    def withdraw(self, task_id: str, reason: str) -> bool:
+        """这条播报不用再响了（2026-10-05：用户已经在会话页上看过它的文字）。
+        正在响就收铃（所有连接一起收），返回是不是真有一通在响。"""
+        offer = self._offers.get(task_id)
+        if offer is None or offer.future.done():
+            return False
+        offer.future.set_exception(_Withdrawn(reason))
         return True
 
     def decline(self, task_id: str, target: ReportTarget) -> None:
@@ -242,6 +258,14 @@ class _Offer:
 
 class _AllDeclined(Exception):
     """在线的连接全按了「稍后」。"""
+
+
+class _Withdrawn(Exception):
+    """铃响着的时候这条播报已经不用响了（用户看过了）。"""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
 
 
 class WsNotifier:

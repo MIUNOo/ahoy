@@ -65,6 +65,9 @@ CAPABILITIES: tuple[str, ...] = (
     "mode_events",
     # GET /sessions/{id}/progress：按 3 听进度只看这一个会话（2026-10-01）。
     "session_progress",
+    # POST /sessions/{id}/reports/seen：App 上已经显示过的汇报记成已读，不再回拨
+    # （2026-10-05）；unread_reports 只数汇报，不再数「要你批准」。
+    "reports_seen",
 )
 
 # 进程启动时刻（墙钟）。和 CAPABILITIES 一起回答「这个进程是什么时候的代码」。
@@ -175,6 +178,18 @@ class AnnounceClaim(BaseModel):
     # App 的持续通话里」用——那时这条播报就该在通话里当场念，SIP 进程那边
     # 拿着租约去拨一个没注册的分机，只会让它晚 90 秒、甚至改成来电。
     preempt: bool = False
+
+
+class ReportsSeen(BaseModel):
+    """App 把会话的 transcript 显示到了第几条（2026-10-05）。"""
+
+    upto_seq: int = Field(ge=0)
+
+
+class ReportsSeenResult(BaseModel):
+    """这次新记成已读的任务。"""
+
+    marked: list[str]
 
 
 class AnnounceClaimResult(BaseModel):
@@ -966,6 +981,24 @@ def create_app(
         """
         _get(task_id)
         return TaskView.of(store.mark_announced(task_id, expect_status=status))
+
+    @app.post("/sessions/{session_id}/reports/seen", response_model=ReportsSeenResult)
+    async def reports_seen(session_id: str, payload: ReportsSeen) -> ReportsSeenResult:
+        """App 说「这个会话我已经显示到 ``upto_seq`` 了」（2026-10-05）。
+
+        文字已经全在屏幕上的汇报（做完了 / 出错了）记成已读：``unread_reports``
+        不再数它们，分发器也不再为它们响铃、回拨、推 Bark——用户已经看见了。
+        「要你批准」不动：看过不算处理。
+
+        谁算「在看」由 App 判断（前台、会话页开着、不在持续通话里）；网关在有
+        连接正在持续通话时不转发这一帧——通话里的汇报照常当场念。
+        """
+        try:
+            store.get_session(session_id)
+        except SessionNotFound as exc:
+            raise HTTPException(status_code=404, detail=f"会话不存在：{session_id}") from exc
+        marked = executor.mark_reports_seen(session_id, payload.upto_seq)
+        return ReportsSeenResult(marked=[t.id for t in marked])
 
     @app.post("/tasks/{task_id}/announce-attempted", response_model=TaskView)
     async def record_attempt(task_id: str) -> TaskView:

@@ -25,6 +25,7 @@ from task_server.events import (
     EVENT_PERMISSION_REQUEST,
     EVENT_RESET,
     EVENT_SESSION,
+    EVENT_TASK,
     EVENT_TRANSCRIPT,
     EventBus,
 )
@@ -617,3 +618,107 @@ class TestSessionCounters:
         payloads = {p["id"]: p for p in executor.session_payloads(store.list_sessions())}
         assert payloads[a.session_id]["unread_reports"] == 1
         assert payloads[b.id]["unread_reports"] == 0
+
+
+class TestReportsSeen:
+    """App 上已经显示过的汇报记成已读（2026-10-05）。
+
+    「已读」就是 ``announced``：用户看过文字了，红点该灭，分发器也不该再为它
+    响铃 / 回拨 / 推 Bark。判据是这个任务的 transcript 已经全部显示到了
+    ``upto_seq`` 之内。「要你批准」看过不算处理。
+    """
+
+    @staticmethod
+    def _finished(store, workdir, instruction="补全 README", *, session_id=None, events=2):
+        task = store.create(instruction, workdir, "1000", session_id=session_id)
+        store.transition(task.id, TaskStatus.RUNNING)
+        seqs = [
+            store.append_event(task.id, "assistant_text", {"text": f"第 {i} 段"}).seq
+            for i in range(events)
+        ]
+        store.transition(task.id, TaskStatus.DONE, announcement="干完了")
+        return task, seqs
+
+    @staticmethod
+    def _unread(executor, store, session_id):
+        return executor.session_payload(store.get_session(session_id))["unread_reports"]
+
+    def test_a_report_whose_text_is_on_screen_becomes_read(self, store, executor, workdir):
+        task, seqs = self._finished(store, workdir)
+        assert self._unread(executor, store, task.session_id) == 1
+
+        marked = executor.mark_reports_seen(task.session_id, seqs[-1])
+
+        assert [t.id for t in marked] == [task.id]
+        assert store.get(task.id).announced
+        assert self._unread(executor, store, task.session_id) == 0
+        # 已读的汇报从回拨队列里消失：不再响铃、回拨、推 Bark
+        assert task.id not in [t.id for t in store.pending_announcements()]
+
+    def test_only_reports_fully_on_screen_are_read(self, store, executor, workdir):
+        task, seqs = self._finished(store, workdir, events=3)
+        assert executor.mark_reports_seen(task.session_id, seqs[1]) == []
+        assert not store.get(task.id).announced
+        assert self._unread(executor, store, task.session_id) == 1
+
+    def test_older_reports_backlog_is_read_in_one_go(self, store, executor, workdir):
+        """第一次打开积压的会话：一次把所有显示过的汇报都记成已读。"""
+        first, _ = self._finished(store, workdir, "第一件")
+        second, seqs = self._finished(store, workdir, "第二件", session_id=first.session_id)
+        assert self._unread(executor, store, first.session_id) == 2
+
+        marked = executor.mark_reports_seen(first.session_id, seqs[-1])
+
+        assert {t.id for t in marked} == {first.id, second.id}
+        assert self._unread(executor, store, first.session_id) == 0
+
+    def test_a_pending_approval_is_not_read_by_looking(self, store, executor, workdir):
+        task = store.create("curl 一下", workdir, "1000")
+        store.transition(task.id, TaskStatus.RUNNING)
+        seq = store.append_event(task.id, "tool_use", {"name": "Bash"}).seq
+        store.transition(task.id, TaskStatus.NEEDS_CONFIRM, announcement="要你批准")
+
+        assert executor.mark_reports_seen(task.session_id, seq) == []
+        assert not store.get(task.id).announced
+        # 「要你批准」照旧要响铃叫人
+        assert task.id in [t.id for t in store.pending_announcements()]
+
+    def test_waiting_tasks_are_not_counted_as_unread_reports(self, store, executor, workdir):
+        """等批准由挂着的权限请求那一半负责；以前这里也数，一件事算两遍。"""
+        task = store.create("curl 一下", workdir, "1000")
+        store.transition(task.id, TaskStatus.RUNNING)
+        store.transition(task.id, TaskStatus.NEEDS_CONFIRM, announcement="要你批准")
+        assert self._unread(executor, store, task.session_id) == 0
+
+    def test_a_report_with_nothing_in_the_transcript_is_not_read(self, store, executor, workdir):
+        """一条事件都没有（服务重启被记成中断的那种）：文字不在屏幕上，照旧回拨。"""
+        task = store.create("补全 README", workdir, "1000")
+        store.transition(task.id, TaskStatus.RUNNING)
+        store.transition(task.id, TaskStatus.FAILED, announcement="中断了")
+        assert executor.mark_reports_seen(task.session_id, 10_000) == []
+        assert self._unread(executor, store, task.session_id) == 1
+
+    def test_reports_in_other_sessions_are_untouched(self, store, executor, workdir):
+        a, seqs = self._finished(store, workdir, "甲")
+        b, _ = self._finished(store, workdir, "乙", session_id=store.create_session(workdir, "另一个").id)
+        executor.mark_reports_seen(a.session_id, 10_000)
+        assert not store.get(b.id).announced
+        assert self._unread(executor, store, b.session_id) == 1
+
+    def test_reading_pushes_task_and_session_events(self, store, executor, workdir):
+        """多台设备同步靠这条：会话事件带着新的 unread_reports 推出去。"""
+        task, seqs = self._finished(store, workdir)
+        before = executor._bus.last_seq
+        executor.mark_reports_seen(task.session_id, seqs[-1])
+        fresh = [e for e in executor._bus._buffer if e.seq > before]
+        kinds = [e.type for e in fresh]
+        assert kinds == [EVENT_TASK, EVENT_SESSION]
+        assert fresh[0].data["announced"] is True
+        assert fresh[1].data["unread_reports"] == 0
+
+    def test_reading_twice_marks_nothing_and_pushes_nothing(self, store, executor, workdir):
+        task, seqs = self._finished(store, workdir)
+        executor.mark_reports_seen(task.session_id, seqs[-1])
+        before = executor._bus.last_seq
+        assert executor.mark_reports_seen(task.session_id, seqs[-1]) == []
+        assert executor._bus.last_seq == before

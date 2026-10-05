@@ -196,6 +196,10 @@ CONTROL_TYPES = frozenset(
         "status",
         # 「全屏查看」一次文件改动的完整 diff（2026-10-02）。
         "diff_fetch",
+        # 红点「显示过就算读过」（2026-10-05）：这条连接正在前台看哪个会话；
+        # 哪些汇报的文字已经显示在屏幕上了。
+        "viewing",
+        "reports_seen",
     }
 )
 
@@ -466,6 +470,10 @@ class AppClient:
         # 在的话有播报就直接念，不响铃——用户就在电话上。
         self.call_probe: Callable[[], bool] | None = None
         self.agent_session_id: str | None = None
+        # 这条连接此刻正在**前台**看哪个会话（App 发 ``viewing`` 帧，2026-10-05）。
+        # 和 agent_session_id 不是一回事：会话页开着但 App 切到后台 / 锁屏了，
+        # 绑定还在（回来要补齐），人却没在看。分发器看它决定汇报要不要响铃。
+        self.viewing_session_id: str | None = None
         # 绑着的那个 agent 会话此刻的状态（idle / running / waiting）。持续通话
         # 的门和「按住打断」都看它（2026-09-28）。绑定时取一次，之后跟着
         # session 事件走；解绑清空。
@@ -993,11 +1001,61 @@ class AppClient:
                 await self.send_status()
             elif kind == "diff_fetch":
                 await self._diff_fetch(msg)
+            elif kind == "viewing":
+                self._viewing(msg)
+            elif kind == "reports_seen":
+                await self._reports_seen(msg)
         except TaskServerError as exc:
             log.warning("控制帧处理失败", type=kind, error=str(exc))
             # 不关连接：这不是握手失败，是一次操作没成功。关掉的话用户会
             # 以为整条链路断了，而其实再按一次就好。
             await self._conn.send_text("error", message=str(exc))
+
+    def _viewing(self, msg: dict) -> None:
+        """``viewing {session_id | null}``：这条连接此刻在前台看着哪个会话（2026-10-05）。
+
+        App 在前台、会话页开着、不在持续通话里时报会话 id，否则报 null。有人在看的
+        会话，汇报来了不响铃（分发器的 ``deferred``）——App 显示出来就会发
+        ``reports_seen`` 把它记成已读。不看了就戳一下分发器：先前按住没响的汇报
+        要是还没被记成已读（比如文字压根没进 transcript），现在照常响。
+        """
+        raw = msg.get("session_id")
+        session_id = str(raw) if raw else None
+        if session_id == self.viewing_session_id:
+            return
+        log.info("App 正在看的会话变了", 从=self.viewing_session_id, 到=session_id)
+        self.viewing_session_id = session_id
+        poke_dispatcher()
+
+    async def _reports_seen(self, msg: dict) -> None:
+        """``reports_seen {session_id, upto_seq}``：这个会话的 transcript 已经在前台
+        显示到了第 ``upto_seq`` 条（2026-10-05）。
+
+        转给 task-server 记成已读（文字全在屏幕上的汇报；「要你批准」不动）；记上了
+        的如果还在别的设备上响铃，一并收铃。
+
+        **有连接正在持续通话时不转**：通话里的汇报照常当场念（念了本身就算读过）。
+        这时候记成已读，分发器就再也看不到它、通话里也就不念了。App 下一次触发
+        （红点还亮着）会再发。
+        """
+        session_id = str(msg.get("session_id") or "")
+        try:
+            upto_seq = int(msg.get("upto_seq") or 0)
+        except (TypeError, ValueError):
+            upto_seq = 0
+        if not session_id or upto_seq <= 0:
+            await self._conn.send_text("error", message="reports_seen 帧缺 session_id 或 upto_seq")
+            return
+        clients = self._hub.clients if self._hub is not None else {self}
+        if in_call_now(clients):
+            log.info("有连接正在持续通话，汇报留给通话里念，这次已读先不记", agent_session=session_id)
+            return
+        marked = await self._tasks.mark_reports_seen(session_id, upto_seq)
+        if not marked:
+            return
+        log.info("汇报在 App 上看过了，记成已读", agent_session=session_id, 显示到=upto_seq, tasks=marked)
+        for task_id in marked:
+            self._broker.withdraw(task_id, "seen")
 
     async def _diff_fetch(self, msg: dict) -> None:
         """``diff_fetch {diff_id, session_id?}`` → ``diff {...}``。
@@ -1298,6 +1356,8 @@ def app_dispatcher(hub: EventHub, tasks: TaskClient) -> AnnouncementDispatcher:
         # （见 announcer 模块文档「持续通话里抢占」）。
         preempt=lambda _item: in_call_now(hub.clients),
         on_speech_give_up=lambda item: speech_give_up_banner(hub.clients, item),
+        # 有人正在前台看这条汇报所属的会话：先不响，等 App 显示后记成已读（2026-10-05）。
+        deferred=lambda item: viewed_now(hub.clients, item.agent_session_id),
     )
     # 任务到了该念的状态（做完 / 出错 / 要你批准）：立刻叫醒分发器（2026-09-29）。
     # 以前最多干等一个轮询周期（3 秒），通话里这段空当门是开着的、状态栏写
@@ -1337,8 +1397,14 @@ async def speech_give_up_banner(clients, item: PendingAnnouncement) -> None:
 
 
 def wakes_dispatcher(event: ServerEvent) -> bool:
-    """这条事件意味着待播报队列里多了一条。"""
+    """这条事件意味着待播报队列里多了一条。
+
+    已经销账的不算（2026-10-05）：在 App 上看过、记成已读时 task-server 也会推一条
+    task 事件（``announced: true``），那是一条从队列里**消失**的汇报。
+    """
     if event.type != "task":
+        return False
+    if event.data.get("announced"):
         return False
     return report_category(str(event.data.get("status") or "")) is not None
 
@@ -1346,6 +1412,13 @@ def wakes_dispatcher(event: ServerEvent) -> bool:
 def in_call_now(clients) -> bool:
     """有没有哪条能出声的连接此刻正在持续通话里。"""
     return any(c.can_report and c.in_call for c in clients)
+
+
+def viewed_now(clients, agent_session_id: str | None) -> bool:
+    """有没有哪条连接此刻正在前台看这个会话（2026-10-05）。"""
+    if not agent_session_id:
+        return False
+    return any(getattr(c, "viewing_session_id", None) == agent_session_id for c in clients)
 
 
 def _notifiers(conn: WsConnection):
@@ -1903,6 +1976,9 @@ async def run_session(conn: WsConnection) -> None:
                 await feedback.aclose()
     finally:
         hub.discard(client)
+        if client.viewing_session_id is not None:
+            # 正在看的那台断了：先前因为「有人在看」按住没响的汇报，该照常响了。
+            poke_dispatcher()
         await tasks.aclose()
         process_ledger().flush()
         clog.info("App 会话结束")

@@ -208,23 +208,23 @@ struct GatewayStatus: Equatable, Sendable {
 enum AttentionSummary {
     static func lines(for sessions: [AgentSessionInfo]) -> [String] {
         let live = sessions.filter { !$0.archived }
-        let waiting = live.filter { $0.status == "waiting" || $0.pendingPermissions > 0 }.count
+        let waiting = live.filter(\.needsDecision).count
         let unread = live.reduce(0) { $0 + max(0, $1.unreadReports) }
         var lines: [String] = []
         if waiting > 0 { lines.append("\(waiting) 个会话等你批准") }
-        if unread > 0 { lines.append("\(unread) 条播报还没听") }
+        // 「没听」→「没看」（2026-10-05）：会话页上看到文字也算读过了。
+        if unread > 0 { lines.append("\(unread) 条汇报还没看") }
         return lines
     }
 
-    /// 侧栏「会话」那一项上的数字：**有几个会话有事找你**（等批准，或有没听
-    /// 的播报）。按会话数，不按事件数——点进去看到的是会话列表，数字要和
-    /// 列表里亮着的行对得上。0 = 不挂。
+    /// 侧栏「会话」那一项上的数字：**有几个会话有事找你**（等批准，或有没看
+    /// 的汇报）。按会话数，不按事件数——点进去看到的是会话列表，数字要和
+    /// 列表里亮着的行（橙点 + 蓝点）对得上。0 = 不挂。
+    ///
+    /// 汇报看过就灭（2026-10-05），所以把它算进来不会让数字赖着不走；只数等批准
+    /// 的话，一条没看的汇报在侧栏上就完全看不出来。
     static func sessionsNeedingYou(_ sessions: [AgentSessionInfo]) -> Int {
-        sessions.filter { session in
-            !session.archived
-                && (session.status == "waiting" || session.pendingPermissions > 0
-                    || session.unreadReports > 0)
-        }.count
+        sessions.filter { !$0.archived && $0.needsAttention }.count
     }
 }
 

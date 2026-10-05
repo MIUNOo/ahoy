@@ -42,6 +42,13 @@ transcript 里本来就有）并交给 ``on_speech_give_up`` 给 App 发一条�
 重念前走的还是完整的一轮：重新拉队列（任务状态变了、稿子换了就不再是这一条）、
 重新认领、``play_report`` 开念前再 GET 一次（「要你批准」已经决定了就按过时不念）。
 
+**有人正在看这个会话就不响**（2026-10-05，红点「显示过就算读过」）：汇报（做完了 /
+出错了）所属的会话此刻正开在某台设备的前台会话页上（``deferred`` 返回真），这条就
+先不认领、不响铃、不推 Bark——文字就在用户眼前，App 显示出来后会发 ``reports_seen``
+把它记成已读，它自己就从队列里消失了。没人在看了（切后台、离开会话页、断线）再按
+普通规则走。「要你批准」不受影响（看过不算处理）；**有连接正在持续通话时也不受影响**
+（汇报照常当场念）。
+
 **念到一半挂断的汇报留给下一通电话**（2026-09-30 问题 2）：持续通话里念着汇报，
 用户按了挂断（:class:`~voice_gateway.notifier.ReportCutByHangup`）。没听完不能销账；
 可也不能像合成失败那样 5 秒后重念——那时他不在通话里，重念就是一通来电响起来，
@@ -60,7 +67,7 @@ from collections.abc import Awaitable, Callable
 import structlog
 
 from .notifier import MAX_ANNOUNCE_ATTEMPTS, Notifier, ReportCutByHangup, ReportSpeechFailed
-from .speech_policy import report_category
+from .speech_policy import DONE, ERROR, report_category
 from .taskclient import PendingAnnouncement, TaskClient, TaskServerError
 
 log = structlog.get_logger(__name__)
@@ -102,6 +109,7 @@ class AnnouncementDispatcher:
         preempt: Callable[[PendingAnnouncement], bool] | None = None,
         speech_retry_delays: tuple[float, ...] = SPEECH_RETRY_DELAYS,
         on_speech_give_up: Callable[[PendingAnnouncement], Awaitable[None]] | None = None,
+        deferred: Callable[[PendingAnnouncement], bool] | None = None,
     ) -> None:
         self._tasks = tasks
         self._notifiers = list(notifiers)
@@ -124,6 +132,9 @@ class AnnouncementDispatcher:
         # 念到一半挂断的汇报：键 → 截止时刻。截止前只在「有连接正在持续通话」时念
         # （不看冷却），过了截止就回到普通规则。
         self._held_for_call: dict[tuple[str, str, str], float] = {}
+        # 有人正在看这条汇报所属的会话：先不响（见模块文档）。记下来只为日志只打一次。
+        self._deferred = deferred
+        self._deferred_logged: set[tuple[str, str]] = set()
 
     def poke(self) -> None:
         """有播报该念了（task 事件刚到）：不等轮询周期，马上再看一轮队列。
@@ -189,6 +200,16 @@ class AnnouncementDispatcher:
             if not channels:
                 continue
             key = (item.task_id, item.status)
+            if self._being_viewed(item):
+                if key not in self._deferred_logged:
+                    self._deferred_logged.add(key)
+                    log.info(
+                        "有人正在看这个会话，汇报先不响，等 App 显示后记成已读",
+                        task=item.task_id,
+                        agent_session=item.agent_session_id,
+                    )
+                continue
+            self._deferred_logged.discard(key)
             retry_key = self._retry_key(item)
             retry_at = self._retry_at.get(retry_key)
             held_until = self._held_for_call.get(retry_key)
@@ -232,6 +253,18 @@ class AnnouncementDispatcher:
                     return 1
             return 0
         return 0
+
+    def _being_viewed(self, item: PendingAnnouncement) -> bool:
+        """这条汇报所属的会话正开在某台设备的前台会话页上，且没人在持续通话里。"""
+        if self._deferred is None or report_category(item.status) not in (DONE, ERROR):
+            return False
+        if self._someone_in_call(item):
+            return False
+        try:
+            return bool(self._deferred(item))
+        except Exception:
+            log.exception("判断有没有人在看会话时出错，照常响铃", task=item.task_id)
+            return False
 
     def _someone_in_call(self, item: PendingAnnouncement) -> bool:
         if self._preempt is None:

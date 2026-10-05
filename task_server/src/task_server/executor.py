@@ -543,6 +543,26 @@ class TaskExecutor:
             return
         self._bus.publish(EVENT_SESSION, self.session_payload(session))
 
+    def mark_reports_seen(self, session_id: str, upto_seq: int) -> list[Task]:
+        """App 把这个会话的 transcript 显示到了 ``upto_seq``：文字已经在屏幕上的
+        汇报记成读过（2026-10-05，见 :meth:`TaskStore.mark_reports_seen`）。
+
+        记上了就各推一条 task 事件（``announced: true``）、再推一条会话事件——
+        后者带着新的 ``unread_reports``，所有连着的设备上的红点一起灭。
+        """
+        marked = self._store.mark_reports_seen(session_id, upto_seq)
+        for task in marked:
+            self._publish_task(task)
+        if marked:
+            log.info(
+                "汇报已在 App 上看过，记成已读",
+                session=session_id,
+                显示到=upto_seq,
+                tasks=[t.id for t in marked],
+            )
+            self._publish_session(session_id)
+        return marked
+
     def _touch(self, task: Task, status: SessionStatus) -> None:
         """会话状态跟着任务走，并广播出去。列表页上那个圆点就是它。"""
         if not task.session_id:

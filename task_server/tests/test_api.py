@@ -604,3 +604,33 @@ class TestAnnouncedOnlySettlesTheRoundThatWasRead:
         store.transition(task.id, TaskStatus.DONE, announcement="做完了。")
         client.post(f"/tasks/{task.id}/announced")
         assert store.get(task.id).announced is True
+
+
+class TestReportsSeenEndpoint:
+    """``POST /sessions/{id}/reports/seen``（2026-10-05）：App 显示过的汇报记成已读。"""
+
+    def test_marks_what_is_on_screen(self, client, store, workspace):
+        session = client.post("/sessions", json={}).json()
+        task = store.create(
+            instruction="补全 README",
+            workdir=str(workspace),
+            caller_id="1000",
+            session_id=session["id"],
+        )
+        store.transition(task.id, TaskStatus.RUNNING)
+        seq = store.append_event(task.id, "assistant_text", {"text": "补好了"}).seq
+        store.transition(task.id, TaskStatus.DONE, announcement="干完了")
+
+        reply = client.post(f"/sessions/{session['id']}/reports/seen", json={"upto_seq": seq})
+        assert reply.status_code == 200
+        assert reply.json() == {"marked": [task.id]}
+        row = next(s for s in client.get("/sessions").json() if s["id"] == session["id"])
+        assert row["unread_reports"] == 0
+        assert client.get("/announcements").json() == []
+
+    def test_unknown_session_is_404(self, client):
+        reply = client.post("/sessions/nope/reports/seen", json={"upto_seq": 3})
+        assert reply.status_code == 404
+
+    def test_capability_is_advertised(self, client):
+        assert "reports_seen" in client.get("/health").json()["capabilities"]

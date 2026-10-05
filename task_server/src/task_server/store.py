@@ -66,6 +66,12 @@ TERMINAL_STATUSES = frozenset({TaskStatus.DONE, TaskStatus.FAILED, TaskStatus.CA
 # 需要回拨给用户的状态：终态播报结果，等待类状态请求一个口头/按键决定。
 ANNOUNCEABLE_STATUSES = TERMINAL_STATUSES | WAITING_STATUSES
 
+# 「汇报」——列表页蓝点数的那一类，也是「看过就算读过」的那一类（2026-10-05）。
+# 等待类（要你批准）**不在里面**：它有自己的计数（挂着的权限请求），看过不算处理，
+# 要等批准 / 拒绝 / 取消才灭。以前 unread_reports 把没念过的「要你批准」也数进去，
+# 同一件事在红点上算了两遍。
+REPORT_STATUSES = TERMINAL_STATUSES
+
 # 还没走完的任务：排队、执行中、以及各种在等用户决定的状态。
 _ACTIVE_STATUSES = frozenset({TaskStatus.QUEUED, TaskStatus.RUNNING}) | WAITING_STATUSES
 
@@ -1088,21 +1094,62 @@ class TaskStore:
         return _row_to_task(row)
 
     def unread_report_counts(self) -> dict[str, int]:
-        """每个会话有几条「有结果但还没念给用户听」的任务。
+        """每个会话有几条「有结果、但用户既没听过也没看过」的汇报。
 
-        列表页红点的一半（另一半是挂着的权限请求）。单独走一条 count 查询，
-        而不是把 :meth:`pending_announcements` 整行拉回来在 Python 里分组：
-        列表页每刷新一次就要算一遍，而待播报队列里可能积着几十条完整任务行。
+        列表页红点的一半（另一半是挂着的权限请求）。只数 :data:`REPORT_STATUSES`
+        （做完了 / 出错了 / 取消了）：「要你批准」由挂着的权限请求那一半负责，
+        两边都数就是一件事算两遍（2026-10-05）。
+
+        单独走一条 count 查询，而不是把 :meth:`pending_announcements` 整行拉回来在
+        Python 里分组：列表页每刷新一次就要算一遍，而待播报队列里可能积着几十条
+        完整任务行。
         """
-        placeholders = ", ".join("?" for _ in ANNOUNCEABLE_STATUSES)
+        placeholders = ", ".join("?" for _ in REPORT_STATUSES)
         with self._lock:
             rows = self._conn.execute(
                 "SELECT session_id, COUNT(*) AS n FROM tasks"
                 " WHERE announced = 0 AND session_id IS NOT NULL"
                 f" AND status IN ({placeholders}) GROUP BY session_id",
-                tuple(str(s) for s in ANNOUNCEABLE_STATUSES),
+                tuple(str(s) for s in REPORT_STATUSES),
             ).fetchall()
         return {row["session_id"]: row["n"] for row in rows}
+
+    def mark_reports_seen(self, session_id: str, upto_seq: int) -> list[Task]:
+        """App 说「这个会话的 transcript 我已经显示到 ``upto_seq`` 了」：把文字已经
+        全在屏幕上的汇报记成读过（2026-10-05）。
+
+        记的就是 ``announced``——和「念给你听过了」同一个标志：两者对用户是一回事
+        （这条结果他已经知道了），对分发器也是一回事（别再为它响铃、回拨、推 Bark）。
+
+        「文字全在屏幕上」的判据：这个任务**至少有一条** transcript 事件，并且
+        **最后一条**的 seq ≤ ``upto_seq``。终态任务不会再长新事件，所以最后一条
+        显示出来了就是整段都显示出来了。一条事件都没有的任务（比如服务重启时被
+        记成中断的那种，稿子不在 transcript 里）不算看过——它照旧走回拨。
+
+        只动 :data:`REPORT_STATUSES`：「要你批准」看过不算处理。
+
+        返回这次新记成读过的任务（已经读过的不在里面）。
+        """
+        placeholders = ", ".join("?" for _ in REPORT_STATUSES)
+        with self._write() as conn:
+            rows = conn.execute(
+                "SELECT t.id FROM tasks t"
+                " WHERE t.session_id = ? AND t.announced = 0"
+                f" AND t.status IN ({placeholders})"
+                " AND EXISTS (SELECT 1 FROM transcript_events e WHERE e.task_id = t.id)"
+                " AND NOT EXISTS (SELECT 1 FROM transcript_events e"
+                "                 WHERE e.task_id = t.id AND e.seq > ?)",
+                (session_id, *(str(s) for s in REPORT_STATUSES), int(upto_seq)),
+            ).fetchall()
+            ids = [row["id"] for row in rows]
+            if not ids:
+                return []
+            marks = ", ".join("?" for _ in ids)
+            conn.execute(f"UPDATE tasks SET announced = 1 WHERE id IN ({marks})", ids)
+            updated = conn.execute(
+                f"SELECT * FROM tasks WHERE id IN ({marks}) ORDER BY created_at", ids
+            ).fetchall()
+        return [_row_to_task(r) for r in updated]
 
     def pending_announcements(self) -> list[Task]:
         """已到可播报状态但还没回拨过的任务。"""

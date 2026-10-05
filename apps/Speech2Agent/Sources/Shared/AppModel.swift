@@ -2,6 +2,11 @@ import AVFoundation
 import Combine
 import Foundation
 import SwiftUI
+#if os(iOS)
+import UIKit
+#else
+import AppKit
+#endif
 
 /// 会话页上滚的一行：要么是 transcript 的一条，要么是一条等按钮的权限请求。
 ///
@@ -222,6 +227,20 @@ final class AppModel: ObservableObject {
     private static let reportHangUpGraceSeconds = 2.0
     /// Combine 订阅的存放处（连接状态那一条）。
     private var cancellables = Set<AnyCancellable>()
+    /// 红点「显示过就算读过」（2026-10-05，`ReadReceipts`）：告诉网关我正在前台看哪个
+    /// 会话、哪些汇报的文字已经显示了。
+    private var receipts = ReadReceipts()
+    /// 发 `reports_seen` 的节流闹钟（最多每 0.3 秒一次）。
+    private var seenCheck: Task<Void, Never>?
+    /// App 在不在前台。iOS 跟 scenePhase（`.inactive` 不算数，理由见 `ScenePhasePolicy`），
+    /// Mac 跟 NSApplication 的激活——窗口开着但人在别的 App 里，不算在看。
+    private var appIsActive: Bool = {
+        #if os(iOS)
+        return UIApplication.shared.applicationState != .background
+        #else
+        return NSApplication.shared.isActive
+        #endif
+    }()
     /// 会话页上那行小字：按住说话时 / 通话中，麦克风此刻已经送出多少帧、峰值多少
     /// （2026-09-28）。空串 = 不显示。只在按住或通话时刷新，其余时间不占地方。
     @Published private(set) var uplinkMeter = ""
@@ -357,6 +376,22 @@ final class AppModel: ObservableObject {
         client.$status
             .sink { [weak self] status in self?.connectionChanged(to: status) }
             .store(in: &cancellables)
+        // 「正在看哪个会话」跟着会话页和通话走（2026-10-05）。`@Published` 在 willSet 里
+        // 发，跳一下主队列再读，读到的才是新值。
+        Publishers.CombineLatest($boundSession.map { $0?.id }.removeDuplicates(), $inCall.removeDuplicates())
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _, _ in self?.updateViewing() }
+            .store(in: &cancellables)
+        #if os(macOS)
+        NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)
+            .merge(with: NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification))
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] note in
+                self?.appIsActive = note.name == NSApplication.didBecomeActiveNotification
+                self?.updateViewing()
+            }
+            .store(in: &cancellables)
+        #endif
     }
 
     /// 连接状态变了。两件事：我按下的那次重启有没有把连接带回来；正在等
@@ -807,6 +842,9 @@ final class AppModel: ObservableObject {
     /// 不带 after_seq 重绑的话服务端会把整段 transcript 重推一遍 ——
     /// 一个跑久了的会话有上千行，屏上会看到全部内容重来一次。
     private func resumeAfterConnect() {
+        // 网关那头是一条新连接：「正在看哪个会话」要重新说一次。
+        receipts.connectionReset()
+        updateViewing()
         guard let sessionID = desiredSessionID else { return }
         // after_seq 头一次连是 0（整段拉下来），重连时是手上的最大 seq
         // （只补漏掉的那几条）。
@@ -1038,6 +1076,14 @@ final class AppModel: ObservableObject {
     /// `ScenePhasePolicy` 里，两者故意分开——它们对 `.inactive` 的取舍正好
     /// 相反，理由写在 `PttSafety.releaseReason` 上。
     func sceneChanged(to phase: ScenePhase) {
+        #if os(iOS)
+        // 「正在看」（红点，2026-10-05）：前台才算；`.inactive`（下拉通知中心、来电横幅）不动。
+        switch phase {
+        case .active: appIsActive = true; updateViewing()
+        case .background: appIsActive = false; updateViewing()
+        default: break
+        }
+        #endif
         #if os(iOS)
         // 前台 5 秒、后台 30 秒的退避封顶（`ReconnectBackoff`）。`.inactive`
         // 不算数（下拉通知中心也会 inactive 一下）。
@@ -1394,6 +1440,14 @@ final class AppModel: ObservableObject {
     private func ring(_ report: IncomingReport) {
         MainThread.assertOnMain("ring(report)")
         AppLog.info("收到 report \(report.taskID) kind=\(report.kind) session=\(report.sessionID)")
+        // 正在前台看这个会话：这条汇报的文字就在眼前，不响铃，显示出来就记成已读
+        // （2026-10-05）。网关一般不会推过来（它知道我在看），这里兜「正在看」那一帧
+        // 还没到它那儿的一瞬间。「要你批准」照响。
+        if receipts.shouldSkipRing(for: report), receipts.viewing == boundSession?.id, !inCall {
+            AppLog.info("report \(report.taskID)：正在看这个会话，不响铃，等显示出来记成已读")
+            scheduleSeenCheck()
+            return
+        }
         incomingReport = report
         alerts.post(report)
         #if os(iOS)
@@ -1768,6 +1822,7 @@ final class AppModel: ObservableObject {
         case .sessionList(let list):
             sessions = list.filter { !$0.archived }
             refreshAttention()
+            scheduleSeenCheck()
             AppLog.info("收到会话列表：\(list.count) 条")
         case .sessionEvent(let session, let bound):
             apply(session: session, bound: bound)
@@ -1775,9 +1830,11 @@ final class AppModel: ObservableObject {
             append(event)
         case .permissionRequest(let request):
             receive(request)
-        case .taskEvent:
+        case .taskEvent(let task):
             // 状态变化在 transcript 和 session_event 里都看得到，不重复渲染。
-            break
+            // 只记一件事：任务不在等你了（在别的设备上批了 / 拒了 / 取消了），它挂着的
+            // 那几条请求在这边也算处理完——不然本地兜底的橙点会一直挂着（2026-10-05）。
+            resolveRequests(of: task)
         case .report(let report):
             ring(report)
         case .reportTaken(let taskID, let reason):
@@ -1815,6 +1872,7 @@ final class AppModel: ObservableObject {
             sessions.insert(session, at: 0)
         }
         refreshAttention()
+        scheduleSeenCheck()
 
         guard bound else { return }
         // 服务端说「你现在绑在这个会话上」。可能是我们 session_open 的答复，
@@ -1856,6 +1914,7 @@ final class AppModel: ObservableObject {
         requestScrollToBottom()
         // 权限那一行的按钮，在决定下来之后就该消失。
         if case .decision = line.style { markLatestAnswered() }
+        scheduleSeenCheck()
     }
 
     private func markLatestAnswered() {
@@ -1895,16 +1954,74 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// 本地兜底的「等你批准」跟着服务端走（2026-10-05）。
+    ///
+    /// `attentionSessions` 只管**等批准**（橙点）：权限请求可能比带着计数的会话事件先到。
+    /// 汇报（蓝点）完全以服务端的 `unread_reports` 为准——它在会话页上看过就清零，本地
+    /// 不能再留一份，否则就是「服务端已读、本地还挂着红点」。以前这里按 `needsAttention`
+    /// （含未读汇报）往集合里塞，又特意跳过当前会话不清，从会话页退出来红点照挂。
     private func refreshAttention() {
-        for session in sessions where session.needsAttention {
-            attentionSessions.insert(session.id)
-        }
-        for session in sessions where !session.needsAttention && session.id != boundSession?.id {
-            if !requests.values.contains(where: {
+        for session in sessions {
+            if session.needsDecision {
+                attentionSessions.insert(session.id)
+            } else if !requests.values.contains(where: {
                 $0.sessionID == session.id && !answered.contains($0.requestID)
             }) {
                 attentionSessions.remove(session.id)
             }
+        }
+    }
+
+    /// task 事件说这个任务不在等你了：它挂着的请求在这边也算答过了。
+    private func resolveRequests(of task: [String: JSONValue]) {
+        guard let taskID = task["id"]?.stringValue, !taskID.isEmpty,
+              let status = task["status"]?.stringValue,
+              !["needs_confirm", "needs_plan", "needs_choice"].contains(status) else { return }
+        var changed = false
+        for request in requests.values where request.taskID == taskID && !answered.contains(request.requestID) {
+            answered.insert(request.requestID)
+            changed = true
+        }
+        if changed { refreshAttention() }
+    }
+
+    // ── 红点「显示过就算读过」（2026-10-05）─────────────────
+
+    /// 「正在看哪个会话」可能变了（进出会话页、前后台、进出通话、连接重建）：变了就
+    /// 告诉网关，顺手看看有没有该记成已读的汇报。
+    private func updateViewing() {
+        guard client.isOpen else { return }
+        let target = ReadReceipts.viewingSession(
+            appActive: appIsActive, boundSessionID: boundSession?.id, inCall: inCall
+        )
+        if let change = receipts.viewingChanged(to: target) {
+            client.send(.viewing(sessionID: change))
+            AppLog.info(change.map { "正在看会话 \($0)（前台、会话页开着）" } ?? "没在看任何会话")
+        }
+        scheduleSeenCheck()
+    }
+
+    /// 节流而不是去抖：一个跑得正欢的会话每秒十几条 transcript，去抖的话只要它一直在
+    /// 推就一直发不出去，而前一条汇报的蓝点就一直挂着。
+    private func scheduleSeenCheck() {
+        guard receipts.viewing != nil, seenCheck == nil else { return }
+        seenCheck = Task { @MainActor [weak self] in
+            // 等这一波补齐 / 这一屏画完：第一次打开积压的会话时，几百条 transcript
+            // 是在同一轮里一口气进来的。
+            try? await Task.sleep(for: .milliseconds(300))
+            guard let self else { return }
+            self.seenCheck = nil
+            guard !Task.isCancelled else { return }
+            self.sendSeenIfNeeded()
+        }
+    }
+
+    private func sendSeenIfNeeded() {
+        guard client.isOpen, !inCall, let viewing = receipts.viewing, viewing == boundSession?.id else { return }
+        let unread = sessions.first(where: { $0.id == viewing })?.unreadReports ?? 0
+        guard let seen = receipts.seenToSend(unread: unread, upto: lastSeq) else { return }
+        if client.send(.reportsSeen(sessionID: seen.sessionID, uptoSeq: seen.uptoSeq)) {
+            AppLog.info("汇报已显示：reports_seen \(seen.sessionID) 到 #\(seen.uptoSeq)（服务端说未读 \(unread)）")
         }
     }
 }

@@ -42,7 +42,22 @@ final class AppModel: ObservableObject {
     let speech = LocalSpeech()
 
     // ── 会话列表 ────────────────────────────────────────
-    @Published var sessions: [AgentSessionInfo] = []
+    /// 全部会话（含已归档的）+ 还没答复的置顶 / 归档操作（2026-10-05，`SessionBook`）。
+    @Published private(set) var book = SessionBook()
+    /// 全部会话，含已归档的。要列表顺序用 `activeSessions` / `archivedSessions`。
+    var sessions: [AgentSessionInfo] { book.sessions }
+    /// 列表页那一屏：没归档的，置顶在前（`SessionOrdering`）。
+    var activeSessions: [AgentSessionInfo] { book.active }
+    var archivedSessions: [AgentSessionInfo] { book.archived }
+    /// 底部「已归档 · 撤销」条（约 5 秒）。
+    @Published private(set) var archiveUndo: ArchiveUndo?
+    /// 置顶 / 归档没成功时底部那一句（几秒后自己消失）。
+    @Published private(set) var sessionOpNotice: String?
+    private var archiveUndoTimer: Task<Void, Never>?
+    private var sessionOpNoticeTimer: Task<Void, Never>?
+    /// 持续通话是在哪个会话里开始的。退回列表页时 `boundSession` 已经清了，通话却
+    /// 可能还在——归档这个会话要先挂断（`ArchiveGuard`）。
+    private(set) var callSessionID: String?
 
     // ── 当前会话 ────────────────────────────────────────
     @Published var boundSession: AgentSessionInfo?
@@ -917,6 +932,84 @@ final class AppModel: ObservableObject {
         desiredWorkdir = nil
     }
 
+    // ── 置顶 / 归档 / 恢复（2026-10-05）──────────────────
+
+    func togglePin(_ session: AgentSessionInfo) {
+        perform(session.pinned ? .unpin : .pin, on: session.id)
+    }
+
+    /// 归档前要不要先问一句（忙着的、正在通话的要问）。
+    func archiveDecision(for session: AgentSessionInfo) -> ArchiveGuard.Decision {
+        ArchiveGuard.decide(
+            session,
+            localDecision: attentionSessions.contains(session.id),
+            callSessionID: inCall ? callSessionID : nil
+        )
+    }
+
+    /// 真的归档：先改本地（行立刻消失），亮撤销条。`hangUp`：先挂断这个会话的通话。
+    func archive(_ session: AgentSessionInfo, stop: Bool, hangUp: Bool = false) {
+        if hangUp { hangUpCall(why: "归档这个会话") }
+        guard perform(.archive(stop: stop), on: session.id) else { return }
+        showArchiveUndo(ArchiveUndo(
+            sessionID: session.id, title: session.displayTitle, stoppedTasks: stop, shownAt: Date()
+        ))
+    }
+
+    func unarchive(_ session: AgentSessionInfo) {
+        perform(.unarchive, on: session.id)
+    }
+
+    /// 撤销条上的「撤销」。
+    func undoArchive() {
+        guard let undo = archiveUndo else { return }
+        clearArchiveUndo()
+        perform(.unarchive, on: undo.sessionID)
+    }
+
+    /// 乐观更新 + 发帧。帧没发出去就当场回滚。
+    @discardableResult
+    private func perform(_ op: SessionOp, on sessionID: String) -> Bool {
+        guard book.begin(op, sessionID: sessionID) else { return false }
+        refreshAttention()
+        let sent = connection == .connected && client.send(.sessionOp(op, sessionID: sessionID))
+        AppLog.info("会话操作 \(op.wire) \(sessionID)（发出去了=\(sent)）")
+        if !sent, let notice = book.finish(op: op.wire, sessionID: sessionID, ok: false, message: "没连上 Mac") {
+            rolledBack(op: op.wire, sessionID: sessionID, notice: notice)
+            refreshAttention()
+            return false
+        }
+        return true
+    }
+
+    private func rolledBack(op: String, sessionID: String, notice: String) {
+        // 归档没成：撤销条说的事不成立了，收掉。
+        if op == "archive", archiveUndo?.sessionID == sessionID { clearArchiveUndo() }
+        sessionOpNotice = notice
+        sessionOpNoticeTimer?.cancel()
+        sessionOpNoticeTimer = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(4))
+            guard !Task.isCancelled else { return }
+            self?.sessionOpNotice = nil
+        }
+    }
+
+    private func showArchiveUndo(_ undo: ArchiveUndo) {
+        archiveUndo = undo
+        archiveUndoTimer?.cancel()
+        archiveUndoTimer = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(ArchiveUndo.duration))
+            guard !Task.isCancelled, let self, self.archiveUndo == undo else { return }
+            self.archiveUndo = nil
+        }
+    }
+
+    private func clearArchiveUndo() {
+        archiveUndoTimer?.cancel()
+        archiveUndoTimer = nil
+        archiveUndo = nil
+    }
+
     // ── 按住说话 ────────────────────────────────────────
 
     /// 绑着的会话此刻在干什么（2026-09-28）：决定右边按钮是「按住说话」还是
@@ -1287,6 +1380,7 @@ final class AppModel: ObservableObject {
     #if os(iOS)
     private func beginCallState(greet: Bool) {
         inCall = true
+        callSessionID = boundSession?.id
         callGreet = greet
         callStartSent = false
         // 拨出去那一刻就是「正在接通…」（2026-09-30）：以前写的是「在听你说」，
@@ -1334,6 +1428,7 @@ final class AppModel: ObservableObject {
             talkWatchdog = nil
         }
         inCall = false
+        callSessionID = nil
         callStartSent = false
         callStartedAt = nil
         callPhase = .listening
@@ -1402,7 +1497,7 @@ final class AppModel: ObservableObject {
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(15))
                 guard !Task.isCancelled, let self, self.inCall else { return }
-                let busy = self.sessions.contains { $0.status == "running" }
+                let busy = self.activeSessions.contains { $0.status == "running" }
                 let limit = self.settings.callIdleMinutes
                 guard var clock = self.callIdle else { return }
                 let hangUp = clock.shouldHangUp(now: Date(), agentBusy: busy, limitMinutes: limit)
@@ -1820,7 +1915,7 @@ final class AppModel: ObservableObject {
             AppLog.info(audio.utteranceSummary())
             if let close = handoff.sayEnded() { finish(close) }
         case .sessionList(let list):
-            sessions = list.filter { !$0.archived }
+            book.replaceAll(list)
             refreshAttention()
             scheduleSeenCheck()
             AppLog.info("收到会话列表：\(list.count) 条")
@@ -1852,6 +1947,14 @@ final class AppModel: ObservableObject {
             guard !id.isEmpty else { break }
             diffLoads[id] = load
             if case .failed(let message) = load { AppLog.warn("取 diff \(id) 失败：\(message)") }
+        case .sessionOp(let op, let sessionID, let ok, let session, let message):
+            if let notice = book.finish(op: op, sessionID: sessionID, ok: ok, session: session, message: message) {
+                AppLog.warn("会话操作 \(op) \(sessionID) 失败，已回滚：\(notice)")
+                rolledBack(op: op, sessionID: sessionID, notice: notice)
+            } else if ok {
+                AppLog.info("会话操作 \(op) \(sessionID) 成功")
+            }
+            refreshAttention()
         case .error(let message):
             serverError = message
             AppLog.warn("服务端 error：\(message)")
@@ -1866,11 +1969,7 @@ final class AppModel: ObservableObject {
     }
 
     private func apply(session: AgentSessionInfo, bound: Bool) {
-        if let index = sessions.firstIndex(where: { $0.id == session.id }) {
-            sessions[index] = session
-        } else if !session.archived {
-            sessions.insert(session, at: 0)
-        }
+        book.upsert(session)
         refreshAttention()
         scheduleSeenCheck()
 
@@ -1962,7 +2061,10 @@ final class AppModel: ObservableObject {
     /// （含未读汇报）往集合里塞，又特意跳过当前会话不清，从会话页退出来红点照挂。
     private func refreshAttention() {
         for session in sessions {
-            if session.needsDecision {
+            if session.archived {
+                // 归档的会话不在列表里：本地兜底的橙点也别留（角标本来就不数它）。
+                attentionSessions.remove(session.id)
+            } else if session.needsDecision {
                 attentionSessions.insert(session.id)
             } else if !requests.values.contains(where: {
                 $0.sessionID == session.id && !answered.contains($0.requestID)

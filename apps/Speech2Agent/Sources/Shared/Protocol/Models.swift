@@ -11,6 +11,8 @@ struct AgentSessionInfo: Identifiable, Equatable, Sendable {
     var status: String
     var lastActiveAt: String
     var archived: Bool
+    /// 置顶（2026-10-05）：列表里固定在最上面（`SessionOrdering`）。
+    var pinned: Bool
     /// 这个会话此刻挂着几条权限请求（模型阻塞着等人按按钮）。
     var pendingPermissions: Int
     /// 有结果、但用户既没听过也没看过的汇报数（做完了 / 出错了）。2026-10-05 起
@@ -24,6 +26,7 @@ struct AgentSessionInfo: Identifiable, Equatable, Sendable {
         status = json["status"]?.stringValue ?? "idle"
         lastActiveAt = json["last_active_at"]?.stringValue ?? ""
         archived = json["archived"]?.boolValue ?? false
+        pinned = json["pinned"]?.boolValue ?? false
         pendingPermissions = json["pending_permissions"]?.intValue ?? 0
         unreadReports = json["unread_reports"]?.intValue ?? 0
     }

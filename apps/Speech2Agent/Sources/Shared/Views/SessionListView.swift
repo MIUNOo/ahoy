@@ -12,6 +12,8 @@ struct SessionListView: View {
     @State private var newWorkdir = ""
     @State private var openedSessionID: String?
     @State private var showPairingGuide = false
+    /// 忙着 / 正在通话的会话归档前那个确认框（`ArchiveGuard`）。
+    @State private var archiveAsk: ArchiveAsk?
     #if os(macOS)
     /// 从控制台被切过来时带着的那个会话（见 `MainNavigation.pendingSessionID`）。
     @EnvironmentObject private var navigation: MainNavigation
@@ -51,7 +53,12 @@ struct SessionListView: View {
             if let id = navigation.takePendingSession() { openedSessionID = id }
         }
         #endif
-        .safeAreaInset(edge: .bottom) { statusBar }
+        .safeAreaInset(edge: .bottom) {
+            VStack(spacing: 0) {
+                SessionOpBars()
+                statusBar
+            }
+        }
         .toolbar {
             ToolbarItem {
                 Button {
@@ -87,13 +94,13 @@ struct SessionListView: View {
     private var list: some View {
         List {
             Section {
-                if model.sessions.isEmpty {
+                if model.activeSessions.isEmpty {
                     // 就两种可能，字面上区分开：「未连接」是网关的问题（横幅已经
                     // 在说细节了，这里不重复），「还没有会话」才是真的没有历史。
                     Text(model.connection == .connected ? "还没有会话" : "未连接")
                         .foregroundStyle(.secondary)
                 }
-                ForEach(model.sessions) { session in
+                ForEach(model.activeSessions) { session in
                     Button {
                         model.open(sessionID: session.id)
                         openedSessionID = session.id
@@ -101,12 +108,72 @@ struct SessionListView: View {
                         row(session)
                     }
                     .buttonStyle(.plain)
+                    // 左滑：最外侧「归档」、里面「置顶」（2026-10-05）。不许一滑到底：
+                    // 归档是一下就让一行消失的操作，误触的代价比多点一下大。
+                    .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                        Button { archiveTapped(session) } label: {
+                            Label("归档", systemImage: "archivebox")
+                        }
+                        .tint(.red)
+                        Button { model.togglePin(session) } label: {
+                            Label(session.pinned ? "取消置顶" : "置顶",
+                                  systemImage: session.pinned ? "pin.slash" : "pin")
+                        }
+                        .tint(.orange)
+                    }
+                    // Mac 右键 / iOS 长按：同样两件事。
+                    .contextMenu {
+                        Button { model.togglePin(session) } label: {
+                            Label(session.pinned ? "取消置顶" : "置顶",
+                                  systemImage: session.pinned ? "pin.slash" : "pin")
+                        }
+                        Button(role: .destructive) { archiveTapped(session) } label: {
+                            Label("归档", systemImage: "archivebox")
+                        }
+                    }
                 }
             } header: {
                 #if os(iOS)
                 listHeader
                 #endif
             }
+            // 已归档的会话：数量为 0 时不占地方。
+            if !model.archivedSessions.isEmpty {
+                Section {
+                    NavigationLink {
+                        ArchivedSessionsView()
+                    } label: {
+                        HStack {
+                            Label("已归档的会话", systemImage: "archivebox")
+                            Spacer()
+                            Text("\(model.archivedSessions.count)").foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+        }
+        // 居中的 alert，不用 confirmationDialog：iOS 26 上后者变成挂在整个列表上的
+        // 气泡，箭头指不到被滑的那一行，也没有显式的「取消」。
+        .alert(
+            archiveAsk?.confirmation.title ?? "",
+            isPresented: Binding(get: { archiveAsk != nil }, set: { if !$0 { archiveAsk = nil } }),
+            presenting: archiveAsk
+        ) { ask in
+            Button(ask.confirmation.confirmLabel, role: .destructive) {
+                model.archive(ask.session, stop: ask.confirmation.stopsTasks, hangUp: ask.confirmation.hangsUp)
+            }
+            Button("取消", role: .cancel) {}
+        } message: { ask in
+            Text(ask.confirmation.message)
+        }
+    }
+
+    private func archiveTapped(_ session: AgentSessionInfo) {
+        switch model.archiveDecision(for: session) {
+        case .archiveNow:
+            model.archive(session, stop: false)
+        case .confirm(let confirmation):
+            archiveAsk = ArchiveAsk(session: session, confirmation: confirmation)
         }
     }
 
@@ -157,7 +224,15 @@ struct SessionListView: View {
                 .frame(width: 14, height: 14)
                 .padding(.top, 4)
             VStack(alignment: .leading, spacing: 3) {
-                Text(session.displayTitle).font(.body)
+                HStack(spacing: 4) {
+                    if session.pinned {
+                        Image(systemName: "pin.fill")
+                            .font(.caption2)
+                            .foregroundStyle(.orange)
+                            .accessibilityLabel("已置顶")
+                    }
+                    Text(session.displayTitle).font(.body)
+                }
                 Text(session.workdir).font(.caption).foregroundStyle(.secondary)
                     .lineLimit(1).truncationMode(.head)
             }
@@ -256,5 +331,51 @@ struct SessionListView: View {
         }
         .padding(20)
         .frame(minWidth: 420, minHeight: 240)
+    }
+}
+
+/// 归档确认框要的东西。
+private struct ArchiveAsk: Identifiable {
+    var session: AgentSessionInfo
+    var confirmation: ArchiveGuard.Confirmation
+    var id: String { session.id }
+}
+
+/// 底部的「已归档 · 撤销」条和「置顶没成功：……」那一句（2026-10-05）。
+/// 列表页和已归档页共用。
+struct SessionOpBars: View {
+    @EnvironmentObject private var model: AppModel
+
+    var body: some View {
+        VStack(spacing: 6) {
+            if let notice = model.sessionOpNotice {
+                HStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                    Text(notice).font(.callout).lineLimit(2)
+                    Spacer()
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+            }
+            if let undo = model.archiveUndo {
+                HStack(spacing: 8) {
+                    Image(systemName: "archivebox.fill").foregroundStyle(.secondary)
+                    Text(undo.text).font(.callout).lineLimit(1)
+                    Spacer()
+                    Button("撤销") { model.undoArchive() }
+                        .font(.callout.weight(.semibold))
+                        .buttonStyle(.borderless)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.bottom, (model.archiveUndo != nil || model.sessionOpNotice != nil) ? 8 : 0)
+        .animation(.default, value: model.archiveUndo)
+        .animation(.default, value: model.sessionOpNotice)
     }
 }

@@ -68,6 +68,8 @@ enum ClientFrame: Equatable {
     /// 文字全在屏幕上的汇报记成已读，红点灭、不再回拨。「要你批准」不受影响。
     case reportsSeen(sessionID: String, uptoSeq: Int)
     /// 主动结束会话。服务端的读循环收到就 return。
+    /// 置顶 / 取消置顶 / 归档 / 恢复（2026-10-05）。网关答 `session_op`。
+    case sessionOp(SessionOp, sessionID: String)
     case bye
 
     /// 日志里认得出是哪一种帧。**不带任何字段值**——token 和工作目录都在
@@ -159,6 +161,12 @@ enum ClientFrame: Equatable {
                 "session_id": .string(sessionID),
                 "upto_seq": .number(Double(uptoSeq)),
             ]
+        case .sessionOp(let op, let sessionID):
+            var fields: [String: JSONValue] = [
+                "type": .string(op.frameType), "session_id": .string(sessionID),
+            ]
+            if case .archive(let stop) = op { fields["stop"] = .bool(stop) }
+            return fields
         case .bye:
             return ["type": .string("bye")]
         }

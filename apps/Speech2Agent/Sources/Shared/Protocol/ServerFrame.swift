@@ -38,6 +38,9 @@ enum ServerFrame: Equatable {
     /// 一次文件改动的完整 diff（2026-10-02），答 C→S 的 `diff_fetch`。取不到时
     /// 是 `.failed`（帧里带 `error`）。
     case diff(id: String, load: DiffLoad)
+    /// 置顶 / 归档 / 恢复的答复（2026-10-05）。`ok == false` 时带中文 `message`，
+    /// App 回滚那一行的乐观更新（`SessionBook.finish`）。
+    case sessionOp(op: String, sessionID: String, ok: Bool, session: AgentSessionInfo?, message: String?)
     case error(message: String)
     /// 握手时 token 不对：`error {code: "unauthorized"}`，服务端紧接着以 close
     /// code 4003 关连接（2026-09-24）。单拆一个 case，因为客户端对它的反应和
@@ -108,6 +111,14 @@ enum ServerFrame: Equatable {
                 return .diff(id: id, load: .failed(message))
             }
             return .diff(id: id, load: .loaded(FileDiffDetail(json: root)))
+        case "session_op":
+            return .sessionOp(
+                op: str("op"),
+                sessionID: str("session_id"),
+                ok: root["ok"]?.boolValue ?? false,
+                session: root["session"]?.objectValue.map(AgentSessionInfo.init(json:)),
+                message: root["message"]?.stringValue
+            )
         case "error":
             if str("code") == unauthorizedCode {
                 return .unauthorized(message: str("message"))

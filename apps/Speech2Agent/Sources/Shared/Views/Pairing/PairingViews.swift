@@ -97,6 +97,9 @@ struct ConnectionStatusCard: View {
     let card: ConnectionCard
     var onRetry: () -> Void
     var onPair: () -> Void
+    /// 「已连上」那一行的左右留白。列表页把卡片放进列表 header 时传 0，
+    /// 让圆点和大标题「会话」左边对齐。
+    var connectedInset: CGFloat = 14
 
     var body: some View {
         switch card {
@@ -107,7 +110,7 @@ struct ConnectionStatusCard: View {
                 Text("已连上 \(name)").font(.caption)
                 Spacer()
             }
-            .padding(.horizontal, 14)
+            .padding(.horizontal, connectedInset)
             .padding(.vertical, 6)
         case .connecting(let name):
             HStack(spacing: 8) {

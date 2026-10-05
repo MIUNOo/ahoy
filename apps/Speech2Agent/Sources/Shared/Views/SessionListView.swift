@@ -22,26 +22,16 @@ struct SessionListView: View {
             // 网关没连上时列表天然是空的——这条横幅就是把「空」的原因
             // 从「还没有会话」里摘出来，不然验收时撞到的就是这个坑
             // （重连了一千多次，屏幕上什么都看不出来）。
-            #if os(iOS)
-            // iOS：按失败原因说人话的状态卡片（`ConnectionFailure`）。
-            ConnectionStatusCard(
-                card: ConnectionCard.make(
-                    gatewayURL: settings.gatewayURL,
-                    isConnected: model.connection.isConnected,
-                    isUnauthorized: model.connection.isUnauthorized,
-                    failure: model.connectionFailure
-                ),
-                onRetry: { model.retryConnection() },
-                onPair: { showPairingGuide = true }
-            )
-            #else
+            #if os(macOS)
+            // Mac 没有大标题，横幅钉在列表上面就行。iOS 的状态卡片放进了列表
+            // 里（见 `list` 的 header），理由在那边。
             ConnectionBanner(
                 status: model.connection,
                 gatewayURL: model.settings.gatewayURL,
                 selfInflicted: model.gatewayBannerNote
             )
-            #endif
             NotificationPermissionBanner(authorized: model.alerts.authorized)
+            #endif
             list
         }
         .navigationTitle("会话")
@@ -96,23 +86,63 @@ struct SessionListView: View {
 
     private var list: some View {
         List {
-            if model.sessions.isEmpty {
-                // 就两种可能，字面上区分开：「未连接」是网关的问题（横幅已经
-                // 在说细节了，这里不重复），「还没有会话」才是真的没有历史。
-                Text(model.connection == .connected ? "还没有会话" : "未连接")
-                    .foregroundStyle(.secondary)
-            }
-            ForEach(model.sessions) { session in
-                Button {
-                    model.open(sessionID: session.id)
-                    openedSessionID = session.id
-                } label: {
-                    row(session)
+            Section {
+                if model.sessions.isEmpty {
+                    // 就两种可能，字面上区分开：「未连接」是网关的问题（横幅已经
+                    // 在说细节了，这里不重复），「还没有会话」才是真的没有历史。
+                    Text(model.connection == .connected ? "还没有会话" : "未连接")
+                        .foregroundStyle(.secondary)
                 }
-                .buttonStyle(.plain)
+                ForEach(model.sessions) { session in
+                    Button {
+                        model.open(sessionID: session.id)
+                        openedSessionID = session.id
+                    } label: {
+                        row(session)
+                    }
+                    .buttonStyle(.plain)
+                }
+            } header: {
+                #if os(iOS)
+                listHeader
+                #endif
             }
         }
     }
+
+    #if os(iOS)
+    /// iOS 的连接状态卡片和通知横幅：**放在列表第一节的 header 里**（2026-10-05）。
+    ///
+    /// 以前它们和列表一起摆在 VStack 里、夹在大标题和列表中间。那样导航栏认不出
+    /// 列表是它的内容滚动视图：在顶上继续往下拉，大标题不跟着拉伸、状态行钉死
+    /// 不动，列表却整块往下滑，中间露出一道空白；浅色下状态行那一条还是白底、
+    /// 列表是灰底，一条硬边。放进列表之后，列表紧贴导航栏，大标题、状态行、会话行
+    /// 作为一个整体跟手，背景也是同一块。
+    private var listHeader: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ConnectionStatusCard(
+                card: ConnectionCard.make(
+                    gatewayURL: settings.gatewayURL,
+                    isConnected: model.connection.isConnected,
+                    isUnauthorized: model.connection.isUnauthorized,
+                    failure: model.connectionFailure
+                ),
+                onRetry: { model.retryConnection() },
+                onPair: { showPairingGuide = true },
+                connectedInset: 0
+            )
+            .clipShape(RoundedRectangle(cornerRadius: 10))
+            if !model.alerts.authorized {
+                NotificationPermissionBanner(authorized: false)
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
+            }
+        }
+        // header 默认是小号灰字、全大写；这里是正文级的卡片，按原样显示。
+        .textCase(nil)
+        .foregroundStyle(.primary)
+        .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 8, trailing: 0))
+    }
+    #endif
 
     private func row(_ session: AgentSessionInfo) -> some View {
         HStack(alignment: .top, spacing: 10) {

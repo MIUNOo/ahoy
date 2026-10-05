@@ -24,12 +24,16 @@
   C→S        ``call_start {greet?}`` / ``call_end``  进出持续通话（iOS「通话派活」，2026-09-28）
   C→S        ``talk_interrupt``                      「按住打断」按下：停掉当前任务 + 停 TTS + 开始录音；松开照旧 ``talk_end``
   C→S        ``diff_fetch {diff_id, session_id?}``   取一次文件改动的完整 diff（「全屏查看」，2026-10-02）；session_id 缺省用这条连接绑着的会话
+  C→S        ``session_pin {session_id}`` / ``session_unpin {session_id}`` 置顶 / 取消置顶（2026-10-05）
+  C→S        ``session_archive {session_id, stop?}``  归档；``stop=true`` 先停掉会话里在跑 / 等批准 / 排队的活（2026-10-05）
+  C→S        ``session_unarchive {session_id}``      取消归档（「撤销」和已归档页的「恢复」，2026-10-05）
   C→S        ``bye``                                 主动结束会话
   S→C        ``asr_partial {text}`` / ``asr_final``  实时字幕
   S→C        ``say_start {text}`` / ``say_end``      agent 回复的文字版，随 TTS 音频同步
   S→C        ``say_abort {reason}``                  这句作废（说的事已经过去了）：已经缓冲的音频立刻清掉，紧接着 ``say_end``
-  S→C        ``session_list {sessions}``             握手后的会话列表快照
-  S→C        ``session_event {session}``             单个会话的状态变化（全量推）
+  S→C        ``session_list {sessions}``             握手后的会话列表快照（2026-10-05 起含已归档的，每行带 ``archived`` / ``pinned``，App 自己分开）
+  S→C        ``session_event {session}``             单个会话的状态变化（全量推；置顶 / 归档 / 恢复也走它，所有设备一起变）
+  S→C        ``session_op {op, session_id, ok, session?, message?}`` 答上面四个会话操作帧：``ok=false`` 带中文 ``message``，App 据此回滚乐观更新
   S→C        ``transcript {session_id, seq, event}`` 终端式逐条事件（只推当前会话）。文件改动是 ``kind=file_diff``（摘要 + 十几行预览）和 ``kind=change_summary``（一轮的净改动），完整 diff 按需走 ``diff_fetch``
   S→C        ``diff {diff_id, session_id, path, name, dir, change, added, removed, truncated, omitted_rows, notebook, rows}`` 答 ``diff_fetch``；``rows`` 每行 ``[kind, old_no, new_no, text]``。取不到时 ``diff {diff_id, error}``
   S→C        ``permission_request {...}``            agent 卡在一次要授权的调用上（全量推）
@@ -200,8 +204,21 @@ CONTROL_TYPES = frozenset(
         # 哪些汇报的文字已经显示在屏幕上了。
         "viewing",
         "reports_seen",
+        # 会话置顶 / 归档 / 恢复（2026-10-05）。
+        "session_pin",
+        "session_unpin",
+        "session_archive",
+        "session_unarchive",
     }
 )
+
+# 会话操作帧 → 结果帧里的 ``op``（去掉 ``session_`` 前缀）。
+SESSION_OPS = {
+    "session_pin": "pin",
+    "session_unpin": "unpin",
+    "session_archive": "archive",
+    "session_unarchive": "unarchive",
+}
 
 
 # 任务的终态。任务落到这里，它之前挂着的那条「要你批准」自然也过去了。
@@ -524,7 +541,9 @@ class AppClient:
     async def send_session_list(self) -> None:
         """握手之后的第一帧：会话列表快照。App 首页那一屏。"""
         try:
-            sessions = await self._tasks.list_agent_sessions()
+            # 带上已归档的：App 的「已归档的会话」页靠它（2026-10-05）。老 App 本来就
+            # 把 archived 的滤掉，多给不出错。
+            sessions = await self._tasks.list_agent_sessions(include_archived=True)
         except TaskServerError as exc:
             log.warning("拉会话列表失败", error=str(exc))
             await self._conn.send_text("error", message=f"取会话列表失败：{exc}")
@@ -1005,11 +1024,57 @@ class AppClient:
                 self._viewing(msg)
             elif kind == "reports_seen":
                 await self._reports_seen(msg)
+            elif kind in SESSION_OPS:
+                await self._session_op(kind, msg)
         except TaskServerError as exc:
             log.warning("控制帧处理失败", type=kind, error=str(exc))
             # 不关连接：这不是握手失败，是一次操作没成功。关掉的话用户会
             # 以为整条链路断了，而其实再按一次就好。
             await self._conn.send_text("error", message=str(exc))
+
+    async def _session_op(self, kind: str, msg: dict) -> None:
+        """置顶 / 取消置顶 / 归档 / 恢复（2026-10-05）。
+
+        成功了 task-server 会推会话事件，所有连着的设备（包括这一台）都经
+        ``session_event`` 跟上；这里再回一帧 ``session_op`` 给发起的那台，让它知道
+        乐观更新可以落定。失败**不走通用的 error 帧**：那条会变成会话页上的红横幅，
+        而这里只是一次滑动没成功——App 回滚这一行、弹一句就够了。
+        """
+        op = SESSION_OPS[kind]
+        session_id = str(msg.get("session_id") or "")
+        if not session_id:
+            await self._conn.send_text(
+                "session_op", op=op, session_id="", ok=False, message="没有指明是哪个会话"
+            )
+            return
+        try:
+            if op == "pin":
+                session = await self._tasks.pin_agent_session(session_id)
+            elif op == "unpin":
+                session = await self._tasks.unpin_agent_session(session_id)
+            elif op == "archive":
+                session = await self._tasks.archive_agent_session(
+                    session_id, stop=bool(msg.get("stop"))
+                )
+            else:
+                session = await self._tasks.unarchive_agent_session(session_id)
+        except TaskServerError as exc:
+            log.warning("会话操作失败", op=op, agent_session=session_id, error=str(exc))
+            status = getattr(exc, "status_code", None)
+            if status == 404:
+                message = "这个会话已经不在了"
+            elif status is None:
+                message = "Mac 上的任务服务没响应，稍后再试"
+            else:
+                message = "Mac 上的任务服务出错了，稍后再试"
+            await self._conn.send_text(
+                "session_op", op=op, session_id=session_id, ok=False, message=message
+            )
+            return
+        log.info("会话操作", op=op, agent_session=session_id, stop=bool(msg.get("stop")))
+        await self._conn.send_text(
+            "session_op", op=op, session_id=session_id, ok=True, session=session.as_dict()
+        )
 
     def _viewing(self, msg: dict) -> None:
         """``viewing {session_id | null}``：这条连接此刻在前台看着哪个会话（2026-10-05）。

@@ -182,10 +182,17 @@ class Session:
     last_active_at: str = field(default_factory=_now_precise)
     # 归档时间。归档是软删除：transcript 和任务历史都还在，只是不再出现在列表里。
     archived_at: str | None = None
+    # 置顶时间（2026-10-05）。置顶的会话在 App 列表里固定在最上面。存时间而不是
+    # 布尔：将来要「按置顶先后排」不用再迁一次库；归档时不清，恢复回来还是置顶的。
+    pinned_at: str | None = None
 
     @property
     def archived(self) -> bool:
         return self.archived_at is not None
+
+    @property
+    def pinned(self) -> bool:
+        return self.pinned_at is not None
 
 
 def session_view(
@@ -214,6 +221,9 @@ def session_view(
         "created_at": session.created_at,
         "last_active_at": session.last_active_at,
         "archived": session.archived,
+        # 置顶（2026-10-05）。排序在 App 那头做：置顶的在前，各自按最近活跃排。
+        "pinned": session.pinned,
+        "pinned_at": session.pinned_at,
         # 这个会话此刻挂着几条权限请求（模型阻塞着等人按按钮）
         "pending_permissions": pending_permissions,
         # 有结果但还没念给用户听的任务数
@@ -293,7 +303,8 @@ CREATE TABLE IF NOT EXISTS sessions (
     status            TEXT NOT NULL DEFAULT 'idle',
     created_at        TEXT NOT NULL,
     last_active_at    TEXT NOT NULL,
-    archived_at       TEXT
+    archived_at       TEXT,
+    pinned_at         TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_sessions_active ON sessions(last_active_at);
 
@@ -395,6 +406,13 @@ _ADDED_COLUMNS = {
 }
 
 
+# sessions 表建表之后新增的列，老库靠 _migrate() 补上。
+_ADDED_SESSION_COLUMNS = {
+    # 置顶（2026-10-05）
+    "pinned_at": "pinned_at TEXT",
+}
+
+
 def _row_to_session(row: sqlite3.Row) -> Session:
     return Session(
         id=row["id"],
@@ -405,6 +423,7 @@ def _row_to_session(row: sqlite3.Row) -> Session:
         created_at=row["created_at"],
         last_active_at=row["last_active_at"],
         archived_at=row["archived_at"],
+        pinned_at=row["pinned_at"],
     )
 
 
@@ -482,6 +501,12 @@ class TaskStore:
             if column not in existing:
                 self._conn.execute(f"ALTER TABLE tasks ADD COLUMN {ddl}")
                 log.info("已为任务表补列", column=column)
+
+        existing_sessions = columns("sessions")
+        for column, ddl in _ADDED_SESSION_COLUMNS.items():
+            if column not in existing_sessions:
+                self._conn.execute(f"ALTER TABLE sessions ADD COLUMN {ddl}")
+                log.info("已为会话表补列", column=column)
 
         if "session_id" not in columns("transcript_events"):
             self._conn.execute("ALTER TABLE transcript_events ADD COLUMN session_id TEXT")
@@ -594,7 +619,8 @@ class TaskStore:
     def _insert_session(conn: sqlite3.Connection, session: Session) -> None:
         conn.execute(
             "INSERT INTO sessions (id, title, workdir, claude_session_id, status,"
-            " created_at, last_active_at, archived_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            " created_at, last_active_at, archived_at, pinned_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 session.id,
                 session.title,
@@ -604,6 +630,7 @@ class TaskStore:
                 session.created_at,
                 session.last_active_at,
                 session.archived_at,
+                session.pinned_at,
             ),
         )
 
@@ -677,8 +704,29 @@ class TaskStore:
         return self.update_session(session_id, **fields)
 
     def archive_session(self, session_id: str) -> Session:
-        """归档（软删除）。transcript 和任务都留着，只是不再出现在列表里。"""
+        """归档（软删除）。transcript 和任务都留着，只是不再出现在列表里。
+
+        已经归档的再归档一次不动时间戳：两台设备前后脚各滑了一次，「归档于」
+        不该被后一下改掉。
+        """
+        session = self.get_session(session_id)
+        if session.archived:
+            return session
         return self.update_session(session_id, archived_at=_now())
+
+    def unarchive_session(self, session_id: str) -> Session:
+        """取消归档（2026-10-05）：回到列表里。置顶标记归档时没清，恢复后照旧。"""
+        return self.update_session(session_id, archived_at=None)
+
+    def pin_session(self, session_id: str) -> Session:
+        """置顶（2026-10-05）。已经置顶的不刷新时间：重复的请求不该改变置顶先后。"""
+        session = self.get_session(session_id)
+        if session.pinned:
+            return session
+        return self.update_session(session_id, pinned_at=_now_precise())
+
+    def unpin_session(self, session_id: str) -> Session:
+        return self.update_session(session_id, pinned_at=None)
 
     def session_for_workdir(self, workdir: str) -> Session:
         """给一个目录找会话：同目录最近活跃的那个，没有就新建。
@@ -1152,19 +1200,34 @@ class TaskStore:
         return [_row_to_task(r) for r in updated]
 
     def pending_announcements(self) -> list[Task]:
-        """已到可播报状态但还没回拨过的任务。"""
+        """已到可播报状态但还没回拨过的任务。
+
+        **归档会话里的不算**（2026-10-05）：用户把会话收起来了，它的汇报不该再
+        响铃、回拨、推 Bark——接起来绑进一个列表里看不见的会话更莫名其妙。
+        ``announced`` 不动：恢复归档之后蓝点和回拨都回来。
+        """
         placeholders = ", ".join("?" for _ in ANNOUNCEABLE_STATUSES)
         with self._lock:
             rows = self._conn.execute(
-                f"SELECT * FROM tasks WHERE announced = 0 AND status IN ({placeholders})"
-                " ORDER BY created_at",
+                "SELECT t.* FROM tasks t LEFT JOIN sessions s ON s.id = t.session_id"
+                f" WHERE t.announced = 0 AND t.status IN ({placeholders})"
+                " AND s.archived_at IS NULL"
+                " ORDER BY t.created_at",
                 tuple(str(s) for s in ANNOUNCEABLE_STATUSES),
             ).fetchall()
         return [_row_to_task(r) for r in rows]
 
 
 _MUTABLE_SESSION_FIELDS = frozenset(
-    {"title", "workdir", "claude_session_id", "status", "last_active_at", "archived_at"}
+    {
+        "title",
+        "workdir",
+        "claude_session_id",
+        "status",
+        "last_active_at",
+        "archived_at",
+        "pinned_at",
+    }
 )
 
 _MUTABLE_FIELDS = frozenset(

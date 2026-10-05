@@ -517,7 +517,8 @@ class FakeTasks:
         self.diffs: dict[tuple[str, str], dict] = {}
         self.diff_calls: list[tuple[str, str]] = []
 
-    async def list_agent_sessions(self):
+    async def list_agent_sessions(self, *, include_archived=False):
+        self.list_include_archived = include_archived
         return list(self.sessions)
 
     async def get_agent_session(self, agent_session_id):
@@ -597,7 +598,7 @@ class TestAppClientSessions:
 
     async def test_a_dead_task_server_says_so_instead_of_hanging(self):
         class Broken(FakeTasks):
-            async def list_agent_sessions(self):
+            async def list_agent_sessions(self, **_):
                 raise TaskServerError("连不上")
 
         fake = FakeServerConn()

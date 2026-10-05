@@ -68,6 +68,9 @@ CAPABILITIES: tuple[str, ...] = (
     # POST /sessions/{id}/reports/seen：App 上已经显示过的汇报记成已读，不再回拨
     # （2026-10-05）；unread_reports 只数汇报，不再数「要你批准」。
     "reports_seen",
+    # POST/DELETE /sessions/{id}/pin、POST /sessions/{id}/unarchive、
+    # DELETE /sessions/{id}?stop=true；会话视图带 pinned（2026-10-05）。
+    "session_pin",
 )
 
 # 进程启动时刻（墙钟）。和 CAPABILITIES 一起回答「这个进程是什么时候的代码」。
@@ -235,6 +238,9 @@ class SessionView(BaseModel):
     created_at: str
     last_active_at: str
     archived: bool = False
+    # 置顶（2026-10-05）。排序在 App 那头做（置顶的在前），这里只给事实。
+    pinned: bool = False
+    pinned_at: str | None = None
     # 列表页那两个红点的原料（M5）。挂着的权限请求活在执行器内存里、未销账的
     # 播报要跨表数 tasks，所以两个都由 TaskExecutor.session_payload 算好——
     # 这里只声明形状，别在 SessionView 里自己去查。
@@ -490,17 +496,49 @@ def create_app(
         executor.bus.publish(EVENT_SESSION, executor.session_payload(session))
         return SessionView(**executor.session_payload(session))
 
+    def _publish_session_view(session: Session) -> SessionView:
+        """会话的某个标记变了：推一条会话事件（所有设备立刻跟上），再原样回给调用方。"""
+        payload = executor.session_payload(session)
+        executor.bus.publish(EVENT_SESSION, payload)
+        return SessionView(**payload)
+
     @app.delete("/sessions/{session_id}", response_model=SessionView)
-    async def archive_session(session_id: str) -> SessionView:
+    async def archive_session(session_id: str, stop: bool = False) -> SessionView:
         """归档，**不物理删**。
 
         transcript 和任务历史都留着：会话是用户在手机上认得的那个对象，
         "收起来"和"抹掉发生过的事"不是一回事，而后者不可逆。
+
+        ``stop=true``（2026-10-05）：先停掉这个会话里在跑、在等批准、在排队的活
+        （和按住打断同一条路：在跑的停在当前这一步，等批准的按拒绝收尾，不回拨），
+        再归档。App 归档一个忙着的会话时总是带它——归档进去还在后台跑、或者
+        卡在一条列表里看不见的「要你批准」上，都不是用户想要的。不带就是老语义：
+        只收起来，活照跑。
         """
         _get_session(session_id)
-        session = store.archive_session(session_id)
-        executor.bus.publish(EVENT_SESSION, executor.session_payload(session))
-        return SessionView(**executor.session_payload(session))
+        if stop:
+            stopped = await executor.cancel_session(session_id)
+            if stopped:
+                log.info("归档前先停掉会话里的活", session=session_id, tasks=[t.id for t in stopped])
+        return _publish_session_view(store.archive_session(session_id))
+
+    @app.post("/sessions/{session_id}/unarchive", response_model=SessionView)
+    async def unarchive_session(session_id: str) -> SessionView:
+        """取消归档（2026-10-05）：回到列表里，transcript 原样都在。"""
+        _get_session(session_id)
+        return _publish_session_view(store.unarchive_session(session_id))
+
+    @app.post("/sessions/{session_id}/pin", response_model=SessionView)
+    async def pin_session(session_id: str) -> SessionView:
+        """置顶（2026-10-05）。重复置顶是幂等的。"""
+        _get_session(session_id)
+        return _publish_session_view(store.pin_session(session_id))
+
+    @app.delete("/sessions/{session_id}/pin", response_model=SessionView)
+    async def unpin_session(session_id: str) -> SessionView:
+        """取消置顶（2026-10-05）。"""
+        _get_session(session_id)
+        return _publish_session_view(store.unpin_session(session_id))
 
     @app.get("/sessions/{session_id}/transcript")
     async def session_transcript(session_id: str, after: int = 0) -> dict[str, Any]:

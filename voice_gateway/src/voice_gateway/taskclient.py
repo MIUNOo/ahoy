@@ -91,6 +91,8 @@ class AgentSession:
     last_active_at: str = ""
     claude_session_id: str | None = None
     archived: bool = False
+    # 置顶（2026-10-05）。App 拿它把会话固定在列表最上面。
+    pinned: bool = False
     # 列表页红点的两个原料（M5）。网关一样不解释它们，原样转发给 App ——
     # 少转一个，App 就得为每个会话再问一次服务端，而列表页是打开就要看的第一屏。
     pending_permissions: int = 0
@@ -106,6 +108,7 @@ class AgentSession:
             last_active_at=row.get("last_active_at") or "",
             claude_session_id=row.get("claude_session_id"),
             archived=bool(row.get("archived")),
+            pinned=bool(row.get("pinned")),
             pending_permissions=int(row.get("pending_permissions") or 0),
             unread_reports=int(row.get("unread_reports") or 0),
         )
@@ -118,6 +121,7 @@ class AgentSession:
             "status": self.status,
             "last_active_at": self.last_active_at,
             "archived": self.archived,
+            "pinned": self.pinned,
             "pending_permissions": self.pending_permissions,
             "unread_reports": self.unread_reports,
         }
@@ -299,8 +303,11 @@ class TaskClient:
 
     # ── agent 会话 ──────────────────────────────────────
 
-    async def list_agent_sessions(self) -> list[AgentSession]:
-        rows = await self._get("/sessions")
+    async def list_agent_sessions(self, *, include_archived: bool = False) -> list[AgentSession]:
+        """会话列表，最近活跃的排前面。``include_archived`` 给 App 的会话列表快照用
+        （已归档页要看得到它们）；挑「最近活跃」的那条路不能带。"""
+        path = "/sessions?include_archived=true" if include_archived else "/sessions"
+        rows = await self._get(path)
         return [AgentSession.of(row) for row in rows]  # type: ignore[union-attr]
 
     async def create_agent_session(
@@ -319,8 +326,26 @@ class TaskClient:
             await self._patch(f"/sessions/{agent_session_id}", json={"title": title})
         )
 
-    async def archive_agent_session(self, agent_session_id: str) -> AgentSession:
-        return AgentSession.of(await self._delete(f"/sessions/{agent_session_id}"))
+    async def archive_agent_session(
+        self, agent_session_id: str, *, stop: bool = False
+    ) -> AgentSession:
+        """归档。``stop=True`` 先停掉会话里在跑 / 等批准 / 排队的活（2026-10-05）。"""
+        path = f"/sessions/{agent_session_id}"
+        if stop:
+            path += "?stop=true"
+        return AgentSession.of(await self._delete(path))
+
+    async def unarchive_agent_session(self, agent_session_id: str) -> AgentSession:
+        """取消归档（2026-10-05）。"""
+        return AgentSession.of(await self._post(f"/sessions/{agent_session_id}/unarchive"))
+
+    async def pin_agent_session(self, agent_session_id: str) -> AgentSession:
+        """置顶（2026-10-05）。"""
+        return AgentSession.of(await self._post(f"/sessions/{agent_session_id}/pin"))
+
+    async def unpin_agent_session(self, agent_session_id: str) -> AgentSession:
+        """取消置顶（2026-10-05）。"""
+        return AgentSession.of(await self._delete(f"/sessions/{agent_session_id}/pin"))
 
     async def agent_session_transcript(
         self, agent_session_id: str, after: int = 0

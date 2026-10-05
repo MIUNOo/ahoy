@@ -2300,8 +2300,11 @@ final class GatewayConsoleTests: XCTestCase {
         console.observed(exitCode: 0)
         console.begin(.stop)
         console.finished(exitCode: 0)
-        XCTAssertTrue(console.isIdle)
         XCTAssertFalse(console.isWaitingForReconnect)
+        // 不等重连，但等一次新鲜的状态查询确认真停了（2026-10-05，开关回弹）。
+        XCTAssertTrue(console.isConfirmingStop)
+        console.observed(exitCode: 1, token: console.token)
+        XCTAssertTrue(console.isIdle)
         XCTAssertEqual(console.run, .stopped)
         XCTAssertNil(console.note)
     }

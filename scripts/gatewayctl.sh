@@ -109,6 +109,20 @@ launchd_running() {
     launchctl print "$GUI/$SVC_LABEL" 2>/dev/null | grep -qE 'state = running'
 }
 
+# launchd 手上这个服务的进程还在不在（2026-10-05）。比 launchd_running 宽：
+# bootout 之后进程收尾那一两秒里状态是 `SIGTERMed`，不是 running，但进程和
+# 端口都还在。stop 要等它变成「不在了」（服务卸掉、或者 not running）才算关上。
+# 只认顶层那一行 `<TAB>state = …`，嵌套段落里的 `state = active` 不算。
+launchd_alive() {
+    local state
+    state="$(launchctl print "$GUI/$SVC_LABEL" 2>/dev/null \
+        | awk -F' = ' '/^\tstate = /{print $2; exit}')"
+    [[ -n "$state" && "$state" != "not running" ]]
+}
+
+# stop 最多等多久让进程退干净。网关收尾（关 WS、关 ASR 流）实测一秒以内。
+STOP_WAIT_TRIES="${GATEWAYCTL_STOP_WAIT_TRIES:-50}"   # × 0.2 秒 = 10 秒
+
 # 被 `launchctl disable` 过（也就是被 stop 关掉、等人再打开）。
 # print-disabled 的行长这样：`"com.speech2agent.wsgateway" => disabled`
 # （老系统上是 `=> true`），两种都认。
@@ -193,8 +207,28 @@ stop() {
         # bootout：停下并卸载，KeepAlive 不会再把它拉起来。
         # 顺序是先 disable 后 bootout——反过来的话两步之间若恰好碰上登录，
         # 服务会被 RunAtLoad 拉起来一次。想保留托管只是重启，用 restart。
+        #
+        # **退 0 = 进程真没了**（2026-10-05，Mac 控制台开关回弹）：bootout 只是把
+        # SIGTERM 发出去就返回（实测 10 毫秒），网关收尾还要零点几秒到一秒，那段
+        # 时间里进程、端口都在。以前脚本这时就退 0，「关上了」其实是「正在关」。
+        # 现在等到 launchd 手上没有这个进程了才退；10 秒还在就退 1、说清楚。
+        # bootout 自己报错（服务本来就没加载时会报）不算失败——判据是进程还在不在。
         act launchctl disable "$GUI/$SVC_LABEL"
-        act launchctl bootout "$GUI/$SVC_LABEL" 2>/dev/null
+        local bootout_err=""
+        if [[ "$DRY_RUN" == 1 ]]; then
+            act launchctl bootout "$GUI/$SVC_LABEL"
+        else
+            bootout_err="$(launchctl bootout "$GUI/$SVC_LABEL" 2>&1 >/dev/null)"
+            local tries=0
+            while launchd_alive && (( tries < STOP_WAIT_TRIES )); do
+                sleep 0.2
+                tries=$((tries + 1))
+            done
+            if launchd_alive; then
+                echo "$SVC_DESC 没关掉：bootout 之后 $((STOP_WAIT_TRIES / 5)) 秒进程还在${bootout_err:+（launchctl：${bootout_err}）}" >&2
+                return 1
+            fi
+        fi
         echo "$SVC_DESC 已关闭（launchd；重启后也保持关闭，打开用 start）"
         return 0
     fi

@@ -25,6 +25,16 @@ FAKE_LAUNCHCTL = r"""#!/bin/bash
 echo "$*" >> "$FAKE_STATE/calls"
 case "$1" in
     print)
+        # bootout 之后进程还在收尾：再被查 N 次都是 SIGTERMed（见 linger_after）。
+        if [[ -f "$FAKE_STATE/linger" ]]; then
+            n="$(cat "$FAKE_STATE/linger")"
+            if (( n > 0 )); then
+                echo $((n - 1)) > "$FAKE_STATE/linger"
+                echo "	state = SIGTERMed"
+                echo "		state = active"
+                exit 0
+            fi
+        fi
         [[ -f "$FAKE_STATE/loaded" ]] || exit 113
         echo "	state = running"
         ;;
@@ -41,7 +51,14 @@ case "$1" in
     disable) touch "$FAKE_STATE/disabled" ;;
     bootout)
         [[ -f "$FAKE_STATE/loaded" ]] || exit 3
+        if [[ -f "$FAKE_STATE/stuck" ]]; then
+            echo "Boot-out failed: 5: Input/output error" >&2
+            exit 5
+        fi
         rm -f "$FAKE_STATE/loaded"
+        if [[ -f "$FAKE_STATE/linger_after" ]]; then
+            cp "$FAKE_STATE/linger_after" "$FAKE_STATE/linger"
+        fi
         ;;
     kickstart)
         [[ -f "$FAKE_STATE/loaded" ]] || exit 113
@@ -113,6 +130,28 @@ def test_stop_disables_before_booting_out(env):
     assert result.returncode == 0, result.stderr
     assert mutating(env) == [f"disable {gui()}", f"bootout {gui()}"]
     assert "重启后也保持关闭" in result.stdout
+
+
+def test_stop_waits_until_the_process_is_really_gone(env):
+    """bootout 只是发了 SIGTERM（2026-10-05 开关回弹）：进程收尾那一两秒里 launchd
+    说的是 SIGTERMed。脚本得等它没了才退 0——Mac 控制台拿退 0 当「关上了」。"""
+    Path(env["FAKE_STATE"], "linger_after").write_text("4")
+    result = run(env, "stop", "ws")
+    assert result.returncode == 0, result.stderr
+    prints_after_bootout = calls(env)[calls(env).index(f"bootout {gui()}") + 1 :]
+    # 4 次 SIGTERMed + 1 次「找不到服务」才算完
+    assert prints_after_bootout.count(f"print {gui()}") >= 5
+    assert run(env, "status", "ws").returncode == 1
+
+
+def test_stop_says_so_when_the_process_will_not_go_away(env):
+    """真关不掉（bootout 报错、进程一直在）：退 1、说原因，别谎称关上了。"""
+    Path(env["FAKE_STATE"], "stuck").touch()
+    result = run({**env, "GATEWAYCTL_STOP_WAIT_TRIES": "3"}, "stop", "ws")
+    assert result.returncode == 1
+    assert "没关掉" in result.stderr
+    assert "Input/output error" in result.stderr
+    assert "已关闭" not in result.stdout
 
 
 def test_a_stopped_gateway_says_it_stays_off(env):

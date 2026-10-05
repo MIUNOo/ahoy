@@ -73,6 +73,9 @@ final class GatewaySwitchTests: XCTestCase {
         console.begin(.stop)
         XCTAssertEqual(console.switchState, .busy("正在关…"))
         console.finished(exitCode: 0)
+        // 脚本退 0 之后还在转，等一次脚本之后才发出的查询确认（2026-10-05）。
+        XCTAssertEqual(console.switchState, .busy("正在关…"))
+        console.observed(exitCode: 1, token: console.token)
         XCTAssertEqual(console.switchState, .off)
     }
 
@@ -91,6 +94,115 @@ final class GatewaySwitchTests: XCTestCase {
         console.finished(exitCode: 1)
         XCTAssertEqual(console.switchState, .off)
         XCTAssertNotNil(console.failure)
+    }
+
+    // ── 点一次关闭会回弹（2026-10-05）──────────────────────
+
+    /// 刷新循环在按下之前发出去的那次查询（那时网关还在跑），在停止脚本跑完之后
+    /// 才回来——以前它会把开关拨回「开」，用户只好再按一次。
+    func testAStatusQuerySentBeforeTheStopCannotFlipItBack() {
+        var console = GatewayConsole()
+        console.observed(exitCode: 0)
+        let stale = console.token          // 刷新循环：发出查询
+        console.begin(.stop)               // 用户按下关闭
+        console.finished(exitCode: 0)      // 脚本二十几毫秒就退了
+        XCTAssertFalse(console.observed(exitCode: 0, token: stale), "按下之前发的查询，回来时不算数")
+        XCTAssertEqual(console.switchState, .busy("正在关…"))
+        console.observed(exitCode: 1, token: console.token)
+        XCTAssertEqual(console.switchState, .off)
+        // 确认之后再来一个更老的「在跑」也一样作废。
+        XCTAssertFalse(console.observed(exitCode: 0, token: stale))
+        XCTAssertEqual(console.switchState, .off)
+    }
+
+    /// 脚本退出之后进程还在收尾一两秒：这段时间查到「在跑」不回弹，继续「正在关…」。
+    func testTheProcessLingeringAfterTheScriptDoesNotBounce() {
+        var console = GatewayConsole()
+        let t0 = Date(timeIntervalSince1970: 1_000)
+        console.observed(exitCode: 0)
+        console.begin(.stop)
+        console.finished(exitCode: 0, now: t0)
+        for step in 1...5 {   // 0.3 秒一次、查了 1.5 秒都说在跑
+            console.observed(exitCode: 0, token: console.token, now: t0.addingTimeInterval(0.3 * Double(step)))
+            XCTAssertEqual(console.switchState, .busy("正在关…"))
+            XCTAssertEqual(console.run, .stopped, "确认期里一直不拨回去")
+        }
+        console.observed(exitCode: 1, token: console.token, now: t0.addingTimeInterval(1.8))
+        XCTAssertEqual(console.switchState, .off)
+        XCTAssertNil(console.failure)
+    }
+
+    /// 还没察觉断线的自己那条 WS（停止之前就连着）不能把开关拨回去；催重连也不催。
+    func testTheOldConnectionDoesNotCountAfterAStop() {
+        var console = GatewayConsole()
+        console.observedOwnConnection()
+        let connectedAt = console.token
+        console.begin(.stop)
+        console.finished(exitCode: 0)
+        XCTAssertFalse(console.observedOwnConnection(token: connectedAt))
+        XCTAssertFalse(console.shouldKick(link: .waiting), "确认期里不催重连")
+        console.observed(exitCode: 1, token: console.token)
+        XCTAssertFalse(console.observedOwnConnection(token: connectedAt), "确认之后，老连接照样不算")
+        XCTAssertEqual(console.switchState, .off)
+        XCTAssertFalse(console.shouldKick(link: .waiting))
+        // 之后真有人把网关开起来、连接重新连上（新鲜的），才算在跑。
+        XCTAssertTrue(console.observedOwnConnection())
+        XCTAssertEqual(console.switchState, .on)
+    }
+
+    /// 真没关掉：一直说在跑，到点了才回滚，并说清楚。
+    func testAStopThatReallyFailedRollsBackWithAReason() {
+        var console = GatewayConsole()
+        let t0 = Date(timeIntervalSince1970: 1_000)
+        console.observed(exitCode: 0)
+        console.begin(.stop)
+        console.finished(exitCode: 0, now: t0)
+        console.observed(exitCode: 0, token: console.token, now: t0.addingTimeInterval(GatewayConsole.stopConfirmSeconds - 0.1))
+        XCTAssertEqual(console.switchState, .busy("正在关…"))
+        console.observed(exitCode: 0, token: console.token, now: t0.addingTimeInterval(GatewayConsole.stopConfirmSeconds))
+        XCTAssertEqual(console.switchState, .on)
+        XCTAssertTrue((console.failure ?? "").contains("没能关掉"))
+    }
+
+    /// 脚本自己退非 0（`gatewayctl stop` 等了 10 秒进程还在）：当场回滚，红字带上脚本那句话。
+    func testAStopScriptFailureRollsBackAndQuotesTheScript() {
+        var console = GatewayConsole()
+        console.observed(exitCode: 0)
+        console.begin(.stop)
+        console.finished(exitCode: 1, detail: "WS 网关 没关掉：bootout 之后 10 秒进程还在")
+        XCTAssertEqual(console.switchState, .on)
+        XCTAssertTrue((console.failure ?? "").contains("停止失败"))
+        XCTAssertTrue((console.failure ?? "").contains("10 秒进程还在"))
+    }
+
+    /// 打开同理：按下之前发出的查询（那时还关着）在打开完成之后才回来，不能拨回「关」。
+    func testAStaleStoppedReadingCannotUndoAStart() {
+        var console = GatewayConsole()
+        console.observed(exitCode: 1)
+        let stale = console.token
+        console.begin(.start)
+        console.reconnected()              // 脚本还没退 WS 就连上了
+        console.finished(exitCode: 0)
+        XCTAssertEqual(console.switchState, .on)
+        XCTAssertFalse(console.observed(exitCode: 1, token: stale))
+        XCTAssertEqual(console.switchState, .on)
+        // 脚本之后发出的查询照常权威。
+        XCTAssertTrue(console.observed(exitCode: 0, token: console.token))
+        XCTAssertEqual(console.switchState, .on)
+    }
+
+    /// 打开过程中（脚本在跑 / 等重连）查到「关着」也不回弹。
+    func testAStartDoesNotBounceWhileItIsComingUp() {
+        var console = GatewayConsole()
+        console.observed(exitCode: 1)
+        console.begin(.start)
+        console.observed(exitCode: 1, token: console.token)
+        XCTAssertEqual(console.switchState, .busy("正在开…"))
+        console.finished(exitCode: 0)
+        console.observed(exitCode: 1, token: console.token)
+        XCTAssertEqual(console.switchState, .busy("已开，正在连上…"))
+        console.reconnected()
+        XCTAssertEqual(console.switchState, .on)
     }
 
     /// Mac 自己那条 WS 连着 = 网关在跑；但我正在动它的时候不算数。

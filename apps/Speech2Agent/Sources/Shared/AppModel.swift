@@ -124,6 +124,10 @@ final class AppModel: ObservableObject {
     #if os(macOS)
     /// 面板关着时让菜单栏图标别过时的慢查询（见 `watchGatewayInBackground`）。
     private var gatewayWatch: Task<Void, Never>?
+    /// Mac 自己那条 WS 是在控制台状态机的哪一代连上的（断着是 nil）。
+    private var ownConnectionToken: Int?
+    /// 停止之后「等一次新鲜的查询说没在跑」的那个循环（`GatewayConsole.confirmingStop`）。
+    private var gatewayStopConfirm: Task<Void, Never>?
     /// `.env` 里的 TASK_SERVER_URL，按仓库路径缓存：面板开着时每 3 秒查一次
     /// 健康，不值得每次都去读那个装着凭据的文件。
     private var taskServerURLCache: (repoRoot: String, url: String)?
@@ -360,7 +364,13 @@ final class AppModel: ObservableObject {
     private func connectionChanged(to status: GatewayClient.Status) {
         // Mac 自己那条 WS 连着 = 网关肯定在跑。菜单栏图标靠这一条保持新鲜，
         // 不用为此 fork bash。
+        //
+        // 记下这条连接是在哪一代连上的：30 秒的后台巡查拿「连着」当「在跑」时，
+        // 停止之前就连着、还没察觉断线的那条不算数（`GatewayConsole.epoch`）。
         if status == .connected { console.observedOwnConnection() }
+        #if os(macOS)
+        ownConnectionToken = status == .connected ? console.token : nil
+        #endif
         // 断线了：按下去还在等的那次回执不会来了，按钮弹回最后一次听到的真值
         // （重连之后服务端会再发一帧 `auto_state`）。
         switch status {
@@ -552,8 +562,7 @@ final class AppModel: ObservableObject {
         // 「网关活不活」**必须独立查**，不能拿 `connection` 顶替：那个字段
         // 只证明握手成功过一次，网关崩了之后它要滞后十几秒才翻脸。只看
         // `gatewayctl.sh status ws` 的退出码，不碰它打印的中文。
-        let outcome = await GatewayCtl.run("status", settings: settings)
-        console.observed(exitCode: outcome.exitCode)
+        await queryGatewayStatus(reason: "刷新")
         taskServerProbe = await TaskServerHealth.check(baseURL: taskServerURL())
         #endif
         // 「谁连着」只有网关自己知道，走已经在那儿的这条 WS 问一帧。
@@ -569,7 +578,7 @@ final class AppModel: ObservableObject {
         #if os(macOS)
         // 网关在跑、自己却躺在退避里（网关是从终端 / launchd 起来的，没人喊
         // 过 reconnectNow）：催一下，别让控制台干等最长 30 秒。
-        if GatewayConsole.shouldKick(run: console.run, link: ConsoleLink.from(connection)) {
+        if console.shouldKick(link: ConsoleLink.from(connection)) {
             client.reconnectNow(reason: "网关在跑，Mac 这条还在退避里", quiet: true)
         }
         #endif
@@ -592,8 +601,15 @@ final class AppModel: ObservableObject {
             let outcome = await GatewayCtl.run(action.rawValue, settings: self.settings)
             let tail = outcome.output.trimmingCharacters(in: .whitespacesAndNewlines)
             AppLog.info("gatewayctl \(action.rawValue) ws 退出码 \(outcome.exitCode)：\(tail)")
-            self.console.finished(exitCode: outcome.exitCode)
+            let lastLine = tail.split(separator: "\n").last.map(String.init)
+            self.console.finished(exitCode: outcome.exitCode, detail: lastLine)
             self.armGatewayReconnectTimeout()
+            if self.console.isConfirmingStop {
+                // 停止退 0 了：开关继续转「正在关…」，直到一次脚本退出之后才发出的
+                // 查询说「没在跑」（见 `GatewayConsole.confirmingStop`）。
+                self.confirmGatewayStopped()
+                return
+            }
             if self.console.isWaitingForReconnect {
                 // 刚打开：别让自己那条 WS 还躺在退避里等（最长 30 秒）。
                 // **不能只催一次**：脚本退 0 时 Python 进程多半还没绑上端口，
@@ -638,6 +654,47 @@ final class AppModel: ObservableObject {
     }
 
     #if os(macOS)
+    /// 跑一次 `gatewayctl.sh status ws` 交给状态机。发出去之前取 `token`：回来时
+    /// 状态机已经换了一代（中途有人按了开关、脚本跑完了），这次结果就作废。
+    /// 结果真把开关拨动了才记日志——面板开着时 3 秒一次，平时不吭声。
+    private func queryGatewayStatus(reason: String) async {
+        let token = console.token
+        let before = console.switchState
+        let outcome = await GatewayCtl.run("status", settings: settings)
+        let applied = console.observed(exitCode: outcome.exitCode, token: token)
+        if !applied, token != console.token {
+            AppLog.info("网关状态查询（\(reason)）回来时开关已经动过，作废（退出码 \(outcome.exitCode)）")
+        } else if console.switchState != before {
+            AppLog.info("网关状态查询（\(reason)）：退出码 \(outcome.exitCode)，开关 \(before) → \(console.switchState)")
+        }
+    }
+
+    /// 停止之后的确认：每 `stopConfirmInterval` 秒查一次，查到「没在跑」或者
+    /// 状态机自己判定「到点了还在跑 = 没关掉」为止。
+    private func confirmGatewayStopped() {
+        gatewayStopConfirm?.cancel()
+        gatewayStopConfirm = Task { @MainActor [weak self] in
+            let started = Date()
+            while !Task.isCancelled, let self, self.console.isConfirmingStop {
+                await self.queryGatewayStatus(reason: "确认停止")
+                guard self.console.isConfirmingStop else { break }
+                // 状态机按 `now` 判超时；万一查询一直没回来，这里也别无限转圈。
+                if Date().timeIntervalSince(started) > GatewayConsole.stopConfirmSeconds + 5 {
+                    AppLog.warn("确认停止：查了 \(Int(GatewayConsole.stopConfirmSeconds + 5)) 秒还没结论")
+                    break
+                }
+                try? await Task.sleep(for: .seconds(GatewayConsole.stopConfirmInterval))
+            }
+            guard let self else { return }
+            if let failure = self.console.failure {
+                AppLog.warn("停止网关没生效：\(failure)")
+            } else if self.console.run == .stopped {
+                AppLog.info("网关已确认停止")
+            }
+            await self.refreshGateway()
+        }
+    }
+
     /// 打开/重启开关之后的「连续催」：每 `connectBurstInterval` 秒喊一次
     /// `reconnectNow`，连上了或者到 `connectBurstSeconds` 就停。`reconnectNow`
     /// 自己是幂等的（正在握手就不动），所以催得勤也不会叠出两条连接。
@@ -669,11 +726,10 @@ final class AppModel: ObservableObject {
         gatewayWatch = Task { @MainActor [weak self] in
             while !Task.isCancelled {
                 guard let self else { return }
-                if self.connection == .connected {
-                    self.console.observedOwnConnection()
+                if self.connection == .connected, let token = self.ownConnectionToken {
+                    self.console.observedOwnConnection(token: token)
                 } else {
-                    let outcome = await GatewayCtl.run("status", settings: self.settings)
-                    self.console.observed(exitCode: outcome.exitCode)
+                    await self.queryGatewayStatus(reason: "后台巡查")
                 }
                 try? await Task.sleep(nanoseconds: 30_000_000_000)
             }

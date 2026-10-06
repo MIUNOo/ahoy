@@ -46,6 +46,12 @@ struct SessionListView: View {
         .onChange(of: model.boundSession?.id) { _, id in
             if let id, openedSessionID != id { openedSessionID = id }
         }
+        // 持续通话中从会话页回到列表 = 挂断（2026-10-06 用户改的规则，见 `SessionPageExit`）。
+        .onChange(of: openedSessionID) { before, after in
+            if SessionPageExit.hangsUp(inCall: model.inCall, openedBefore: before, openedAfter: after) {
+                model.leftSessionPageInCall()
+            }
+        }
         #if os(macOS)
         // 这一页是被「Mac 在控制台时被绑进某个会话」切出来的：上面那个
         // onChange 在它出现之前就已经错过了，这里补推一次。

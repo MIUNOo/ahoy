@@ -932,7 +932,8 @@ final class AppModel: ObservableObject {
     }
 
     /// 退出会话页。**不断连接**：连接是 App 级的，断了就收不到别的会话的
-    /// 状态变化，列表页会停在过期的快照上。
+    /// 状态变化，列表页会停在过期的快照上。（通话中回到列表要挂断，那一下由列表页的
+    /// 导航状态判，见 `SessionPageExit` / `leftSessionPageInCall`。）
     /// 全屏 diff 页要完整 diff（2026-10-02）。取过的不再取；没连上就直接说。
     ///
     /// 回帧（`diff`）落进 `diffLoads`，全屏页盯着它。15 秒还没回来就算失败——
@@ -1402,6 +1403,18 @@ final class AppModel: ObservableObject {
         armCallActivationTimeout()
     }
     #endif
+
+    /// 持续通话中离开了会话页（回到列表）：挂断（2026-10-06，用户改的规则，见
+    /// `SessionPageExit`）。走和「挂断」按钮同一条路：声音当场停、`call_end` 当场发
+    /// （网关据此撤回正在念的播报、`say_abort`），再请 CallKit 收线。
+    func leftSessionPageInCall() {
+        #if os(iOS)
+        guard inCall else { return }
+        MainThreadWatchdog.shared.mark("离开会话页")
+        AppLog.info("通话中离开会话页，挂断（2026-10-06 起：离开会话页 = 挂断）")
+        hangUpCall(why: "离开会话页")
+        #endif
+    }
 
     /// 「挂断」按钮、空闲自动挂断、连接断了——我们自己要挂。
     ///

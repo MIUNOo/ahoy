@@ -118,6 +118,24 @@ enum CallBar {
     }
 }
 
+/// 持续通话中离开会话页 = 挂断（2026-10-06，**用户改的规则**，推翻 2026-10-05
+/// 「离开会话页不挂断」）。用户原话：「有的时候在通话过程中退出会话，即回到会话列表，
+/// 此时还有播报的声音，退出会话就应该进行挂断」。
+///
+/// 判据是会话页的导航状态（iOS 列表页上那个 `openedSessionID`）从「开着某个会话」
+/// 变成「没开」——也就是用户点了返回 / 侧滑回到列表。下面这些都**不算**离开：
+/// - App 切后台、锁屏（导航状态不变）；
+/// - 看全屏 diff（盖上来的 cover，不 pop）；
+/// - 服务端把连接换绑到另一个会话（念另一个会话的汇报 / 请求）、页面跟着跳过去：
+///   导航状态从 A 变成 B，不是变成「没开」；
+/// - 接听回拨时 App 被拉到前台、停在列表页：本来就不在会话页上，没有「离开」这一下；
+///   服务端随后绑定会话、页面推出来，之后再返回列表才挂。
+enum SessionPageExit {
+    static func hangsUp(inCall: Bool, openedBefore: String?, openedAfter: String?) -> Bool {
+        inCall && openedBefore != nil && openedAfter == nil
+    }
+}
+
 /// 右边那个按钮（「按住说话」/「按住打断」）此刻长什么样、按下去发什么。
 struct TalkButtonState: Equatable, Sendable {
     enum Tint: Equatable, Sendable {

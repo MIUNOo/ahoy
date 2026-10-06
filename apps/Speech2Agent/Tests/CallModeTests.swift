@@ -172,4 +172,24 @@ final class CallModeTests: XCTestCase {
     func testDefaultIsTenMinutes() {
         XCTAssertEqual(CallIdleClock.defaultMinutes, 10)
     }
+
+    // ── 通话中离开会话页 = 挂断（2026-10-06，用户改的规则）──
+
+    func testBackToTheListDuringACallHangsUp() {
+        XCTAssertTrue(SessionPageExit.hangsUp(inCall: true, openedBefore: "s1", openedAfter: nil))
+    }
+
+    func testBackToTheListWithoutACallDoesNothing() {
+        XCTAssertFalse(SessionPageExit.hangsUp(inCall: false, openedBefore: "s1", openedAfter: nil))
+    }
+
+    func testServerSwitchingThePageToAnotherSessionKeepsTheCall() {
+        // 念另一个会话的汇报：服务端换绑，页面从 s1 跳到 s2——不是用户离开。
+        XCTAssertFalse(SessionPageExit.hangsUp(inCall: true, openedBefore: "s1", openedAfter: "s2"))
+    }
+
+    func testOpeningAPageFromTheListKeepsTheCall() {
+        // 接听回拨时停在列表页、随后页面被推出来：没有「离开」这一下。
+        XCTAssertFalse(SessionPageExit.hangsUp(inCall: true, openedBefore: nil, openedAfter: "s1"))
+    }
 }

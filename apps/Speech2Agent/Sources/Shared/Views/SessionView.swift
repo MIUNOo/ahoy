@@ -28,6 +28,7 @@ struct SessionView: View {
             CaptureDeadBanner(
                 authorized: model.micAuthStatus == .authorized,
                 captureAlive: model.captureAlive,
+                inCall: model.inCall,
                 onRetry: { model.retryCapture() }
             )
             // 服务端的永久性故障（ASR 配额没了、鉴权不过）。会话页才是用户
@@ -279,6 +280,14 @@ struct SessionView: View {
                         .padding(.vertical, 2)
                         .background(Color.purple.opacity(0.15), in: Capsule())
                         .foregroundStyle(Color.purple)
+                }
+                // 现在从哪出声（2026-10-06）：蓝牙耳机 / 扬声器 / 听筒。
+                if let route = CallBar.routeBadge(model.callRoute) {
+                    Text(route)
+                        .font(.caption2)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .foregroundStyle(.secondary)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)

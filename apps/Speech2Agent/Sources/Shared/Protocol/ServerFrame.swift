@@ -129,3 +129,32 @@ enum ServerFrame: Equatable {
         }
     }
 }
+
+extension ServerFrame {
+    /// 给主线程卡顿检测（`MainThreadWatchdog.mark`）用的一个短名字：只有帧的种类，
+    /// 不带内容——每一帧都要调，拼一整段 transcript 进来不值当。
+    var kindForWatchdog: String {
+        switch self {
+        case .asrPartial: return "asr_partial"
+        case .asrFinal: return "asr_final"
+        case .sayStart: return "say_start"
+        case .sayEnd: return "say_end"
+        case .sayAbort: return "say_abort"
+        case .sessionList: return "session_list"
+        case .sessionEvent: return "session_event"
+        case .transcript: return "transcript"
+        case .permissionRequest: return "permission_request"
+        case .taskEvent: return "task_event"
+        case .report: return "report"
+        case .reportTaken: return "report_taken"
+        case .status: return "status"
+        case .callState: return "call_state"
+        case .autoState: return "auto_state"
+        case .diff: return "diff"
+        case .sessionOp: return "session_op"
+        case .error: return "error"
+        case .unauthorized: return "unauthorized"
+        case .unknown(let type): return "unknown(\(type))"
+        }
+    }
+}

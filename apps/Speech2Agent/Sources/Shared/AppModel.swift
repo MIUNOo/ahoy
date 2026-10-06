@@ -36,6 +36,19 @@ final class AppModel: ObservableObject {
     /// 网络路径变化 → 立刻重连一次（见 `start()`）。
     let network = NetworkWatcher()
     let audio = AudioIO()
+    /// **主线程不碰播放引擎**（2026-10-06，B1「连接卡顿时 App 卡死，退不出会话」）。
+    ///
+    /// 下行音频、`say_start` / `say_end` / `say_abort`、按下说话时清播放缓冲——这几样
+    /// 以前都在主线程上直接调 `AudioIO`，而它们会当场去问 `AVAudioEngine.isRunning`、
+    /// `AVAudioPlayerNode.isPlaying`、`scheduleBuffer`、`player.stop()`。这些调用要拿
+    /// 引擎内部那把锁；`AudioIO` 自己的队列一旦卡在引擎 / 采集栈的某个同步调用里
+    /// （真机两次卡死都是这个形状，见决策记录 B1），主线程跟着排在那把锁后面——
+    /// 整个界面冻住，返回键、挂断键都点不动，只能杀进程。
+    ///
+    /// 现在这几样排到这一条串行队列上：顺序和以前一样（帧序、`say_abort` 在
+    /// `say_end` 之前……全由同一条队列保证），卡住的也只是这条队列——声音没了，
+    /// 界面还活着，退出 / 挂断照样立即生效。
+    private let playbackLane = DispatchQueue(label: "app-playback-lane", qos: .userInitiated)
     /// 终端里每条文字右边那个小喇叭（M7，用户明确要的）。走设备本地的
     /// `AVSpeechSynthesizer`，不碰 WS 协议、不走服务端 TTS —— 取舍写在
     /// `LocalSpeech` 的文件头里。
@@ -189,6 +202,13 @@ final class AppModel: ObservableObject {
     @Published private(set) var callStartedAt: Date?
     /// `call_start` 发出去了没有（等 `didActivate` 才发）。挂断时据此决定要不要发 `call_end`。
     private var callStartSent = false
+    /// 这通电话的 `call_end` 已经发出去了（B1：按下挂断就先发，不等 CallKit 回话）。
+    private var callEndSent = false
+    /// 我们请求挂断之后，CallKit 迟迟不回话时在本地收尾的那个闹钟（B1）。
+    private var hangUpFallback: Task<Void, Never>?
+    /// 通话状态栏上的当前音频路由：「🎧 Bose QC Headphones」「扬声器」「听筒」（2026-10-06）。
+    /// 空 = 还不知道。来自 `AudioIO.onRouteChanged`，接通时先读一次。
+    @Published private(set) var callRoute = ""
     /// 这次 `call_start` 要不要让服务端先应一声（外呼要，接听回拨转过来的不要）。
     private var callGreet = true
     /// 空闲自动挂断的时钟和巡查任务。
@@ -298,6 +318,8 @@ final class AppModel: ObservableObject {
 
     init(settings: AppSettings) {
         self.settings = settings
+        // 主线程卡住超过 2 秒就记一行（B1）：下次再卡死，日志里直接写着卡在哪之后。
+        MainThreadWatchdog.shared.start { AppLog.warn($0) }
         client.$status.assign(to: &$connection)
         client.$lastFailure.assign(to: &$connectionFailure)
         client.onFrame = { [weak self] frame in self?.handle(frame) }
@@ -305,14 +327,19 @@ final class AppModel: ObservableObject {
             guard let self else { return }
             // 只记第一帧。没有这一行的时候，「服务端根本没说」和「说了但我们
             // 没放」在日志上长得一模一样 —— M4 验收时问候语失踪就卡在这。
-            if !loggedFirstAudio {
-                loggedFirstAudio = true
-                // 打的是 `AVAudioEngine.isRunning` 的真值。以前这里打的是
-                // 我们自己维护的一个 Bool，它说「就绪=true」的同时控制台在刷
-                // `Engine is not running` —— 日志骗了人，排查绕了一大圈。
-                AppLog.info("收到第一个下行音频帧 \(data.count) 字节，引擎在跑=\(audio.isEngineRunning)")
+            let first = !loggedFirstAudio
+            loggedFirstAudio = true
+            let audio = self.audio
+            // 播放引擎只在 `playbackLane` 上碰（B1，理由见它的注释）。
+            playbackLane.async {
+                if first {
+                    // 打的是 `AVAudioEngine.isRunning` 的真值。以前这里打的是
+                    // 我们自己维护的一个 Bool，它说「就绪=true」的同时控制台在刷
+                    // `Engine is not running` —— 日志骗了人，排查绕了一大圈。
+                    AppLog.info("收到第一个下行音频帧 \(data.count) 字节，引擎在跑=\(audio.isEngineRunning)")
+                }
+                audio.play(data)
             }
-            audio.play(data)
         }
         client.onReady = { [weak self] in self?.resumeAfterConnect() }
         // 采集活没活着要一路捅到界面上。回调在 AudioIO 自己的队列上来，
@@ -320,6 +347,11 @@ final class AppModel: ObservableObject {
         // 上收到 objectWillChange，运行时紫色警告起步、偶发崩溃收尾。
         audio.onCaptureAliveChanged = { [weak self] alive in
             MainThread.run { self?.captureAlive = alive }
+        }
+        // 音频路由变了（连上 / 断开耳机）：通话状态栏跟着写当前从哪出声（2026-10-06）。
+        // 回调在 AudioIO 自己的队列上来，跳回主线程再改 @Published。
+        audio.onRouteChanged = { [weak self] label in
+            MainThread.run { self?.callRoute = label }
         }
         audio.onFrame = { [weak self] frame in
             // 音频实时线程直接进 WS，不绕 MainActor：20ms 一帧，排一次队
@@ -1063,7 +1095,8 @@ final class AppModel: ObservableObject {
         speech.stop()
         // 顺序要紧：先清本地播放缓冲再发 talk_start。反过来的话，服务端打断
         // 之后那几百毫秒的余音还会响，听起来像「我开口了它还在说」。
-        audio.flushPlayback()
+        // 清缓冲排在播放那条队列上（B1：主线程不碰播放引擎），和已经到的音频同序。
+        flushPlaybackSoon(inCall: false)
         audio.isTalking = true
         asrPartial = ""
         // agent 在干活 / 在等你批准时这一下是「按住打断」（2026-09-28；等你那档
@@ -1088,12 +1121,18 @@ final class AppModel: ObservableObject {
         talkStartedAt = Date()
         isTalking = true
         talkIsCallInterrupt = true
-        audio.flushPlayback(inCall: true)
+        flushPlaybackSoon(inCall: true)
         asrPartial = ""
         client.send(.talkInterrupt)
         AppLog.info("通话中按住打断：停掉 agent 当前任务，开始录新指令")
         noteCallActivity()
         armTalkWatchdog()
+    }
+
+    /// 清播放缓冲，排在 `playbackLane` 上（和下行音频同序；主线程不碰播放引擎，B1）。
+    private func flushPlaybackSoon(inCall: Bool) {
+        let audio = self.audio
+        playbackLane.async { audio.flushPlayback(inCall: inCall) }
     }
 
     func stopTalking(_ release: TalkRelease = .user) {
@@ -1365,11 +1404,36 @@ final class AppModel: ObservableObject {
     #endif
 
     /// 「挂断」按钮、空闲自动挂断、连接断了——我们自己要挂。
+    ///
+    /// **本地先变，网络和系统随后补**（2026-10-06，B1）：这一下点出去，声音当场停、
+    /// `call_end` 当场发（发了就走，不等回执——网络卡着也不耽误界面），然后才请
+    /// CallKit 收线。CallKit 2 秒还没回话（`onContinuousEnded` 没来），本地照样把这通
+    /// 电话收掉，不让「挂断」按钮停在一个按了没反应的状态里。
     func hangUpCall(why: String) {
         #if os(iOS)
         guard inCall else { return }
+        MainThreadWatchdog.shared.mark("挂断：\(why)")
+        // 通话这半边排着的声音立刻清掉；之后到的下行音频（服务端还没收到 call_end
+        // 时推出来的那几十毫秒）也不播。
+        flushPlaybackSoon(inCall: true)
+        audio.endCallAudio(reason: why)
+        sendCallEndIfNeeded()
         calls.endContinuous(why: why)
+        hangUpFallback?.cancel()
+        hangUpFallback = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(2))
+            guard !Task.isCancelled, let self, self.inCall else { return }
+            AppLog.warn("请求挂断 2 秒了 CallKit 还没回话，本地先把这通电话收掉（\(why)）")
+            self.continuousEnded(why: "\(why)（CallKit 没回话，本地收尾）")
+        }
         #endif
+    }
+
+    /// 发 `call_end`（每通电话只发一次）。发了就走：`GatewayClient.send` 不等回执。
+    private func sendCallEndIfNeeded() {
+        guard callStartSent, !callEndSent else { return }
+        callEndSent = true
+        client.send(.callEnd)
     }
 
     /// 通话里有动静（听到你说话、agent 在想/在说、按了键）：空闲时钟拨回现在。
@@ -1383,6 +1447,7 @@ final class AppModel: ObservableObject {
         callSessionID = boundSession?.id
         callGreet = greet
         callStartSent = false
+        callEndSent = false
         // 拨出去那一刻就是「正在接通…」（2026-09-30）：以前写的是「在听你说」，
         // 服务端的问候语一开念又跳成「agent 在说」，状态栏闪一下，门其实一直关着。
         // 接听回拨转过来的那一刻汇报正在念，照旧写「agent 在说」。
@@ -1402,6 +1467,12 @@ final class AppModel: ObservableObject {
         audio.isTalking = true
         client.send(.callStart(greet: callGreet))
         AppLog.info("持续通话开始（\(trigger)，应一声=\(callGreet)），麦克风一直送，服务端 VAD 当门")
+        // 状态栏上写当前从哪出声。读 AVAudioSession 的路由不放在主线程上（B1）。
+        let audio = self.audio
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let label = audio.currentRouteLabel
+            MainThread.run { self?.callRoute = label }
+        }
         armCallIdleWatch()
         armCallCaptureCheck(round: 1)
         startUplinkMeter()
@@ -1411,8 +1482,10 @@ final class AppModel: ObservableObject {
     private func continuousEnded(why: String) {
         guard inCall else { return }
         AppLog.info("持续通话结束：\(why)")
+        hangUpFallback?.cancel()
+        hangUpFallback = nil
         if callStartSent {
-            client.send(.callEnd)
+            sendCallEndIfNeeded()
             // 和按住说话松开时那一行对称：这通电话麦克风一共送出多少、多响。
             let tally = audio.talkTally
             let seconds = callStartedAt.map { Int(Date().timeIntervalSince($0)) } ?? 0
@@ -1430,6 +1503,7 @@ final class AppModel: ObservableObject {
         inCall = false
         callSessionID = nil
         callStartSent = false
+        callEndSent = false
         callStartedAt = nil
         callPhase = .listening
         // 自动批准的状态**不跟着通话清掉**（2026-09-30）：它是服务端的开关，
@@ -1866,6 +1940,7 @@ final class AppModel: ObservableObject {
     // ── 收帧 ────────────────────────────────────────────
 
     private func handle(_ frame: ServerFrame) {
+        MainThreadWatchdog.shared.mark("处理 WS 帧 \(frame.kindForWatchdog)")
         switch frame {
         case .asrPartial(let text):
             asrPartial = text
@@ -1893,11 +1968,13 @@ final class AppModel: ObservableObject {
             // 是灾难，两句都听不清（见 `LocalSpeech` 文件头）。
             speech.stop()
             // 这一句的播放账本从这里清零。规则和读法见 `PlaybackTally`。
-            audio.beginUtterance(text: text)
-            AppLog.info(
-                "服务端开念（\(text.count) 字，引擎在跑=\(audio.isEngineRunning)）："
-                + TerminalRenderer.short(text, limit: 40)
-            )
+            // 和下行音频排在同一条队列上（B1：主线程不碰播放引擎）。
+            let audio = self.audio
+            let short = TerminalRenderer.short(text, limit: 40)
+            playbackLane.async {
+                audio.beginUtterance(text: text)
+                AppLog.info("服务端开念（\(text.count) 字，引擎在跑=\(audio.isEngineRunning)）：" + short)
+            }
             if handoff.sayStarted() {
                 // 等到了，闹钟撤掉。这一行也是「接听 → 出声」那条路上的最后
                 // 一个锚点：它出现了，说明服务端确实在这条连接上念了。
@@ -1908,11 +1985,14 @@ final class AppModel: ObservableObject {
         case .sayAbort(let reason):
             // 「要你批准」念到一半就被决定掉了（2026-09-29）：网关已经停发，
             // 手机上缓冲的那几百毫秒也不许再响。通话里只清通话播放那一侧。
-            AppLog.info(SayAbort.apply(reason: reason, inCall: inCall, to: audio))
+            let audio = self.audio
+            let inCall = self.inCall
+            playbackLane.async { AppLog.info(SayAbort.apply(reason: reason, inCall: inCall, to: audio)) }
         case .sayEnd:
             // **这一行是 B 那条 bug 的判据**：N=0 就分得出是服务端没发还是
             // 我们没播，不用再猜第二次。
-            AppLog.info(audio.utteranceSummary())
+            let audio = self.audio
+            playbackLane.async { AppLog.info(audio.utteranceSummary()) }
             if let close = handoff.sayEnded() { finish(close) }
         case .sessionList(let list):
             book.replaceAll(list)

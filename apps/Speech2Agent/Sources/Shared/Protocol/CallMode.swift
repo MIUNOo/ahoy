@@ -101,6 +101,21 @@ enum CallBar {
     static func autoBadge(_ autoApprove: Bool?) -> String? {
         autoApprove == true ? "自动批准已开" : nil
     }
+
+    /// 状态栏上的当前音频路由（2026-10-06）：「🎧 Bose QC Headphones」「扬声器」「听筒」。
+    /// 还不知道（空串）就不显示。
+    static func routeBadge(_ label: String) -> String? {
+        let trimmed = label.trimmingCharacters(in: .whitespaces)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    /// 「麦克风没活着」横幅的字（2026-10-06）。通话里采集起不来时 `AudioIO` 会在
+    /// 后台慢慢自动重试，用户不用点「重试」，但该知道还有一条退路。
+    static func captureDeadText(inCall: Bool) -> String {
+        inCall
+            ? "麦克风没接上，正在自动重试…也可以挂断改用按住说话"
+            : "麦克风没能启动，只能听不能说"
+    }
 }
 
 /// 右边那个按钮（「按住说话」/「按住打断」）此刻长什么样、按下去发什么。

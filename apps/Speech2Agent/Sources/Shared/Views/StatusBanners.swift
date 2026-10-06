@@ -120,13 +120,15 @@ struct MicPermissionBanner: View {
 struct CaptureDeadBanner: View {
     let authorized: Bool
     let captureAlive: Bool
+    /// 通话里：采集在后台自动重试，字换成「正在自动重试…也可以挂断改用按住说话」。
+    var inCall = false
     let onRetry: () -> Void
 
     var body: some View {
         if TalkGate.showsCaptureDeadBanner(authorized: authorized, captureAlive: captureAlive) {
             HStack(spacing: 8) {
                 Image(systemName: "waveform.badge.exclamationmark")
-                Text("麦克风没能启动，只能听不能说").font(.caption)
+                Text(CallBar.captureDeadText(inCall: inCall)).font(.caption)
                 Spacer()
                 Button("重试", action: onRetry)
                     .font(.caption.weight(.semibold))

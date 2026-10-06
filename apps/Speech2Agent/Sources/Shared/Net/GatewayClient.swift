@@ -85,6 +85,11 @@ final class GatewayClient: ObservableObject {
     private var socket: URLSessionWebSocketTask?
     private var receiveTask: Task<Void, Never>?
     private var reconnectTask: Task<Void, Never>?
+    /// 心跳（2026-10-06，B1「连接卡顿」）：见 `startHeartbeat`。
+    private var heartbeatTask: Task<Void, Never>?
+    /// 隔多久问一次「还活着吗」、多久不回算断。
+    static let heartbeatInterval: Duration = .seconds(10)
+    static let heartbeatTimeout: TimeInterval = 6
     private var attempt = 0
     /// 用户主动断开（退出会话）时置位，防止 `disconnect()` 触发重连。
     private var stopped = false
@@ -137,6 +142,8 @@ final class GatewayClient: ObservableObject {
         if sendBye { send(.bye) }
         receiveTask?.cancel()
         receiveTask = nil
+        heartbeatTask?.cancel()
+        heartbeatTask = nil
         socket?.cancel(with: .goingAway, reason: nil)
         socket = nil
         socketBox.set(nil)
@@ -171,6 +178,69 @@ final class GatewayClient: ObservableObject {
         // 当成连上了、退避从头数 —— 表现是网关关着时 App 每秒重试一次，
         // 永远退不上去。真的连上了要等第一帧回来（见 receiveLoop）。
         receiveTask = Task { [weak self] in await self?.receiveLoop(task) }
+        startHeartbeat(task)
+    }
+
+    /// 心跳（2026-10-06，B1）。**为什么要它**：连接「卡住」而不是「断开」时——
+    /// Wi-Fi / 蜂窝切换、Tailscale 掉线、Mac 睡着——TCP 不会报错，`receive()`
+    /// 就一直挂着，状态卡片照写「已连接」，通话里说什么都石沉大海，要等系统几分钟后
+    /// 才认输。现在每 10 秒发一个 WebSocket ping（网关那头的 websockets 库自动回 pong），
+    /// 6 秒没回就当这条连接死了：掐掉、走正常的退避重连（持续通话会因此照常收线，
+    /// 见 `AppModel.connectionChanged`）。全程不碰主线程以外的东西，也不阻塞它：
+    /// 等 pong 是 `await`，不是同步等待。
+    private func startHeartbeat(_ task: URLSessionWebSocketTask) {
+        heartbeatTask?.cancel()
+        heartbeatTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: Self.heartbeatInterval)
+                guard !Task.isCancelled, let self, self.socket === task else { return }
+                // 还没真连上（等第一帧）时不催：握手超时有 URLSession 自己管。
+                guard self.status == .connected else { continue }
+                let alive = await Self.ping(task, timeout: Self.heartbeatTimeout)
+                guard !Task.isCancelled, self.socket === task else { return }
+                if !alive {
+                    self.heartbeatLost(task)
+                    return
+                }
+            }
+        }
+    }
+
+    /// 发一个 ping，`timeout` 秒内回了 pong 就是活的。
+    private nonisolated static func ping(_ task: URLSessionWebSocketTask, timeout: TimeInterval) async -> Bool {
+        await withCheckedContinuation { continuation in
+            let once = ResumeOnce()
+            task.sendPing { error in
+                if once.claim() { continuation.resume(returning: error == nil) }
+            }
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + timeout) {
+                if once.claim() { continuation.resume(returning: false) }
+            }
+        }
+    }
+
+    /// `withCheckedContinuation` 只许 resume 一次：pong 和超时谁先到算谁。
+    private final class ResumeOnce: @unchecked Sendable {
+        private let lock = NSLock()
+        private var done = false
+        func claim() -> Bool {
+            lock.lock(); defer { lock.unlock() }
+            if done { return false }
+            done = true
+            return true
+        }
+    }
+
+    /// 心跳没回：这条连接当它断了。
+    private func heartbeatLost(_ task: URLSessionWebSocketTask) {
+        AppLog.warn("WS 心跳 \(Int(Self.heartbeatTimeout)) 秒没回，连接卡住了，当它断了重连")
+        lastFailure = .macUnreachable
+        // 先把 socket 摘掉，receiveLoop 被 cancel 唤醒时就认得「不是我这条了」，不会再排一次重连。
+        socket = nil
+        socketBox.set(nil)
+        receiveTask?.cancel()
+        task.cancel(with: .goingAway, reason: nil)
+        scheduleReconnect()
     }
 
     private func receiveLoop(_ task: URLSessionWebSocketTask) async {
@@ -265,6 +335,8 @@ final class GatewayClient: ObservableObject {
         guard !stopped else { return }
         socket = nil
         socketBox.set(nil)
+        heartbeatTask?.cancel()
+        heartbeatTask = nil
         attempt += 1
         // 1、2、4、5、5……（前台）/ 1、2、4、8、16、30、30……（后台）。
         let delay = ReconnectBackoff.delay(attempt: attempt, foreground: isForeground)

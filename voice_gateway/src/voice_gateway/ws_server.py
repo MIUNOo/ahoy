@@ -149,11 +149,20 @@ from .notifier import (
     ReportBroker,
     ReportCutByHangup,
     ReportSpeechFailed,
+    ReportYielded,
     WsNotifier,
 )
 from .recall import KeyDesk, RecallBook, recall_book
 from .registry import CallContext
-from .session import DECISION_STATUSES, REPORT_CUT, CallSession, ReportTopic
+from .session import (
+    DECISION_STATUSES,
+    REPORT_CUT,
+    REPORT_YIELDED,
+    CallSession,
+    ReportTopic,
+    Urgent,
+)
+from .speech_floor import SpeechPriority
 from .speech_policy import report_category
 from .taskclient import (
     AgentSession,
@@ -747,6 +756,14 @@ class AppClient:
             and (data.get("announcement") or "").strip()
             and not data.get("announced")
         ):
+            if status in DECISION_STATUSES:
+                # 要你批准的请求到了（2026-10-06 B3）：正在念的汇报让位，分发器先念它。
+                yield_for = getattr(self.report_tracker, "yield_for_request", None)
+                if callable(yield_for):
+                    try:
+                        yield_for(task_id)
+                    except Exception:
+                        log.exception("让位给请求失败", task=task_id)
             try:
                 await self.on_report_expected(task_id)
             except Exception:
@@ -919,6 +936,10 @@ class AppClient:
         if spoken == REPORT_CUT:
             # 念到一半挂断了（2026-09-30 问题 2）：没销账，交给分发器留到下一通电话。
             raise ReportCutByHangup(item)
+        if spoken == REPORT_YIELDED:
+            # 给一条刚到的「要你批准」让了位（2026-10-06 B3）：没销账，分发器先念请求、
+            # 再把这条从头念一遍。
+            raise ReportYielded(item)
         if spoken is False:
             # 合成彻底失败（2026-09-29 第七轮）：没销账。交给分发器按退避重念——
             # 返回 False 的话它会转头去 Bark 推通知，可用户就在 App 上，缺的是声音。
@@ -991,6 +1012,9 @@ class AppClient:
             await self.play_report(item)
         except ReportCutByHangup:
             log.info("直接取的播报念到一半挂断了，留在队列里", task=task_id)
+        except ReportYielded:
+            log.info("直接取的播报给请求让了位，留在队列里，分发器会再念", task=task_id)
+            poke_dispatcher()
         except ReportSpeechFailed:
             # 没分发器在管这一次：稿子没销账，还在队列里，分发器下一轮会接着试。
             log.warning("直接取的播报没念出来（合成失败），留在队列里", task=task_id)
@@ -1623,7 +1647,10 @@ class DecisionFeedback:
         confirmation = self.local_confirmation(task_id, kind)
         if confirmation is None or not session.call_active:
             return
-        task = asyncio.create_task(session.say(confirmation), name="decision-confirm")
+        # 决策确认是最高一档（2026-10-06 B3）：插到最前面，正在念的汇报 / 进度 / 重听让位。
+        task = asyncio.create_task(
+            session.say(confirmation, priority=SpeechPriority.CONFIRM), name="decision-confirm"
+        )
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
 
@@ -1687,7 +1714,12 @@ def app_dtmf_handler(
                 # 没有、网关这头有没有抛（2026-09-30）。
                 await client.send_auto_state()
         decided = router.take_decision()
-        return feedback.dtmf_reply(reply, decided)
+        spoken = feedback.dtmf_reply(reply, decided)
+        if spoken and (decided is not None or digit == "5"):
+            # 做成了决定、或者切了自动批准开关：这句是决策确认（2026-10-06 B3），
+            # 最高一档，正在念的汇报 / 进度 / 重听让位。
+            return Urgent(spoken)
+        return spoken
 
     return handle
 

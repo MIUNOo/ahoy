@@ -107,6 +107,18 @@ class ReportCutByHangup(Exception):
         self.item = item
 
 
+class ReportYielded(Exception):
+    """这条汇报念着的时候，一条「要你批准」到了，汇报让了位（2026-10-06 B3）。
+
+    没销账、不算失败，也不进冷却：分发器立刻再看一轮，先念请求（队列按优先级排，
+    请求在汇报前面），再把这条汇报从头念一遍——汇报是新信息，被打断不能就丢了。
+    """
+
+    def __init__(self, item: PendingAnnouncement) -> None:
+        super().__init__(f"汇报给请求让位：{item.task_id}")
+        self.item = item
+
+
 class ReportTarget(Protocol):
     """一条能响铃、能念播报的 App 连接。
 

@@ -41,6 +41,7 @@ from .gate import (
     voice_gate_open,
 )
 from .registry import CallContext
+from .speech_floor import SpeechFloor, SpeechPriority, Turn
 from .transport import (
     AudioIn,
     CallEnd,
@@ -192,11 +193,25 @@ ECHO_DROPPED_NOTICE = "刚才录到的像是 agent 自己念的话（回声）�
 # CallSession.report 的返回值之一：汇报念到一半挂断了（2026-09-30 问题 2）。没销账，
 # 也不是合成失败——ws_server 据此抛 ReportCutByHangup，分发器留着它等下一通电话。
 REPORT_CUT = "cut"
+# 另一个返回值（2026-10-06 B3）：念着的汇报给一条刚到的「要你批准」让了位
+# （:meth:`CallSession.yield_for_request`）。没销账，ws_server 据此抛 ReportYielded，
+# 分发器先念请求、再把这条汇报从头念一遍。
+REPORT_YIELDED = "yielded"
+
+
+class Urgent(str):
+    """按键回话里的「决策确认」（2026-10-06 B3）。
+
+    ``dtmf_handler`` 回这个（而不是普通 ``str``）= 这句是用户刚做的决定的即时反馈：
+    最高档（:attr:`SpeechPriority.CONFIRM`），排队插到最前面，正在念的汇报 / 请求 /
+    进度 / 重听让位。普通 ``str`` 照旧是一般回话（:attr:`SpeechPriority.REPLY`）。
+    """
 
 # 汇报念着的时候也当场处理的按键（2026-09-30）。5 是自动批准开关：App 会话页上
 # 它是个切换按钮，按下去就要看到服务端切没切——押到一段二十几秒的汇报念完才切，
-# 按钮只能干等、或者先弹回去再跳过来。开关本身当场切；回话（「自动批准已打开…」）
-# 走 say() 的播放锁，照样排在这段汇报后面念，不抢音频通道。
+# 按钮只能干等、或者先弹回去再跳过来。开关本身当场切。回话（「自动批准已打开…」）：
+# App 路径上是决策确认（:class:`Urgent`，2026-10-06 B3）——打断这段汇报先念，汇报
+# 排回去从头再念；回的是普通 str（SIP 那条老路）就照旧排在汇报后面念。
 IMMEDIATE_DIGITS = frozenset({"5"})
 
 # 按 3 听进度 / 按 0 重听（2026-10-01 第九轮）。这两个键的回话不是按下那一刻就拼好
@@ -571,7 +586,11 @@ class CallSession:
         self._deferred_digit: str | None = None
         # 按键在读音频的任务里到达，语音回复在另一个任务里产生。没有锁的话
         # 两边会同时往同一路通话里推音频，听起来就是两个声音叠在一起。
-        self._speaking = asyncio.Lock()
+        # 2026-10-06 B3：换成带优先级的「话筒」——决策确认 > 回话 > 要你批准 > 汇报 >
+        # 进度 / 重听，高的能打断正在念的低的（规则表见 speech_floor 模块）。
+        self._speaking = SpeechFloor(on_preempt=self._note_preempt)
+        # 上一次 _say_locked 是不是给更要紧的话让了位（停在半路）。
+        self._last_say_preempted = False
         self._barge_in_enabled = barge_in_enabled
         # 回电播报用：开场白（即播报稿）念完之后才算真正播报过，
         # 在这里回调去销账。呼叫没接通或播放失败时不会触发，任务留在队列里重试。
@@ -692,41 +711,86 @@ class CallSession:
         就再也没人念。现在不销，返回 False，由上层（分发器）有限次重试。
 
         返回：这段话算不算送到了（False 只在合成彻底失败时）。
+
+        **让位**（2026-10-06 B3）：要你批准的请求排在 :attr:`SpeechPriority.REQUEST`，
+        汇报排在 :attr:`SpeechPriority.REPORT`。念着的时候来了更要紧的话（决策确认；
+        汇报还会被请求打断），这一遍停下，**不丢**——排回队里，等那句念完从头再念
+        （汇报 / 请求是新信息，不能因为被插了一句就没了）。让给一条还没排进来的请求
+        （:meth:`yield_for_request`）时整条交还给分发器，返回 :data:`REPORT_YIELDED`。
         """
         spoken = True
         cut = False
+        yielded = False
+        priority = (
+            SpeechPriority.REQUEST
+            if topic is not None and topic.is_decision
+            else SpeechPriority.REPORT
+        )
+        label = "请求" if priority is SpeechPriority.REQUEST else "汇报"
         try:
-            async with self._speaking:
-                if topic is not None and topic.stale:
-                    self._log.info(
-                        "这条播报开念之前就过时了，不念",
-                        t=self._t,
-                        task=topic.task_id,
-                        念的是=topic.status,
-                        原因=topic.reason,
-                    )
-                else:
-                    # restartable：念着的时候按 0 = 从头重念这一条（2026-10-01）。
-                    spoken = await self._say_locked(
-                        text, topic=topic, ended=ended, remember=remember, restartable=True
-                    )
-                    cut = self._last_say_cut
-                if topic is not None:
-                    if topic.stale and topic.confirmation and not cut:
-                        confirmation = topic.confirmation
-                        topic.generic = False  # 开念了，不再换
+            while True:
+                async with self._speaking.turn(priority, label) as turn:
+                    preempted = False
+                    if topic is not None and topic.stale:
                         self._log.info(
-                            "念决定确认", t=self._t, task=topic.task_id, 稿子=confirmation
+                            "这条播报开念之前就过时了，不念",
+                            t=self._t,
+                            task=topic.task_id,
+                            念的是=topic.status,
+                            原因=topic.reason,
                         )
-                        await self._say_locked(confirmation)
-                    # 从这一刻起再撤回它，确认句就没人替它念了（见 retract 的返回值）。
-                    topic.closed = True
+                    elif turn.preempted.is_set():
+                        # 刚轮到它就有更要紧的话要念（还没开口）。
+                        preempted = True
+                    else:
+                        # restartable：念着的时候按 0 = 从头重念这一条（2026-10-01）。
+                        spoken = await self._say_locked(
+                            text,
+                            topic=topic,
+                            ended=ended,
+                            remember=remember,
+                            restartable=True,
+                            turn=turn,
+                        )
+                        cut = self._last_say_cut
+                        preempted = self._last_say_preempted
+                    if preempted and not (topic is not None and topic.stale) and not cut:
+                        if turn.yielded:
+                            self._log.info(
+                                f"这条{label}让给马上要念的请求，交还分发器，请求念完再从头念",
+                                t=self._t,
+                            )
+                            yielded = True
+                            break
+                        self._log.info(
+                            f"这条{label}被更要紧的话打断，排回去，等那句念完从头再念",
+                            t=self._t,
+                            让给=turn.preempted_by.name if turn.preempted_by else None,
+                        )
+                        continue
+                    if topic is not None:
+                        if topic.stale and topic.confirmation and not cut:
+                            confirmation = topic.confirmation
+                            topic.generic = False  # 开念了，不再换
+                            # 接在这一轮里念的确认句就是决策确认那一档，谁也不打断它。
+                            turn.priority = SpeechPriority.CONFIRM
+                            self._log.info(
+                                "念决定确认", t=self._t, task=topic.task_id, 稿子=confirmation
+                            )
+                            await self._say_locked(confirmation, turn=turn)
+                        # 从这一刻起再撤回它，确认句就没人替它念了（见 retract 的返回值）。
+                        topic.closed = True
+                    break
             await self._publish_call_state()
         finally:
             self._report_in_progress = False
             if topic is not None:
                 topic.closed = True
         stale = topic is not None and topic.stale
+        if yielded and not stale:
+            # 没销账、也不算失败：分发器先念那条请求，再把它从头念一遍。
+            await self._flush_deferred_digit()
+            return REPORT_YIELDED
         if cut and not stale:
             # 挂断时没念完（2026-09-30 问题 2）：不销账——用户没听完，不能算念过；
             # 也不算合成失败（不转去重念 / 响铃），交给分发器等他重拨进来接着念。
@@ -939,8 +1003,12 @@ class CallSession:
         *,
         topic: ReportTopic | None = None,
         call_ended: asyncio.Event | None | object = ...,
+        priority: SpeechPriority = SpeechPriority.REPLY,
     ) -> None:
         """合成并播放一段话，边合成边播，全程可被打断。
+
+        ``priority``（2026-10-06 B3）：这句排在哪一档。默认是一般回话（问候、回执、
+        按键的其他回话）；决策确认传 :attr:`SpeechPriority.CONFIRM`。
 
         **念完必打一行账**（M7）：真机上反复出现「文字出来了、声音没有」，
         而「TTS 一个字节都没合成」和「合成了但没传到手机上」在日志里长得一模
@@ -960,8 +1028,8 @@ class CallSession:
             ended = self._call_ended_event if self._call_active else None
         else:
             ended = call_ended  # type: ignore[assignment]
-        async with self._speaking:
-            await self._say_locked(text, topic=topic, ended=ended)
+        async with self._speaking.turn(priority, text[:20]) as turn:
+            await self._say_locked(text, topic=topic, ended=ended, turn=turn)
         await self._publish_call_state()
 
     async def _say_locked(
@@ -973,8 +1041,13 @@ class CallSession:
         audio: bytes | None = None,
         remember: Callable[[bytes], None] | None = None,
         restartable: bool = False,
+        turn: Turn | None = None,
     ) -> bool:
         """:meth:`say` 的本体，调用方已经拿着播放锁。
+
+        ``turn``（2026-10-06 B3）：调用方拿着的那一轮话筒。更要紧的话来了（``turn.preempted``），
+        这句当场停、给 App 发 ``say_abort``；之后怎么办（丢掉 / 排回去从头念）由调用方看
+        :attr:`_last_say_preempted` 决定。
 
         返回 False 只有一种情况：TTS 合成彻底失败（重连重试都用完了）。被打断、
         被撤回、到了花费上限只出文字、语音合成永久不可用（额度用完，2026-10-03）只出文字、
@@ -987,6 +1060,8 @@ class CallSession:
         合成不重来、不多花一个字。
         """
         self._last_say_cut = False
+        self._last_say_preempted = False
+        preempt = turn.preempted if turn is not None else None
         if not text.strip():
             self._log.warning("没有内容可念", t=self._t)
             return True
@@ -1047,7 +1122,7 @@ class CallSession:
         try:
             while True:
                 result = await self._play_retractable(
-                    source.reader(), topic, cut=cut, restart=restart
+                    source.reader(), topic, cut=cut, restart=restart, preempt=preempt
                 )
                 if (
                     restart is not None
@@ -1103,6 +1178,13 @@ class CallSession:
             self._last_say_end = time.monotonic()
             hung_up = cut.is_set() and result is not PlaybackResult.COMPLETED
             stale = topic is not None and topic.stale
+            preempted = (
+                preempt is not None
+                and preempt.is_set()
+                and result is not PlaybackResult.COMPLETED
+                and not stale
+                and not hung_up
+            )
             if stale:
                 # 这句作废了：App 那边已经缓冲的也不许再响（say_end 之前到）。
                 await self._notify_say_abort(topic.reason or "这句说的事已经过去了")
@@ -1112,13 +1194,25 @@ class CallSession:
                 self._log.info("挂断了，这句没念完就停", t=self._t, 稿子=text[:30])
                 await self._notify_say_abort("挂断了")
                 self.player.drop_playout()
+            elif preempted:
+                # 更要紧的话来了（2026-10-06 B3）：当场停、App 那边缓冲的清掉，话筒让出去。
+                self._log.info(
+                    "有更要紧的话，这句让位",
+                    t=self._t,
+                    稿子=text[:30],
+                    让给=turn.preempted_by.name if turn and turn.preempted_by else None,
+                )
+                await self._notify_say_abort("让位给更要紧的话")
+                self.player.drop_playout()
             self._last_say_cut = hung_up
+            self._last_say_preempted = preempted
             if (
                 remember is not None
                 and result is PlaybackResult.COMPLETED
                 and source.complete
                 and not stale
                 and not hung_up
+                and not preempted
                 and source.chunks
             ):
                 # 从头到尾念完了：音频交回去，下次重听直接回放（2026-10-01）。
@@ -1158,6 +1252,7 @@ class CallSession:
         *,
         cut: asyncio.Event | None = None,
         restart: asyncio.Event | None = None,
+        preempt: asyncio.Event | None = None,
     ) -> PlaybackResult:
         """播一句可能中途作废的话：播报过时撤回了、或者挂断了，就停，不等念完。
 
@@ -1166,7 +1261,11 @@ class CallSession:
         之前播放器自己看到打断就停（那时一个字都还没出去）。
         """
         play = asyncio.create_task(self.player.play_stream(chunks), name="say-play")
-        waits = [e for e in ((topic.retracted if topic is not None else None), cut) if e is not None]
+        waits = [
+            e
+            for e in ((topic.retracted if topic is not None else None), cut, preempt)
+            if e is not None
+        ]
         stoppers = {asyncio.create_task(e.wait(), name="say-stop") for e in waits}
         restarter = (
             asyncio.create_task(restart.wait(), name="say-restart") if restart is not None else None
@@ -1507,7 +1606,11 @@ class CallSession:
             self._log.exception("按键处理失败", digit=digit)
             reply = "抱歉，这个按键没处理成功。"
         if reply:
-            await self.say(reply, call_ended=ended)
+            # 决策确认（Urgent）最高档：插到最前面，正在念的汇报 / 进度 / 重听让位。
+            priority = (
+                SpeechPriority.CONFIRM if isinstance(reply, Urgent) else SpeechPriority.REPLY
+            )
+            await self.say(str(reply), call_ended=ended, priority=priority)
 
     async def _on_lazy_digit(self, digit: str, ended: asyncio.Event | None) -> None:
         """按 3 / 按 0（2026-10-01 第九轮）。规则表见决策记录第九轮。
@@ -1551,7 +1654,9 @@ class CallSession:
             and time.monotonic() < deadline
         ):
             await asyncio.sleep(0.02)
-        async with self._speaking:
+        # 进度 / 重听是最低一档（2026-10-06 B3）：汇报、请求、决策确认来了都让它们先念；
+        # 正在念的时候被它们打断就**丢掉**（是回顾，想听再按），不排回去。
+        async with self._speaking.turn(SpeechPriority.RECALL, f"按 {digit}") as turn:
             self._lazy_queued.discard(digit)
             if ended is not None and ended.is_set():
                 self._log.info("按键是在刚挂断的那通电话里按的，回话不念了", t=self._t, digit=digit)
@@ -1566,6 +1671,13 @@ class CallSession:
                     item = SpeechItem(LAZY_KEY_FAILED, restartable=False)
                 if item is None or not item.text.strip():
                     return
+                if turn.preempted.is_set():
+                    self._log.info(
+                        "还没开念就有更要紧的话，这次的进度 / 重听丢掉（想听再按）",
+                        t=self._t,
+                        digit=digit,
+                    )
+                    return
                 topic = item.topic
                 if topic is not None:
                     self.track_report(topic)
@@ -1576,19 +1688,56 @@ class CallSession:
                     audio=item.audio,
                     remember=item.remember,
                     restartable=item.restartable,
+                    turn=turn,
                 )
+                if self._last_say_preempted:
+                    self._log.info(
+                        "进度 / 重听被更要紧的话打断，丢掉（想听再按）", t=self._t, digit=digit
+                    )
+                    return
                 cut = self._last_say_cut
                 if topic is not None and topic.stale and topic.confirmation and not cut:
                     # 念的是「在等你批准」、途中决定了：同一把锁里紧跟确认句。
                     topic.generic = False
+                    turn.priority = SpeechPriority.CONFIRM
                     self._log.info("念决定确认", t=self._t, task=topic.task_id, 稿子=topic.confirmation)
-                    await self._say_locked(topic.confirmation)
+                    await self._say_locked(topic.confirmation, turn=turn)
             finally:
                 self._lazy_current = None
                 if topic is not None:
                     topic.closed = True
                     self.untrack_report(topic)
         await self._publish_call_state()
+
+    def _note_preempt(self, turn: Turn, by: SpeechPriority) -> None:
+        """话筒要求 ``turn`` 让位（:class:`SpeechFloor` 的回调）。念的那一边自己停。"""
+        self._log.info(
+            "有更要紧的话要念，正在念的这句让位",
+            t=self._t,
+            正在念=f"{turn.priority.name}·{turn.label}",
+            新来的=by.name,
+        )
+
+    def yield_for_request(self, task_id: str | None) -> bool:
+        """有一条「要你批准」马上要念（task 事件先到了，2026-10-06 B3）：正在念（或排着
+        等念）的**汇报**让位。
+
+        分发器一次只送一条：它正卡在这条汇报上，请求要等汇报让出来才会被分发。所以这里
+        不是原地排队，而是让汇报停下、整条交还给分发器（:data:`REPORT_YIELDED`），分发器
+        先念请求、再把汇报从头念一遍。进度 / 重听不归这里：请求排进来时自然打断它们。
+        """
+        floor = self._speaking
+        candidates = [floor.holder, *floor.waiting]
+        for turn in candidates:
+            if turn is None or turn.priority is not SpeechPriority.REPORT:
+                continue
+            if not self._report_in_progress:
+                return False
+            turn.yielded = True
+            self._log.info("要你批准的请求马上要念，正在念的汇报让位", t=self._t, task=task_id)
+            floor.preempt(turn, SpeechPriority.REQUEST)
+            return True
+        return False
 
     def retract_progress(self, task_id: str | None, status: str | None) -> None:
         """按 3 念的进度说的那个任务换了状态（做完了、出错了、又要批准了）：撤回，

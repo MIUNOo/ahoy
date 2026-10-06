@@ -66,8 +66,14 @@ from collections.abc import Awaitable, Callable
 
 import structlog
 
-from .notifier import MAX_ANNOUNCE_ATTEMPTS, Notifier, ReportCutByHangup, ReportSpeechFailed
-from .speech_policy import DONE, ERROR, report_category
+from .notifier import (
+    MAX_ANNOUNCE_ATTEMPTS,
+    Notifier,
+    ReportCutByHangup,
+    ReportSpeechFailed,
+    ReportYielded,
+)
+from .speech_policy import APPROVAL, DONE, ERROR, report_category
 from .taskclient import PendingAnnouncement, TaskClient, TaskServerError
 
 log = structlog.get_logger(__name__)
@@ -177,6 +183,11 @@ class AnnouncementDispatcher:
         self._forget_gone_retries(pending)
         if not pending:
             return 0
+        # 要你批准的请求排在汇报前面（2026-10-06 B3，优先级表见决策记录）：两条同时在等时
+        # 先念请求；同一档保持 task-server 给的先后。
+        pending = sorted(
+            pending, key=lambda item: 0 if report_category(item.status) == APPROVAL else 1
+        )
 
         # 通道可用性每轮问一次，和具体哪条播报无关（SIP 要问一次 ARI，
         # 逐条问就是每轮 N 次 HTTP）。一条都不可用就整轮不做事。
@@ -239,6 +250,13 @@ class AnnouncementDispatcher:
                     delivered = await channel.notify(item)
                 except ReportCutByHangup:
                     self._hold_for_next_call(item)
+                    return 0
+                except ReportYielded:
+                    # 给刚到的请求让了位（2026-10-06 B3）：不进冷却，马上再看一轮——
+                    # 请求排在前面先念，这条随后从头再念。
+                    log.info("汇报给请求让位，马上再看一轮", task=item.task_id)
+                    self._last_attempt.pop(key, None)
+                    self._wake.set()
                     return 0
                 except ReportSpeechFailed:
                     # 念了，没念出来：不销账、不转下一条通道，按退避重念。

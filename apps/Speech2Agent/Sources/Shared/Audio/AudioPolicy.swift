@@ -324,6 +324,18 @@ enum CaptureRecoveryPolicy {
     /// 引擎输入没救的机器上，兜底是唯一的采集路——放弃它等于整通电话听不见。
     static func keepTryingAfterFailure(engineInputHopeless: Bool) -> Bool { engineInputHopeless }
 
+    /// 用户开口（`isTalking = true`：按住说话、按住打断、持续通话开始送麦克风）那一刻，
+    /// 要不要把兜底采集从头再来一轮（2026-10-06）。
+    ///
+    /// 以前兜底一旦停了手，只有进会话页 / 点「重试」才会再起——持续通话里两样都
+    /// 没人做，用户只能挂断、退出会话再进。现在：引擎输入没救（兜底是唯一的采集路）、
+    /// 而它停了手或者压根没在跑，开口就重来；在跑的交给巡查（`CaptureFlowPolicy`
+    /// 的 `urgent`），不在这一刻去拆它。
+    static func newRoundOnTalk(engineInputHopeless: Bool, gaveUp: Bool, captureRunning: Bool) -> Bool {
+        guard engineInputHopeless else { return false }
+        return gaveUp || !captureRunning
+    }
+
     /// `didActivate` 那一刻要不要当场起兜底采集。采集在跑（哪怕还在送全 0）就交给
     /// 断流巡查（`CaptureFlowPolicy`），不在这一刻去拆它。
     static func startOnActivation(
@@ -547,7 +559,10 @@ enum CallKitAudioPolicy {
     ///
     /// **唯一的例外**是 `didActivate` 那一刻的输出 override（系统刚把会话交给
     /// 我们、路由正要定下来），它由 `AudioIO.applyCallKitOutputRoute()` 单独走，
-    /// 只做一次，不经过这道闸。
+    /// 只做一次，不经过这道闸。**戴着耳机时这一次也不做**（2026-10-06，见
+    /// `AudioRoutePolicy`）。另有一处同类例外：通话中耳机断开、系统掉回听筒时把外放
+    /// 补回来（用户在系统界面里手选过输出就不补）——同样只是 override 输出口，
+    /// 不 setCategory、不 setActive。
     static func mayTouchSession(callKitOwnsSession: Bool) -> Bool { !callKitOwnsSession }
 
     /// **通话期间能不能动音频图**（stop/start、换实例、装 tap）。
@@ -1158,8 +1173,32 @@ enum CaptureFlowPolicy {
     static let startupGraceSeconds: TimeInterval = 1.5
     /// 两次重启至少隔这么久——系统真在打断（来了一通真电话）时别原地打转。
     static let minRestartInterval: TimeInterval = 3.0
-    /// 连着重启这么多次还是没块，就不再自动试了（等用户下一次按下再来一轮）。
+    /// 快档：连着这么多次是按 `minRestartInterval`（3 秒）一次地试。
+    ///
+    /// **以前这里是「试满 5 次就永久停手」**（2026-10-06 改）：停手之后只有用户
+    /// 按下「按住说话」/ 点「重试」/ 进会话页才会再来一轮。而持续通话里没人按
+    /// 按钮——采集一旦在通话里停了手，整通电话就再也没人去救，只能挂断、退出
+    /// 会话再进（进会话页那一下 `startInput()` 才把它重开）。真机 19:53:56、
+    /// 01:20:56、01:44:43 都停在这儿：通话刚挂断、系统还攥着麦克风那十几秒里
+    /// 快档 5 次全撞上「运行时出错」，之后哪怕麦克风早就回来了也没人再试。
+    /// 现在快档用完转慢档（`slowRestartInterval` 一次，再试 `maxSlowRestarts` 次），
+    /// 两档都用完才停手；停手之后用户一开口（`isTalking = true`）、换路由、
+    /// 接通、回前台都会从头再来一轮。
     static let maxRestartsInARow = 5
+    /// 慢档：快档用完之后隔多久再试一次。
+    static let slowRestartInterval: TimeInterval = 10
+    /// 慢档最多再试几次（10 秒一次，约 3 分钟）。
+    static let maxSlowRestarts = 18
+    /// 两档加起来最多自动试几次，到了才停手。
+    static var maxTotalRestarts: Int { maxRestartsInARow + maxSlowRestarts }
+
+    /// 已经连着重起了 `restartsInARow` 次，下一次至少要隔多久。
+    static func restartInterval(afterRestarts restartsInARow: Int) -> TimeInterval {
+        restartsInARow < maxRestartsInARow ? minRestartInterval : slowRestartInterval
+    }
+
+    /// 快档用完了没有：用完了就该让用户看见「麦克风没接上、还在重试」。
+    static func inSlowPhase(restartsInARow: Int) -> Bool { restartsInARow >= maxRestartsInARow }
     /// 块照来、内容却连着全 0 这么久，就当断流重起。真麦克风的底噪不会是 0。
     static let zeroSilenceSeconds: TimeInterval = 1.5
 
@@ -1198,8 +1237,8 @@ enum CaptureFlowPolicy {
             // 安静房间里也有几十个 LSB 的底噪，不会连着 1.5 秒全 0；但万一某台
             // 机器的降噪真把静音压成了 0，重起几次没用就别再折腾，更不能判死
             // （判死会把「按住说话」置灰）。
-            if restartsInARow >= maxRestartsInARow { return .wait }
-            if let since = sinceLastRestart, since < minRestartInterval { return .wait }
+            if restartsInARow >= maxTotalRestarts { return .wait }
+            if let since = sinceLastRestart, since < restartInterval(afterRestarts: restartsInARow) { return .wait }
             return .restart(String(format: "音频块在来，但连着 %.1f 秒全是 0（系统电话刚切换过，麦克风没接回来）", zero))
         }
         // 刚起来还没出第一块：给它一点时间。
@@ -1214,10 +1253,12 @@ enum CaptureFlowPolicy {
         } else {
             why = String(format: "采集会话起来 %.1f 秒了，一块音频都没来过", sinceStart)
         }
-        if restartsInARow >= maxRestartsInARow && !urgent {
+        if restartsInARow >= maxTotalRestarts && !urgent {
             return .giveUp(why + "；已经连着重启 \(restartsInARow) 次都没用")
         }
-        if let since = sinceLastRestart, since < minRestartInterval, !urgent { return .wait }
+        if let since = sinceLastRestart, since < restartInterval(afterRestarts: restartsInARow), !urgent {
+            return .wait
+        }
         return .restart(why)
     }
 }
@@ -1989,5 +2030,196 @@ struct CaptureFlow: Equatable {
         buffers = 0
         silentSince = nil
         lastLevelAt = nil
+    }
+}
+
+// ── 耳机 / 蓝牙路由（2026-10-06）────────────────────────
+
+/// 一个音频端口是什么。从 `AVAudioSession.Port.rawValue` 翻过来——这个文件不许
+/// import AVFoundation，所以按字符串认（`AudioIO.routeSnapshot()` 负责喂）。
+enum AudioPortKind: Equatable {
+    case speaker
+    case receiver
+    case builtInMic
+    case bluetoothHFP
+    case bluetoothA2DP
+    case bluetoothLE
+    case wiredHeadphones
+    case wiredHeadsetMic
+    case carAudio
+    case usbAudio
+    case other(String)
+
+    init(rawPortType raw: String) {
+        switch raw {
+        case "Speaker": self = .speaker
+        case "Receiver": self = .receiver
+        case "MicrophoneBuiltIn": self = .builtInMic
+        case "BluetoothHFP": self = .bluetoothHFP
+        case "BluetoothA2DPOutput": self = .bluetoothA2DP
+        case "BluetoothLE": self = .bluetoothLE
+        case "Headphones": self = .wiredHeadphones
+        case "MicrophoneWired": self = .wiredHeadsetMic
+        case "CarAudio": self = .carAudio
+        case "USBAudio": self = .usbAudio
+        default: self = .other(raw)
+        }
+    }
+
+    /// 戴在身上 / 插着的那类设备：蓝牙耳机、有线耳机、车载、USB 声卡。
+    /// 有它在，播报和麦克风就该走它，不许我们强行改成外放。
+    var isHeadset: Bool {
+        switch self {
+        case .bluetoothHFP, .bluetoothA2DP, .bluetoothLE, .wiredHeadphones, .wiredHeadsetMic,
+             .carAudio, .usbAudio:
+            return true
+        case .speaker, .receiver, .builtInMic, .other:
+            return false
+        }
+    }
+}
+
+/// 此刻的路由：系统真在用的输出、输入，以及能选的输入（蓝牙耳机连着但还没被
+/// 选上时只出现在这里）。
+struct AudioRouteSnapshot: Equatable {
+    var outputs: [AudioPortKind]
+    var inputs: [AudioPortKind]
+    var availableInputs: [AudioPortKind]
+
+    init(outputs: [AudioPortKind], inputs: [AudioPortKind] = [], availableInputs: [AudioPortKind] = []) {
+        self.outputs = outputs
+        self.inputs = inputs
+        self.availableInputs = availableInputs
+    }
+
+    /// 有没有耳机（蓝牙 / 有线）连着：正在用的输出里有，或者能选的输入里有。
+    ///
+    /// **两边都要看**：`overrideOutputAudioPort(.speaker)` 生效之后 `outputs` 就只剩
+    /// 扬声器了，耳机只在 `availableInputs` 里还看得见（真机 2026-10-06 12:10:17，
+    /// 之前 `BluetoothHFP:Bose QC Headphones`、之后 `Speaker:扬声器`）。
+    var headsetConnected: Bool {
+        outputs.contains(where: \.isHeadset) || inputs.contains(where: \.isHeadset)
+            || availableInputs.contains(where: \.isHeadset)
+    }
+
+    /// 输出此刻在耳机上。
+    var outputOnHeadset: Bool { outputs.contains(where: \.isHeadset) }
+}
+
+/// 路由变化的原因（`AVAudioSession.RouteChangeReason` 里我们关心的那几种）。
+enum AudioRouteChangeKind: Equatable {
+    /// 新设备插上 / 连上（耳机、蓝牙）。
+    case newDevice
+    /// 设备拔了 / 断开。
+    case oldDeviceGone
+    /// 有人 override 了输出——我们自己，或者用户在系统通话界面里点了扬声器 / 听筒 / AirPods。
+    case override
+    /// 其他（category 变化、配置变化、唤醒……）。
+    case other
+
+    /// `AVAudioSession.RouteChangeReason.rawValue`：1 新设备、2 旧设备不可用、4 override。
+    init(rawReason: UInt) {
+        switch rawReason {
+        case 1: self = .newDevice
+        case 2: self = .oldDeviceGone
+        case 4: self = .override
+        default: self = .other
+        }
+    }
+}
+
+/// 播报和麦克风走哪条路（2026-10-06，用户：「我用蓝牙耳机通话，播报和麦克风还是走
+/// 手机扬声器」）。
+///
+/// **病根**：`didActivate` 那一刻无条件 `overrideOutputAudioPort(.speaker)`。真机
+/// 12:10:17 日志：override 之前 `currentRoute.outputs=[BluetoothHFP:Bose QC
+/// Headphones]`、之后 `[Speaker:扬声器]`，兜底采集的输入格式也从 16k（HFP）变成
+/// 48k（机身麦克风）——`.playAndRecord` 下 override 到扬声器是连麦克风一起换成机身的。
+///
+/// **外放这个意图保留**：没戴耳机时通话默认是听筒，而用户十有八九没把手机贴在
+/// 耳朵上，听筒出来的声音小得像没声音——所以没耳机时照旧外放。但它不许压过耳机。
+///
+/// **用户在系统通话界面里手选的输出要尊重**：选过之后（一次不是我们发起的
+/// `.override`），这通电话里我们就再也不碰输出路由。
+enum AudioRoutePolicy {
+    /// `didActivate` 那一刻要不要把输出 override 到扬声器。
+    static func forceSpeakerOnActivation(route: AudioRouteSnapshot, prefersSpeaker: Bool) -> Bool {
+        prefersSpeaker && !route.headsetConnected
+    }
+
+    /// 通话外（降级后自己激活会话那一下）要不要 override 到扬声器：同一条规矩。
+    static func forceSpeakerOutsideCall(route: AudioRouteSnapshot, prefersSpeaker: Bool) -> Bool {
+        prefersSpeaker && !route.headsetConnected
+    }
+
+    /// 一次 `.override` 通知是不是我们自己 override 带出来的：我们 override 之后
+    /// `ownOverrideWindow` 秒内来的算我们的，其余的就是用户在系统界面里点的。
+    static let ownOverrideWindow: TimeInterval = 1.5
+
+    static func overrideIsOurs(sinceOwnOverride: TimeInterval?) -> Bool {
+        guard let since = sinceOwnOverride else { return false }
+        return since >= 0 && since <= ownOverrideWindow
+    }
+
+    /// 通话中路由变了，我们怎么跟。
+    struct CallReaction: Equatable {
+        /// 用户在系统界面里手选了输出：记下，这通电话剩下的时间不再碰输出路由。
+        var userChoseOutput = false
+        /// 把输出重新 override 到扬声器（耳机断开、掉回听筒时）。
+        var reapplySpeaker = false
+        /// 输入设备多半换了：兜底采集拆了重起一次，让它接上新设备（不碰音频图）。
+        var restartCapture = false
+        /// 通话专用播放引擎被系统停了的话拉起来（换路由必然带一次引擎重配）。
+        var reviveCallPlayback = false
+    }
+
+    /// - Parameters:
+    ///   - kind: 这次变化的原因
+    ///   - route: 变化之后的路由
+    ///   - prefersSpeaker: 没耳机时要不要外放（`AudioIO.callKitPrefersSpeaker`）
+    ///   - userChoseOutput: 这通电话里用户已经手选过输出
+    ///   - overrideIsOurs: 这条 `.override` 是我们自己 override 带出来的
+    static func onCallRouteChange(
+        kind: AudioRouteChangeKind, route: AudioRouteSnapshot,
+        prefersSpeaker: Bool, userChoseOutput: Bool, overrideIsOurs: Bool
+    ) -> CallReaction {
+        var reaction = CallReaction()
+        switch kind {
+        case .newDevice:
+            // 连上耳机：`overrideOutputAudioPort(.speaker)` 本来就只管到「下一次路由
+            // 变化」为止，系统自己会切到耳机——输出我们什么都不用做。输入跟着换了，
+            // 兜底采集重起一次接上耳机麦克风。
+            reaction.restartCapture = true
+            reaction.reviveCallPlayback = true
+        case .oldDeviceGone:
+            // 耳机断开：通话里系统会掉回听筒。没耳机就外放是我们的默认，用户没手选过
+            // 就把它 override 回扬声器。
+            reaction.restartCapture = true
+            reaction.reviveCallPlayback = true
+            reaction.reapplySpeaker = prefersSpeaker && !userChoseOutput && !route.headsetConnected
+                && !route.outputs.contains(.speaker)
+        case .override:
+            reaction.reviveCallPlayback = true
+            if !overrideIsOurs {
+                // 用户在系统通话界面里点了扬声器 / 听筒 / AirPods。选了耳机的话
+                // 麦克风也跟着换，兜底采集重起一次。
+                reaction.userChoseOutput = true
+                reaction.restartCapture = true
+            }
+        case .other:
+            reaction.reviveCallPlayback = true
+        }
+        return reaction
+    }
+
+    /// 给界面看的一句话：「🎧 Bose QC Headphones」「扬声器」「听筒」。
+    static func label(outputs: [(kind: AudioPortKind, name: String)]) -> String {
+        guard let first = outputs.first else { return "没有输出" }
+        if first.kind.isHeadset { return "🎧 " + first.name }
+        switch first.kind {
+        case .speaker: return "扬声器"
+        case .receiver: return "听筒"
+        default: return first.name
+        }
     }
 }

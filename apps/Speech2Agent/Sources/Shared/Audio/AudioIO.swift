@@ -85,6 +85,11 @@ final class AudioIO: @unchecked Sendable {
     /// 就是把那个真值捅到界面上去，让失败是响的。
     var onCaptureAliveChanged: ((Bool) -> Void)?
 
+    /// 音频路由变了（连上 / 断开耳机、用户手选输出），参数是给界面看的当前输出
+    /// （「🎧 AirPods」「扬声器」「听筒」，见 `AudioRoutePolicy.label`）。在 `queue` 上调，
+    /// 接的人自己切回主线程。iOS 才会调；目前没人接（会话页通话状态栏想显示路由时接它）。
+    var onRouteChanged: ((String) -> Void)?
+
     /// **通话内播放判定失败，已经降级**（第五轮）。参数是写进日志的原因。
     ///
     /// **在 `queue` 上调**，不是主线程——接这条线的人自己跳回去。
@@ -246,6 +251,12 @@ final class AudioIO: @unchecked Sendable {
     private var callKitPending = false
     private var callKitActive = false
     private var callKitOwnsSession: Bool { callKitPending || callKitActive }
+    /// 这通电话里用户在系统通话界面里手选过输出（扬声器 / 听筒 / AirPods）：
+    /// 选过就不再碰输出路由（`AudioRoutePolicy`）。`didActivate` 时清零。只在 `queue` 上读写。
+    private var callUserChoseOutput = false
+    /// 我们最近一次 `overrideOutputAudioPort(.speaker)` 的时刻：随后那条 `.override`
+    /// 路由通知算我们自己的，不算用户手选。只在 `queue` 上读写（iOS）。
+    private var lastOwnOverrideAt: TimeInterval?
     /// `callKitOwnsSession` 的一份**任何线程都能读**的副本。
     ///
     /// `play()` 是从 WS 那条线上直接调进来的（不在 `queue` 上），而看门狗要在
@@ -375,7 +386,22 @@ final class AudioIO: @unchecked Sendable {
                 #if os(iOS)
                 // 按下（或通话开始送麦克风）这一刻查一次采集还在不在流：断了
                 // 就当场重起，不等那个 1 秒一次的巡查——用户已经开口了。
-                queue.async { [self] in checkCaptureFlow(trigger: "开始送麦克风", urgent: true) }
+                queue.async { [self] in
+                    // 兜底采集上一轮停了手（两档都试完了）或者压根没在跑：用户开口
+                    // （按住说话、按住打断、通话开始送麦克风）就是新的一轮，从头再来
+                    // （2026-10-06：以前停了手就只等进会话页 / 点「重试」）。
+                    if wantsInput.withLock({ $0 }), CaptureRecoveryPolicy.newRoundOnTalk(
+                        engineInputHopeless: engineInputHopeless, gaveUp: captureGaveUp,
+                        captureRunning: captureSession?.isRunning ?? false
+                    ) {
+                        AppLog.info("开口了，兜底采集却停了手 / 没在跑：从头再来一轮；\(captureDiagnostics())")
+                        captureRestartsInARow = 0
+                        captureGaveUp = false
+                        reviveCaptureInCall(reason: "用户开口，采集没在跑")
+                        return
+                    }
+                    checkCaptureFlow(trigger: "开始送麦克风", urgent: true)
+                }
                 #endif
             }
         }
@@ -454,6 +480,12 @@ final class AudioIO: @unchecked Sendable {
             // 上一轮放弃过就再给一次机会：用户很可能正是去系统设置里把麦克风
             // 打开了才切回来的。
             resetInputRetry()
+            #if os(iOS)
+            // 兜底采集停了手也一样（2026-10-06，真机 19:54:23：挂断后十几秒里快档全
+            // 撞上「运行时出错」停了手，回前台那一下只留了句「上一轮已停手」）。
+            captureRestartsInARow = 0
+            captureGaveUp = false
+            #endif
             repair(reason: "回到前台")
         }
     }
@@ -949,11 +981,31 @@ final class AudioIO: @unchecked Sendable {
     /// `.dataPlayedBack` 回调：这一块**真的从扬声器出去了**。
     ///
     /// 在 `AVAudioEngine` 的内部队列上调（不是实时渲染线程），可以打日志。
+    ///
+    /// **这里一个 AVAudioEngine / AVAudioPlayerNode 的 API 都不许碰**（2026-10-06，
+    /// 「接通之后录不进声音、只能退出再进」的病根）。真机两份崩溃报告
+    /// （`Speech2Agent-iOS-2026-10-05-195457.ips`、`-194632.ips`，都是
+    /// `0x8BADF00D` 看门狗杀进程）抓到的是一把 AB-BA 死锁：
+    ///
+    /// - `audio-io` 队列上 `prepareForNewCall()` / `rebuildEngine()` 在调
+    ///   `player.stop()`：手里攥着引擎的锁，等播放节点的消息锁；
+    /// - 播放节点的回调队列手里攥着消息锁，正在同步执行这个回调，而以前这里会
+    ///   `logDrainSummary()` → `playbackDiagnostics()` → `engine.isRunning`：等引擎的锁。
+    ///
+    /// 两边互等，`audio-io` 队列从此再不动——每秒巡查、全 0 重起、体检要求的重起全
+    /// 排在它后面，通话一开头系统交还麦克风那两三秒的全 0 就成了整通电话的全 0
+    /// （网关：「上行开始全 0」「收到的全是静音」）；主线程随后在 `isEngineRunning`
+    /// 上也卡死，切回 App 那一下被系统看门狗杀掉、重开，才「好了」。
+    ///
+    /// 所以这里只动我们自己的锁（账本、录音副本），要读引擎状态的那行日志扔到
+    /// `queue` 上异步打——`async` 不等，死锁就成不了环。
     private func notePlayedBack(frames: Int) {
         guard playbackTally.withLock({ $0.playedBack(frames: frames) }) else { return }
         // 整句从硬件播完了，副本没用了，放掉（一句可以有兆字节级的 PCM）。
         recording.withLock { $0.reset() }
-        logDrainSummary()
+        // 账本这一刻的样子先拍下来（纯锁，不碰引擎），引擎那半句诊断到 `queue` 上再补。
+        let summary = playbackTally.withLock { $0.drainSummary() }
+        queue.async { [self] in AppLog.info(summary + "；" + playbackDiagnostics()) }
     }
 
     // ── 通话内播放的看门狗与降级（第五轮）────────────────
@@ -1142,6 +1194,11 @@ final class AudioIO: @unchecked Sendable {
             return
         }
         callRigLock.withLockUnchecked { $0 = engine }
+        engine.observeConfigurationChange { [weak self] in
+            self?.queue.async { [weak self] in
+                self?.reviveCallPlaybackIfStopped(trigger: "通话专用引擎收到配置变化")
+            }
+        }
         AppLog.info(
             "didActivate：通话专用播放引擎已 new 出来（AVAudioEngine + 一个全新的 "
             + "AVAudioPlayerNode → mainMixer；不采集、不保活、终身不碰 inputNode"
@@ -1413,45 +1470,104 @@ final class AudioIO: @unchecked Sendable {
     /// （不报错，就是不生效），而"设了但没生效"和"设了也没用"在日志上长得
     /// 一样。所以这里设完立刻把 `currentRoute.outputs` 读回来打出去——
     /// 那才是系统真正在用的那条路。
+    ///
+    /// **戴着耳机就不 override**（2026-10-06）：以前这里无条件
+    /// `overrideOutputAudioPort(.speaker)`，`.playAndRecord` 下这一下连输出带麦克风
+    /// 一起从蓝牙耳机拽回机身（真机 12:10:17：之前 `BluetoothHFP:Bose QC Headphones`、
+    /// 之后 `Speaker:扬声器`）。现在有耳机就交给系统（CallKit 自己会走耳机），
+    /// 没耳机才外放。规矩见 `AudioRoutePolicy`。
     private func applyCallKitOutputRoute() {
-        let session = AVAudioSession.sharedInstance()
-        guard Self.callKitPrefersSpeaker else {
-            AppLog.info("输出路由交给系统默认（callKitPrefersSpeaker=false）：\(outputDiagnostics())")
+        callUserChoseOutput = false
+        // 接通那一刻系统自己定路由，也可能带出 `.override` 通知——那不是用户手选。
+        // 把这一刻也记成「我们的」，`ownOverrideWindow` 内来的 `.override` 一律不算用户的。
+        lastOwnOverrideAt = ProcessInfo.processInfo.systemUptime
+        let route = routeSnapshot()
+        guard AudioRoutePolicy.forceSpeakerOnActivation(route: route, prefersSpeaker: Self.callKitPrefersSpeaker) else {
+            AppLog.info(
+                Self.callKitPrefersSpeaker
+                    ? "有耳机连着（\(routeDiagnostics())），这通电话的播报和麦克风交给系统走耳机，不 override 到扬声器"
+                    : "输出路由交给系统默认（callKitPrefersSpeaker=false）：\(outputDiagnostics())"
+            )
             return
         }
-        // **这是整通电话里唯一一次允许碰会话的地方**，而且只在 `didActivate`
-        // 那一刻做一次（见 `CallKitAudioPolicy.mayTouchSession`）：系统刚把会话
-        // 交过来、路由正要定下来，这一下苹果是认的。此后直到收线都不再动它。
-        mutateSession(
-            "overrideOutputAudioPort(.speaker)",
-            reason: "didActivate 定路由（整通电话仅此一次）"
-        ) {
-            try session.overrideOutputAudioPort(.speaker)
-        }
+        // **这是整通电话里唯一一次主动碰会话的地方**（耳机断开时把外放补回来那一下
+        // 除外，见 `handleCallRouteChange`）：系统刚把会话交过来、路由正要定下来，
+        // 这一下苹果是认的。
+        overrideToSpeaker(reason: "didActivate 定路由（没耳机，外放）")
     }
 
     /// 降级之后自己把输出定到扬声器。
     ///
     /// 和 `applyCallKitOutputRoute()` 是同一个系统调用，但语境相反：那一次是
     /// 「CallKit 刚把会话交给我们」，这一次是「通话已经结束、会话回到我们手上」。
-    /// 分成两个函数是为了让日志里的 `来路=` 分得清是哪一条路干的。
+    /// 分成两个函数是为了让日志里的 `来路=` 分得清是哪一条路干的。戴着耳机时不动。
     private func forceOutputToSpeaker(reason: String) {
-        guard Self.callKitPrefersSpeaker else { return }
+        guard AudioRoutePolicy.forceSpeakerOutsideCall(
+            route: routeSnapshot(), prefersSpeaker: Self.callKitPrefersSpeaker
+        ) else { return }
+        overrideToSpeaker(reason: reason)
+    }
+
+    /// `overrideOutputAudioPort(.speaker)` 的唯一出口：记下「这是我们 override 的」，
+    /// 好把随后那条 `.override` 路由通知和用户在系统界面里手选分开。
+    private func overrideToSpeaker(reason: String) {
+        lastOwnOverrideAt = ProcessInfo.processInfo.systemUptime
         mutateSession("overrideOutputAudioPort(.speaker)", reason: reason) {
             try AVAudioSession.sharedInstance().overrideOutputAudioPort(.speaker)
         }
     }
 
+    /// 此刻的路由，翻成 `AudioRoutePolicy` 认的样子。
+    private func routeSnapshot() -> AudioRouteSnapshot {
+        let session = AVAudioSession.sharedInstance()
+        func kinds(_ ports: [AVAudioSessionPortDescription]) -> [AudioPortKind] {
+            ports.map { AudioPortKind(rawPortType: $0.portType.rawValue) }
+        }
+        return AudioRouteSnapshot(
+            outputs: kinds(session.currentRoute.outputs),
+            inputs: kinds(session.currentRoute.inputs),
+            availableInputs: kinds(session.availableInputs ?? [])
+        )
+    }
+
+    /// 输入输出一起，一行，给路由相关的日志用。
+    private func routeDiagnostics() -> String {
+        let session = AVAudioSession.sharedInstance()
+        func names(_ ports: [AVAudioSessionPortDescription]) -> String {
+            ports.isEmpty ? "空" : ports.map { "\($0.portType.rawValue):\($0.portName)" }.joined(separator: "+")
+        }
+        return "outputs=[\(names(session.currentRoute.outputs))] inputs=[\(names(session.currentRoute.inputs))]"
+            + " availableInputs=[\(names(session.availableInputs ?? []))]"
+    }
+
+    /// 给界面看的当前输出：「🎧 Bose QC Headphones」「扬声器」「听筒」。任何线程都能调。
+    var currentRouteLabel: String {
+        let outputs = AVAudioSession.sharedInstance().currentRoute.outputs
+        return AudioRoutePolicy.label(outputs: outputs.map {
+            (kind: AudioPortKind(rawPortType: $0.portType.rawValue), name: $0.portName)
+        })
+    }
+
+    /// 会话选项。
+    ///
+    /// - `.defaultToSpeaker`：没耳机时别从听筒出（通话外）；有耳机时它不作数，照样走耳机。
+    /// - `.allowBluetooth`：蓝牙 HFP——通话里麦克风和耳机都走蓝牙，靠的就是它。
+    /// - `.allowBluetoothA2DP`（2026-10-06 加）：只有 A2DP 的蓝牙音箱 / 耳机也能出声；
+    ///   两个都给时系统优先 HFP（要录音），不会因此把麦克风丢在机身上。
+    static let sessionOptions: AVAudioSession.CategoryOptions = [
+        .defaultToSpeaker, .allowBluetooth, .allowBluetoothA2DP,
+    ]
+
     /// 把 category/mode 配成这条链路要用的那套。已经是对的就一个字都不打。
     @discardableResult
     private func configureSessionCategory(reason: String) -> Bool {
         let session = AVAudioSession.sharedInstance()
-        guard session.category != .playAndRecord || session.mode != .voiceChat else { return true }
-        return mutateSession("setCategory(playAndRecord/voiceChat)", reason: reason) {
-            try session.setCategory(
-                .playAndRecord, mode: .voiceChat,
-                options: [.defaultToSpeaker, .allowBluetooth]
-            )
+        // **options 也要比**（2026-10-06）：以前只比 category/mode，选项改了也不会生效。
+        guard session.category != .playAndRecord || session.mode != .voiceChat
+            || session.categoryOptions != Self.sessionOptions
+        else { return true }
+        return mutateSession("setCategory(playAndRecord/voiceChat/\(Self.sessionOptions.rawValue))", reason: reason) {
+            try session.setCategory(.playAndRecord, mode: .voiceChat, options: Self.sessionOptions)
         }
     }
 
@@ -1653,13 +1769,15 @@ final class AudioIO: @unchecked Sendable {
         let raw = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt ?? 0
         let reason = AVAudioSession.RouteChangeReason(rawValue: raw) ?? .unknown
         queue.async { [self] in
-            AppLog.info("音频路由变了（reason=\(raw)，引擎在跑=\(isEngineRunning)）")
-            // 通话期间只记账不动手（第五轮）。CallKit 接听那一下必然带出一条
-            // 路由变化，上一轮就是从这里进 `repair()` → 起了一个绑错 I/O 的引擎。
+            AppLog.info("音频路由变了（reason=\(raw)，引擎在跑=\(isEngineRunning)）：\(routeDiagnostics())")
+            onRouteChanged?(currentRouteLabel)
+            // 通话期间不动音频图、不动会话配置（第五轮）。CallKit 接听那一下必然带出
+            // 一条路由变化，上一轮就是从这里进 `repair()` → 起了一个绑错 I/O 的引擎。
+            // 只做不碰主 rig 的那几件事（2026-10-06，见 `handleCallRouteChange`）。
             guard CallKitAudioPolicy.mayReshapeGraph(
                 callKitActive: callKitActive, isDidActivate: false
             ) else {
-                AppLog.info("通话中，路由变化只记一笔不动手：\(sessionSnapshot())")
+                handleCallRouteChange(rawReason: raw)
                 return
             }
             // 插拔耳机/蓝牙这两种是真的换了输入设备，tap 得重装。
@@ -1667,10 +1785,52 @@ final class AudioIO: @unchecked Sendable {
             // 自己 setCategory 就会触发它们，跟着重装会打转。
             if reason == .newDeviceAvailable || reason == .oldDeviceUnavailable {
                 dropInput()
+                // 换了设备就是新的希望：兜底采集上一轮停了手的话，这一轮从头再来。
+                captureRestartsInARow = 0
+                captureGaveUp = false
             }
             resetInputRetry()
             repair(reason: "路由变化")
         }
+    }
+
+    /// 通话中路由变了（连上 / 断开耳机、用户在系统通话界面里手选输出）。只在 `queue` 上调。
+    ///
+    /// 守着通话里的铁律：**不碰主 rig 的音频图、不 setCategory / setActive**。能做的只有：
+    /// - 兜底采集拆了重起，接上新的输入设备（`AVCaptureSession` 不在音频图上，
+    ///   `automaticallyConfiguresApplicationAudioSession = false`，跟着会话路由走）；
+    /// - 通话专用播放引擎被系统停了就 start + play（不换实例、不重连节点）；
+    /// - 耳机断开、掉回听筒时把外放补回来（用户手选过输出就不动）。
+    private func handleCallRouteChange(rawReason: UInt) {
+        let kind = AudioRouteChangeKind(rawReason: rawReason)
+        let now = ProcessInfo.processInfo.systemUptime
+        let ours = AudioRoutePolicy.overrideIsOurs(sinceOwnOverride: lastOwnOverrideAt.map { now - $0 })
+        let reaction = AudioRoutePolicy.onCallRouteChange(
+            kind: kind, route: routeSnapshot(), prefersSpeaker: Self.callKitPrefersSpeaker,
+            userChoseOutput: callUserChoseOutput, overrideIsOurs: ours
+        )
+        AppLog.info(
+            "通话中路由变了（\(kind)\(kind == .override ? (ours ? "，我们自己 override 的" : "，用户在系统界面里手选的") : "")）："
+            + "重起采集=\(reaction.restartCapture) 补外放=\(reaction.reapplySpeaker)"
+            + " 用户手选过=\(callUserChoseOutput || reaction.userChoseOutput)；不动主 rig、不动会话配置；\(sessionSnapshot())"
+        )
+        if reaction.userChoseOutput { callUserChoseOutput = true }
+        if reaction.reapplySpeaker {
+            overrideToSpeaker(reason: "通话中耳机断开，掉回了听筒——补回外放")
+        }
+        if reaction.restartCapture, captureRoute == .captureSession || engineInputHopeless {
+            // 换设备是新的希望：上一轮的账清零，再给满两档。
+            captureRestartsInARow = 0
+            captureGaveUp = false
+            reviveCaptureInCall(reason: "通话中换了音频设备，兜底采集接上新的输入")
+        }
+        if reaction.reviveCallPlayback { reviveCallPlaybackIfStopped(trigger: "通话中路由变化") }
+    }
+
+    /// 通话专用播放引擎被系统停了（换路由、配置变化）就拉起来。只在 `queue` 上调。
+    private func reviveCallPlaybackIfStopped(trigger: String) {
+        guard let engine = callRig, let result = engine.reviveIfStopped() else { return }
+        AppLog.info("通话专用播放引擎被系统停了（\(trigger)），\(result)；\(engine.diagnostics())")
     }
 
     private func handleMediaServicesReset() {
@@ -2296,10 +2456,17 @@ final class AudioIO: @unchecked Sendable {
         // 事先不好说（多半是 48kHz Int16，但耳机/蓝牙上会变）。
         converter = nil
         installedInputFormat = nil
-        setCaptureAlive(true)
+        // 慢档里（快档 5 次都没救回来）先别说「活着」：等真有块来了，巡查的
+        // `.healthy` 再翻回来。不然界面上「麦克风没接上」的提示会每 10 秒闪一下。
+        if !CaptureFlowPolicy.inSlowPhase(restartsInARow: captureRestartsInARow) {
+            setCaptureAlive(true)
+        }
+        // 「设备」那个名字永远是「iPhone麦克风」，不可信：`automaticallyConfigures…
+        // = false` 时采集栈跟的是会话路由，戴着蓝牙耳机时它收的其实是 HFP（16k）。
+        // 真正在用的输入看后半句的 `inputs=`。
         AppLog.info(
-            "引擎输入拿不到，采集改走 AVCaptureSession（\(reason)，设备：\(deviceName)）；"
-            + "播放仍旧走 AVAudioEngine，上层无感"
+            "引擎输入拿不到，采集改走 AVCaptureSession（\(reason)，设备：\(deviceName)，"
+            + "\(routeDiagnostics())）；播放仍旧走 AVAudioEngine，上层无感"
         )
         ensurePureRigIfNeeded(reason: reason)
     }
@@ -2361,6 +2528,8 @@ final class AudioIO: @unchecked Sendable {
             }
             captureRestartsInARow = 0
             captureGaveUp = false
+            // 慢档里为了让用户看见「麦克风没接上」把它标成过没活着，块真的来了就翻回来。
+            setCaptureAlive(true)
         case .wait:
             break
         case .restart(let why):
@@ -2369,8 +2538,9 @@ final class AudioIO: @unchecked Sendable {
             guard !captureGaveUp else { return }
             captureGaveUp = true
             AppLog.error(
-                "兜底采集救不回来了：\(why)。先停掉它、把采集标成没活着——"
-                + "「按住说话」会置灰，按一下或点横幅「重试」会从头再起一轮"
+                "兜底采集救不回来了：\(why)（快档 \(CaptureFlowPolicy.maxRestartsInARow) 次 + 慢档 "
+                + "\(CaptureFlowPolicy.maxSlowRestarts) 次都试过了）。先停掉它、把采集标成没活着——"
+                + "下一次开口（按住说话 / 按住打断 / 新通话）、点横幅「重试」、换耳机、回前台都会从头再起一轮"
             )
             stopCaptureSessionFallback()
             setCaptureAlive(false)
@@ -2404,6 +2574,7 @@ final class AudioIO: @unchecked Sendable {
         captureRestartsInARow += 1
         lastCaptureRestartAt = ProcessInfo.processInfo.systemUptime
         AppLog.warn("兜底采集断流，拆了重起（连着第 \(captureRestartsInARow) 次）：\(reason)；\(captureDiagnostics())")
+        noteSlowPhaseIfNeeded()
         // 会话可能刚被打断过、是不活跃的：先激活（通话中这一句自己会空转，
         // 会话归 CallKit，见 `activateSession`）。
         activateSession(reason: "兜底采集重起前")
@@ -2421,21 +2592,26 @@ final class AudioIO: @unchecked Sendable {
     /// 隔一会儿再试，次数受 `CaptureFlowPolicy.maxRestartsInARow` 管。
     private func scheduleCaptureRetryIfHopeless(reason: String) {
         guard CaptureRecoveryPolicy.keepTryingAfterFailure(engineInputHopeless: engineInputHopeless) else { return }
-        queue.asyncAfter(deadline: .now() + CaptureFlowPolicy.minRestartInterval) { [self] in
+        let delay = CaptureFlowPolicy.restartInterval(afterRestarts: captureRestartsInARow)
+        queue.asyncAfter(deadline: .now() + delay) { [self] in
             guard wantsInput.withLock({ $0 }), captureSession?.isRunning != true, !captureGaveUp else { return }
             if callCapturePhase == .ringing {
                 captureDeferredToCall = true
                 AppLog.info("兜底采集等重试时还在响铃，留到接通（didActivate）再起")
                 return
             }
-            guard captureRestartsInARow < CaptureFlowPolicy.maxRestartsInARow else {
+            guard captureRestartsInARow < CaptureFlowPolicy.maxTotalRestarts else {
                 captureGaveUp = true
-                AppLog.error("兜底采集连着 \(captureRestartsInARow) 次起不来，停手（按住说话 / 点「重试」会再来一轮）")
+                AppLog.error(
+                    "兜底采集连着 \(captureRestartsInARow) 次起不来，停手"
+                    + "（下一次开口 / 点「重试」/ 换耳机 / 回前台会再来一轮）"
+                )
                 return
             }
             captureRestartsInARow += 1
             lastCaptureRestartAt = ProcessInfo.processInfo.systemUptime
             AppLog.warn("兜底采集上次没起来（\(reason)），再试一次（连着第 \(captureRestartsInARow) 次）")
+            noteSlowPhaseIfNeeded()
             if !startCaptureSessionFallback(reason: "重起失败后再试") {
                 scheduleCaptureRetryIfHopeless(reason: reason)
             }
@@ -2445,6 +2621,11 @@ final class AudioIO: @unchecked Sendable {
     /// 通话中（`didActivate` 之后、回前台时、体检要求时）把没在跑的兜底采集起起来。
     /// 不碰会话、不碰主 rig、不碰通话专用播放引擎。只在 `queue` 上调。
     private func reviveCaptureInCall(reason: String) {
+        if callCapturePhase == .ringing {
+            captureDeferredToCall = true
+            AppLog.info("要起兜底采集（\(reason)），但正在响铃——等接通（didActivate）再起")
+            return
+        }
         captureDeferredToCall = false
         captureGaveUp = false
         captureRestartsInARow = 0
@@ -2459,6 +2640,19 @@ final class AudioIO: @unchecked Sendable {
             setCaptureAlive(false)
             scheduleCaptureRetryIfHopeless(reason: reason)
         }
+    }
+
+    /// 快档用完、进了慢档：把采集标成没活着，让界面挂出「麦克风没接上」的横幅
+    /// （`TalkGate.showsCaptureDeadBanner`）——用户至少知道该挂断改用按住说话、
+    /// 或者点「重试」。块真的来了巡查会翻回来。只在 `queue` 上调。
+    private func noteSlowPhaseIfNeeded() {
+        guard captureRestartsInARow == CaptureFlowPolicy.maxRestartsInARow else { return }
+        AppLog.warn(
+            "兜底采集已经连着重起 \(CaptureFlowPolicy.maxRestartsInARow) 次还没救回来，之后转慢档"
+            + "（\(Int(CaptureFlowPolicy.slowRestartInterval)) 秒一次，最多再试 \(CaptureFlowPolicy.maxSlowRestarts) 次）；"
+            + "先把采集标成没活着，界面上挂出提示"
+        )
+        setCaptureAlive(false)
     }
 
     /// 给上层用的「把采集重起一次」（持续通话里 5 秒体检发现送的全是静音时）。
@@ -3600,8 +3794,37 @@ final class CallPlaybackEngine: @unchecked Sendable {
     }
 
     func stop() {
+        if let token = configObserver {
+            NotificationCenter.default.removeObserver(token)
+            configObserver = nil
+        }
         player.stop()
         engine.stop()
+    }
+
+    /// 系统换路由（连上 / 断开耳机、用户手选输出）时会发 `AVAudioEngineConfigurationChange`
+    /// 并把这台引擎停掉。`handler` 在任意线程上调，调用方自己排回 `AudioIO.queue`。
+    private var configObserver: NSObjectProtocol?
+
+    func observeConfigurationChange(_ handler: @escaping @Sendable () -> Void) {
+        configObserver = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil
+        ) { _ in handler() }
+    }
+
+    /// 已经开过播、却被系统停了：`prepare` → `start` → `play`，**不换实例、不重连节点**
+    /// （2026-10-06，通话中连上 / 断开耳机）。没开过播（还在攒第一段）或者还在跑就什么
+    /// 都不做、返回 nil——第一段到了自然会按新路由起。返回值写进日志。
+    func reviveIfStopped() -> String? {
+        guard primer.started, !engine.isRunning else { return nil }
+        do {
+            engine.prepare()
+            try engine.start()
+        } catch {
+            return "想重新拉起，engine.start() " + CallSelfTestFailure.describe(error)
+        }
+        player.play()
+        return "已重新 start + play（不换实例）"
     }
 
     private func submit(

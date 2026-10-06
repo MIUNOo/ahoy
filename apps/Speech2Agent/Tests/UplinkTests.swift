@@ -143,7 +143,7 @@ final class UplinkTests: XCTestCase {
         XCTAssertEqual(
             CaptureFlowPolicy.decide(
                 running: true, interrupted: false, sinceLastBuffer: 0.02, sinceStart: 30,
-                sinceLastRestart: 10, restartsInARow: CaptureFlowPolicy.maxRestartsInARow,
+                sinceLastRestart: 30, restartsInARow: CaptureFlowPolicy.maxTotalRestarts,
                 digitalSilence: 10
             ),
             .wait
@@ -218,7 +218,7 @@ final class UplinkTests: XCTestCase {
     }
 
     func testGivesUpAfterTooManyRestartsButNotWhenUserPresses() {
-        let many = CaptureFlowPolicy.maxRestartsInARow
+        let many = CaptureFlowPolicy.maxTotalRestarts
         guard case .giveUp = CaptureFlowPolicy.decide(
             running: true, interrupted: true, sinceLastBuffer: nil, sinceStart: 4,
             sinceLastRestart: 4, restartsInARow: many
@@ -283,5 +283,235 @@ final class EngineInputAccessPolicyTests: XCTestCase {
         XCTAssertFalse(PurePlaybackEnginePolicy.shouldSwitchToPure(
             currentRigIsPure: false, engineInputHopeless: false, captureRoute: .audioEngine
         ))
+    }
+}
+
+// ── 耳机路由与采集重试档位（2026-10-06）。放在这个文件里而不是新开一个，免得为了一个文件去重新生成工程。
+
+/// 蓝牙 / 有线耳机的路由，以及采集起不来时的重试档位（2026-10-06）。
+///
+/// 真机上两件事：①戴着 Bose 蓝牙耳机打「通话派活」，`didActivate` 那一下无条件
+/// override 到扬声器，播报和麦克风全被拽回机身；②采集在通话刚开始 / 刚挂断那几秒
+/// 起不来，快档 5 次试完就永久停手，持续通话里没人按按钮，只能退出会话再进。
+/// 音频硬件在 CI 上跑不起来，这里钉住 `AudioRoutePolicy` / `CaptureFlowPolicy` /
+/// `CaptureRecoveryPolicy` 的纯判断。
+final class HeadsetRouteTests: XCTestCase {
+
+    private let bose = AudioRouteSnapshot(
+        outputs: [.bluetoothHFP], inputs: [.bluetoothHFP], availableInputs: [.builtInMic, .bluetoothHFP]
+    )
+    private let bare = AudioRouteSnapshot(
+        outputs: [.receiver], inputs: [.builtInMic], availableInputs: [.builtInMic]
+    )
+
+    // ── 端口认得对 ───────────────────────────────────
+
+    func testPortKindsFromRawPortTypes() {
+        XCTAssertEqual(AudioPortKind(rawPortType: "BluetoothHFP"), .bluetoothHFP)
+        XCTAssertEqual(AudioPortKind(rawPortType: "BluetoothA2DPOutput"), .bluetoothA2DP)
+        XCTAssertEqual(AudioPortKind(rawPortType: "BluetoothLE"), .bluetoothLE)
+        XCTAssertEqual(AudioPortKind(rawPortType: "Headphones"), .wiredHeadphones)
+        XCTAssertEqual(AudioPortKind(rawPortType: "MicrophoneWired"), .wiredHeadsetMic)
+        XCTAssertEqual(AudioPortKind(rawPortType: "Speaker"), .speaker)
+        XCTAssertEqual(AudioPortKind(rawPortType: "Receiver"), .receiver)
+        XCTAssertEqual(AudioPortKind(rawPortType: "MicrophoneBuiltIn"), .builtInMic)
+        XCTAssertEqual(AudioPortKind(rawPortType: "AirPlay"), .other("AirPlay"))
+        XCTAssertTrue(AudioPortKind.bluetoothHFP.isHeadset)
+        XCTAssertTrue(AudioPortKind.wiredHeadphones.isHeadset)
+        XCTAssertFalse(AudioPortKind.speaker.isHeadset)
+        XCTAssertFalse(AudioPortKind.builtInMic.isHeadset)
+        XCTAssertFalse(AudioPortKind.other("AirPlay").isHeadset)
+    }
+
+    /// override 到扬声器之后输出里只剩扬声器，耳机只在 availableInputs 里还看得见。
+    func testHeadsetSeenThroughAvailableInputsAfterOverride() {
+        let overridden = AudioRouteSnapshot(
+            outputs: [.speaker], inputs: [.builtInMic], availableInputs: [.builtInMic, .bluetoothHFP]
+        )
+        XCTAssertTrue(overridden.headsetConnected)
+        XCTAssertFalse(overridden.outputOnHeadset)
+        XCTAssertFalse(bare.headsetConnected)
+    }
+
+    // ── 接通那一刻 ───────────────────────────────────
+
+    /// 真机 12:10:17 的形状：路由在 Bose 上，以前照样被 override 到扬声器。
+    func testActivationWithBluetoothHeadsetLeavesRouteToSystem() {
+        XCTAssertFalse(AudioRoutePolicy.forceSpeakerOnActivation(route: bose, prefersSpeaker: true))
+        let wired = AudioRouteSnapshot(outputs: [.wiredHeadphones], inputs: [.wiredHeadsetMic])
+        XCTAssertFalse(AudioRoutePolicy.forceSpeakerOnActivation(route: wired, prefersSpeaker: true))
+        // A2DP-only 的耳机：输出在耳机上，麦克风在机身。
+        let a2dp = AudioRouteSnapshot(outputs: [.bluetoothA2DP], inputs: [.builtInMic])
+        XCTAssertFalse(AudioRoutePolicy.forceSpeakerOnActivation(route: a2dp, prefersSpeaker: true))
+    }
+
+    /// 没耳机：保留原来的设计——外放（听筒声音太小，用户多半没贴耳朵）。
+    func testActivationWithoutHeadsetStillGoesToSpeaker() {
+        XCTAssertTrue(AudioRoutePolicy.forceSpeakerOnActivation(route: bare, prefersSpeaker: true))
+        XCTAssertFalse(AudioRoutePolicy.forceSpeakerOnActivation(route: bare, prefersSpeaker: false))
+    }
+
+    func testDegradedPlaybackOutsideCallRespectsHeadset() {
+        XCTAssertFalse(AudioRoutePolicy.forceSpeakerOutsideCall(route: bose, prefersSpeaker: true))
+        XCTAssertTrue(AudioRoutePolicy.forceSpeakerOutsideCall(route: bare, prefersSpeaker: true))
+    }
+
+    // ── 通话中连上 / 断开耳机 ────────────────────────
+
+    func testHeadsetConnectedMidCallFollowsWithoutTouchingOutput() {
+        let reaction = AudioRoutePolicy.onCallRouteChange(
+            kind: .newDevice, route: bose, prefersSpeaker: true, userChoseOutput: false, overrideIsOurs: false
+        )
+        XCTAssertFalse(reaction.reapplySpeaker, "系统自己会切到耳机，我们不 override")
+        XCTAssertTrue(reaction.restartCapture, "输入换了，兜底采集要接上耳机麦克风")
+        XCTAssertTrue(reaction.reviveCallPlayback)
+        XCTAssertFalse(reaction.userChoseOutput)
+    }
+
+    func testHeadsetGoneMidCallFallsBackToSpeaker() {
+        let reaction = AudioRoutePolicy.onCallRouteChange(
+            kind: .oldDeviceGone, route: bare, prefersSpeaker: true, userChoseOutput: false, overrideIsOurs: false
+        )
+        XCTAssertTrue(reaction.reapplySpeaker, "掉回听筒了，没耳机就外放")
+        XCTAssertTrue(reaction.restartCapture)
+        XCTAssertTrue(reaction.reviveCallPlayback)
+    }
+
+    func testOneOfTwoHeadsetsGoneKeepsTheOtherOne() {
+        // 断了一副，另一副还连着（输出已经切到它上面）。
+        let wired = AudioRouteSnapshot(outputs: [.wiredHeadphones], inputs: [.wiredHeadsetMic])
+        let reaction = AudioRoutePolicy.onCallRouteChange(
+            kind: .oldDeviceGone, route: wired, prefersSpeaker: true, userChoseOutput: false, overrideIsOurs: false
+        )
+        XCTAssertFalse(reaction.reapplySpeaker)
+    }
+
+    func testHeadsetGoneWhenAlreadyOnSpeakerDoesNothingToOutput() {
+        let onSpeaker = AudioRouteSnapshot(outputs: [.speaker], inputs: [.builtInMic])
+        let reaction = AudioRoutePolicy.onCallRouteChange(
+            kind: .oldDeviceGone, route: onSpeaker, prefersSpeaker: true, userChoseOutput: false, overrideIsOurs: false
+        )
+        XCTAssertFalse(reaction.reapplySpeaker)
+    }
+
+    // ── 用户在系统通话界面里手选输出 ─────────────────
+
+    func testUserPickInCallUIIsRemembered() {
+        let reaction = AudioRoutePolicy.onCallRouteChange(
+            kind: .override, route: bare, prefersSpeaker: true, userChoseOutput: false, overrideIsOurs: false
+        )
+        XCTAssertTrue(reaction.userChoseOutput)
+        XCTAssertFalse(reaction.reapplySpeaker, "用户选了听筒，不许改回扬声器")
+        XCTAssertTrue(reaction.restartCapture, "选了 AirPods 的话麦克风也跟着换")
+    }
+
+    func testOurOwnOverrideIsNotMistakenForUserPick() {
+        XCTAssertTrue(AudioRoutePolicy.overrideIsOurs(sinceOwnOverride: 0.2))
+        XCTAssertFalse(AudioRoutePolicy.overrideIsOurs(sinceOwnOverride: 5))
+        XCTAssertFalse(AudioRoutePolicy.overrideIsOurs(sinceOwnOverride: nil))
+        let reaction = AudioRoutePolicy.onCallRouteChange(
+            kind: .override, route: AudioRouteSnapshot(outputs: [.speaker]), prefersSpeaker: true,
+            userChoseOutput: false, overrideIsOurs: true
+        )
+        XCTAssertFalse(reaction.userChoseOutput)
+        XCTAssertFalse(reaction.restartCapture)
+    }
+
+    /// 用户手选过之后，耳机再断开也不替他改回外放。
+    func testAfterUserPickHeadsetGoneDoesNotReapplySpeaker() {
+        let reaction = AudioRoutePolicy.onCallRouteChange(
+            kind: .oldDeviceGone, route: bare, prefersSpeaker: true, userChoseOutput: true, overrideIsOurs: false
+        )
+        XCTAssertFalse(reaction.reapplySpeaker)
+        XCTAssertTrue(reaction.restartCapture, "输入照样要跟上")
+    }
+
+    func testOtherRouteChangesOnlyRevivePlayback() {
+        let reaction = AudioRoutePolicy.onCallRouteChange(
+            kind: .other, route: bare, prefersSpeaker: true, userChoseOutput: false, overrideIsOurs: false
+        )
+        XCTAssertEqual(reaction, AudioRoutePolicy.CallReaction(reviveCallPlayback: true))
+        XCTAssertEqual(AudioRouteChangeKind(rawReason: 1), .newDevice)
+        XCTAssertEqual(AudioRouteChangeKind(rawReason: 2), .oldDeviceGone)
+        XCTAssertEqual(AudioRouteChangeKind(rawReason: 4), .override)
+        XCTAssertEqual(AudioRouteChangeKind(rawReason: 3), .other)
+    }
+
+    func testRouteLabel() {
+        XCTAssertEqual(AudioRoutePolicy.label(outputs: [(.bluetoothHFP, "AirPods")]), "🎧 AirPods")
+        XCTAssertEqual(AudioRoutePolicy.label(outputs: [(.speaker, "扬声器")]), "扬声器")
+        XCTAssertEqual(AudioRoutePolicy.label(outputs: [(.receiver, "Receiver")]), "听筒")
+        XCTAssertEqual(AudioRoutePolicy.label(outputs: []), "没有输出")
+    }
+
+    // ── 采集起不来：两档重试，不永久放弃 ─────────────
+
+    func testFastThenSlowRestartIntervals() {
+        XCTAssertEqual(CaptureFlowPolicy.restartInterval(afterRestarts: 0), CaptureFlowPolicy.minRestartInterval)
+        XCTAssertEqual(CaptureFlowPolicy.restartInterval(afterRestarts: 4), CaptureFlowPolicy.minRestartInterval)
+        XCTAssertEqual(CaptureFlowPolicy.restartInterval(afterRestarts: 5), CaptureFlowPolicy.slowRestartInterval)
+        XCTAssertFalse(CaptureFlowPolicy.inSlowPhase(restartsInARow: 4))
+        XCTAssertTrue(CaptureFlowPolicy.inSlowPhase(restartsInARow: 5))
+        XCTAssertGreaterThan(CaptureFlowPolicy.maxTotalRestarts, CaptureFlowPolicy.maxRestartsInARow)
+    }
+
+    /// 真机 19:53:56 的形状：挂断后十几秒里快档 5 次全撞上「运行时出错」。
+    /// 以前这里就判死、永久停手；现在转慢档，隔 10 秒接着试。
+    func testFiveFailuresNoLongerGiveUp() {
+        let five = CaptureFlowPolicy.maxRestartsInARow
+        XCTAssertEqual(
+            CaptureFlowPolicy.decide(
+                running: false, interrupted: false, sinceLastBuffer: nil, sinceStart: 4,
+                sinceLastRestart: 3.2, restartsInARow: five
+            ),
+            .wait,
+            "慢档：离上次不到 10 秒先等"
+        )
+        guard case .restart = CaptureFlowPolicy.decide(
+            running: false, interrupted: false, sinceLastBuffer: nil, sinceStart: 11,
+            sinceLastRestart: 10.5, restartsInARow: five
+        ) else { return XCTFail("快档用完了该转慢档接着试，不是停手") }
+    }
+
+    func testGivesUpOnlyAfterBothPhases() {
+        let all = CaptureFlowPolicy.maxTotalRestarts
+        guard case .giveUp = CaptureFlowPolicy.decide(
+            running: false, interrupted: false, sinceLastBuffer: nil, sinceStart: 11,
+            sinceLastRestart: 11, restartsInARow: all
+        ) else { return XCTFail("两档都用完才停手") }
+        guard case .restart = CaptureFlowPolicy.decide(
+            running: false, interrupted: false, sinceLastBuffer: nil, sinceStart: 11,
+            sinceLastRestart: 11, restartsInARow: all - 1
+        ) else { return XCTFail() }
+    }
+
+    /// 全 0 在慢档里也接着隔 10 秒重起，而不是像以前那样 5 次之后就干等。
+    func testAllZeroKeepsRetryingSlowly() {
+        let five = CaptureFlowPolicy.maxRestartsInARow
+        guard case .restart = CaptureFlowPolicy.decide(
+            running: true, interrupted: false, sinceLastBuffer: 0.02, sinceStart: 30,
+            sinceLastRestart: 10.5, restartsInARow: five, digitalSilence: 10
+        ) else { return XCTFail("全 0、快档用完：慢档接着重起") }
+        XCTAssertEqual(
+            CaptureFlowPolicy.decide(
+                running: true, interrupted: false, sinceLastBuffer: 0.02, sinceStart: 30,
+                sinceLastRestart: 4, restartsInARow: five, digitalSilence: 10
+            ),
+            .wait
+        )
+    }
+
+    /// 停了手之后，用户下一次开口（按住说话 / 按住打断 / 通话开始送麦克风）就从头再来。
+    func testTalkStartsANewRoundAfterGivingUp() {
+        XCTAssertTrue(CaptureRecoveryPolicy.newRoundOnTalk(engineInputHopeless: true, gaveUp: true, captureRunning: false))
+        XCTAssertTrue(CaptureRecoveryPolicy.newRoundOnTalk(engineInputHopeless: true, gaveUp: false, captureRunning: false))
+        XCTAssertFalse(
+            CaptureRecoveryPolicy.newRoundOnTalk(engineInputHopeless: true, gaveUp: false, captureRunning: true),
+            "在跑的交给巡查，不在开口那一刻去拆它"
+        )
+        XCTAssertFalse(
+            CaptureRecoveryPolicy.newRoundOnTalk(engineInputHopeless: false, gaveUp: true, captureRunning: false),
+            "引擎 tap 那条路不归兜底管"
+        )
     }
 }

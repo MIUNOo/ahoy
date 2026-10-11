@@ -1,50 +1,89 @@
-# Speech2Agent App（重构 M4）
+# Speech2Agent App
 
-`scripts/ws-client.py` 的 SwiftUI 版：会话列表、终端式 transcript、内联权限
-按钮、按住说话。行为的事实来源是那个脚本和
-`voice_gateway/src/voice_gateway/ws_server.py`，不是设计文档。
+iPhone 和 Mac 两个 App：会话列表、终端式 transcript（含文件 diff）、内联权限按钮、
+按住说话；iPhone 上另有 CallKit「通话派活」和回拨来电；Mac 上主窗口首页是网关控制台。
+行为的事实来源是 `voice_gateway/src/voice_gateway/ws_server.py` 文件头那张帧表和代码，
+不是设计文档。整体架构和使用说明见根目录 `README.md`。
 
 macOS 与 iOS 两个 target 共用 `Sources/Shared` 下的同一份源码，平台差异用
-`#if os(macOS)` 就地分叉。
+`#if os(macOS)` / `#if os(iOS)` 就地分叉。纯逻辑（协议解码、状态机、音频策略的判断）
+集中在 `Sources/Shared/Protocol/` 和 `Audio/AudioPolicy.swift`，这些文件编进单测 target。
 
-## 开发
+## 工程
 
-工程文件是生成物，真相在 `project.yml`：
+工程文件是生成物，真相在 `project.yml`（`.xcodeproj` 仍进仓库，方便直接双击打开）：
 
 ```sh
 brew install xcodegen
-cd apps/Speech2Agent && xcodegen generate       # 随便跑：改了 project.yml、新建/删了文件之后都跑
-
-export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer   # xcode-select 指向 CommandLineTools
-xcodebuild -scheme Speech2Agent      -destination 'platform=macOS' build
-xcodebuild -scheme Speech2Agent      -destination 'platform=macOS' test
-xcodebuild -scheme Speech2Agent-iOS  -destination 'generic/platform=iOS Simulator' build
+cd apps/Speech2Agent && xcodegen generate       # 随便跑：改了 project.yml、新建/删了文件之后都跑，重新生成的 pbxproj 照常提交
 ```
 
-## 跑起来
+**签名**：Mac target 是 ad-hoc 签名（`CODE_SIGN_IDENTITY: "-"`），不要 Team。iOS target 的
+Team 只写在不进仓库的 `Configs/Local.xcconfig` 里，由进仓库的 `Configs/Signing.xcconfig`
+用 `#include?` 可选引入。新机器第一次：
 
 ```sh
-./scripts/gatewayctl.sh start ws                     # 网关（launchd 托管），默认 :8092
-./scripts/gatewayctl.sh status ws                    # 看它在不在
-# 没装 LaunchAgent 时手工起一份：python -m voice_gateway.ws_server
-# 注意 .env：WS_HOST 绑非回环地址（比如 Tailscale，手机要连就得这么绑）时
-# 必须设 WS_AUTH_TOKEN，否则网关拒绝启动。App 设置页里填同一个 token。
-open <构建产物>/Speech2Agent.app                       # 首启弹设置页填地址
-open <构建产物>/Speech2Agent.app --args -autoOpenSession <会话id>   # 不点屏幕直接进会话（联调用）
-tail -f ~/Library/Logs/speech2agent/app.log          # App 自己的日志
+cd apps/Speech2Agent/Configs && cp Local.xcconfig.example Local.xcconfig   # 填 DEVELOPMENT_TEAM = 你的 Team ID
 ```
 
-## 待人工确认的两件事
+Team ID 在 Xcode → Settings → Accounts 里看。**不要**在 Xcode 的 Signing 面板里选 Team——
+那会写进 pbxproj，下次 `xcodegen generate` 又冲掉。`Configs/Local.xcconfig` **永远不提交**
+（已在 `.gitignore`）；`xcshareddata/xcschemes/*.xcscheme` 也别顺手提交本机改动。
+模拟器和 Mac 编译不需要这一步。免费 Apple ID 的真机签名 **7 天过期**，到期在 Xcode 里再 Run 一次。
 
-- **麦克风**：首次启动会弹授权。启动时只起**播放**那一半（服务端可能在用户
-  还停在列表页时就推音频下来），日志里是「音频引擎就绪（播放 8000Hz…）」；
-  采集那一半要进会话页才装，那时才会出现「音频输入就绪，输入 48000→8000」。
-  拆开的理由：装麦克风 tap 要把引擎停一次再起，那一停会把排着的播放音频丢掉。
-- **iOS 真机**：Team 不写在 `project.yml` 里（免费 Apple ID 的 Team ID
-  因人而异，写死换台机器就编不过），而是放在不进仓库的
-  `Configs/Local.xcconfig`。新机器第一次：
-  `cd apps/Speech2Agent/Configs && cp Local.xcconfig.example Local.xcconfig`，
-  把里面的 `DEVELOPMENT_TEAM =` 填上自己的 Team ID（Xcode → Settings →
-  Accounts 里看）。**不要**在 Xcode 的 Signing 面板里选 Team——那样会写进
-  pbxproj，下次 `xcodegen generate` 又冲掉，还会盖住 xcconfig。
-  `Configs/Local.xcconfig` 永远不提交（已在 `.gitignore` 里）。模拟器编译不需要这一步。
+**Mac target 不开沙盒、不开 Hardened Runtime**：控制台要用 `Process()` 跑
+`scripts/gatewayctl.sh`、Tailscale CLI 和读 `.env`。将来为上架改这两项之前，先看
+`docs/2026-09-16-Mac控制台方案.md`。
+
+## 两个 scheme
+
+| scheme | target | 用途 |
+|---|---|---|
+| `Speech2Agent` | macOS App + `Speech2AgentTests`（macOS 单测） | Mac App；**所有单测都挂在这里** |
+| `Speech2Agent-iOS` | iOS App | iPhone App（没有单独的测试 target） |
+
+```sh
+export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer   # xcode-select 可能指着 CommandLineTools
+xcodebuild -scheme Speech2Agent     -destination 'platform=macOS' clean test       # 2026-10-12：486 个全过
+xcodebuild -scheme Speech2Agent-iOS -destination 'generic/platform=iOS Simulator' build
+xcodebuild -scheme Speech2Agent-iOS -destination 'generic/platform=iOS' build      # 真机签名构建，要先有 Local.xcconfig
+```
+
+## 模拟器和 Mac 验不到的东西
+
+- **模拟器没有能用的麦克风**（输入 0Hz，`AVCaptureSession` 也起不来）、**没有 CallKit 来电 UI**
+  （报来电一秒多就被 SpringBoard 掐掉）、**没有蓝牙**。所以通话派活、回拨接听后通话里出声、
+  耳机路由、采集自愈这些**只能在 iPhone 真机上验**，各轮的真机步骤写在
+  `docs/2026-09-28-持续通话与花费门控.md` 对应实施记录的「真机怎么验」里。
+- Mac 上没有「通话派活」（只有按住说话），侧栏有「控制台」「会话」两项。
+- Mac 每次重新编一次 ad-hoc 签名，麦克风授权可能要重新弹。
+- 下面那些 DEBUG 启动参数就是为了在没有手指、没有麦克风的场景（模拟器、CLI 验收）里把路走通。
+
+## DEBUG 启动参数
+
+都是 UserDefaults 的参数域（`-key value`），只在 DEBUG 构建里生效，Release 包里没有。
+Mac：`open <产物>/Speech2Agent.app --args -autoOpenSession <会话id>`；模拟器：
+`xcrun simctl launch <设备> com.speech2agent.ios -autoOpenSession <会话id>`。
+
+| 参数 | 作用 |
+|---|---|
+| `-gatewayURL <ws://…>` `-authToken <…>` `-configured YES` | 直接覆盖设置里的网关地址、token、「已配置」（这三个是普通设置键，参数域优先，Release 里也认）——联调时指向临时网关，比如 `ws://127.0.0.1:18092` |
+| `-autoOpenSession <会话id>` | 启动后直接进那个会话页 |
+| `-autoTalk <秒>` | 进会话后自动按住说话若干秒（配 `-autoOpenSession`） |
+| `-fakeMicFile <wav>` | 不碰麦克风，把这段录音按 20ms 一块实时循环喂进上行（和真麦克风同一条 `capture()`） |
+| `-fakeCaptureFile <wav>` | 只替换兜底采集（`AVCaptureSession`）那一段，前面的 0Hz / 换实例 / 落兜底、后面的巡查 / 断流重起照常走 |
+| `-fakeCaptureStallAfter <秒>` | 假采集源起来这么多秒后不再出块但仍「在跑」（真机挂断后的那种断流），0 = 不断流 |
+| `-fakeCaptureRestartFails YES` | 第一次之后再起兜底采集一律失败 |
+| `-autoAcceptReport <task_id>` | 收到这条 report 自动接听（模拟器上 URL scheme 会被确认框挡住、CallKit UI 起不来） |
+| `-forceCallKitDegrade YES` | 强制走「通话内播放失败 → 结束通话 → 普通播放从头重放」那条降级路 |
+| `-autoExpandDiffs all\|<文件名>\|summary` | transcript 里的改动行 / 「本次改动」默认展开 |
+| `-autoOpenDiff first\|<文件名>\|<diff_id>` | 进会话后自动打开那份 diff 的全屏页 |
+
+## 日志与诊断
+
+- App 日志：`~/Library/Logs/speech2agent/app.log`（iPhone 上在 App 容器的 `Library/Logs/speech2agent/app.log`，用 Xcode 的「Download Container」取）。
+  本地时间、没有日期。设置页底部显示路径。
+- 主线程卡顿：`MainThreadWatchdog` 2 秒没心跳就记「主线程卡住了」，带上卡住前最后一个记号；
+  所有构建都开着。
+- 通话内发声自检：设置页最下面两个默认关的调试开关（`CallSelfTest*`），只播三段正弦波验通话里
+  哪条播放路径出声，判读看日志里「[通话自检]」那一行。去留待定，见治理文档。

@@ -88,6 +88,7 @@ class DeskTasks(WsFakeTasks):
         self.frames = lambda: 0
         self.pending: PendingDecision | None = None
         self.approved: list[str] = []
+        self.denied: list[str] = []
 
     async def session_progress(self, agent_session_id):
         self.progress_calls.append((agent_session_id, self.frames()))
@@ -110,6 +111,11 @@ class DeskTasks(WsFakeTasks):
         self.approved.append(task_id)
         self.pending = None
         return SpokenReply(spoken="好的，我继续做，完成之后回拨给你。", task_id=task_id)
+
+    async def deny(self, task_id):
+        self.denied.append(task_id)
+        self.pending = None
+        return SpokenReply(spoken="好的，不做了。", task_id=task_id)
 
     async def auto_enabled(self):
         return False

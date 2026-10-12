@@ -158,7 +158,10 @@ class TestFiveIsNotDeferredDuringAReport:
 
     def test_five_is_immediate(self):
         assert "5" in IMMEDIATE_DIGITS
-        assert "1" not in IMMEDIATE_DIGITS
+        # 1/2（批准/否决）2026-10-12 补进同一张表（D1）：和 5 一样当场处理，
+        # 不等汇报念完——行为见 test_speech_priority.py、test_session_report.py。
+        assert {"1", "2"} <= IMMEDIATE_DIGITS
+        assert "4" not in IMMEDIATE_DIGITS, "plan 切换键不在例外名单里，仍然押后"
 
     async def test_session_handles_five_while_reporting(self):
         from test_session_report import SlowTts, _session

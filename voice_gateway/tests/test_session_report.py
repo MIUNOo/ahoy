@@ -99,13 +99,15 @@ def _session(*, tts=None, asr=None, conn=None, **kw):
 
 class TestReportIsNotInterrupted:
     async def test_digit_pressed_during_a_report_is_handled_after_it(self):
-        handled: list[str] = []
-        spoken_when_pressed: list[int] = []
+        """按键不在「当场处理」的例外名单（:data:`IMMEDIATE_DIGITS`）里：押后，
+        等汇报念完再处理。1/2/5 是例外，见下面
+        ``test_1_and_2_pressed_during_a_report_are_handled_at_once``。"""
+        handled: list[tuple[str, bool]] = []
         tts = SlowTts(frames=8)
+        session_box: list = []
 
         async def dtmf_handler(digit: str) -> str:
-            handled.append(digit)
-            spoken_when_pressed.append(len(tts.spoken))
+            handled.append((digit, session_box[0]._report_in_progress))
             return None
 
         session = _session(
@@ -114,15 +116,46 @@ class TestReportIsNotInterrupted:
             greeting_is_report=True,
             dtmf_handler=dtmf_handler,
         )
+        session_box.append(session)
+
+        async def press_midway():
+            await asyncio.sleep(0)
+            await session.on_dtmf("4")
+
+        await asyncio.gather(session.run(), press_midway())
+
+        assert handled == [("4", False)], "按键不能丢，而且得等汇报念完才处理（这时已经念完了）"
+
+    async def test_1_and_2_pressed_during_a_report_are_handled_at_once(self):
+        """1（批准）/ 2（否决）和 5 一样当场处理（2026-10-12 D1）：这是用户刚做的
+        决定，agent 在后台等这个键往下走，不该被一段跟这个决定无关的汇报拖住——
+        真等汇报念完才处理，等于逼用户把整句听完才算数。"""
+        handled: list[tuple[str, bool]] = []
+        tts = SlowTts(frames=8)
+        session_box: list = []
+
+        async def dtmf_handler(digit: str) -> str | None:
+            # 记下按下这一刻汇报是不是还在念——这才是「当场」与「押后」的真实区别，
+            # 不是 len(tts.spoken)：这条汇报只合成一次，整段播放期间这个数字都不变。
+            handled.append((digit, session_box[0]._report_in_progress))
+            return None
+
+        session = _session(
+            tts=tts,
+            greeting="项目现状如下。",
+            greeting_is_report=True,
+            dtmf_handler=dtmf_handler,
+        )
+        session_box.append(session)
 
         async def press_midway():
             await asyncio.sleep(0)
             await session.on_dtmf("1")
+            await session.on_dtmf("2")
 
         await asyncio.gather(session.run(), press_midway())
 
-        assert handled == ["1"], "按键不能丢 —— 丢了用户会以为热键坏了"
-        assert spoken_when_pressed == [1], "必须等汇报念完才处理"
+        assert handled == [("1", True), ("2", True)], "汇报还没念完就当场处理了，没押后"
 
     async def test_report_audio_is_delivered_in_full(self):
         """汇报期间来了按键，音频量也不能少一帧。"""

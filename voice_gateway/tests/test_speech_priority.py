@@ -24,6 +24,7 @@ from voice_gateway.dialog import (
     APP_DECISION_HELP,
     DECISION_CONFIRM_ALLOW,
     DECISION_CONFIRM_AUTO,
+    DECISION_CONFIRM_DENY,
     render_announcement,
 )
 from voice_gateway.notifier import ReportYielded
@@ -36,6 +37,7 @@ OLD_SCRIPT = f"{OLD} 汇报完毕。"
 DONE_SCRIPT = f"{DONE} 汇报完毕。"
 AUTO_ON_REPLY = "自动批准已打开。"
 YIELD = "让位给更要紧的话"
+NOTHING_PENDING = "现在没有需要确认的任务。"
 
 
 def _with_auto(rig: Rig) -> Rig:
@@ -231,6 +233,39 @@ class TestHigherInterruptsLower:
         assert rig.frames_between(AUTO_ON_REPLY) > 0
         await rig.stop()
 
+    async def test_pressing_1_during_a_report_confirms_then_rereads_the_report(self):
+        """汇报念着，挂着一条批准请求：按 1 当场批准（2026-10-12 D1）——用户刚做的决定
+        不该被一段跟它无关的汇报拖住。确认句打断汇报，汇报不丢，从头再念一遍。"""
+        rig = Rig()
+        _request(rig, task_id="t1")
+        await rig.start()
+        reading = asyncio.create_task(rig.read_report(rig.item("done", task_id="t2", text=DONE)))
+        await _speaking(rig, DONE_SCRIPT)
+        rig.press("1")
+        await reading
+        await rig.quiet()
+        assert rig.tasks.approved == ["t1"], "当场批准，不等汇报念完"
+        assert rig.says() == [DONE_SCRIPT, DECISION_CONFIRM_ALLOW, DONE_SCRIPT]
+        assert _aborts(rig) == [YIELD]
+        assert rig.tasks.marked == ["t2"], "只在完整念完那一遍之后销账一次"
+        await rig.stop()
+
+    async def test_pressing_2_during_a_report_confirms_then_rereads_the_report(self):
+        """同上，按 2：当场否决，确认句打断汇报，汇报从头再念一遍。"""
+        rig = Rig()
+        _request(rig, task_id="t1")
+        await rig.start()
+        reading = asyncio.create_task(rig.read_report(rig.item("done", task_id="t2", text=DONE)))
+        await _speaking(rig, DONE_SCRIPT)
+        rig.press("2")
+        await reading
+        await rig.quiet()
+        assert rig.tasks.denied == ["t1"], "当场否决，不等汇报念完"
+        assert rig.says() == [DONE_SCRIPT, DECISION_CONFIRM_DENY, DONE_SCRIPT]
+        assert _aborts(rig) == [YIELD]
+        assert rig.tasks.marked == ["t2"]
+        await rig.stop()
+
     async def test_request_event_during_a_report_makes_the_report_yield(self):
         """汇报念着，一条「要你批准」到了：汇报停、交还分发器（不销账），先念请求，再从头念汇报。"""
         rig = Rig()
@@ -293,6 +328,22 @@ class TestLowerWaitsForHigher:
         await rig.quiet()
         assert rig.says() == [_script(request), RUNNING]
         assert _aborts(rig) == []
+        await rig.stop()
+
+    async def test_pressing_1_during_a_report_with_nothing_pending_waits_behind_it(self):
+        """汇报念着，没有挂着的请求：按 1 当场处理（照查一次），但回话是普通回话
+        （没做成决定），排在汇报后面念，不打断（2026-10-12 D1 的另一半）。"""
+        rig = Rig()
+        await rig.start()
+        reading = asyncio.create_task(rig.read_report(rig.item("done", task_id="t1", text=DONE)))
+        await _speaking(rig, DONE_SCRIPT)
+        rig.press("1")
+        await reading
+        await rig.quiet()
+        assert rig.says() == [DONE_SCRIPT, NOTHING_PENDING]
+        assert _aborts(rig) == [], "普通回话不打断汇报"
+        assert rig.tasks.approved == []
+        assert rig.tasks.marked == ["t1"]
         await rig.stop()
 
     async def test_two_reports_queue_in_arrival_order(self):

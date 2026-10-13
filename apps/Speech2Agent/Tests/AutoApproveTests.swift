@@ -25,7 +25,7 @@ final class AutoApproveTests: XCTestCase {
         switch ServerFrame.decode(text) {
         case .autoState(let enabled)?:
             return toggle.serverSays(enabled, resolvesPress: true)
-        case .callState(let active, _, let auto)?:
+        case .callState(let active, _, let auto, _)?:
             if active, let auto { return toggle.serverSays(auto, resolvesPress: false) }
             return .none
         default:

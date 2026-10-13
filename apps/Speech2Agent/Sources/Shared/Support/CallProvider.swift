@@ -51,6 +51,10 @@ final class CallProvider: NSObject, ObservableObject {
     var onContinuousEnded: ((String) -> Void)?
     /// 通话里按了拨号键。`digits` 可能一次好几个。
     var onDigits: ((String) -> Void)?
+    /// 持续通话的静音变了（2026-10-13）。**唯一的落地点**：App 里的圆按钮走
+    /// `requestMute` 请求 `CXSetMutedCallAction`，系统通话界面 / 锁屏上的静音键
+    /// 也是这个 action——两条路都在 delegate 里落到这一个回调上，状态只有一份。
+    var onMuteChanged: ((Bool) -> Void)?
 
     private let provider: CXProvider
     /// 发起外呼、请求挂断都要经过它（CallKit 的规矩：App 自己发起的动作走
@@ -193,6 +197,26 @@ final class CallProvider: NSObject, ObservableObject {
         }
     }
 
+    /// App 里的静音按钮（2026-10-13）：请 CallKit 改这通持续通话的静音，系统界面上
+    /// 的静音键跟着变；perform 回来时由 delegate 调 `onMuteChanged` 落地。
+    /// 返回假 = 没有 CallKit 持续通话（调用方自己在本地落地）。
+    ///
+    /// 被系统拒了（这通电话已经没了之类）就在本地照样落地：App 里的静音不能因为
+    /// 系统界面没同步上就不生效——宁可两边不一致，也不能用户按了静音还在送音频。
+    @discardableResult
+    func requestMute(_ muted: Bool) -> Bool {
+        guard let uuid = continuousCall else { return false }
+        let action = CXSetMutedCallAction(call: uuid, muted: muted)
+        controller.request(CXTransaction(action: action)) { error in
+            guard let error else { return }
+            MainThread.run {
+                AppLog.warn("请求\(muted ? "静音" : "取消静音")被系统拒了（\(error.localizedDescription)），只在 App 里生效")
+                self.onMuteChanged?(muted)
+            }
+        }
+        return true
+    }
+
     /// 我们自己请求挂断时的原因，等 perform 回来时用。
     private var pendingEndReason: String?
 
@@ -332,6 +356,26 @@ extension CallProvider: CXProviderDelegate {
             action.fulfill()
             AppLog.info("通话里按了拨号键 \(digits)")
             self.onDigits?(digits)
+        }
+    }
+
+    /// 静音键（2026-10-13）：系统通话界面 / 锁屏上按的，或者 App 里的圆按钮经
+    /// `requestMute` 请求的，都从这里落地。**只记状态、不碰音频会话**：CallKit 不替
+    /// 我们静音，静音 = App 不把麦克风的帧发出去（`UplinkMuteGate`），音频图和会话
+    /// 原样跑着（`CallKitAudioPolicy.mayTouchSession` 那条铁律）。
+    ///
+    /// 不是持续通话的那几通（回拨念汇报、还没定成转持续通话）本来就不送麦克风：
+    /// 照样 fulfill（系统界面上的键别弹回去），不往上报。
+    nonisolated func provider(_ provider: CXProvider, perform action: CXSetMutedCallAction) {
+        MainThread.run {
+            let muted = action.isMuted
+            action.fulfill()
+            guard self.continuousCall == action.callUUID else {
+                AppLog.info("不是持续通话的那通电话按了\(muted ? "静音" : "取消静音")，本来就不送麦克风，忽略")
+                return
+            }
+            AppLog.info("持续通话\(muted ? "静音" : "取消静音")（CXSetMutedCallAction）")
+            self.onMuteChanged?(muted)
         }
     }
 

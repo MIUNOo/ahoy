@@ -8,7 +8,7 @@ import XCTest
 /// `test_call_connecting.py` 按同一个顺序钉着。
 final class CallStartTests: XCTestCase {
     private func phase(_ json: String) -> CallPhase {
-        guard case .callState(_, let phase, _)? = ServerFrame.decode(json) else {
+        guard case .callState(_, let phase, _, _)? = ServerFrame.decode(json) else {
             XCTFail("不是 call_state：\(json)")
             return .listening
         }

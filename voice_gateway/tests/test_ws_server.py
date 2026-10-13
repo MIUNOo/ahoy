@@ -1900,7 +1900,9 @@ class TestCallFrames:
         fake = FakeServerConn()
         notify = ws_server._call_state_notifier(WsConnection(fake))
         await notify(True, "speaking")
-        assert fake.text_frames == [{"type": "call_state", "active": True, "phase": "speaking"}]
+        assert fake.text_frames == [
+            {"type": "call_state", "active": True, "phase": "speaking", "capabilities": ["mute"]}
+        ]
 
     async def test_client_reports_in_call_through_the_probe(self):
         client = _client(FakeServerConn(), FakeTasks())
@@ -2017,7 +2019,13 @@ class TestCallStateCarriesAutoApprove:
         notify = ws_server._call_state_notifier(WsConnection(fake), Tasks())
         await notify(True, "waiting")
         assert fake.text_frames == [
-            {"type": "call_state", "active": True, "phase": "waiting", "auto_approve": True}
+            {
+                "type": "call_state",
+                "active": True,
+                "phase": "waiting",
+                "capabilities": ["mute"],
+                "auto_approve": True,
+            }
         ]
 
     async def test_unknown_auto_state_is_left_out_not_made_up(self):
@@ -2030,7 +2038,7 @@ class TestCallStateCarriesAutoApprove:
         await notify(True, "listening")
         await notify(False, "listening")
         assert fake.text_frames == [
-            {"type": "call_state", "active": True, "phase": "listening"},
+            {"type": "call_state", "active": True, "phase": "listening", "capabilities": ["mute"]},
             {"type": "call_state", "active": False, "phase": "listening"},
         ]
 

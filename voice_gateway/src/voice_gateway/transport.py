@@ -92,7 +92,22 @@ class CallEnd:
     """App 挂断持续通话，回到「按住说话」。连接不断。"""
 
 
-TransportEvent = AudioIn | DtmfIn | TalkStart | TalkEnd | TalkInterrupt | CallStart | CallEnd
+@dataclass(frozen=True, slots=True)
+class Mute:
+    """持续通话里的临时静音开关（2026-10-13，``mute {muted}``）。
+
+    静音期间 App 根本不送麦克风音频（零 ASR 花费）；这一帧是告诉网关：
+    静音那一刻门还开着的那半句**丢掉**（同挂断时没说完的那句），VAD 和预录缓冲
+    清空——恢复之后的第一句不许带上静音之前的音频。按住说话 / 按住打断在静音
+    期间照样送（明确的意图），松手回到静音。
+    """
+
+    muted: bool
+
+
+TransportEvent = (
+    AudioIn | DtmfIn | TalkStart | TalkEnd | TalkInterrupt | CallStart | CallEnd | Mute
+)
 
 
 class Transport(Protocol):

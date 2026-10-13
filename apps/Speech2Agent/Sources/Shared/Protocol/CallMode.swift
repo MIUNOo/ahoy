@@ -169,8 +169,14 @@ enum CallButtons {
     /// 谁说了算就说不清。agent 干活时门关着，按住打断是唯一的插话方式。
     /// 等你的时候（2026-09-28 晚改）门也关着，决定只认拨号键 1 / 2 / 5 和屏幕
     /// 按钮；按住就是打断——拒绝这次请求、停掉任务、录新指令。
+    ///
+    /// **通话里静音时**（2026-10-13）空闲那一格变回蓝色「按住说话」：门在服务端，
+    /// 而静音时手机根本不送音频，想说一句只能按住（按住期间照送，松手回到静音）。
+    /// 通话里按下发的仍是 `talk_interrupt`（网关看 agent 闲着就只当按住说话），
+    /// 见 `AppModel.startCallInterrupt`。
     static func talkButton(
-        inCall: Bool, agent: AgentActivity, isTalking: Bool, canTalk: Bool, authorized: Bool
+        inCall: Bool, agent: AgentActivity, isTalking: Bool, canTalk: Bool, authorized: Bool,
+        muted: Bool = false
     ) -> TalkButtonState {
         let interrupts = agent == .working || agent == .waiting
         if isTalking {
@@ -183,7 +189,7 @@ enum CallButtons {
         if interrupts {
             return TalkButtonState(label: "按住打断", enabled: true, tint: .interrupt, interrupts: true)
         }
-        if inCall {
+        if inCall && !muted {
             return TalkButtonState(label: "通话中", enabled: false, tint: .off, interrupts: false)
         }
         return TalkButtonState(label: "按住说话", enabled: true, tint: .normal, interrupts: false)

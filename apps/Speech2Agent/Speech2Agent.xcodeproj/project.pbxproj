@@ -36,6 +36,7 @@
 		3F5142AFAC32E14446CF9D7E /* SayAbort.swift in Sources */ = {isa = PBXBuildFile; fileRef = EE6C5FB60A73CD3ADBEBCC2A /* SayAbort.swift */; };
 		43D048D10FE3406F9DEDBD2F /* ConnectionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F58481B973EA501924EFDD63 /* ConnectionTests.swift */; };
 		465E06359928EF6FAC100C16 /* Models.swift in Sources */ = {isa = PBXBuildFile; fileRef = E451EF7C13F2284AD09A0468 /* Models.swift */; };
+		47046A40F78E8DE70B4EBA95 /* CallMute.swift in Sources */ = {isa = PBXBuildFile; fileRef = 26399C9E5CA3B7819EB7B84A /* CallMute.swift */; };
 		47264BA3B530A0E7DB65197F /* ConsoleModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 95249B74473125FFF4286AA1 /* ConsoleModel.swift */; };
 		4754AE1253764962BB2C32B8 /* ConsoleModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 95249B74473125FFF4286AA1 /* ConsoleModel.swift */; };
 		4974930BAEEADBE1969C9173 /* MacMainView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F57506284FF5BCA1B836A0ED /* MacMainView.swift */; };
@@ -73,6 +74,7 @@
 		794D6EE75AB1F55639BEE58B /* PairingLink.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2EEF699BA8DEF27A005DBA55 /* PairingLink.swift */; };
 		79893B2BDF7874746ED5DDC2 /* AppLog.swift in Sources */ = {isa = PBXBuildFile; fileRef = C952A82ADE79A47704308E31 /* AppLog.swift */; };
 		79DCC7A9F41249DA3EF7A2DF /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 39FC0F568B60D6003BC9DCBD /* SettingsView.swift */; };
+		7A535982A15559BD02BEB192 /* CallMute.swift in Sources */ = {isa = PBXBuildFile; fileRef = 26399C9E5CA3B7819EB7B84A /* CallMute.swift */; };
 		7E18269437412ED9C9785069 /* ReadReceiptsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 24F298CD4D86AC835438AFD8 /* ReadReceiptsTests.swift */; };
 		7FD848E05E645EB04F3298E8 /* MenuBarPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = F8E5EA3BDD40403B8D147BC4 /* MenuBarPanel.swift */; };
 		8403025BA0315BFE72A5B36E /* CallModeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5F1D4D148A4EF926524815BB /* CallModeTests.swift */; };
@@ -99,7 +101,9 @@
 		A48060F41DDEF5267C5D09EF /* SessionListing.swift in Sources */ = {isa = PBXBuildFile; fileRef = D67D530627E57DCB8B378FF3 /* SessionListing.swift */; };
 		A48E720BF8E9AB7E5F79835C /* ConsoleModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 95249B74473125FFF4286AA1 /* ConsoleModel.swift */; };
 		A694CB594D6DD0AEAE54352F /* TaskServerProbe.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6D0C3AEEA4A421CC3D1F197F /* TaskServerProbe.swift */; };
+		ABD0F1673EBB99CA080B4809 /* CallMute.swift in Sources */ = {isa = PBXBuildFile; fileRef = 26399C9E5CA3B7819EB7B84A /* CallMute.swift */; };
 		AC9C5875C2B0671154F66838 /* ReportAlerts.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4FCBA32B7A2B60A3BF45A714 /* ReportAlerts.swift */; };
+		AE3B218497CC9E4F2394BDA9 /* CallMuteTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BC61702099F1F5855EAD8FE3 /* CallMuteTests.swift */; };
 		AEA4FF8AB73CD2F1B4E9F263 /* SayAbort.swift in Sources */ = {isa = PBXBuildFile; fileRef = EE6C5FB60A73CD3ADBEBCC2A /* SayAbort.swift */; };
 		B081DBE45EBA54A9A22304D1 /* ReportHandoff.swift in Sources */ = {isa = PBXBuildFile; fileRef = CF2E08828AF8B87A1DFB6DA1 /* ReportHandoff.swift */; };
 		B09D0E1B7AED29DDC7F6EAB7 /* TerminalLine.swift in Sources */ = {isa = PBXBuildFile; fileRef = E2CC79BDE81F265D7806D928 /* TerminalLine.swift */; };
@@ -147,6 +151,7 @@
 		1BAD3E7E13C084515D4099C8 /* AudioIO.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioIO.swift; sourceTree = "<group>"; };
 		1BE87A6450FB1F62B2D10391 /* NetworkWatcher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NetworkWatcher.swift; sourceTree = "<group>"; };
 		24F298CD4D86AC835438AFD8 /* ReadReceiptsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReadReceiptsTests.swift; sourceTree = "<group>"; };
+		26399C9E5CA3B7819EB7B84A /* CallMute.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CallMute.swift; sourceTree = "<group>"; };
 		2762E5AEE902DEF193F0A61C /* AutoApproveTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AutoApproveTests.swift; sourceTree = "<group>"; };
 		28A68C70523616643340BE27 /* TalkInterruptTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TalkInterruptTests.swift; sourceTree = "<group>"; };
 		2EEF699BA8DEF27A005DBA55 /* PairingLink.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PairingLink.swift; sourceTree = "<group>"; };
@@ -183,6 +188,7 @@
 		9FB8F32818231AD241998E5F /* SpendTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpendTests.swift; sourceTree = "<group>"; };
 		A90897F5118E61B88CBAFCEA /* MainThreadWatchdog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MainThreadWatchdog.swift; sourceTree = "<group>"; };
 		BB73AA07F4DAF4601B0ED2DF /* CallProvider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CallProvider.swift; sourceTree = "<group>"; };
+		BC61702099F1F5855EAD8FE3 /* CallMuteTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CallMuteTests.swift; sourceTree = "<group>"; };
 		BD0383D58158255E9B5B60B2 /* Speech2Agent.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Speech2Agent.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		BEFDE8DF7A2E1AFF5CEB195F /* MainThreadWatchdogTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MainThreadWatchdogTests.swift; sourceTree = "<group>"; };
 		BF485372F9F4D82307E6CDB3 /* Speech2Agent-iOS.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = "Speech2Agent-iOS.app"; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -230,6 +236,7 @@
 			children = (
 				2762E5AEE902DEF193F0A61C /* AutoApproveTests.swift */,
 				5F1D4D148A4EF926524815BB /* CallModeTests.swift */,
+				BC61702099F1F5855EAD8FE3 /* CallMuteTests.swift */,
 				6CA22E2005E3705BB9E3D77D /* CallStartTests.swift */,
 				F58481B973EA501924EFDD63 /* ConnectionTests.swift */,
 				C1E727FEA826D375F0374767 /* ConsoleHomeTests.swift */,
@@ -255,6 +262,7 @@
 			children = (
 				931B5447806DE13D1B907AC1 /* AutoApprove.swift */,
 				C00E3DD15CDDB46387C62402 /* CallMode.swift */,
+				26399C9E5CA3B7819EB7B84A /* CallMute.swift */,
 				4695B7022AECE71D15C56167 /* ClientFrame.swift */,
 				9E1096B04EA1C6DDD23D01ED /* ConnectionFailure.swift */,
 				95249B74473125FFF4286AA1 /* ConsoleModel.swift */,
@@ -488,6 +496,7 @@
 				2BDAFEB016DA27D122448721 /* AudioPolicy.swift in Sources */,
 				65CA2E8A12FF1AB48ECF6A0E /* AutoApprove.swift in Sources */,
 				E8C52B31C2EAFDC9D6814D19 /* CallMode.swift in Sources */,
+				ABD0F1673EBB99CA080B4809 /* CallMute.swift in Sources */,
 				1981CCA646A8B8858EC9E5EC /* CallProvider.swift in Sources */,
 				6FBE709F41A986B1E099F3B2 /* ClientFrame.swift in Sources */,
 				F8F0C3B58E0F3300813436D0 /* ConnectionFailure.swift in Sources */,
@@ -537,6 +546,8 @@
 				86BB097EA59164CD8755BB37 /* AutoApproveTests.swift in Sources */,
 				9C50686AFF79A3BC470AC32A /* CallMode.swift in Sources */,
 				8403025BA0315BFE72A5B36E /* CallModeTests.swift in Sources */,
+				47046A40F78E8DE70B4EBA95 /* CallMute.swift in Sources */,
+				AE3B218497CC9E4F2394BDA9 /* CallMuteTests.swift in Sources */,
 				71F669E18200A1BA3B9262BD /* CallStartTests.swift in Sources */,
 				7451B832704DBC5AB5E50AE7 /* ClientFrame.swift in Sources */,
 				D8E98DB51F61C2261E19B2AD /* ConnectionFailure.swift in Sources */,
@@ -586,6 +597,7 @@
 				1BC0DA9D3853C03C55DB6F69 /* AudioPolicy.swift in Sources */,
 				55A237F2B74FCF1884B9EA05 /* AutoApprove.swift in Sources */,
 				5F54C424C3B438E993B84F89 /* CallMode.swift in Sources */,
+				7A535982A15559BD02BEB192 /* CallMute.swift in Sources */,
 				A37EF4374E3BF6F2DFC26F16 /* CallProvider.swift in Sources */,
 				12D421A9F9A9D151609D982F /* ClientFrame.swift in Sources */,
 				99A86601EF0DE52F22D800CC /* ConnectionFailure.swift in Sources */,

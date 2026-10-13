@@ -31,7 +31,9 @@ enum ServerFrame: Equatable {
     case status(GatewayStatus)
     /// 持续通话状态（2026-09-28）：还在不在通话里、现在谁在说。
     /// `autoApprove`：自动批准开着没（2026-09-28 晚）。老网关 / 服务端查不到就是 nil。
-    case callState(active: Bool, phase: CallPhase, autoApprove: Bool? = nil)
+    /// `capabilities`：网关认哪些通话能力（2026-10-13，通话中才带，比如 `mute`）。
+    /// 老网关不带 = nil。
+    case callState(active: Bool, phase: CallPhase, autoApprove: Bool? = nil, capabilities: [String]? = nil)
     /// 自动批准开关的真实值（2026-09-30）：连上时、每次按 5 之后、谁切了开关时各来
     /// 一帧，通话内外都有。会话页的「自动」切换按钮照它显示（`AutoApproveToggle`）。
     case autoState(enabled: Bool)
@@ -100,7 +102,8 @@ enum ServerFrame: Equatable {
             return .callState(
                 active: root["active"]?.boolValue ?? false,
                 phase: CallPhase(wire: str("phase")),
-                autoApprove: root["auto_approve"]?.boolValue
+                autoApprove: root["auto_approve"]?.boolValue,
+                capabilities: root["capabilities"]?.arrayValue?.compactMap(\.stringValue)
             )
         case "auto_state":
             return .autoState(enabled: root["enabled"]?.boolValue ?? false)

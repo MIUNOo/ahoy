@@ -142,7 +142,12 @@ struct SessionView: View {
             #if os(iOS)
             // 2026-09-28：两个同级按钮左右并排、一样大——「通话派活」和「按住说话」。
             // 通话中上方多一条状态栏，左边变红色「挂断」，右边灰掉。
-            if model.inCall { callBar }
+            if model.inCall {
+                callBar
+                // 临时静音（2026-10-13）：两个大按钮正上方居中一个圆按钮，只在通话中出现，
+                // 不在通话时这一排根本不存在，两个大按钮的布局不变。
+                muteButton
+            }
             HStack(spacing: 10) {
                 callButton
                 talkButton
@@ -259,19 +264,33 @@ struct SessionView: View {
     // ── 通话派活（2026-09-28）──────────────────────────
 
     /// 通话中那条状态栏：「● 在听你说 · 03:12」。每秒刷一次时长。
+    /// 静音时（2026-10-13）写「● 已静音 · 点击恢复 · 03:12」，红色，点它就恢复。
     private var callBar: some View {
         TimelineView(.periodic(from: .now, by: 1)) { context in
             let started = model.callStartedAt ?? context.date
             let phase = CallPhase.shown(wire: model.callPhase, agent: model.agentActivity)
+            let elapsed = Int(context.date.timeIntervalSince(started))
             HStack(spacing: 8) {
-                Text(CallBar.text(
-                    phase: phase,
-                    elapsedSeconds: Int(context.date.timeIntervalSince(started))
-                ))
-                .font(.callout.monospacedDigit())
-                .foregroundStyle(callBarColor(phase))
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
+                if model.callMute.muted {
+                    Button {
+                        model.setCallMuted(false)
+                    } label: {
+                        Text(CallMuteState.barText(elapsedSeconds: elapsed))
+                            .font(.callout.monospacedDigit())
+                            .foregroundStyle(.red)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("已静音")
+                    .accessibilityHint("点一下恢复麦克风")
+                } else {
+                    Text(CallBar.text(phase: phase, elapsedSeconds: elapsed))
+                        .font(.callout.monospacedDigit())
+                        .foregroundStyle(callBarColor(phase))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                }
                 // 自动批准开着：等批准时它会自己过（2026-09-28 晚）。
                 if let badge = CallBar.autoBadge(model.callAutoApprove) {
                     Text(badge)
@@ -292,6 +311,31 @@ struct SessionView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
+    }
+
+    /// 通话里的静音圆按钮（2026-10-13）。点一下请 CallKit 改静音，系统通话界面上的
+    /// 静音键跟着变；那边按的也会反映到这里（同一份 `model.callMute`）。
+    private var muteButton: some View {
+        let mute = model.callMute
+        return Button {
+            model.toggleCallMute()
+        } label: {
+            Image(systemName: mute.iconName)
+                .font(.title3.weight(.semibold))
+                .foregroundStyle(mute.muted ? Color.red : Color.primary)
+                .frame(width: 52, height: 52)
+                .background(
+                    mute.muted ? Color.red.opacity(0.15) : Color.secondary.opacity(0.15),
+                    in: Circle()
+                )
+                .overlay(Circle().stroke(mute.muted ? Color.red : Color.clear, lineWidth: 1.5))
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .frame(maxWidth: .infinity)
+        .accessibilityLabel(mute.accessibilityLabel)
+        .accessibilityValue(mute.accessibilityValue)
+        .accessibilityHint(mute.muted ? "恢复后 Mac 能听到你说话" : "静音后不送麦克风音频，按住说话照样能说")
     }
 
     private func callBarColor(_ phase: CallPhase) -> Color {

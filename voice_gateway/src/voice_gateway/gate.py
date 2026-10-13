@@ -158,6 +158,18 @@ class SpeechGate:
             steps.append(GateStep(GateAction.CLOSE, reason=CLOSE_HANGOVER))
         return steps
 
+    def reset(self) -> None:
+        """回到刚建好的样子（通话里静音 / 恢复，2026-10-13）。
+
+        门关上、预录缓冲清空、也**不**要求先等一口气：静音之前录进环形缓冲的
+        音频是另一段时间的声音，恢复之后的第一句不许把它当开头补进去。调用方
+        负责先把开着的那句处理掉（静音时是丢弃）。
+        """
+        self._open = False
+        self._silent = 0
+        self._need_silence = False
+        self._ring.clear()
+
     def force_close(self) -> list[GateStep]:
         """立刻关门（半双工、按住超时、挂断）。关着的话什么都不做。"""
         self._need_silence = True

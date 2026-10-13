@@ -22,6 +22,7 @@
   C→S        ``report_decline {task_id}``            「稍后」，这次响铃算没接
   C→S        ``status``                             查这个网关进程此刻谁连着（Mac 控制台）
   C→S        ``call_start {greet?}`` / ``call_end``  进出持续通话（iOS「通话派活」，2026-09-28）
+  C→S        ``mute {muted}``                        持续通话里临时静音 / 恢复（2026-10-13）：静音时 App 不送麦克风音频；网关丢掉门还开着的那半句、清空 VAD 和预录缓冲
   C→S        ``talk_interrupt``                      「按住打断」按下：停掉当前任务 + 停 TTS + 开始录音；松开照旧 ``talk_end``
   C→S        ``diff_fetch {diff_id, session_id?}``   取一次文件改动的完整 diff（「全屏查看」，2026-10-02）；session_id 缺省用这条连接绑着的会话
   C→S        ``session_pin {session_id}`` / ``session_unpin {session_id}`` 置顶 / 取消置顶（2026-10-05）
@@ -41,7 +42,7 @@
   S→C        ``report {session_id, task_id, text, kind}`` 有播报要念，响铃
   S→C        ``report_taken {task_id, reason}``      别人接走了 / 超时 / 被拒，收铃
   S→C        ``status {count, clients, usage}``      状态快照，答上面那一帧（每行带 platform；usage 是今日花费）
-  S→C        ``call_state {active, phase, auto_approve?}`` 持续通话状态：phase = connecting / listening / thinking / speaking / working / waiting；auto_approve = 自动批准开着没（查不到就不带）
+  S→C        ``call_state {active, phase, auto_approve?, capabilities?}`` 持续通话状态：phase = connecting / listening / thinking / speaking / working / waiting；auto_approve = 自动批准开着没（查不到就不带）；capabilities = 这个网关认的通话能力（通话中才带，见 :data:`GATEWAY_CAPABILITIES`）
   S→C        ``auto_state {enabled}``               自动批准开关的真实值（2026-09-30）：连上时一帧、每次按 5 之后一帧、task-server 推 ``mode`` 事件（谁切的都算）时一帧。通话内外都有，App「自动」切换按钮照它显示
   S→C        ``error {message, code?}``              出错；``code=unauthorized`` 是 token 不对，紧接着关连接
              （``code=report_unspoken``：一条汇报重念几次都没念出来、放弃了，横幅告诉用户去看文字）
@@ -176,6 +177,7 @@ from .transport import (
     CallEnd,
     CallStart,
     DtmfIn,
+    Mute,
     TalkEnd,
     TalkInterrupt,
     TalkStart,
@@ -247,6 +249,12 @@ class WsUnauthorized(WsProtocolError):
 CLOSE_HANDSHAKE_FAILED = 4001
 # 4003 对着 HTTP 403 取的号，好记。客户端的 `ConnectionFailure` 按它判「鉴权失败」。
 CLOSE_UNAUTHORIZED = 4003
+# 这个网关进程认的通话能力（2026-10-13），随通话中的 ``call_state`` 和 ``status``
+# 帧带出去。和 task-server ``/health.capabilities`` 同一个用法：App 看它判断
+# 「这个网关是不是老进程」。``mute``：认 ``mute {muted}`` 帧（静音时丢半句、清预录）。
+# 老网关不带这个键——App 照样停发音频，只是没说完的那半句网关那边不知道要丢。
+GATEWAY_CAPABILITIES: tuple[str, ...] = ("mute",)
+
 # 鉴权失败那帧 error 的 code 字段。close code 在 URLSession 那边偶尔拿不到
 # （连接被系统先一步收掉），所以帧里也带一份，客户端任一个看到都算数。
 ERROR_CODE_UNAUTHORIZED = "unauthorized"
@@ -425,6 +433,14 @@ class WsTransport:
                 yield CallStart(greet=greet is not False)
             elif kind == "call_end":
                 yield CallEnd()
+            elif kind == "mute":
+                # 持续通话里的临时静音（2026-10-13）。只认真正的 true / false，
+                # 别把 "false" 这种字符串当成真。
+                muted = msg.get("muted")
+                if isinstance(muted, bool):
+                    yield Mute(muted=muted)
+                else:
+                    log.warning("mute 帧的 muted 不是布尔值，忽略", muted=str(muted)[:20])
             elif kind == "hotkey":
                 key = str(msg.get("key", "")).strip()
                 if key:
@@ -1377,6 +1393,8 @@ def gateway_health(now: float | None = None) -> dict:
         "tts": TTS_HEALTH.snapshot(),
         # 今日花费（2026-09-28）。控制台「服务状态」那一行显示它。
         "usage": process_ledger().snapshot(),
+        # 这个进程认哪些通话能力（2026-10-13）：控制台据此看出网关是不是老进程。
+        "capabilities": list(GATEWAY_CAPABILITIES),
     }
 
 
@@ -1549,6 +1567,8 @@ def _call_state_notifier(conn: WsConnection, tasks: TaskClient | None = None):
 
     async def on_call_state(active: bool, phase: str) -> None:
         fields: dict[str, object] = {"active": active, "phase": phase}
+        if active:
+            fields["capabilities"] = list(GATEWAY_CAPABILITIES)
         if active and tasks is not None:
             try:
                 fields["auto_approve"] = await tasks.auto_enabled()

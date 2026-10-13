@@ -57,6 +57,10 @@ enum ClientFrame: Equatable {
     case callStart(greet: Bool)
     /// 挂断持续通话，回到按住说话。连接不断。
     case callEnd
+    /// 持续通话里临时静音 / 恢复（2026-10-13）：`{"type":"mute","muted":true|false}`。
+    /// 静音期间手机本来就不送音频；这一帧让网关把静音那一刻没说完的半句丢掉、清掉
+    /// VAD 和预录缓冲（恢复后的第一句不带静音前的音频）。老网关不认，只记一行日志。
+    case mute(muted: Bool)
     /// 取一次文件改动的完整 diff（「全屏查看」，2026-10-02）。服务端回一帧 `diff`。
     /// `sessionID` 为空就不带，服务端用这条连接绑着的会话。
     case diffFetch(diffID: String, sessionID: String?)
@@ -145,6 +149,8 @@ enum ClientFrame: Equatable {
             return ["type": .string("call_start"), "greet": .bool(greet)]
         case .callEnd:
             return ["type": .string("call_end")]
+        case .mute(let muted):
+            return ["type": .string("mute"), "muted": .bool(muted)]
         case .diffFetch(let diffID, let sessionID):
             var fields: [String: JSONValue] = [
                 "type": .string("diff_fetch"),

@@ -22,7 +22,7 @@
   C→S        ``report_decline {task_id}``            「稍后」，这次响铃算没接
   C→S        ``status``                             查这个网关进程此刻谁连着（Mac 控制台）
   C→S        ``call_start {greet?}`` / ``call_end``  进出持续通话（iOS「通话派活」，2026-09-28）
-  C→S        ``mute {muted}``                        持续通话里临时静音 / 恢复（2026-10-13）：静音时 App 不送麦克风音频；网关丢掉门还开着的那半句、清空 VAD 和预录缓冲
+  C→S        ``mute {muted}``                        持续通话里临时静音 / 恢复（2026-10-13）：静音时 App 不送麦克风音频；网关丢掉门还开着的那半句（还按着按住打断的也丢）、清空 VAD 和预录缓冲；取消静音时不再清（2026-10-15）
   C→S        ``talk_interrupt``                      「按住打断」按下：停掉当前任务 + 停 TTS + 开始录音；松开照旧 ``talk_end``
   C→S        ``diff_fetch {diff_id, session_id?}``   取一次文件改动的完整 diff（「全屏查看」，2026-10-02）；session_id 缺省用这条连接绑着的会话
   C→S        ``session_pin {session_id}`` / ``session_unpin {session_id}`` 置顶 / 取消置顶（2026-10-05）

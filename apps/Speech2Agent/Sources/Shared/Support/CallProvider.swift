@@ -51,10 +51,13 @@ final class CallProvider: NSObject, ObservableObject {
     var onContinuousEnded: ((String) -> Void)?
     /// 通话里按了拨号键。`digits` 可能一次好几个。
     var onDigits: ((String) -> Void)?
-    /// 持续通话的静音变了（2026-10-13）。**唯一的落地点**：App 里的圆按钮走
-    /// `requestMute` 请求 `CXSetMutedCallAction`，系统通话界面 / 锁屏上的静音键
-    /// 也是这个 action——两条路都在 delegate 里落到这一个回调上，状态只有一份。
+    /// 持续通话的静音被**系统那边**改了（2026-10-13；2026-10-15 改成只报系统的）：
+    /// 系统通话界面 / 锁屏上的静音键。App 里的静音球是乐观落地的，它请求的
+    /// `CXSetMutedCallAction` 回来时是回声（`MuteEchoFilter`），不再报——不然连点两下
+    /// 时第一下的回声会把第二下拨回去。
     var onMuteChanged: ((Bool) -> Void)?
+    /// 我们请求的静音 action 还没回来的那几个（认回声用）。只在主线程读写。
+    private var muteEchoes = MuteEchoFilter()
 
     private let provider: CXProvider
     /// 发起外呼、请求挂断都要经过它（CallKit 的规矩：App 自己发起的动作走
@@ -197,21 +200,22 @@ final class CallProvider: NSObject, ObservableObject {
         }
     }
 
-    /// App 里的静音按钮（2026-10-13）：请 CallKit 改这通持续通话的静音，系统界面上
-    /// 的静音键跟着变；perform 回来时由 delegate 调 `onMuteChanged` 落地。
-    /// 返回假 = 没有 CallKit 持续通话（调用方自己在本地落地）。
+    /// App 里的静音球（2026-10-13；2026-10-15 改成乐观的）：App 已经当场落地了，这里
+    /// 只请 CallKit 把系统界面上的静音键同步过去。perform 回来的那一下是回声，不再落地。
+    /// 返回假 = 没有 CallKit 持续通话（不用同步）。
     ///
-    /// 被系统拒了（这通电话已经没了之类）就在本地照样落地：App 里的静音不能因为
-    /// 系统界面没同步上就不生效——宁可两边不一致，也不能用户按了静音还在送音频。
+    /// 被系统拒了（这通电话 CallKit 已经不认了之类）：App 里的状态不回滚——用户按的
+    /// 就是他要的；CallKit 都不认这通电话了，系统那边也就谈不上替它静音。
     @discardableResult
     func requestMute(_ muted: Bool) -> Bool {
         guard let uuid = continuousCall else { return false }
         let action = CXSetMutedCallAction(call: uuid, muted: muted)
+        muteEchoes.requested(action.uuid)
         controller.request(CXTransaction(action: action)) { error in
             guard let error else { return }
             MainThread.run {
-                AppLog.warn("请求\(muted ? "静音" : "取消静音")被系统拒了（\(error.localizedDescription)），只在 App 里生效")
-                self.onMuteChanged?(muted)
+                self.muteEchoes.failed(action.uuid)
+                AppLog.warn("请求\(muted ? "静音" : "取消静音")被系统拒了（\(error.localizedDescription)），App 里已经生效，不回滚")
             }
         }
         return true
@@ -359,10 +363,12 @@ extension CallProvider: CXProviderDelegate {
         }
     }
 
-    /// 静音键（2026-10-13）：系统通话界面 / 锁屏上按的，或者 App 里的圆按钮经
-    /// `requestMute` 请求的，都从这里落地。**只记状态、不碰音频会话**：CallKit 不替
-    /// 我们静音，静音 = App 不把麦克风的帧发出去（`UplinkMuteGate`），音频图和会话
-    /// 原样跑着（`CallKitAudioPolicy.mayTouchSession` 那条铁律）。
+    /// 静音键（2026-10-13）：系统通话界面 / 锁屏上按的从这里落地；App 里的静音球经
+    /// `requestMute` 请求的回来是回声，只 fulfill、不再报（App 早就落地了）。
+    /// **只记状态、不碰音频会话**：静音 = App 不把麦克风的帧发出去（`UplinkMuteGate`），
+    /// 音频图和会话原样跑着（`CallKitAudioPolicy.mayTouchSession` 那条铁律）。iOS 17 起
+    /// 系统自己还会把这通电话的麦克风输入压成全 0——采集巡查为此在静音时冻住
+    /// （`CaptureFlowPolicy.decide(muted:)`）。
     ///
     /// 不是持续通话的那几通（回拨念汇报、还没定成转持续通话）本来就不送麦克风：
     /// 照样 fulfill（系统界面上的键别弹回去），不往上报。
@@ -370,6 +376,10 @@ extension CallProvider: CXProviderDelegate {
         MainThread.run {
             let muted = action.isMuted
             action.fulfill()
+            if self.muteEchoes.isEcho(action.uuid) {
+                AppLog.info("持续通话\(muted ? "静音" : "取消静音")：App 自己请求的回声，App 里早已生效")
+                return
+            }
             guard self.continuousCall == action.callUUID else {
                 AppLog.info("不是持续通话的那通电话按了\(muted ? "静音" : "取消静音")，本来就不送麦克风，忽略")
                 return

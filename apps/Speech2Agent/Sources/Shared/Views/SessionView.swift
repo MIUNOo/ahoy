@@ -141,18 +141,17 @@ struct SessionView: View {
             }
             #if os(iOS)
             // 2026-09-28：两个同级按钮左右并排、一样大——「通话派活」和「按住说话」。
-            // 通话中上方多一条状态栏，左边变红色「挂断」，右边灰掉。
-            if model.inCall {
-                callBar
-                // 临时静音（2026-10-13）：两个大按钮正上方居中一个圆按钮，只在通话中出现，
-                // 不在通话时这一排根本不存在，两个大按钮的布局不变。
-                muteButton
-            }
-            HStack(spacing: 10) {
-                callButton
-                talkButton
-            }
-            // 把两个按钮一起从底部那条系统手势带里挪出来。padding 加在两个按钮
+            // 通话中上方多一条状态栏，左边变红色「挂断」。
+            // 2026-10-15：静音球住进这一排、两个大按钮中间（`CallControlRow`）。
+            if model.inCall { callBar }
+            CallControlRow(
+                inCall: model.inCall,
+                mute: model.callMute,
+                onToggleMute: { model.toggleCallMute() },
+                left: { callButton },
+                right: { talkButton }
+            )
+            // 把这一排一起从底部那条系统手势带里挪出来。padding 加在两个按钮
             // 的 `.gesture` **之后**，多出来的这块空白不属于任何一个按钮、也不参与
             // 手势——它就是一条缓冲带。数值和理由见 `PttSafety.bottomGuard`。
             .padding(.bottom, PttSafety.bottomGuard)
@@ -251,20 +250,14 @@ struct SessionView: View {
     /// 按钮上写什么。三种不能说话的原因要分得开，写同一句话等于没写。
     private var talkLabel: String { talkState.label }
 
-    private var talkColor: Color {
-        switch talkState.tint {
-        case .normal: return .accentColor
-        case .interrupt: return .orange
-        case .talking: return .red
-        case .off: return .gray
-        }
-    }
+    private var talkColor: Color { TalkButtonFace.color(talkState.tint) }
 
     #if os(iOS)
     // ── 通话派活（2026-09-28）──────────────────────────
 
     /// 通话中那条状态栏：「● 在听你说 · 03:12」。每秒刷一次时长。
-    /// 静音时（2026-10-13）写「● 已静音 · 点击恢复 · 03:12」，红色，点它就恢复。
+    /// 静音时写「● 已静音 · 03:12」（红字，2026-10-15 起只是提示、不能点——主控件是
+    /// 两个大按钮中间那个静音球）。
     private var callBar: some View {
         TimelineView(.periodic(from: .now, by: 1)) { context in
             let started = model.callStartedAt ?? context.date
@@ -272,18 +265,11 @@ struct SessionView: View {
             let elapsed = Int(context.date.timeIntervalSince(started))
             HStack(spacing: 8) {
                 if model.callMute.muted {
-                    Button {
-                        model.setCallMuted(false)
-                    } label: {
-                        Text(CallMuteState.barText(elapsedSeconds: elapsed))
-                            .font(.callout.monospacedDigit())
-                            .foregroundStyle(.red)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.8)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("已静音")
-                    .accessibilityHint("点一下恢复麦克风")
+                    Text(CallMuteState.barText(elapsedSeconds: elapsed))
+                        .font(.callout.monospacedDigit())
+                        .foregroundStyle(.red)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
                 } else {
                     Text(CallBar.text(phase: phase, elapsedSeconds: elapsed))
                         .font(.callout.monospacedDigit())
@@ -313,31 +299,6 @@ struct SessionView: View {
         }
     }
 
-    /// 通话里的静音圆按钮（2026-10-13）。点一下请 CallKit 改静音，系统通话界面上的
-    /// 静音键跟着变；那边按的也会反映到这里（同一份 `model.callMute`）。
-    private var muteButton: some View {
-        let mute = model.callMute
-        return Button {
-            model.toggleCallMute()
-        } label: {
-            Image(systemName: mute.iconName)
-                .font(.title3.weight(.semibold))
-                .foregroundStyle(mute.muted ? Color.red : Color.primary)
-                .frame(width: 52, height: 52)
-                .background(
-                    mute.muted ? Color.red.opacity(0.15) : Color.secondary.opacity(0.15),
-                    in: Circle()
-                )
-                .overlay(Circle().stroke(mute.muted ? Color.red : Color.clear, lineWidth: 1.5))
-                .contentShape(Circle())
-        }
-        .buttonStyle(.plain)
-        .frame(maxWidth: .infinity)
-        .accessibilityLabel(mute.accessibilityLabel)
-        .accessibilityValue(mute.accessibilityValue)
-        .accessibilityHint(mute.muted ? "恢复后 Mac 能听到你说话" : "静音后不送麦克风音频，按住说话照样能说")
-    }
-
     private func callBarColor(_ phase: CallPhase) -> Color {
         switch phase {
         case .speaking: return .blue
@@ -363,19 +324,7 @@ struct SessionView: View {
                 model.startCall()
             }
         } label: {
-            VStack(spacing: 4) {
-                Image(systemName: model.inCall ? "phone.down.fill" : "phone.fill")
-                    .font(.title2)
-                Text(CallButtons.callLabel(inCall: model.inCall))
-                    .font(.headline)
-            }
-            .frame(maxWidth: .infinity, minHeight: 64)
-            .background(
-                model.inCall ? Color.red : (callEnabled ? Color.green : Color.gray),
-                in: RoundedRectangle(cornerRadius: 14)
-            )
-            .foregroundStyle(.white)
-            .opacity(callEnabled ? 1 : 0.6)
+            CallButtonFace(inCall: model.inCall, enabled: callEnabled)
         }
         .buttonStyle(.plain)
         .disabled(!callEnabled)
@@ -420,13 +369,271 @@ struct SessionView: View {
     @ViewBuilder
     private var talkFace: some View {
         #if os(iOS)
-        VStack(spacing: 4) {
-            Image(systemName: talkState.interrupts && !model.isTalking ? "hand.raised.fill" : "mic.fill")
-                .font(.title2)
-            Text(talkLabel).font(.headline)
-        }
+        TalkButtonFace.content(
+            state: talkState, isTalking: model.isTalking, muted: model.inCall && model.callMute.muted
+        )
         #else
         Text(talkLabel).font(.title3.weight(.semibold))
         #endif
     }
 }
+
+// ── 右边那个大按钮的脸（2026-10-15 拆出来：会话页和调试演示页共用）──────────
+
+enum TalkButtonFace {
+    static func color(_ tint: TalkButtonState.Tint) -> Color {
+        switch tint {
+        case .normal: return .accentColor
+        case .interrupt: return .orange
+        case .talking: return .red
+        case .off: return .gray
+        }
+    }
+
+    static func icon(state: TalkButtonState, isTalking: Bool, muted: Bool) -> String {
+        if muted && !isTalking { return "mic.slash.fill" }
+        return state.interrupts && !isTalking ? "hand.raised.fill" : "mic.fill"
+    }
+
+    /// 图标 + 字，和左边「通话派活」同级。
+    static func content(state: TalkButtonState, isTalking: Bool, muted: Bool) -> some View {
+        VStack(spacing: 4) {
+            Image(systemName: icon(state: state, isTalking: isTalking, muted: muted))
+                .font(.title2)
+                .contentTransition(.symbolEffect(.replace))
+            Text(state.label).font(.headline)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+        }
+    }
+}
+
+#if os(iOS)
+// ── 通话那一排：左按钮 · 静音球 · 右按钮（2026-10-15，用户拍板的线框）──────────
+//
+//   不在通话：[ 通话派活 ][ 按住说话 ]
+//   通话中：  [ 挂断 ] (🎙) [ 按住打断 / 通话中 ]
+//   静音：    [ 挂断 ] (🎙̸ 红) [ 已静音（灰，按不动） ]
+//
+// 动画：点「通话派活」那一刻左按钮变成「挂断」，同时一个小球从左按钮右边缘分出来、
+// 滑进中间的缝、长成静音球，两个大按钮跟着平滑变窄（`matchedGeometryEffect` +
+// 弹簧）；挂断时球缩回左按钮。打开「减弱动态效果」时退成淡入淡出。
+
+/// 左边那个按钮的脸：平时绿色「通话派活」，通话中红色「挂断」。
+struct CallButtonFace: View {
+    let inCall: Bool
+    let enabled: Bool
+
+    var body: some View {
+        VStack(spacing: 4) {
+            Image(systemName: inCall ? "phone.down.fill" : "phone.fill")
+                .font(.title2)
+                .contentTransition(.symbolEffect(.replace))
+            Text(CallButtons.callLabel(inCall: inCall))
+                .font(.headline)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+                .contentTransition(.opacity)
+        }
+        .frame(maxWidth: .infinity, minHeight: 64)
+        .background(
+            inCall ? Color.red : (enabled ? Color.green : Color.gray),
+            in: RoundedRectangle(cornerRadius: 14)
+        )
+        .foregroundStyle(.white)
+        .opacity(enabled ? 1 : 0.6)
+    }
+}
+
+/// 通话那一排的布局和动画。两个大按钮由调用方给（会话页的按钮带着手势和闸）。
+struct CallControlRow<Left: View, Right: View>: View {
+    let inCall: Bool
+    let mute: CallMuteState
+    let onToggleMute: () -> Void
+    @ViewBuilder let left: () -> Left
+    @ViewBuilder let right: () -> Right
+
+    @Namespace private var space
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    /// 静音球的直径。iPhone SE（320pt 宽）上两边按钮也还剩 ~110pt，装得下「按住打断」。
+    static var ballSize: CGFloat { 56 }
+    private static var ballID: String { "mute-ball" }
+
+    var body: some View {
+        HStack(spacing: 10) {
+            left()
+                // 球的出生地：左按钮右边缘一个看不见的小点。通话一开始，球从这里
+                // 「分出来」；挂断时缩回这里。
+                .overlay(alignment: .trailing) {
+                    if !inCall && !reduceMotion {
+                        Circle()
+                            .fill(Color.white.opacity(0.001))
+                            .frame(width: 14, height: 14)
+                            .matchedGeometryEffect(id: Self.ballID, in: space)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    }
+                }
+            if inCall {
+                MuteBall(mute: mute, reduceMotion: reduceMotion, action: onToggleMute)
+                    .modifier(MatchedBall(enabled: !reduceMotion, id: Self.ballID, space: space))
+                    .transition(reduceMotion ? .opacity : .ballReveal)
+                    .zIndex(1)
+            }
+            right()
+        }
+        .animation(
+            reduceMotion ? .easeInOut(duration: 0.2) : .spring(response: 0.42, dampingFraction: 0.8),
+            value: inCall
+        )
+    }
+}
+
+/// 减弱动态效果时不挂 `matchedGeometryEffect`（球原地淡入淡出）。
+private struct MatchedBall: ViewModifier {
+    let enabled: Bool
+    let id: String
+    let space: Namespace.ID
+
+    func body(content: Content) -> some View {
+        if enabled {
+            content.matchedGeometryEffect(id: id, in: space)
+        } else {
+            content
+        }
+    }
+}
+
+private struct BallRevealModifier: ViewModifier {
+    let shown: Bool
+    func body(content: Content) -> some View {
+        // 不从全透明开始：球是「分出来」的，第一帧就该看得见一个小点。
+        content.opacity(shown ? 1 : 0.35)
+    }
+}
+
+extension AnyTransition {
+    fileprivate static var ballReveal: AnyTransition {
+        .modifier(active: BallRevealModifier(shown: false), identity: BallRevealModifier(shown: true))
+    }
+}
+
+/// 静音球：白底黑麦克风 ⇄ 红底白 `mic.slash.fill`。点一下切换，带轻触感（微信语音
+/// 通话那种手感）。**乐观的**：`AppModel.setCallMuted` 当场落地，不等 CallKit。
+struct MuteBall: View {
+    let mute: CallMuteState
+    let reduceMotion: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: mute.iconName)
+                .font(.title2.weight(.semibold))
+                .contentTransition(reduceMotion ? .opacity : .symbolEffect(.replace.downUp))
+                .foregroundStyle(mute.muted ? Color.white : Color.black)
+                .frame(width: CallControlRow<EmptyView, EmptyView>.ballSize,
+                       height: CallControlRow<EmptyView, EmptyView>.ballSize)
+                .background(mute.muted ? Color.red : Color.white, in: Circle())
+                .overlay(Circle().strokeBorder(Color.black.opacity(mute.muted ? 0 : 0.12), lineWidth: 1))
+                .shadow(color: .black.opacity(0.15), radius: 4, y: 1)
+                .contentShape(Circle())
+        }
+        .buttonStyle(MuteBallPressStyle(reduceMotion: reduceMotion))
+        .animation(reduceMotion ? .easeInOut(duration: 0.15) : .snappy(duration: 0.2), value: mute.muted)
+        .sensoryFeedback(.impact(weight: .light), trigger: mute.muted)
+        .accessibilityLabel(mute.accessibilityLabel)
+        .accessibilityValue(mute.accessibilityValue)
+        .accessibilityHint(mute.muted ? "恢复后 Mac 能听到你说话" : "静音后不送麦克风音频")
+    }
+}
+
+/// 按下去缩一点、松开弹回来。减弱动态效果时不缩。
+private struct MuteBallPressStyle: ButtonStyle {
+    let reduceMotion: Bool
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.9 : 1)
+            .animation(.snappy(duration: 0.15), value: configuration.isPressed)
+    }
+}
+
+#if DEBUG
+// ── 调试演示页（只在 DEBUG 包里）──────────────────────────────
+//
+// `-callRowDemo YES`：开 App 直接是一页「通话那一排」的演示，三种状态各一份，外加一排
+// 每 1.6 秒自动走一遍「不在通话 → 通话中 → 静音 → 取消静音 → 挂断」的，给模拟器截图 /
+// 看动画用。不连网关、不碰音频。`-callRowDemoState idle|call|muted` 让会动的那一排停在
+// 某个状态。Release 包里没有这页。
+enum CallRowDemo {
+    static var enabled: Bool { UserDefaults.standard.bool(forKey: "callRowDemo") }
+    static var pinned: String? { UserDefaults.standard.string(forKey: "callRowDemoState") }
+}
+
+struct CallRowDemoView: View {
+    @State private var step = 0
+    private let timer = Timer.publish(every: 1.6, on: .main, in: .common).autoconnect()
+
+    private static let steps: [(inCall: Bool, muted: Bool)] = [
+        (false, false), (true, false), (true, true), (true, false), (false, false),
+    ]
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    section("不在通话", inCall: false, muted: false)
+                    section("通话中", inCall: true, muted: false)
+                    section("静音", inCall: true, muted: true)
+                    Divider()
+                    let pinned = Self.pinnedStep
+                    let current = Self.steps[pinned ?? step % Self.steps.count]
+                    section(pinned == nil ? "动画（自动循环）" : "动画（停住）",
+                            inCall: current.inCall, muted: current.muted)
+                }
+                .padding(16)
+            }
+            .navigationTitle("通话按钮")
+        }
+        .onReceive(timer) { _ in if Self.pinnedStep == nil { step += 1 } }
+    }
+
+    private static var pinnedStep: Int? {
+        switch CallRowDemo.pinned {
+        case "idle": return 0
+        case "call": return 1
+        case "muted": return 2
+        default: return nil
+        }
+    }
+
+    private func section(_ title: String, inCall: Bool, muted: Bool) -> some View {
+        var mute = CallMuteState()
+        mute.setMuted(muted)
+        let talk = CallButtons.talkButton(
+            inCall: inCall, agent: inCall ? .working : .idle, isTalking: false, canTalk: true,
+            authorized: true, muted: muted
+        )
+        return VStack(alignment: .leading, spacing: 8) {
+            Text(title).font(.caption).foregroundStyle(.secondary)
+            if inCall {
+                Text(muted ? CallMuteState.barText(elapsedSeconds: 72) : CallBar.text(phase: .working, elapsedSeconds: 72))
+                    .font(.callout.monospacedDigit())
+                    .foregroundStyle(muted ? Color.red : Color.orange)
+            }
+            CallControlRow(
+                inCall: inCall, mute: mute, onToggleMute: {},
+                left: { CallButtonFace(inCall: inCall, enabled: true) },
+                right: {
+                    TalkButtonFace.content(state: talk, isTalking: false, muted: muted)
+                        .frame(maxWidth: .infinity, minHeight: 64)
+                        .background(TalkButtonFace.color(talk.tint), in: RoundedRectangle(cornerRadius: 14))
+                        .foregroundStyle(.white)
+                        .opacity(talk.enabled ? 1 : 0.6)
+                }
+            )
+        }
+    }
+}
+#endif
+#endif

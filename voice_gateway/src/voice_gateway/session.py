@@ -500,10 +500,12 @@ class CallSession:
         self._on_call_state = on_call_state
         self._call_active = False
         # 通话里临时静音（2026-10-13，``mute`` 帧）：App 静音期间不送音频；万一还有
-        # 帧进来（老 App / 帧在路上），没按着按住打断的一律扔掉、不喂 VAD。
-        # 挂断、新的一通电话都回到不静音。
+        # 帧进来（老 App / 帧在路上），一律扔掉、不喂 VAD（2026-10-15 起按着按住打断
+        # 也一样——静音时按住打断在 App 上按不动）。挂断、新的一通电话都回到不静音。
         self._call_muted = False
         self._muted_dropped = 0
+        # 上一次取消静音的时刻（monotonic）：5 秒上行体检从这一刻起重新数（2026-10-15）。
+        self._unmuted_at: float | None = None
         # 正在接通（PHASE_CONNECTING）：手机的麦克风送来真声音了没有、问候语还等着念没有。
         self._uplink_ready = True
         self._uplink_real_run = 0
@@ -1421,6 +1423,10 @@ class CallSession:
                     self._log.warning("持续通话中收到 talk_start，忽略", t=self._t)
                 elif isinstance(event, TalkEnd) and self._call_active and not self._call_ptt:
                     self._log.debug("持续通话中收到 talk_end，忽略", t=self._t)
+                elif isinstance(event, TalkInterrupt) and self._call_active and self._call_muted:
+                    # 静音时 App 上的按住打断按不动（2026-10-15）；真收到了（老 App）也不认：
+                    # 静音期间的帧一律扔掉，认了只会开一句空的、再报「没收到声音」。
+                    self._log.warning("静音中收到 talk_interrupt，忽略（先取消静音再说话）", t=self._t)
                 elif isinstance(event, TalkInterrupt):
                     await self._interrupt_and_listen()
                 elif isinstance(event, TalkEnd) and self._call_ptt and event.discard:
@@ -2543,6 +2549,7 @@ class CallSession:
         self._call_active = True
         self._call_muted = False
         self._muted_dropped = 0
+        self._unmuted_at = None
         self._call_stats = CallUplinkStats()
         self._last_activity = time.monotonic()
         # 正在接通（2026-09-30）：手机麦克风送来真声音、问候语念完之前门关着，
@@ -2637,6 +2644,7 @@ class CallSession:
         self._call_active = False
         self._call_muted = False
         self._muted_dropped = 0
+        self._unmuted_at = None
         self._uplink_ready = True
         self._greeting_pending = False
         self._expected_reports.clear()
@@ -2653,15 +2661,20 @@ class CallSession:
         await self._publish_call_state()
 
     async def _set_call_muted(self, muted: bool) -> None:
-        """通话里临时静音 / 恢复（2026-10-13，``mute`` 帧）。
+        """通话里临时静音 / 恢复（2026-10-13，``mute`` 帧；2026-10-15 第二轮）。
 
-        静音那一刻门还开着 = 这句没说完：走和挂断同一条丢弃路（``_discard_utterance``），
-        不派、不等定稿、ASR 请求直接取消。已经因停顿收尾、定稿在路上的那句是说完了的，
-        照常派。然后门和 VAD 回到干净状态、预录缓冲清空——静音前的音频不许在恢复后
-        被补进下一句；恢复时再清一遍（静音期间万一漏进来的帧也不算）。
+        **状态只在静音那一刻清，取消静音时不再清第二遍**（2026-10-15）：
 
-        按着「按住打断」时静音：按钮是明确的意图，这句照常，松手之后静音才生效
-        （松手之后的帧照样被扔，恢复时门和 VAD 再清）。
+        - 静音：门还开着 = 这句没说完，走和挂断同一条丢弃路（``_discard_utterance``），
+          不派、不等定稿、ASR 请求直接取消；还按着「按住打断」也一样丢（App 那边会先
+          发 ``talk_end {reason: forced}``，这里兜老 App / 帧序）。已经因停顿收尾、定稿
+          在路上的那句是说完了的，照常派。然后门回到刚建好的样子（预录环清空）、VAD
+          重置、全 0 计数清零——静音前的音频不许在恢复后被补进下一句。
+        - 静音期间进来的帧一律扔在 VAD 和门之前（``_call_audio``），所以取消静音时门、
+          预录环、VAD 都还是静音那一刻清好的干净状态，**不用再清**：取消静音后紧跟着的
+          第一帧直接进 VAD、进预录环，第一个字不会因为又一次重置被吃掉。
+        - 取消静音时顺手让 ASR 备用连接握好（静音期间可能被「放久了」扔掉、或者被丢弃的
+          那句用掉了），开口第一句不用现握手；5 秒上行体检从这一刻起重新数。
         """
         if not self._call_active:
             self._log.info("不在持续通话里，忽略 mute", t=self._t, 静音=muted)
@@ -2673,21 +2686,37 @@ class CallSession:
         gate = self._gate
         if muted:
             self._log.info("通话静音", t=self._t, 按着按住打断=self._call_ptt)
-            if not self._call_ptt:
-                if gate is not None and gate.force_close() and self._ptt_active:
-                    await self._discard_utterance("静音时", "门还开着，没停顿够")
-                # 上一句说完了、定稿还在路上：它照常派，但它的音频不许在恢复之后被当成
-                # 「续上一句」的前文补进新请求。
-                self._sentence_audio = bytearray()
-                self._carry_requests = []
-                self._pending_carry = b""
-        else:
-            self._log.info("通话取消静音", t=self._t, 静音期间扔掉的帧=self._muted_dropped)
-            self._muted_dropped = 0
-        if not self._call_ptt:
+            if self._call_ptt:
+                self._call_ptt = False
+                if gate is not None:
+                    gate.force_close()
+                await self._discard_utterance("静音时", "还按着按住打断")
+            elif gate is not None and gate.force_close() and self._ptt_active:
+                await self._discard_utterance("静音时", "门还开着，没停顿够")
+            # 上一句说完了、定稿还在路上：它照常派，但它的音频不许在恢复之后被当成
+            # 「续上一句」的前文补进新请求。
+            self._sentence_audio = bytearray()
+            self._carry_requests = []
+            self._pending_carry = b""
             if gate is not None:
                 gate.reset()
-            self._reset_call_vad("静音" if muted else "取消静音")
+            self._zero_run = 0
+            self._zero_run_logged = False
+            self._reset_call_vad("静音")
+        else:
+            self._unmuted_at = time.monotonic()
+            self._log.info(
+                "通话取消静音（门和 VAD 静音时已清好，不再重置）",
+                t=self._t,
+                静音期间扔掉的帧=self._muted_dropped,
+            )
+            self._muted_dropped = 0
+            self.prewarm_asr("取消静音")
+            stats = self._call_stats
+            if stats is not None and not stats.checked:
+                self._call_tasks.append(
+                    asyncio.create_task(self._check_call_uplink(), name="call-uplink-check")
+                )
         await self._publish_call_state()
 
     def _reset_call_vad(self, reason: str) -> None:
@@ -2742,7 +2771,7 @@ class CallSession:
         vad, gate = self._call_vad, self._gate
         if vad is None or gate is None:
             return
-        if self._call_muted and not self._call_ptt:
+        if self._call_muted:
             # 静音中（2026-10-13）：App 本来就不送；漏进来的也不喂 VAD、不过门、不记账。
             self._muted_dropped += 1
             return
@@ -2872,13 +2901,22 @@ class CallSession:
         stats = self._call_stats
         if not self._call_active or stats is None or stats.checked:
             return
+        if self._call_muted:
+            # 静音着（2026-10-13；2026-10-15 起不管收没收到帧都不判）：没音频是用户自己
+            # 按的静音，iOS 还会把静音中的输入压成全 0。取消静音时从那一刻起再数一次。
+            self._log.info("持续通话上行体检：静音中，推迟到取消静音之后", t=self._t)
+            return
+        unmuted_at = self._unmuted_at
+        if (
+            unmuted_at is not None
+            and time.monotonic() - unmuted_at < CALL_UPLINK_CHECK_SECONDS * 0.9
+        ):
+            # 刚取消静音不到 N 秒（这是静音前排下的那一次）：取消静音时排的那一次会判。
+            return
         stats.checked = True
         verdict = stats.verdict()
         fields = stats.log_fields()
-        if self._call_muted and stats.frames_in == 0:
-            # 静音着（2026-10-13）：一帧没收到是用户自己按的静音，不报警。
-            self._log.info("持续通话上行体检：静音中，没有音频", t=self._t, **fields)
-        elif stats.frames_in == 0:
+        if stats.frames_in == 0:
             self._log.warning("持续通话上行体检：一帧音频都没收到", t=self._t, **fields)
             await self._notify("通话里没收到手机的声音（麦克风一帧都没送上来）。挂断重拨试试。")
         elif verdict.startswith("收到了音频但全是数字静音"):

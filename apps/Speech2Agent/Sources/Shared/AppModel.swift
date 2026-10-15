@@ -201,9 +201,14 @@ final class AppModel: ObservableObject {
     /// 状态栏上那个通话时长从什么时候数起。
     @Published private(set) var callStartedAt: Date?
     /// 通话里的临时静音（2026-10-13）。规则在 `CallMuteState`；挂断 / 新通话回到不静音。
+    /// 麦克风帧发不发的那道闸在 `AudioIO.uplinkMute`（2026-10-15 挪过去的），跟着
+    /// `callMute.sendsAudio` 走。
     @Published private(set) var callMute = CallMuteState()
-    /// 麦克风帧发不发的那道闸（音频线程读）。跟着 `callMute.sendsAudio` 走。
-    let uplinkMute = UplinkMuteGate()
+    /// 这通电话里跟上行有关、挂在 `serverError` 上的那条横幅（App 自己的 5 秒体检、
+    /// 网关 `error {code: no_audio}`）。取消静音时撤掉它（`MuteAlarm`，2026-10-15）。
+    private var callUplinkAlarm: String?
+    /// 这通电话的 5 秒上行体检过了没有。静音时体检暂停，取消静音时没过的从头再数。
+    private var callCaptureVerified = false
     /// 这一通电话里网关报过的通话能力（`call_state.capabilities`）。nil = 还没听它说过。
     private var callCapabilities: Set<String>?
     /// `call_start` 发出去了没有（等 `didActivate` 才发）。挂断时据此决定要不要发 `call_end`。
@@ -359,12 +364,10 @@ final class AppModel: ObservableObject {
         audio.onRouteChanged = { [weak self] label in
             MainThread.run { self?.callRoute = label }
         }
-        let uplinkMute = self.uplinkMute
         audio.onFrame = { [weak self] frame in
             // 音频实时线程直接进 WS，不绕 MainActor：20ms 一帧，排一次队
             // 就是一次抖动。`sendAudio` 是 nonisolated 的就为这个。
-            // 通话静音（2026-10-13）：这一帧不发。闸是一把锁，不跳线程。
-            guard uplinkMute.admit() else { return }
+            // 通话静音的闸在 `AudioIO.capture()` 里（2026-10-15），到这儿的都是该发的。
             self?.client.sendAudio(frame)
         }
         // 系统通知和 CallKit 是同一件事的两个外壳：接听 = report_accept，
@@ -1130,17 +1133,13 @@ final class AppModel: ObservableObject {
     /// 开始时就打开了），所以这里只发一帧 `talk_interrupt`、清掉通话里正在念的；
     /// **不碰上行那道闸、不动主 rig**（通话中的音频铁律）。
     ///
-    /// 静音时（2026-10-13）空闲的 agent 也能按：这一句照送（`callMute.talkPressed`），
-    /// 发的仍是 `talk_interrupt`——通话里网关不认 `talk_start`，而 agent 闲着时
-    /// `talk_interrupt` 就只当按住说话、不发取消。
+    /// 静音时按不动（2026-10-15）：按钮灰色「已静音」，`talkButton.enabled` 是假。
     private func startCallInterrupt() {
         let button = talkButton
-        guard button.enabled, button.interrupts || callMute.muted else { return }
+        guard button.enabled, button.interrupts else { return }
         talkStartedAt = Date()
         isTalking = true
         talkIsCallInterrupt = true
-        callMute.talkPressed()
-        uplinkMute.set(sending: callMute.sendsAudio)
         flushPlaybackSoon(inCall: true)
         asrPartial = ""
         client.send(.talkInterrupt)
@@ -1171,11 +1170,6 @@ final class AppModel: ObservableObject {
             talkStartedAt = nil
             client.send(release.frame)
             AppLog.info(release.discards ? "通话中按住打断被强制松开，这句丢掉不派" : "通话中松开按住打断，新指令发出")
-            // 静音时按住的那一句说完了：回到静音（松手帧先发，再关闸——尾巴那几帧
-            // 已经在松手之前送出去了）。
-            callMute.talkReleased()
-            uplinkMute.set(sending: callMute.sendsAudio)
-            if callMute.muted { uplinkMeter = callMute.meter(live: uplinkMeter) }
             return
         }
         audio.isTalking = false
@@ -1478,43 +1472,68 @@ final class AppModel: ObservableObject {
 
     // ── 通话里的临时静音（2026-10-13）──────────────────────
 
-    /// 圆按钮 / 状态栏「已静音 · 点击恢复」。
+    /// 静音球。
     func toggleCallMute() { setCallMuted(!callMute.muted) }
 
-    /// App 里要改静音。iOS 上有 CallKit 持续通话时**不在这里落地**：请 CallKit 改
-    /// （系统界面上的静音键跟着变），等它回到 `CallProvider.onMuteChanged` →
-    /// `applyCallMute`，两条路只有一个落地点。没有 CallKit 通话（Mac、或者 CallKit
-    /// 那边已经没这通了）就直接在本地落地。
+    /// App 里要改静音（2026-10-15 改成乐观的）：**当场落地**——闸、界面、`mute` 帧都
+    /// 不等 CallKit 绕一圈；同时请 CallKit 把系统通话界面上的静音键同步过去，它回来的
+    /// 那一下是回声，`CallProvider` 认出来不再报（`MuteEchoFilter`）。系统那边被拒了
+    /// 也不回滚（理由见 `CallProvider.requestMute`）。
     func setCallMuted(_ on: Bool) {
         guard inCall else { return }
+        guard applyCallMute(on, source: "App 静音球") else { return }
         #if os(iOS)
-        if calls.requestMute(on) { return }
+        calls.requestMute(on)
         #endif
-        applyCallMute(on, source: "App 内按钮")
     }
 
     /// 静音真正生效的地方（幂等）。只动「发不发」那道闸，不碰音频图和会话。
-    private func applyCallMute(_ on: Bool, source: String) {
+    /// 返回真 = 真的变了。
+    @discardableResult
+    private func applyCallMute(_ on: Bool, source: String) -> Bool {
         guard inCall else {
             AppLog.info("不在持续通话里，忽略\(on ? "静音" : "取消静音")（\(source)）")
-            return
+            return false
         }
-        guard callMute.setMuted(on) else { return }
+        guard callMute.muted != on else { return false }
+        if on, isTalking, talkIsCallInterrupt {
+            // 正按着「按住打断」时被静音（系统通话界面上的静音键）：这一句没说完，
+            // 按强制松开丢掉（`talk_end {reason: forced}`），再静音——和「静音那一刻门
+            // 还开着的半句丢掉」同一条规矩。松手帧排在 mute 帧前面。
+            forceStopTalking(why: "按着按住打断时静音了（\(source)）", release: .muted)
+        }
+        callMute.setMuted(on)
         if on {
-            // 先关闸再告诉网关：之后的帧一帧都不发。
-            uplinkMute.set(sending: callMute.sendsAudio)
+            // 先关闸再告诉网关：之后的帧一帧都不发；在路上的那几帧网关按「静音前」算。
+            audio.setUplinkMuted(true)
             sendMuteFrame(true)
             uplinkMeter = CallMuteState.meterText
             asrPartial = ""
+            // 5 秒上行体检暂停（静音时没音频、系统还可能压成全 0，判出来都是误报）。
+            if !callCaptureVerified {
+                callCaptureCheck?.cancel()
+                callCaptureCheck = nil
+            }
         } else {
-            // 先告诉网关（它清掉 VAD 和预录），再开闸。
+            // 先告诉网关再开闸：WS 上文本帧和音频帧同序，网关先认「取消静音」，
+            // 紧跟着的第一帧就进 VAD——第一个字不会被当成静音期间的帧扔掉。
             sendMuteFrame(false)
-            uplinkMute.set(sending: callMute.sendsAudio)
-            let dropped = uplinkMute.takeDropped()
+            audio.setUplinkMuted(false)
+            let dropped = audio.uplinkMute.takeDropped()
             AppLog.info("静音期间扔掉 \(dropped) 帧麦克风音频（没发出去）")
+            // 静音期间挂上的上行横幅撤掉；体检没过的从头再数 5 秒。
+            if MuteAlarm.clearsOnUnmute(serverError: serverError, raised: callUplinkAlarm) {
+                AppLog.info("取消静音，撤掉静音期间的上行横幅：\(serverError ?? "")")
+                serverError = nil
+            }
+            callUplinkAlarm = nil
+            #if os(iOS)
+            if callStartSent, !callCaptureVerified { armCallCaptureCheck(round: 1) }
+            #endif
         }
         AppLog.info("通话\(on ? "静音" : "取消静音")（\(source)）")
         noteCallActivity()
+        return true
     }
 
     /// `mute` 帧：`call_start` 发出去之后才发（之前网关还不在通话里，会忽略）；
@@ -1533,9 +1552,11 @@ final class AppModel: ObservableObject {
     /// 挂断 / 新的一通电话：回到不静音、闸打开。
     private func resetCallMute() {
         callMute.reset()
-        uplinkMute.set(sending: true)
-        _ = uplinkMute.takeDropped()
+        audio.setUplinkMuted(false)
+        _ = audio.uplinkMute.takeDropped()
         callCapabilities = nil
+        callUplinkAlarm = nil
+        callCaptureVerified = false
     }
 
     /// 通话里有动静（听到你说话、agent 在想/在说、按了键）：空闲时钟拨回现在。
@@ -1656,8 +1677,12 @@ final class AppModel: ObservableObject {
             try? await Task.sleep(for: .seconds(5))
             guard !Task.isCancelled, let self, self.inCall else { return }
             let tally = self.audio.talkTally
-            switch CallUplinkVerdict.judge(tally) {
+            switch CallUplinkVerdict.judge(tally, muted: self.callMute.muted) {
+            case .muted:
+                // 静音时本来就该被取消掉；万一漏了也不判，取消静音时从头再数。
+                AppLog.info("持续通话体检（第 \(round) 次）：静音中，不判，取消静音后再看")
             case .ok:
+                self.callCaptureVerified = true
                 AppLog.info("持续通话体检（第 \(round) 次）：\(tally.meterText)，采集是通的")
             case .noFrames, .digitalSilence:
                 let what = tally.frames == 0 ? "麦克风一帧都没送出去" : "送出的 \(tally.frames) 帧全是静音"
@@ -1667,7 +1692,9 @@ final class AppModel: ObservableObject {
                     self.armCallCaptureCheck(round: 2)
                 } else {
                     AppLog.warn("持续通话：重起采集之后 5 秒还是\(what)——通话里的采集是断的")
-                    self.serverError = "通话里收不到你的声音（\(what)）。先挂断，用「按住说话」。"
+                    let message = "通话里收不到你的声音（\(what)）。先挂断，用「按住说话」。"
+                    self.serverError = message
+                    self.callUplinkAlarm = message
                 }
             }
         }
@@ -2148,8 +2175,14 @@ final class AppModel: ObservableObject {
                 AppLog.info("会话操作 \(op) \(sessionID) 成功")
             }
             refreshAttention()
-        case .error(let message):
+        case .error(let message, let code):
             serverError = message
+            #if os(iOS)
+            // 网关说上行没声音（`code=no_audio`）：记下来，取消静音时撤（`MuteAlarm`）。
+            if inCall, code == ServerFrame.noAudioCode { callUplinkAlarm = message }
+            #else
+            _ = code
+            #endif
             AppLog.warn("服务端 error：\(message)")
         case .unauthorized:
             // token 不对。停不停重试、界面怎么说，都是 `GatewayClient` 那一层

@@ -164,16 +164,16 @@ enum CallButtons {
     /// |----------|---------------|--------------------|--------------------|
     /// | 不在通话 | 按住说话      | **按住打断**（橙） | **按住打断**（橙） |
     /// | 通话中   | 通话中（灰）  | **按住打断**（橙） | **按住打断**（橙） |
+    /// | 通话中·静音 | 已静音（灰） | 已静音（灰）     | 已静音（灰）       |
     ///
     /// 通话里平时灰掉：门在服务端（VAD），直接说就行，两个话筒开关同时开着
     /// 谁说了算就说不清。agent 干活时门关着，按住打断是唯一的插话方式。
     /// 等你的时候（2026-09-28 晚改）门也关着，决定只认拨号键 1 / 2 / 5 和屏幕
     /// 按钮；按住就是打断——拒绝这次请求、停掉任务、录新指令。
     ///
-    /// **通话里静音时**（2026-10-13）空闲那一格变回蓝色「按住说话」：门在服务端，
-    /// 而静音时手机根本不送音频，想说一句只能按住（按住期间照送，松手回到静音）。
-    /// 通话里按下发的仍是 `talk_interrupt`（网关看 agent 闲着就只当按住说话），
-    /// 见 `AppModel.startCallInterrupt`。
+    /// **通话里静音时**（2026-10-15，推翻 10-13 的「静音时变回蓝色按住说话」）：
+    /// 不管 agent 在干什么，一律灰色「已静音」、按不动——用户原话「不会出现这种情况，
+    /// 要说话就取消静音」。静音的主控件是两个大按钮中间那个静音球。
     static func talkButton(
         inCall: Bool, agent: AgentActivity, isTalking: Bool, canTalk: Bool, authorized: Bool,
         muted: Bool = false
@@ -182,6 +182,9 @@ enum CallButtons {
         if isTalking {
             return TalkButtonState(label: "松开结束", enabled: true, tint: .talking, interrupts: interrupts)
         }
+        if inCall && muted {
+            return TalkButtonState(label: CallMuteState.talkLabel, enabled: false, tint: .off, interrupts: false)
+        }
         guard canTalk else {
             let label = inCall ? "通话中" : (authorized ? "麦克风未启动" : "麦克风未授权")
             return TalkButtonState(label: label, enabled: false, tint: .off, interrupts: false)
@@ -189,7 +192,7 @@ enum CallButtons {
         if interrupts {
             return TalkButtonState(label: "按住打断", enabled: true, tint: .interrupt, interrupts: true)
         }
-        if inCall && !muted {
+        if inCall {
             return TalkButtonState(label: "通话中", enabled: false, tint: .off, interrupts: false)
         }
         return TalkButtonState(label: "按住说话", enabled: true, tint: .normal, interrupts: false)

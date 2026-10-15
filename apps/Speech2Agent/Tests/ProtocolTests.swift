@@ -791,6 +791,8 @@ final class AudioPolicyTests: XCTestCase {
         XCTAssertEqual(TalkRelease.user.frame, .talkEnd)
         XCTAssertEqual(TalkRelease.watchdog.frame, .talkEnd)
         XCTAssertFalse(TalkRelease.watchdog.discards)
+        XCTAssertTrue(TalkRelease.muted.discards)
+        XCTAssertEqual(TalkRelease.muted.frame, .talkEndForced)
     }
 
     func testTheHoldWatchdogOnlyFiresWellBeyondRealSpeech() {

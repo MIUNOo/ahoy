@@ -363,6 +363,47 @@ final class AudioIO: @unchecked Sendable {
     /// 这一次按住说话到目前为止的账（发了多少帧）。松开时读一次打进日志。
     var talkTally: TalkTally { tally.withLock { $0 } }
 
+    /// 持续通话里的静音闸（2026-10-15 从 `AppModel.onFrame` 挪进来）。音频线程在
+    /// `capture()` 里读，主线程经 `setUplinkMuted` 写。
+    let uplinkMute = UplinkMuteGate()
+
+    /// 持续通话静音 / 取消静音（2026-10-15）。**只拨闸、不碰音频图和会话**：
+    /// 采集一直跑着，取消静音 = 下一块音频（≤ 20ms）就送出去。
+    ///
+    /// 闸关着时帧不记账（`talkTally` 记的是「送出去的」）、不进 `onFrame`、半帧缓冲
+    /// 清掉（静音前那不到 20ms 的尾巴不许拼进取消静音后的第一帧）。iOS 上顺带冻住
+    /// 兜底采集的巡查（`CaptureFlowPolicy.decide(muted:)`），取消静音时把它的基线拨回
+    /// 此刻、按「用户开口」那样从头看一轮。
+    func setUplinkMuted(_ muted: Bool) {
+        uplinkMute.set(sending: !muted)
+        pending.withLock { $0.removeAll(keepingCapacity: true) }
+        #if os(iOS)
+        queue.async { [self] in
+            guard captureWatchdogMuted != muted else { return }
+            captureWatchdogMuted = muted
+            guard !muted else {
+                AppLog.info("通话静音：兜底采集巡查冻住（静音时系统可能把输入压成全 0，不算断流）")
+                return
+            }
+            captureFlow.withLock { $0.resumeAfterMute(at: ProcessInfo.processInfo.systemUptime) }
+            guard wantsInput.withLock({ $0 }) else { return }
+            // 和「用户开口」同一套（见 `isTalking` 的 setter）：上一轮停了手 / 没在跑就
+            // 从头再来；在跑就照常巡查一次（不 urgent——刚放开的输入先给它宽限）。
+            if CaptureRecoveryPolicy.newRoundOnTalk(
+                engineInputHopeless: engineInputHopeless, gaveUp: captureGaveUp,
+                captureRunning: captureSession?.isRunning ?? false
+            ) {
+                AppLog.info("取消静音，兜底采集却停了手 / 没在跑：从头再来一轮；\(captureDiagnostics())")
+                captureRestartsInARow = 0
+                captureGaveUp = false
+                reviveCaptureInCall(reason: "取消静音，采集没在跑")
+                return
+            }
+            checkCaptureFlow(trigger: "取消静音")
+        }
+        #endif
+    }
+
     /// 麦克风的系统授权状态。给 UI 层（会话页顶部横幅、说话按钮置灰）用的
     /// 一个只读入口 —— 状态查询本身很便宜（读 TCC 缓存，不碰音频图），
     /// 不需要经过 `queue`，也不用像 `installInputIfPossible()` 那样等音频
@@ -2364,6 +2405,8 @@ final class AudioIO: @unchecked Sendable {
     private var captureDeferredToCall = false
     private var captureHealthTimer: DispatchSourceTimer?
     private var captureObservers: [NSObjectProtocol] = []
+    /// 持续通话静音着（2026-10-15）：巡查冻住。只在 `queue` 上读写，`setUplinkMuted` 拨。
+    private var captureWatchdogMuted = false
 
     /// `AVCaptureAudioDataOutput` 的 delegate 必须是个 `NSObject`，而 `AudioIO`
     /// 不是（也不想变成）。这个壳只把 sample buffer 原样转交回去。
@@ -2516,7 +2559,8 @@ final class AudioIO: @unchecked Sendable {
             sinceLastRestart: lastCaptureRestartAt.map { now - $0 },
             restartsInARow: captureRestartsInARow,
             urgent: urgent,
-            digitalSilence: flow.digitalSilence(now: now)
+            digitalSilence: flow.digitalSilence(now: now),
+            muted: captureWatchdogMuted
         )
         switch action {
         case .healthy:
@@ -2975,6 +3019,13 @@ final class AudioIO: @unchecked Sendable {
         var peak = 0
         for i in 0..<Int(out.frameLength) {
             peak = max(peak, abs(Int(channel[0][i])))
+        }
+
+        // 通话静音的闸（2026-10-15）：转换器照跑（重采样状态连续，取消静音那一刻
+        // 不咔哒），帧不攒、不记账、不发、不量电平（巡查冻着）。
+        guard uplinkMute.admit(frames: max(1, bytes / Self.frameBytes)) else {
+            pending.withLock { $0.removeAll(keepingCapacity: true) }
+            return
         }
 
         // 攒够 320 字节吐一帧。服务端其实也会自己攒（WsTransport._pcm），

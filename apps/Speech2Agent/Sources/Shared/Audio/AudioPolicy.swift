@@ -1044,9 +1044,12 @@ enum TalkRelease: Equatable {
     case watchdog
     /// App 离开前台（切后台 / 上滑退出 / inactive）时替他松的：没松手 = 没说完，丢。
     case leftForeground
+    /// 通话里按着「按住打断」时被静音（系统通话界面上的静音键，2026-10-15）：没松手 =
+    /// 没说完，和「静音那一刻门还开着的半句」一样丢掉，然后再静音。
+    case muted
 
     /// 这一句要不要丢。
-    var discards: Bool { self == .leftForeground }
+    var discards: Bool { self == .leftForeground || self == .muted }
 
     /// 发给网关的那一帧。
     var frame: ClientFrame { discards ? .talkEndForced : .talkEnd }
@@ -1220,13 +1223,20 @@ enum CaptureFlowPolicy {
     ///   - sinceLastRestart: 离上一次我们自己重启多少秒；nil = 没重启过
     ///   - restartsInARow: 连着重启了几次（来过一块就清零）
     ///   - urgent: 用户此刻正按下说话——不等宽限，也不管「离上次重启太近」
+    ///   - muted: 持续通话静音着（2026-10-15）——巡查**冻住**，一律 `.wait`。
+    ///     iOS 17 起 CallKit 通话静音时系统把 App 的麦克风输入压成全 0，块照来、
+    ///     内容全是 0；不冻的话「全 0 1.5 秒」就开始每 3 秒拆一次采集，5 次之后转慢档、
+    ///     把采集标成没活着——横幅「麦克风没接上」挂出来、按钮灰掉。取消静音时
+    ///     `CaptureFlow.resumeAfterMute` 把基线拨回来，巡查从干净状态接着看。
     static func decide(
         running: Bool, interrupted: Bool,
         sinceLastBuffer: TimeInterval?, sinceStart: TimeInterval,
         sinceLastRestart: TimeInterval?, restartsInARow: Int,
         urgent: Bool = false,
-        digitalSilence: TimeInterval? = nil
+        digitalSilence: TimeInterval? = nil,
+        muted: Bool = false
     ) -> Action {
+        if muted { return .wait }
         let fresh = sinceLastBuffer.map { $0 <= stallSeconds } ?? false
         if running && !interrupted && fresh {
             // 块在来，但内容全是 0：系统把麦克风交还给我们之后，采集会话没接上
@@ -1270,8 +1280,12 @@ enum CallUplinkVerdict: Equatable {
     case noFrames
     /// 帧在送，但全是（接近）零：采集在出空块，麦克风没在真收音。
     case digitalSilence
+    /// 静音着（2026-10-15）：不判。静音时一帧都不送、系统还可能把输入压成全 0，
+    /// 判出来的「一帧都没送 / 全是静音」都是误报。取消静音时从头再数 5 秒。
+    case muted
 
-    static func judge(_ tally: TalkTally) -> CallUplinkVerdict {
+    static func judge(_ tally: TalkTally, muted: Bool = false) -> CallUplinkVerdict {
+        if muted { return .muted }
         if tally.frames == 0 { return .noFrames }
         if tally.isDigitalSilence { return .digitalSilence }
         return .ok
@@ -2022,6 +2036,19 @@ struct CaptureFlow: Equatable {
     func digitalSilence(now: TimeInterval) -> TimeInterval? {
         guard let lastLevelAt, now - lastLevelAt <= 0.5, let silentSince else { return nil }
         return now - silentSince
+    }
+
+    /// 持续通话取消静音（2026-10-15）：巡查的基线拨回「此刻」。
+    ///
+    /// - 「从什么时候起全 0」清掉：静音期间（系统压成全 0）那一段不算，取消静音后
+    ///   系统放开输入要几十到一百毫秒，这一小段全 0 从零数起，到不了 1.5 秒的门槛；
+    /// - 「上一块什么时候到」至少算成此刻：静音期间巡查冻着，回来那一下别把冻住的
+    ///   那段时间当成断流——真断了的话 1 秒（`stallSeconds`）之后照样认出来。
+    ///   一块都没来过（nil）就留着 nil，走「刚起来」的宽限。
+    mutating func resumeAfterMute(at now: TimeInterval) {
+        silentSince = nil
+        lastLevelAt = nil
+        if let last = lastBufferAt { lastBufferAt = max(last, now) }
     }
 
     /// 新起一代采集会话时清零。

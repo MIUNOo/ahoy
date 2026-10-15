@@ -19,9 +19,20 @@ struct RootView: View {
             #if os(macOS)
             MacMainView()
             #else
+            #if DEBUG
+            if CallRowDemo.enabled {
+                // `-callRowDemo YES`：通话那一排的演示页（截图 / 看动画用，见 `CallRowDemo`）。
+                CallRowDemoView()
+            } else {
+                NavigationStack {
+                    SessionListView()
+                }
+            }
+            #else
             NavigationStack {
                 SessionListView()
             }
+            #endif
             #endif
         }
         // 「有一条播报要念给你听」。挂在最外层而不是列表页里：不管此刻在
@@ -50,6 +61,10 @@ struct RootView: View {
             if configured { showSettings = false }
         }
         .onAppear {
+            #if DEBUG && os(iOS)
+            // 演示页不连网关、不弹配对引导。
+            if CallRowDemo.enabled { return }
+            #endif
             AppLog.info("首页出现，已配置=\(settings.configured) 地址=\(settings.gatewayURL)")
             if settings.configured {
                 startIfNeeded()

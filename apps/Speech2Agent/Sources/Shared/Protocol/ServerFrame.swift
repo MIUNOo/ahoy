@@ -43,7 +43,9 @@ enum ServerFrame: Equatable {
     /// 置顶 / 归档 / 恢复的答复（2026-10-05）。`ok == false` 时带中文 `message`，
     /// App 回滚那一行的乐观更新（`SessionBook.finish`）。
     case sessionOp(op: String, sessionID: String, ok: Bool, session: AgentSessionInfo?, message: String?)
-    case error(message: String)
+    /// `code`：服务端给的错误种类（没有就是 nil）。`no_audio` = 上行没声音
+    /// （`noAudioCode`，2026-10-15 起 App 认它：取消静音时撤这条横幅）。
+    case error(message: String, code: String? = nil)
     /// 握手时 token 不对：`error {code: "unauthorized"}`，服务端紧接着以 close
     /// code 4003 关连接（2026-09-24）。单拆一个 case，因为客户端对它的反应和
     /// 别的 error 完全不同——**停止自动重试**（见 `ConnectionFailure`）。
@@ -52,6 +54,8 @@ enum ServerFrame: Equatable {
 
     /// 鉴权失败那帧 error 的 `code`。和服务端 `ws_server.ERROR_CODE_UNAUTHORIZED` 一字不差。
     static let unauthorizedCode = "unauthorized"
+    /// 上行没声音那帧 error 的 `code`（`ws_server._uplink_notifier`）。
+    static let noAudioCode = "no_audio"
     /// 鉴权失败时服务端关连接用的 close code（`ws_server.CLOSE_UNAUTHORIZED`）。
     static let unauthorizedCloseCode = 4003
 
@@ -126,7 +130,7 @@ enum ServerFrame: Equatable {
             if str("code") == unauthorizedCode {
                 return .unauthorized(message: str("message"))
             }
-            return .error(message: str("message"))
+            return .error(message: str("message"), code: root["code"]?.stringValue)
         default:
             return .unknown(type: type)
         }

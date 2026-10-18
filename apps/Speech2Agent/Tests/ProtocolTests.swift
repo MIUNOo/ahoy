@@ -2212,8 +2212,8 @@ final class GatewayConsoleTests: XCTestCase {
     func testTwoConnectionsFromOneDeviceKeepSeparateRows() {
         // 一部 iPhone 同时开两个 CallSession——真实发生过。IP 相同、端口不同，
         // 拿整个 `IP:port` 当 id 才不会把两行撞成一行。
-        let first = GatewayPeer(peer: "100.64.0.1:55123")
-        let second = GatewayPeer(peer: "100.64.0.1:55124")
+        let first = GatewayPeer(peer: "100.101.102.103:55123")
+        let second = GatewayPeer(peer: "100.101.102.103:55124")
         XCTAssertNotEqual(first.id, second.id)
     }
 

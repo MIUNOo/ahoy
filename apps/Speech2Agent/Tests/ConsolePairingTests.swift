@@ -332,13 +332,13 @@ final class HelloPlatformTests: XCTestCase {
 }
 
 final class PairingLinkTests: XCTestCase {
-    private let host = "your-mac.tailnet-name.ts.net"
+    private let host = "your-mac.your-tailnet.ts.net"
 
     func testRoundTrip() {
         let link = PairingLink(host: host, port: 8092, token: "abc-DEF_123")
         XCTAssertEqual(
             link.url.absoluteString,
-            "speech2agent://pair?v=1&host=your-mac.tailnet-name.ts.net&port=8092&token=abc-DEF_123"
+            "speech2agent://pair?v=1&host=your-mac.your-tailnet.ts.net&port=8092&token=abc-DEF_123"
         )
         XCTAssertEqual(try PairingLink.parse(link.url).get(), link)
     }
@@ -353,21 +353,21 @@ final class PairingLinkTests: XCTestCase {
     func testTheTrailingDotFromTailscaleIsDropped() {
         let link = PairingLink(host: host + ".", port: 8092, token: "t")
         XCTAssertEqual(link.host, host)
-        XCTAssertEqual(link.gatewayURL, "ws://your-mac.tailnet-name.ts.net:8092")
+        XCTAssertEqual(link.gatewayURL, "ws://your-mac.your-tailnet.ts.net:8092")
     }
 
     func testShortNameAndSuffix() {
         let link = PairingLink(host: host, port: 8092, token: "t")
         XCTAssertEqual(link.shortName, "your-mac")
-        XCTAssertEqual(link.domainSuffix, "tailnet-name.ts.net")
-        XCTAssertEqual(PairingLink.shortName(ofGatewayURL: "ws://your-mac.tailnet-name.ts.net:8092"), "your-mac")
+        XCTAssertEqual(link.domainSuffix, "your-tailnet.ts.net")
+        XCTAssertEqual(PairingLink.shortName(ofGatewayURL: "ws://your-mac.your-tailnet.ts.net:8092"), "your-mac")
         XCTAssertEqual(PairingLink.shortName(ofGatewayURL: "ws://192.168.1.5:8092"), "192.168.1.5")
         XCTAssertNil(PairingLink.shortName(ofGatewayURL: ""))
     }
 
     func testHostWhitelist() {
         XCTAssertEqual(PairingLink.hostKind(host), .tailnet)
-        XCTAssertEqual(PairingLink.hostKind("Your-Mac.tailnet-name.TS.NET."), .tailnet)
+        XCTAssertEqual(PairingLink.hostKind("Your-Mac.Your-Tailnet.TS.NET."), .tailnet)
         XCTAssertEqual(PairingLink.hostKind("mac.local"), .lan)
         XCTAssertEqual(PairingLink.hostKind("192.168.1.20"), .lan)
         XCTAssertEqual(PairingLink.hostKind("10.0.0.3"), .lan)
@@ -381,7 +381,7 @@ final class PairingLinkTests: XCTestCase {
         XCTAssertNil(PairingLink.hostKind("172.32.0.1"))
         XCTAssertNil(PairingLink.hostKind("8.8.8.8"))
         // Tailscale 的裸 IP：ATS 不放行，收下了也连不上。
-        XCTAssertNil(PairingLink.hostKind("100.64.0.1"))
+        XCTAssertNil(PairingLink.hostKind("100.101.102.103"))
         XCTAssertNil(PairingLink.hostKind("192.168.1.256"))
         XCTAssertNil(PairingLink.hostKind("mac.local:80"))
         XCTAssertNil(PairingLink.hostKind(""))
@@ -445,7 +445,7 @@ final class PairingLinkTests: XCTestCase {
 final class PairingReadinessTests: XCTestCase {
     private let running = TailscaleSelf(
         backendState: "Running",
-        dnsName: "your-mac.tailnet-name.ts.net",
+        dnsName: "your-mac.your-tailnet.ts.net",
         magicDNSEnabled: true
     )
 
@@ -468,7 +468,7 @@ final class PairingReadinessTests: XCTestCase {
     }
 
     func testTailscaleStatusParsing() {
-        let json = #"{"BackendState":"Running","Self":{"DNSName":"your-mac.tailnet-name.ts.net.","HostName":"x"},"CurrentTailnet":{"MagicDNSEnabled":true}}"#
+        let json = #"{"BackendState":"Running","Self":{"DNSName":"your-mac.your-tailnet.ts.net.","HostName":"x"},"CurrentTailnet":{"MagicDNSEnabled":true}}"#
         XCTAssertEqual(TailscaleSelf.parse(Data(json.utf8)), running)
         XCTAssertNil(TailscaleSelf.parse(Data("not json".utf8)))
     }

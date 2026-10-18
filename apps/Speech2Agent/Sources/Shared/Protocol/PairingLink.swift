@@ -82,10 +82,10 @@ struct PairingLink: Equatable, Sendable {
     /// App 拿它去连。
     var gatewayURL: String { "ws://\(host):\(port)" }
 
-    /// 确认框、状态卡片上的短名：`your-mac.tailnet-name.ts.net` → `your-mac`。
+    /// 确认框、状态卡片上的短名：`your-mac.your-tailnet.ts.net` → `your-mac`。
     var shortName: String { Self.shortName(ofHost: host) }
 
-    /// 短名之后那一截（`tailnet-name.ts.net`）。IP 地址没有这一截，返回 nil。
+    /// 短名之后那一截（`your-tailnet.ts.net`）。IP 地址没有这一截，返回 nil。
     var domainSuffix: String? {
         guard !Self.isIPv4(host), let dot = host.firstIndex(of: ".") else { return nil }
         return String(host[host.index(after: dot)...])

@@ -110,13 +110,13 @@ targets:
         #
         # 核实过 NSIncludesSubdomains 的语义：它匹配的是「以这个域名结尾的
         # 任意层级子域」，不是只匹配下一级。所以 ts.net 这一条能覆盖
-        # MagicDNS 发的三级子域名 your-mac.tailnet-name.ts.net（Apple 的
+        # MagicDNS 发的三级子域名 your-mac.your-tailnet.ts.net（Apple 的
         # ATS 文档和多个第三方踩坑记录都确认了这一点：NSIncludesSubdomains
         # 不限层数）。加上顶层保留的 NSAllowsLocalNetworking，局域网地址
         # （ws://192.168.x.x）继续走 RFC1918 那条豁免，两种地址形式各有各的
         # 口子，谁也不用开全局后门。
         #
-        # 明确放弃的一种形式：Tailscale 的裸 IP（ws://100.64.0.1）。
+        # 明确放弃的一种形式：Tailscale 的裸 IP（ws://100.101.102.103）。
         # NSExceptionDomains 是按域名匹配的机制，不认 IP 字面量，唯一能覆盖
         # 裸 IP 的口子就是全局 NSAllowsArbitraryLoads——那正是这次要去掉的
         # 东西。用户知情后接受了这个取舍：MagicDNS 主机名本来就是更该用的

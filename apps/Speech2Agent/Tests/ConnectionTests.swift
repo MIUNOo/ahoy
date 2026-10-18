@@ -2,13 +2,13 @@ import XCTest
 
 /// 手机连不上时的归类、重连退避、iOS 状态卡片（2026-09-24）。
 final class ConnectionFailureTests: XCTestCase {
-    private let tailnetHost = "your-mac.tailnet-name.ts.net"
+    private let tailnetHost = "your-mac.your-tailnet.ts.net"
 
     private func classify(
         url: Int? = nil,
         close: Int? = nil,
         unauthorizedFrame: Bool = false,
-        host: String = "your-mac.tailnet-name.ts.net"
+        host: String = "your-mac.your-tailnet.ts.net"
     ) -> ConnectionFailure {
         ConnectionFailure.classify(
             urlErrorCode: url, closeCode: close, sawUnauthorizedFrame: unauthorizedFrame,
@@ -97,7 +97,7 @@ final class ReconnectBackoffTests: XCTestCase {
 }
 
 final class ConnectionCardTests: XCTestCase {
-    private let url = "ws://your-mac.tailnet-name.ts.net:8092"
+    private let url = "ws://your-mac.your-tailnet.ts.net:8092"
 
     func testNoAddressMeansNotPaired() {
         XCTAssertEqual(ConnectionCard.make(gatewayURL: "", isConnected: false, isUnauthorized: false, failure: nil), .notPaired)

@@ -230,13 +230,13 @@ final class MenuBarSummaryTests: XCTestCase {
 }
 
 final class ConsoleAddressTests: XCTestCase {
-    private func running(_ name: String = "your-mac.tailnet-name.ts.net") -> TailscaleProbe {
+    private func running(_ name: String = "your-mac.your-tailnet.ts.net") -> TailscaleProbe {
         .status(TailscaleSelf(backendState: "Running", dnsName: name, magicDNSEnabled: true))
     }
 
     func testMagicDNSNameAndPort() {
-        XCTAssertEqual(PairingReadiness.address(tailscale: running(), env: [:]), .ready("your-mac.tailnet-name.ts.net:8092"))
-        XCTAssertEqual(PairingReadiness.address(tailscale: running(), env: ["WS_PORT": "9000"]), .ready("your-mac.tailnet-name.ts.net:9000"))
+        XCTAssertEqual(PairingReadiness.address(tailscale: running(), env: [:]), .ready("your-mac.your-tailnet.ts.net:8092"))
+        XCTAssertEqual(PairingReadiness.address(tailscale: running(), env: ["WS_PORT": "9000"]), .ready("your-mac.your-tailnet.ts.net:9000"))
     }
 
     func testWhyItIsUnavailable() {

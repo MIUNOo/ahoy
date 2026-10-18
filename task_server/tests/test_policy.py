@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """安全边界测试。这一层是电话线到 shell 之间唯一的闸门，覆盖要够狠。
 
 M2 之后这里少了两大块：``build_claude_command``（不再拼 argv，SDK 直接吃

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """文件改动的 diff：工具执行前后各读一次文件，算出带真实行号的改动。
 
 用户要在手机上看「agent 到底改了什么」（2026-10-02）。Edit 工具的入参只有

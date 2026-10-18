@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """音频读写与播放节奏控制。
 
 AudioSocket 没有流控：写多快它就收多快，一次性灌进去几秒钟的音频，Asterisk

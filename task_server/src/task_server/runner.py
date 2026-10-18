@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Claude Agent SDK 执行器。
 
 M2 之前这里是「拉一个 ``claude -p`` 子进程 + 增量解析 stream-json」。现在换成

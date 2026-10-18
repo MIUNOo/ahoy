@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 import XCTest
 
 /// 2026-09-24 第二轮：控制台从菜单栏挪进 Mac 主窗口首页。这里钉住首页上的

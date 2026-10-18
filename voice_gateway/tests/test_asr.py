@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """ASR 结果解析测试。
 
 样本取自真实服务的返回（见 scripts/probe_volc.py 的实测输出），

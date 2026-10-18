@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """``scripts/gatewayctl.sh`` 的 stop/start 语义：「关」要一直关到再打开。
 
 **不碰真的 launchd**：用一个假的 ``launchctl``（放在 PATH 最前面）记下每次

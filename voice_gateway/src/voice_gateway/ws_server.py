@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """原生 App 的 WebSocket 接入。
 
 替代 SIP + AudioSocket 那条链路：App 与网关直连一条 WSS，音频与控制信令

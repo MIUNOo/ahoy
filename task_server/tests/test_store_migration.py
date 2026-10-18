@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """老库升级测试。
 
 CREATE TABLE IF NOT EXISTS 对已存在的表什么都不做，新增字段必须单独 ALTER。

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
 # 把火山引擎的 Access Token 写进 .env，不让它出现在命令历史或聊天记录里。
 # 用法：bash ./scripts/set-volc-token.sh
 # 然后按提示粘贴 token（输入不回显）。

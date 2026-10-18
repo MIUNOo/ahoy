@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """火山引擎语音服务 v3 标准二进制协议。
 
 ASR 与 TTS 共用同一套帧格式，所以framing 单独抽出来，两边复用::

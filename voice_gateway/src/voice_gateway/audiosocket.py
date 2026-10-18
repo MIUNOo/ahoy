@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Asterisk AudioSocket 协议实现。
 
 AudioSocket 是 Asterisk 16.6+ 内置的一个极简 TCP 协议，把通道音频双向流给外部程序。

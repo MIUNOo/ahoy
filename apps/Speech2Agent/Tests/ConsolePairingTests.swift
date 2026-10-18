@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 import XCTest
 
 /// 2026-09-24 面板重设计与自动配对：Mac 面板的开关 / 图标 / 手机识别，

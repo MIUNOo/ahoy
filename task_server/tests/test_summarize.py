@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """播报稿生成测试。判据只有一条：念出来是不是人话。"""
 
 from __future__ import annotations

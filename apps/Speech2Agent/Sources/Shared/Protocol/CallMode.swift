@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 import Foundation
 
 // 持续通话（iOS「通话派活」，2026-09-28）里所有能脱离 CallKit / 音频单测的判断。

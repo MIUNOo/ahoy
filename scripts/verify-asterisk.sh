@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
 # M1 自检：确认 Asterisk 各部件就位。执行：bash ./scripts/verify-asterisk.sh
 set -uo pipefail
 

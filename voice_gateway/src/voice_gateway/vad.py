@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """语音活动检测，用 Silero VAD 的 ONNX 模型。
 
 **为什么直接用 ONNX 而不是 silero-vad 那个包**：它的 Python 入口 import torch，

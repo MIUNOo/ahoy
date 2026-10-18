@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """会话置顶 / 归档 / 恢复（2026-10-05，``docs/2026-10-05-会话列表.md``）。
 
 - sessions 表多一列 ``pinned_at``，老库开库时自动补；

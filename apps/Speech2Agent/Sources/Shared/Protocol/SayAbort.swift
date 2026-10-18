@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 import Foundation
 
 /// 服务端说「这句作废」（`say_abort`，2026-09-29）时，App 这边清掉什么。

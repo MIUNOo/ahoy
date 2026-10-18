@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 import XCTest
 
 /// 红点「显示过就算读过」（2026-10-05）：App 这一侧的判断。规则在 `ReadReceipts.swift`

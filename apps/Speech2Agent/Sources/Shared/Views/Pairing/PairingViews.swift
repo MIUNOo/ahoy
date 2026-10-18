@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 import SwiftUI
 
 // ── iOS 的连接与配对界面（2026-09-24）─────────────────────────

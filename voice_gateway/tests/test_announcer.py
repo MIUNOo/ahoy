@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """播报分发测试。
 
 分两层：

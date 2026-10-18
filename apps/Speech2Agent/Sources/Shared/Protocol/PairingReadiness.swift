@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 import Foundation
 
 // ── 配对码能不能出（Mac 端，2026-09-24）─────────────────────────

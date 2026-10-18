@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """通话里只报三类事：要你批准、出错了、做完了。"""
 
 from __future__ import annotations

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """持续通话（2026-09-28）：同一条会话在按住说话和持续通话之间切换，
 VAD 门决定哪几段送 ASR，agent 说话时门关着。
 

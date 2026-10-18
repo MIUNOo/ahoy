@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 import Foundation
 
 // 会话页热键排里那个「自动」切换按钮（2026-09-30）。

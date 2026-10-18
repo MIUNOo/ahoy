@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 import Foundation
 
 /// 「接听 → 服务端念稿 → 手机出声 → 收线」这条路在 App 这一侧的状态机。

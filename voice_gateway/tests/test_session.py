@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """会话编排测试：听到什么、回什么、什么时候闭嘴。
 
 用假的 ASR / TTS / VAD 驱动，不碰网络也不碰 Asterisk。重点是三件事的时序：

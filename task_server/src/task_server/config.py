@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """task-server 配置。所有值来自进程环境变量或仓库根目录的 .env。"""
 
 from __future__ import annotations

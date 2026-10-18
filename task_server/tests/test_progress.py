@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """按 3 听进度：只看一个会话（2026-10-01 第九轮）。"""
 
 from __future__ import annotations

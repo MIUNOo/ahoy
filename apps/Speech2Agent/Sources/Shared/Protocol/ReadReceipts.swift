@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 import Foundation
 
 // ── 红点「显示过就算读过」（2026-10-05）────────────────────────

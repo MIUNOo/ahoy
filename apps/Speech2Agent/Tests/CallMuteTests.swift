@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 import XCTest
 
 /// 持续通话里的临时静音（2026-10-13；2026-10-15 第二轮：静音球进底排、乐观落地、

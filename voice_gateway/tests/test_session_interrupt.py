@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """agent 干活时关语音，按住才能打断（2026-09-28）。
 
 - 持续通话里任务在跑 → 门关着：有人说话也不开 ASR、不花钱；

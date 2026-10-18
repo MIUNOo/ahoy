@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """task-server HTTP 接口测试。
 
 接口是按「电话里能说出口的动作」设计的，所以测试也围绕这些动作，

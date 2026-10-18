@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """备用 ASR 连接 + 等定稿按积压多等（2026-10-03 第二轮）。
 
 实测火山 v3 bigmodel_async：发了配置包不送音频 8.4 秒回 45000081；只握手不发配置包

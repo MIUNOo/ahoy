@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 import XCTest
 
 /// 麦克风上行的账与采集自愈的判定（2026-09-28）。

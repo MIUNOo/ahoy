@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
 # 在 macOS 上从源码编译安装 Asterisk 20，并确认 AudioSocket 三个模块可用。
 #
 #   ./scripts/install-asterisk.sh

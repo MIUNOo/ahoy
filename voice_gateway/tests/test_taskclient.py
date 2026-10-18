@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """task-server 客户端测试（M3 新增的那几条）。
 
 老接口（派活、批准、播报队列）由 test_dialog / test_announcer 用假客户端覆盖，

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 import XCTest
 
 /// 会话列表的置顶 / 归档 / 恢复（2026-10-05，`SessionListing.swift`）。

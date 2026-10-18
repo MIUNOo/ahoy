@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """PlanMode 与 AutoMode 的互斥关系。"""
 
 from __future__ import annotations

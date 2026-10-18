@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 #if os(macOS)
 import AppKit
 import SwiftUI

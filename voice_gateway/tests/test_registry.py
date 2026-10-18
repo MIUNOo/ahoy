@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """ARI 与 AudioSocket 交接台的测试。"""
 
 from __future__ import annotations

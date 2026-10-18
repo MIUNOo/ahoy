@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """决定下来的那一刻推一条带 ``decision`` 的 task 事件（2026-09-29）。
 
 网关靠它当场撤回正在念的「要你批准」、接着念一句准确的确认；收场时先推 task

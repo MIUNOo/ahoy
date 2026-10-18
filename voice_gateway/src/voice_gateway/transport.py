@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """传输层抽象：一路通话的音频与控制信令从哪来、到哪去。
 
 CallSession 只面对这个接口，不关心对端是 Asterisk 的 AudioSocket

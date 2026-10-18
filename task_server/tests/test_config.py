@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """task-server 配置测试。
 
 只测 ``task_model`` 这一项——默认值钉在 opus，且能被环境变量覆盖。其它字段

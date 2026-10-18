@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """TTS 客户端测试，重点是多句合成的收尾条件。
 
 踩过的坑：在第一个 SentenceEnd 就收工，导致多句播报永远只念第一句 ——

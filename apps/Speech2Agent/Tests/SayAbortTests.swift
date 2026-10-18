@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 import XCTest
 
 /// 服务端作废正在念的这句（`say_abort`，2026-09-29）。

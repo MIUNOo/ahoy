@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """跨测试文件共享的 fixture。
 
 M2 之前这里有个 ``_FakeClaude``，它替掉 ``run_task`` 之后自己去调真正的

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """task-server 进程入口。
 
 跑在 Windows 宿主机上 —— 它要 spawn ``claude`` CLI，而 Claude Code 装在那边，

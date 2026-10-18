@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """一次「按住说话」= 一条 ASR 请求。
 
 **这组测试守的是钱**。在此之前，`AsrSession` 跟着 WS 连接活一辈子，空闲期靠

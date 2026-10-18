@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
 # 把 asterisk/etc/*.tmpl 渲染成成品配置并重载 Asterisk。
 #
 #   ./scripts/deploy-asterisk-config.sh

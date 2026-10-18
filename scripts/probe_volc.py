@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-only
 """拿真实凭据探测火山引擎语音服务，验证协议实现。
 
 官方文档站是 JS 渲染的、抓不到正文，二手博客又只覆盖了 HTTP 那套接口。

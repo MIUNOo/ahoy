@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 import Foundation
 
 // ── Mac 主窗口的控制台首页（2026-09-24 第二轮）──────────────────

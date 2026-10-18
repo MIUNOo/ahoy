@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 import XCTest
 
 /// 2026-09-30：会话页「自动」切换按钮。按用户实际操作的顺序驱动

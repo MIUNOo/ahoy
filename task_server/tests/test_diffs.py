@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """文件改动 diff（2026-10-02）。
 
 要钉住的几件事：

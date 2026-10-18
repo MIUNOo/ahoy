@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """VAD 状态机测试。
 
 只测状态机（迟滞、连续窗口、静音挂起），不测模型本身 —— 模型的表现是用真实

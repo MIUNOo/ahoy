@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Bash 改的文件也要显示出来（2026-10-03）。
 
 用户原话：「显示改动的功能，删除文件没有显示，这是要修复的」——agent 用 ``rm``

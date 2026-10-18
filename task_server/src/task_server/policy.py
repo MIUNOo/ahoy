@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """安全边界：目录白名单、三档工具权限、红线硬拒。
 
 一个能被电话唤起的 agent 等于把 shell 暴露在电话线上，所以这里的约束是硬性的，

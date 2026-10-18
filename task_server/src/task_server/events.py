@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """进程内的事件总线：把「刚刚发生了什么」推给订阅者。
 
 网关要实时拿到三类东西：transcript 逐条事件、会话状态变化、权限请求。M2 时

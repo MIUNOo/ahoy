@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """TTS 永久性错误：额度用完 / 鉴权失败不重试、冷静期内不再合成、只出文字（2026-10-03）。
 
 事故原件：``45000292 {"error":"quota exceeded for types: text_words_lifetime"}``——

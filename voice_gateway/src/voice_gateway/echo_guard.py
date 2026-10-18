@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """回声兜底：agent 自己刚念过的话，不能被当成指令派出去（2026-09-29）。
 
 半双工的门（``gate.voice_gate_open`` + 会话里的播放估计）是第一道防线：agent

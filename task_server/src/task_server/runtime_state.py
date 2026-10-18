@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """跨重启保留的运行时开关。"""
 
 from __future__ import annotations

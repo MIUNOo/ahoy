@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
 # 探针的包装脚本。
 #
 #   bash ./scripts/probe.sh asr            # 用最近一段通话录音

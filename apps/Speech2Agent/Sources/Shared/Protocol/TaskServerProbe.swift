@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 import Foundation
 
 // ── 任务服务是不是旧版、能不能重启（2026-09-28 晚）─────────────────

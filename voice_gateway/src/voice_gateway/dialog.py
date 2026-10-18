@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """电话对话的意图路由。
 
 **刻意不用 LLM 分类。** 需要识别的特殊意图只有四个 —— 查进度、确认、否决、

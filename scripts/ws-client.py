@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-only
 """命令行版「原生 App」，用来验证 voice-gateway 的 WebSocket 链路（App 重构 M1 / M3）。
 
 Mac 麦克风当话筒，空格键当「按住说话」按钮，数字键当热键 —— 不碰 Xcode 就能

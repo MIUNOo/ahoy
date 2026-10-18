@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 import Foundation
 
 /// 主线程卡顿检测（2026-10-06，B1「连接卡顿时 App 卡死，退不出会话」）。

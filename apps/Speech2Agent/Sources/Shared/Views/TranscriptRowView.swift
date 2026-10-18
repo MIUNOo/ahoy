@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 import SwiftUI
 
 /// 终端里的一行。样式照方案文档「可视化 = 终端」那段示意：

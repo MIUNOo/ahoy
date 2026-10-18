@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """今日花费的账本：累计、跨日、持久化、上限、金额估算。"""
 
 from __future__ import annotations

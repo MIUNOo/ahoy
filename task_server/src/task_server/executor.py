@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """后台任务执行器。
 
 从队列里领任务、用 Agent SDK 跑、把结果落成终态，并生成可朗读的播报稿。

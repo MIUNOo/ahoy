@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 import XCTest
 
 /// 2026-09-28：Mac 控制台「服务状态」里的今日花费。

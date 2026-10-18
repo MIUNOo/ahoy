@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """火山引擎流式语音合成客户端。
 
 用双向流式接口（``/api/v3/tts/bidirection``）。它本来是为「大模型边生成文本、

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 import SwiftUI
 
 /// 「已归档的会话」（2026-10-05）。左滑、右键菜单或行尾按钮「恢复」。

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 import Foundation
 
 // ── Mac 网关控制台（2026-09-16）────────────────────────────────

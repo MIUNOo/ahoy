@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 import XCTest
 
 /// 2026-09-30 问题 4：「在锁屏界面接电话可以完成指令操作，但是解锁手机回到 app

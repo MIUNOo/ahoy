@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 import XCTest
 
 /// 2026-09-28：iOS「通话派活」里能脱离 CallKit 验的判断。

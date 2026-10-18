@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """会话模型测试（M3）。
 
 M3 的三件事各有各的失败方式，测试也就分成三组：

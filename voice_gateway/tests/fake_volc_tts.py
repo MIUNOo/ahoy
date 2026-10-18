@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """一个本机的假火山双向流式 TTS 服务（2026-09-29 第七轮）。
 
 真 websocket、真协议帧，行为照真服务：一句话的音频是**服务端自己一口气往外推**

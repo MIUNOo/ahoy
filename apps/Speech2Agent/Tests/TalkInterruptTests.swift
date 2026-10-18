@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 import XCTest
 
 /// agent 干活时关语音，按住才能打断（2026-09-28 用户拍板）。

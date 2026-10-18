@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """任务执行器测试。用假 agent 驱动，不真的调 Claude。
 
 主线只有一条，而且是 M2 的全部理由：**用户按下的那个键，到达了模型**。

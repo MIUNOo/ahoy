@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """会话置顶 / 归档 / 恢复在网关这一侧（2026-10-05）。
 
 - App 发 ``session_pin`` / ``session_unpin`` / ``session_archive {stop?}`` /

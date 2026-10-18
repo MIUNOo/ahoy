@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """task-server 的 HTTP 客户端。
 
 网关和 task-server 同机（macOS），走 127.0.0.1。

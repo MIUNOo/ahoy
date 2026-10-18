@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
 # 检查最近一段通话录音：格式对不对、里面是不是真有声音。
 # 用法：bash ./scripts/check-recording.sh
 set -uo pipefail

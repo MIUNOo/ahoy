@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-only
 """摸清 silero_vad.onnx 的实际输入输出签名，并验证它在 8kHz 上能用。
 
 不靠文档猜：直接加载模型、打印签名、喂静音和喂噪声各跑一次，看输出是否有区分度。

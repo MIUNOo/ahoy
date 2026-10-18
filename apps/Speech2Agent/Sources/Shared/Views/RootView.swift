@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 import SwiftUI
 
 /// iOS：首页 = 会话列表；点进去是会话页。Mac（2026-09-24 第二轮）：左侧栏

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """用户按住说话打断 agent（2026-09-28）。
 
 规则（``docs/2026-09-28-持续通话与花费门控.md`` 段 B）：

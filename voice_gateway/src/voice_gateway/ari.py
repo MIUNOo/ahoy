@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Asterisk REST Interface 客户端。
 
 voice-gateway 独占话务控制面，呼入与呼出都从这里过：

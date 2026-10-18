@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """单通电话的会话编排：听、想、说，以及随时被打断。
 
 只面对 :class:`~voice_gateway.transport.Transport`，不关心对端是 Asterisk

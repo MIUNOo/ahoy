@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """一个本机的假火山 v3 流式 ASR（2026-10-05）。
 
 真 websocket、真协议帧。和测试里的 ``FakeSocket`` 不同，它记的是**服务端真正读到的

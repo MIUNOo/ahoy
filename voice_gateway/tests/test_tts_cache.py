@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """TTS 固定句缓存：键、命中、被打断不落盘、尾巴切分、合成上限。"""
 
 from __future__ import annotations

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """WebSocket 接入层测试：握手鉴权、帧翻译、字幕回推。
 
 绝大多数用例用假的 ServerConnection 驱动，不开真 socket —— 只管 WS 帧 ↔

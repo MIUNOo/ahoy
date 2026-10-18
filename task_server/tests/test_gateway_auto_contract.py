@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """网关按 5 开关自动批准：真 task-server 接口 + 真网关客户端 + 真 DialogRouter。
 
 2026-09-30 用户报「开了自动批准，再点没关掉」。实际是每按一次 5，服务端都切了，

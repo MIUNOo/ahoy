@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
 # 验证按键链路依赖的 ARI 订阅接口。
 #
 # 按键必须走 ARI：Asterisk 的 AudioSocket 只转发音频（文档原文 "Only audio

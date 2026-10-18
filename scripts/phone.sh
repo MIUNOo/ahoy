@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
 # Speech2agent 的总开关。
 #
 #   ./scripts/phone.sh on        全部起来，并把 agent 指向当前目录

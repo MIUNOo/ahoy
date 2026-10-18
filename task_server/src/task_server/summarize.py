@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """把执行结果整理成适合朗读的播报稿。
 
 这里**不再调一次模型**。执行任务时的系统提示已经要求 Claude

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-only
 """看看 silero-vad 的 wheel 里都有什么，特别是 ONNX 模型在不在。
 
 如果模型直接打包在 wheel 里，就能只用 onnxruntime 加载它，

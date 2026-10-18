@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """ARI 与 AudioSocket 之间的交接台。
 
 一路通话的信息分散在两个通道里：主叫号码、通道 id 只有 ARI 事件里有，而音频

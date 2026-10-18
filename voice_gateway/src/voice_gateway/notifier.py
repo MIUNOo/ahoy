@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """「任务有结果了，怎么把它送到用户耳朵里」的三条通道。
 
 M6 之前只有一条：ARI 拨一路 SIP 到分机，接通后把播报稿当开场白念。那条路

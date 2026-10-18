@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 import XCTest
 
 /// 2026-09-30 问题 1：「在开始通话的时候会闪一下在听你说再变到 agent 正在说，如果

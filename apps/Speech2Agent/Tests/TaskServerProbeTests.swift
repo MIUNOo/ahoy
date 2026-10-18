@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 import XCTest
 
 /// 任务服务是不是旧版、要不要重启（2026-09-28 晚）。

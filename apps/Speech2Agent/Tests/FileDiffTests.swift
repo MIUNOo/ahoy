@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 import XCTest
 
 /// 文件改动展示（2026-10-02）：协议解码、transcript 里的合并规则、排版纯函数。

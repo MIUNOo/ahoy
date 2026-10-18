@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-only
 """让 agent 打电话播报一段内容。
 
 比直接 curl 省事的地方：会先探活、把常见失败翻译成人话、并且可以等到播报送达

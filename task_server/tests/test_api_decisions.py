@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """plan 开关、待决策查询、按键选择这三个新接口的测试。
 
 延用 test_api.py 的 fixture 写法（client 自建 store/executor/active）——

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 import SwiftUI
 
 /// App 首页：一行一个会话 —— 标题、目录、状态、最近活动。

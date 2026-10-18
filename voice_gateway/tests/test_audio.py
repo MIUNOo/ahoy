@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """音频读写与播放节奏控制测试。"""
 
 from __future__ import annotations

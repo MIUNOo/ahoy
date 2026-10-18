@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 import XCTest
 
 /// 手机连不上时的归类、重连退避、iOS 状态卡片（2026-09-24）。

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """TTS 固定句缓存（2026-09-28）。
 
 TTS 按合成字数计费（约 5 元/万字）。「你好，我在…」「收到，我这就去办…」

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 import Foundation
 
 /// task-server 那边的一条 Claude 对话。字段照 `taskclient.AgentSession.as_dict()`。

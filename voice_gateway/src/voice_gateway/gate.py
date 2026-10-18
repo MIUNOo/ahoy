@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """持续通话里「哪几秒值得送给火山」的门（2026-09-28）。
 
 手机在通话里把麦克风音频一直送到 Mac（走 Tailscale，不花钱）；花钱的是送进

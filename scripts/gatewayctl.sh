@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
 # 两个网关进程的启停控制。
 #
 #   gatewayctl.sh [--dry-run] [start|stop|restart|status] [sip|ws|task|all]

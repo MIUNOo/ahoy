@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """汇报合成彻底失败：不销账、有限次重念、超限放弃并发横幅（2026-09-29 第七轮）。
 
 以前 ``_speak_opening`` 在 TTS 重连重试都失败之后照样 ``after()`` 销账，这条汇报

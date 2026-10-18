@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """AudioSocket 协议层测试。不依赖 Asterisk，纯粹验证编解码与连接语义。"""
 
 from __future__ import annotations

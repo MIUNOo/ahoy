@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """会话与任务的存储、状态机。
 
 M3 起**会话（Session）是一等公民**：一个 Session = 一条 Claude 对话（一个

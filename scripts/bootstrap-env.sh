@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
 # 从 .env.example 生成 .env，并为 SIP 与 ARI 各生成一个随机密码。
 # 已存在 .env 时不覆盖。执行：bash ./scripts/bootstrap-env.sh
 set -euo pipefail

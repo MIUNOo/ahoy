@@ -1,0 +1,22 @@
+Speech2agent
+Copyright © 2026 MIUNOo
+
+本项目以 GNU Affero General Public License v3.0 only（AGPL-3.0-only）发布，
+全文见同目录下的 LICENSE 文件。
+This project is licensed under the GNU Affero General Public License,
+version 3 only (SPDX: AGPL-3.0-only). See the LICENSE file for the full text.
+
+外部贡献需先签署贡献者许可协议（CLA.md），维护者保留以其他条款
+（包括商业许可）另行授权本项目的权利。
+External contributions are accepted under the Contributor License Agreement
+in CLA.md; the maintainer may also offer this project under other terms,
+including commercial licenses.
+
+商标声明 / Trademarks
+Claude 是 Anthropic PBC 的商标；Codex 是 OpenAI 的商标。文中提到的其他产品名
+和服务名归各自所有者。本项目是独立的个人项目，与 Anthropic、OpenAI 以及
+上述任何商标所有者均无隶属、合作或背书关系。
+Claude is a trademark of Anthropic PBC. Codex is a trademark of OpenAI.
+Other product and service names mentioned belong to their respective owners.
+This project is an independent work and is not affiliated with, sponsored by,
+or endorsed by Anthropic, OpenAI, or any other trademark owner.

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 import SwiftUI
 
 /// 网关地址 + token。首启弹一次，之后从列表页的齿轮进。

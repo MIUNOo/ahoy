@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
 # 把 skill 装进 Claude Code。
 #
 #   ./scripts/install-skill.sh              装到用户级（任何项目都能用）

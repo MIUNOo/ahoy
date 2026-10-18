@@ -3,6 +3,7 @@ name = "voice-gateway"
 version = "0.1.0"
 description = "Asterisk AudioSocket 语音网关：VAD + 火山流式 ASR/TTS + 会话编排"
 requires-python = ">=3.11"
+license = "AGPL-3.0-only"
 dependencies = [
     "pydantic>=2.7",
     "pydantic-settings>=2.3",

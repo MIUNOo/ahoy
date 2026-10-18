@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 import XCTest
 
 /// 2026-09-30 问题 2：「在听播报的时候挂断并再次打进去会导致音频冲突」。

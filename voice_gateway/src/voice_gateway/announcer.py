@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """播报分发：任务有结果了，挑一条通道把它送到用户那里。
 
 轮询 task-server 的待播报队列，对每条播报按顺序试各条

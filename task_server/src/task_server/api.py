@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """task-server 的 HTTP 接口。
 
 voice-gateway 是唯一的调用方，所以接口按「电话里能说出口的动作」来设计，

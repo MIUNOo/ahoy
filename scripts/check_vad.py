@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-only
 """拿真实通话录音验证 VAD 的切分效果。
 
 合成信号证明不了什么 —— Silero 是在真实语音上训练的。唯一有意义的检验是：

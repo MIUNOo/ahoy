@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 import Foundation
 
 /// 配对链接：`speech2agent://pair?v=1&host=<MagicDNS 名>&port=8092&token=<WS_AUTH_TOKEN>`。

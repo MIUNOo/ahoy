@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """持续通话里的临时静音（2026-10-13，``mute {muted}`` 帧）。
 
 用户拍板的规则：

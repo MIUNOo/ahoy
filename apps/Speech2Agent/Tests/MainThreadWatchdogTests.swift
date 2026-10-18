@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 import XCTest
 
 /// B1（2026-10-06）：主线程卡顿检测的判断，以及通话里的两处界面文案。

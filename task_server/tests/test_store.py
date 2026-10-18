@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """任务存储与状态机测试。"""
 
 from __future__ import annotations

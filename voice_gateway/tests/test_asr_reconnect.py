@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """ASR 断线重连测试。
 
 实测服务端会在通话中途主动关闭连接（1006）。不重连的话，那之后用户说什么

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """上行账（2026-09-28）：一句话收到多少、一通电话收到多少，以及空请求不开。"""
 
 from __future__ import annotations

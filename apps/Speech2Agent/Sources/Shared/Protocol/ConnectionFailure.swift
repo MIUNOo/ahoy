@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 import Foundation
 
 /// 手机连不上 Mac 的时候，**为什么**连不上（2026-09-24）。

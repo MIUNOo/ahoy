@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """ARI 客户端测试。用 httpx 的 MockTransport 拦住请求，不需要真的 Asterisk。"""
 
 from __future__ import annotations

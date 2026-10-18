@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Agent SDK 执行器测试。
 
 M2 之前这个文件测的是 ``StreamJsonParser``——增量解析 ``claude -p`` 的

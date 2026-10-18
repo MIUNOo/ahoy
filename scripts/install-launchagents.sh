@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
 # 把 Asterisk、voice-gateway、ws-gateway、task-server 交给 launchd 托管：
 # 登录即起、崩了自动重来。
 #

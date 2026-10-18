@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-only
 """用正式客户端（不是探针）对真实服务做一次连通验证。
 
 探针 scripts/probe_volc.py 是一次性的协议考据工具，直接手搓帧。这个脚本走的是

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """批准之后等汇报：门什么时候关、什么时候开（2026-09-29）。
 
 真机日志：

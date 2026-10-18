@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """voice-gateway 进程入口。
 
 同时跑两个循环：

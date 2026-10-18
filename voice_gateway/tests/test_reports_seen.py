@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """红点「显示过就算读过」在网关这一侧（2026-10-05）。
 
 - App 报 ``viewing {session_id}``：这条连接此刻在前台看着哪个会话。分发器看到有人在看，

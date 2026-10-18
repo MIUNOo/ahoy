@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """TTS 断线重连测试。
 
 真实故障：回电播报念到一半没声了，之后这通电话再也说不出话。日志里是

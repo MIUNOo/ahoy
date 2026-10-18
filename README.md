@@ -266,6 +266,27 @@ scripts/gatewayctl.sh status sip
 完整的部署步骤（源码编译 Asterisk、分机注册、Zoiper 设置、408 / 单向音频排查、FileVault 取舍、
 电话里的语音意图表）在这份 README 2026-10-12 之前的版本里：`git show eaa37ae:README.md`。
 
+## 参与贡献
+
+欢迎 Issue 和 PR。外部贡献需要先签署[贡献者许可协议（CLA）](CLA.md)：版权仍归你，但维护者
+可以把贡献放进以其他条款（包括商业许可）发布的版本。第一次开 PR 时机器人会提示怎么签，细则见
+[CONTRIBUTING.md](CONTRIBUTING.md)。
+
+Contributions are welcome; external contributors must sign the [CLA](CLA.md) first — see [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## 许可证与版权
+
+Copyright © 2026 MIUNOo
+
+本项目以 [GNU Affero General Public License v3.0 only](LICENSE)（AGPL-3.0-only）发布。你可以
+自由使用、修改、分发；但分发修改版、或者把修改版作为网络服务提供给别人用时，必须以同样的许可证
+公开对应的完整源码。维护者另保留以商业许可单独授权的权利，有需要请联系。
+
+Claude 是 Anthropic PBC 的商标，Codex 是 OpenAI 的商标；本项目是独立项目，与它们没有隶属或背书关系。
+详见 [NOTICE](NOTICE)。
+
+Licensed under the [GNU AGPL v3.0 only](LICENSE). Copyright © 2026 MIUNOo. Commercial licenses are available from the maintainer. Not affiliated with Anthropic or OpenAI; see [NOTICE](NOTICE).
+
 ## 致谢
 
 设计过程中参考了这些项目：

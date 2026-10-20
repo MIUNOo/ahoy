@@ -101,6 +101,9 @@ class UsageLedger:
         self._flush_interval = flush_interval
         self._day = today()
         self._asr_seconds, self._tts_chars = self._load_own(self._day)
+        # 手机本机识别了几句（2026-10-20）：**不花钱、不计入识别秒数**，只在 status
+        # 里报一个数，好看出「今天识别是谁做的」。只记内存（进程重启清零），不进账本文件。
+        self._client_asr_utterances = 0
         self._dirty = False
         self._last_flush = clock()
 
@@ -112,6 +115,15 @@ class UsageLedger:
         self._roll()
         self._asr_seconds += seconds
         self._touch()
+
+    def note_client_asr(self, utterances: int = 1) -> None:
+        """手机本机识别出了一句（2026-10-20）。不花钱，所以不碰识别秒数和上限。"""
+        self._roll()
+        self._client_asr_utterances += max(0, utterances)
+
+    @property
+    def client_asr_utterances(self) -> int:
+        return self._client_asr_utterances
 
     def add_tts_chars(self, chars: int) -> None:
         if chars <= 0:
@@ -139,6 +151,7 @@ class UsageLedger:
         )
         self._day = today
         self._asr_seconds, self._tts_chars = self._load_own(today)
+        self._client_asr_utterances = 0
         self._prune()
 
     def flush(self) -> None:
@@ -223,6 +236,8 @@ class UsageLedger:
             "near_cap": max(asr_ratio, tts_ratio) >= NEAR_CAP_RATIO,
             "asr_blocked": self.asr_cap_seconds > 0 and asr >= self.asr_cap_seconds,
             "tts_blocked": self.tts_cap_chars > 0 and tts >= self.tts_cap_chars,
+            # 手机本机识别的句数（不花钱，2026-10-20）。老 App 不认这个键。
+            "client_asr_utterances": self._client_asr_utterances,
         }
 
     # ── 文件 ──────────────────────────────────────────

@@ -12,7 +12,7 @@
   =========  =====================================  ===================================
   方向       消息                                   语义
   =========  =====================================  ===================================
-  C→S        ``hello {token, platform?, device_token?}`` 鉴权 + 报平台（ios/macos）+ APNs 令牌（M4 才用）
+  C→S        ``hello {token, platform?, device_token?, asr?}`` 鉴权 + 报平台（ios/macos）+ APNs 令牌（M4 才用）；``asr="client"`` = 想用手机本机识别（2026-10-20），网关认就回 ``asr_mode {mode: "client"}``
   C→S        ``talk_start`` / ``talk_end {reason?}`` 按住说话按钮按下 / 松开；``reason=forced`` = App 替用户松的手（切后台），这句丢弃不派活
   C→S        ``hotkey {key}``                        1/2/3/5/0 等热键，等价于电话按键
   C→S        ``session_open {session_id, after_seq}`` 绑定这条连接的当前 agent 会话
@@ -29,8 +29,14 @@
   C→S        ``session_pin {session_id}`` / ``session_unpin {session_id}`` 置顶 / 取消置顶（2026-10-05）
   C→S        ``session_archive {session_id, stop?}``  归档；``stop=true`` 先停掉会话里在跑 / 等批准 / 排队的活（2026-10-05）
   C→S        ``session_unarchive {session_id}``      取消归档（「撤销」和已归档页的「恢复」，2026-10-05）
+  C→S        ``asr_mode {mode}``                     识别在哪做（2026-10-20）：``client`` = 手机本机识别（手机不送音频、改送下面两帧）、``server`` = 回到火山（手机本机识别出错时 App 自动切回来）。网关回一帧 ``asr_mode`` 确认
+  C→S        ``utterance_start {utterance_id, ptt?}`` 本机识别：一句话开始。通话里 = 请网关开门，网关按半双工 / 接通中 / agent 在干活 / 等你 / 静音判，不许就回 ``utterance_drop``；``ptt=true`` = 跟在 ``talk_start`` / ``talk_interrupt`` 后面，只是把编号绑到按着的这一句
+  C→S        ``transcript {utterance_id, text, final, latency?}`` 本机识别出的字：``final=false`` 是中间结果（只记日志），``final=true`` 是这一句的定稿兼结束；``latency {first_partial_ms, endpoint_to_final_ms, voice_to_final_ms}`` 是手机量的延迟
   C→S        ``bye``                                 主动结束会话
-  S→C        ``asr_partial {text}`` / ``asr_final``  实时字幕
+  S→C        ``asr_partial {text}`` / ``asr_final``  实时字幕（只在火山识别时有；本机识别时字幕手机自己就有）
+  S→C        ``capabilities {capabilities}``         握手后一帧：这个网关认哪些能力（2026-10-20，见 :data:`GATEWAY_CAPABILITIES`）。老 App 不认这一帧，忽略
+  S→C        ``asr_mode {mode}``                     确认这条连接的识别在哪做（``client`` / ``server``），答 ``hello.asr`` 和 C→S ``asr_mode``
+  S→C        ``utterance_drop {utterance_id, reason}`` 本机识别：这一句网关不认 / 作废了（不在听、静音、挂断、切换识别方式），App 撤掉字幕、别再送它的字
   S→C        ``say_start {text}`` / ``say_end``      agent 回复的文字版，随 TTS 音频同步
   S→C        ``say_abort {reason}``                  这句作废（说的事已经过去了）：已经缓冲的音频立刻清掉，紧接着 ``say_end``
   S→C        ``session_list {sessions}``             握手后的会话列表快照（2026-10-05 起含已归档的，每行带 ``archived`` / ``pinned``，App 自己分开）
@@ -174,15 +180,18 @@ from .taskclient import (
     TaskServerError,
 )
 from .transport import (
+    AsrMode,
     AudioIn,
     CallEnd,
     CallStart,
+    ClientTranscript,
     DtmfIn,
     Mute,
     TalkEnd,
     TalkInterrupt,
     TalkStart,
     TransportEvent,
+    UtteranceStart,
 )
 from .tts import TTS_HEALTH, TtsClient, credentials_from_settings as tts_credentials
 
@@ -254,7 +263,12 @@ CLOSE_UNAUTHORIZED = 4003
 # 帧带出去。和 task-server ``/health.capabilities`` 同一个用法：App 看它判断
 # 「这个网关是不是老进程」。``mute``：认 ``mute {muted}`` 帧（静音时丢半句、清预录）。
 # 老网关不带这个键——App 照样停发音频，只是没说完的那半句网关那边不知道要丢。
-GATEWAY_CAPABILITIES: tuple[str, ...] = ("mute",)
+# ``client_asr``（2026-10-20）：认手机本机识别（``hello.asr`` / ``asr_mode`` /
+# ``utterance_start`` / ``transcript``）。App 只在网关报了它、并且回了
+# ``asr_mode {mode: "client"}`` 之后才停送音频；老网关照旧收音频、走火山。
+# 握手后单独一帧 ``capabilities`` 也报一遍（按住说话不在通话里，没有 call_state）。
+CLIENT_ASR = "client_asr"
+GATEWAY_CAPABILITIES: tuple[str, ...] = ("mute", CLIENT_ASR)
 
 # 鉴权失败那帧 error 的 code 字段。close code 在 URLSession 那边偶尔拿不到
 # （连接被系统先一步收掉），所以帧里也带一份，客户端任一个看到都算数。
@@ -270,6 +284,18 @@ def _platform(raw: object) -> str | None:
     if isinstance(raw, str) and 0 < len(raw) <= 16 and raw.isascii() and raw.isalpha():
         return raw.lower()
     return None
+
+
+# 手机本机识别一句话的字数上限：一句话说两分钟也就几百字，再长就是坏帧。
+MAX_CLIENT_TEXT = 2000
+
+
+def _utterance_id(raw: object) -> str | None:
+    """``utterance_id``：手机给的一句话的编号，短字符串。别的一律当没带。"""
+    if not isinstance(raw, str):
+        return None
+    raw = raw.strip()
+    return raw[:64] or None
 
 
 def _text_frame(type_: str, **fields: object) -> str:
@@ -310,6 +336,8 @@ class WsConnection:
         self.open_report: str | None = None
         # hello.platform：ios / macos / None（老客户端）。
         self.platform: str | None = None
+        # hello.asr == "client"：App 想用手机本机识别（2026-10-20）。
+        self.client_asr = False
 
     @property
     def peer(self) -> str:
@@ -347,6 +375,7 @@ class WsConnection:
         self.device_token = token if isinstance(token, str) and token else None
         self.open_report = _open_report_task(msg.get("open_report"))
         self.platform = _platform(msg.get("platform"))
+        self.client_asr = msg.get("asr") == "client"
 
     async def messages(self) -> AsyncIterator[str | bytes]:
         """迭代握手之后的所有帧，直到对端关闭连接。"""
@@ -442,6 +471,32 @@ class WsTransport:
                     yield Mute(muted=muted)
                 else:
                     log.warning("mute 帧的 muted 不是布尔值，忽略", muted=str(muted)[:20])
+            elif kind == "asr_mode":
+                mode = msg.get("mode")
+                if mode in ("client", "server"):
+                    yield AsrMode(client=mode == "client")
+                else:
+                    log.warning("asr_mode 帧的 mode 不认识，忽略", mode=str(mode)[:20])
+            elif kind == "utterance_start":
+                uid = _utterance_id(msg.get("utterance_id"))
+                if uid is None:
+                    log.warning("utterance_start 没带 utterance_id，忽略")
+                else:
+                    yield UtteranceStart(utterance_id=uid, ptt=msg.get("ptt") is True)
+            elif kind == "transcript":
+                uid = _utterance_id(msg.get("utterance_id"))
+                text = msg.get("text")
+                final = msg.get("final")
+                if uid is None or not isinstance(text, str) or not isinstance(final, bool):
+                    log.warning("transcript 帧缺字段，忽略", utterance_id=str(uid)[:40])
+                else:
+                    latency = msg.get("latency")
+                    yield ClientTranscript(
+                        utterance_id=uid,
+                        text=text[:MAX_CLIENT_TEXT],
+                        final=final,
+                        latency=latency if isinstance(latency, dict) else None,
+                    )
             elif kind == "hotkey":
                 key = str(msg.get("key", "")).strip()
                 if key:
@@ -1580,6 +1635,22 @@ def _call_state_notifier(conn: WsConnection, tasks: TaskClient | None = None):
     return on_call_state
 
 
+def _client_asr_notifiers(conn: WsConnection, ledger=None):
+    """手机本机识别的三个钩子（2026-10-20）：``asr_mode`` 确认、``utterance_drop``、记一句账。"""
+
+    async def on_asr_mode(client: bool) -> None:
+        await conn.send_text("asr_mode", mode="client" if client else "server")
+
+    async def on_utterance_drop(utterance_id: str, reason: str) -> None:
+        await conn.send_text("utterance_drop", utterance_id=utterance_id, reason=reason)
+
+    def on_client_utterance() -> None:
+        if ledger is not None:
+            ledger.note_client_asr()
+
+    return on_asr_mode, on_utterance_drop, on_client_utterance
+
+
 def _uplink_notifier(conn: WsConnection):
     """上行出了问题（这一句一帧音频都没收到之类）时给 App 的一句人话。
 
@@ -1786,8 +1857,10 @@ def _make_session(
     tasks: TaskClient | None = None,
     dtmf_handler=None,
     lazy_digits: frozenset[str] = frozenset(),
+    ledger=None,
 ) -> CallSession:
     on_asr, on_say_start, on_say_end = _notifiers(conn)
+    on_asr_mode, on_utterance_drop, on_client_utterance = _client_asr_notifiers(conn, ledger)
     return CallSession(
         WsTransport(conn, on_control=on_control),
         context,
@@ -1822,6 +1895,12 @@ def _make_session(
         on_say_abort=_say_abort_notifier(conn),
         on_call_started=poke_dispatcher,
         lazy_digits=lazy_digits,
+        # 手机本机识别（2026-10-20）：hello 里说了要用就从一开始就是文字模式——
+        # 一条火山连接都不开（进会话页的预握手也不做）。
+        client_asr=conn.client_asr,
+        on_asr_mode=on_asr_mode,
+        on_utterance_drop=on_utterance_drop,
+        on_client_utterance=on_client_utterance,
     )
 
 
@@ -1882,6 +1961,8 @@ async def run_session(conn: WsConnection) -> None:
         # 自动批准开没开：会话页的「自动」切换按钮从连上那一刻起就得是真实状态
         # （2026-09-30，以前通话外根本没有这个值）。
         await client.send_auto_state()
+        # 这个网关认哪些能力（2026-10-20）：App 据此决定能不能用手机本机识别。
+        await conn.send_text("capabilities", capabilities=list(GATEWAY_CAPABILITIES))
 
         async def on_asr_fatal(error: AsrFatalError) -> None:
             """ASR 撞上永久性错误（配额没了、鉴权不过）：立刻告诉用户。
@@ -1980,7 +2061,12 @@ async def run_session(conn: WsConnection) -> None:
                 tasks=tasks,
                 dtmf_handler=handle_dtmf,
                 lazy_digits=PROGRESS_REPEAT_DIGITS,
+                ledger=ledger,
             )
+            if getattr(session, "client_asr", False):
+                # hello 里要了手机本机识别：确认一声，App 收到才停送音频（2026-10-20）。
+                clog.info("这条连接用手机本机识别，不开火山")
+                await conn.send_text("asr_mode", mode="client")
             client.on_agent_status = session.agent_state_changed
             # 过时的播报要撤回、汇报马上要念时别闪「在听」（2026-09-29）。
             client.report_tracker = session

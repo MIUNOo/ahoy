@@ -12,6 +12,9 @@ CallSession 只面对这个接口，不关心对端是 Asterisk 的 AudioSocket
   打断、松开就是端点，没有误判。只有 WebSocket 传输层会产生它们。
 - :class:`CallStart` / :class:`CallEnd` —— App 的「通话派活」进出持续通话
   （2026-09-28）。同一条连接在按住说话和持续通话之间切换，只有 WS 会产生。
+- :class:`AsrMode` / :class:`UtteranceStart` / :class:`ClientTranscript` —— 手机
+  本机识别（2026-10-20）：手机不送音频、改送识别好的字，网关的状态机照旧决定
+  「这一刻许不许听」。只有 WS 会产生。
 
 传输层自己的杂音（协议错误帧之类）由各实现就地记日志消化，不进事件流——
 session 对它们无事可做，转发出来只是逼每个消费者写一个忽略分支。
@@ -107,8 +110,60 @@ class Mute:
     muted: bool
 
 
+@dataclass(frozen=True, slots=True)
+class AsrMode:
+    """这条连接的识别在哪做（2026-10-20，``asr_mode {mode}``）。
+
+    ``client=True``：手机本机识别（iOS 26 的 SpeechAnalyzer），手机**不再送音频**，
+    改送 :class:`UtteranceStart` / :class:`ClientTranscript`；网关一条火山 ASR 连接都
+    不开（含备用连接）。``False``：回到老样子——手机送音频，网关的门 + 火山识别。
+    手机本机识别出错时 App 发它切回来（自动退回火山）。
+    """
+
+    client: bool
+
+
+@dataclass(frozen=True, slots=True)
+class UtteranceStart:
+    """手机本机识别：一句话开始了（2026-10-20，``utterance_start``）。
+
+    持续通话里 = 「门开了」的请求：网关按自己的状态机（半双工、接通中、agent 在
+    干活 / 等你、静音）判这一刻许不许听，不许就回 ``utterance_drop``，这句的字一律
+    不认。按住说话 / 按住打断里（``ptt=True``）它紧跟在 ``talk_start`` /
+    ``talk_interrupt`` 后面，只是把这句的编号绑到按着的这一句上。
+    """
+
+    utterance_id: str
+    ptt: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class ClientTranscript:
+    """手机本机识别出的字（2026-10-20，``transcript {utterance_id, text, final}``）。
+
+    ``final=False`` 是中间结果（只记日志 / 首字延迟）；``final=True`` 是这一句的
+    定稿，也是这一句的结束（持续通话里 = 门关了、按住说话里 = 松手后的尾巴）。
+    ``latency`` 是手机自己量的延迟（毫秒），网关照抄进 ``识别延迟`` 那张表。
+    """
+
+    utterance_id: str
+    text: str
+    final: bool
+    latency: dict | None = None
+
+
 TransportEvent = (
-    AudioIn | DtmfIn | TalkStart | TalkEnd | TalkInterrupt | CallStart | CallEnd | Mute
+    AudioIn
+    | DtmfIn
+    | TalkStart
+    | TalkEnd
+    | TalkInterrupt
+    | CallStart
+    | CallEnd
+    | Mute
+    | AsrMode
+    | UtteranceStart
+    | ClientTranscript
 )
 
 

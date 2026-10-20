@@ -67,7 +67,7 @@ class TestMuteFrame:
         notify = ws_server._call_state_notifier(WsConnection(fake))
         await notify(True, "listening")
         await notify(False, "listening")
-        assert fake.text_frames[0]["capabilities"] == ["mute"]
+        assert fake.text_frames[0]["capabilities"] == ["mute", "client_asr"]
         assert "capabilities" not in fake.text_frames[1], "通话外不带"
 
     async def test_the_protocol_table_lists_it(self):

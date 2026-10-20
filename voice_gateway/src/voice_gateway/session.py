@@ -31,6 +31,7 @@ import structlog
 
 from .asr import AsrSession, Transcript
 from .echo_guard import RecentSpeech
+from .latency import LatencyBook
 from .audio import _Pacer, PlaybackResult, Player, pcm_duration_seconds, silence_pcm, write_wav
 from .constants import FRAME_MS, SAMPLE_RATE, SAMPLE_WIDTH
 from .gate import (
@@ -44,15 +45,18 @@ from .gate import (
 from .registry import CallContext
 from .speech_floor import SpeechFloor, SpeechPriority, Turn
 from .transport import (
+    AsrMode,
     AudioIn,
     CallEnd,
     CallStart,
+    ClientTranscript,
     DtmfIn,
     Mute,
     TalkEnd,
     TalkInterrupt,
     TalkStart,
     Transport,
+    UtteranceStart,
 )
 from .taskclient import interrupt_failure_message
 from .tts import TtsClient, TtsError, TtsFatalError
@@ -89,6 +93,12 @@ CARRY_MAX_SECONDS = 30.0
 log = structlog.get_logger(__name__)
 
 MAX_CALL_SECONDS = 600.0
+
+# ── 手机本机识别（2026-10-20）──────────────────────────────
+# 手机自己做识别时（``asr_mode client``），一句话的定稿随 ``transcript {final: true}``
+# 上来。松手 / 门关之后最多等它这么久（手机要先把识别器收尾到说完那一刻，真机一般
+# 几百毫秒）；到点还没来就用已经到的字行动、或者当没听到。
+CLIENT_FINAL_WAIT_SECONDS = 5.0
 
 # 松手到「ASR 该把这句定稿吐出来了」的预估时长，只用来算下面那个兜底超时。
 #
@@ -431,7 +441,33 @@ class CallSession:
         on_say_abort: Callable[[str], Awaitable[None]] | None = None,
         on_call_started: Callable[[], None] | None = None,
         lazy_digits: frozenset[str] = frozenset(),
+        client_asr: bool = False,
+        on_asr_mode: Callable[[bool], Awaitable[None]] | None = None,
+        on_utterance_drop: Callable[[str, str], Awaitable[None]] | None = None,
+        on_client_utterance: Callable[[], None] | None = None,
     ) -> None:
+        # ── 手机本机识别（2026-10-20）──────────────────────
+        # 开着时手机不送音频、改送识别好的字（UtteranceStart / ClientTranscript）；
+        # 门、半双工、静音 / 挂断丢半句、回声兜底、按键这些照旧由这里的状态机说了算，
+        # 只是输入从「一帧帧音频」换成「一句句字」。**一条火山 ASR 连接都不开**
+        # （含备用连接），见 prewarm_asr / _finish_utterance。只在按住说话模式（App）下可用。
+        self._client_asr = bool(client_asr) and vad is None
+        self._on_asr_mode = on_asr_mode
+        self._on_utterance_drop = on_utterance_drop
+        self._on_client_utterance = on_client_utterance
+        # 手机给的这一句编号 → 网关内部的请求号（负数，和火山的请求号不打架）。丢弃 /
+        # 替换这些按请求号认的老规矩原样适用。
+        self._client_utts: dict[str, int] = {}
+        self._client_next_request = 0
+        # 正在进行的那一句（已认、定稿还没来）。
+        self._client_open: str | None = None
+        # 这一句的定稿到了没有（松手时到了就不用再等）。
+        self._client_sentence_final = False
+        # 手机的定稿排到这里，由单独的任务交给和火山同一套处理（_on_transcript）。
+        self._client_results: asyncio.Queue[Transcript | None] = asyncio.Queue()
+        self._client_audio_dropped = 0
+        # 识别延迟的账（两条路同名字段，见 latency 模块）。
+        self._latency = LatencyBook()
         # ── 按 3 进度 / 按 0 重听（2026-10-01 第九轮）────────────
         # 这几个键的 dtmf_handler 回的是 LazySpeech：排在播放锁上，轮到了才现查现念；
         # 念着汇报时按 0 从头重念这一条、按 3 排到它后面；连按去重。App 路径传
@@ -642,6 +678,7 @@ class CallSession:
         self._log.info("通话开始")
         reader: asyncio.Task | None = None
         consumer: asyncio.Task | None = None
+        client_consumer: asyncio.Task | None = None
         try:
             # 读音频必须**第一件事**就开始，不能等预热和问候语说完。
             # 两个原因，任一都是致命的：
@@ -650,6 +687,10 @@ class CallSession:
             #   2. 用户可能在问候语还没说完时就开口，那时就该能听见并打断。
             reader = asyncio.create_task(self._read_inbound(), name="call-reader")
             consumer = asyncio.create_task(self._consume_transcripts(), name="call-brain")
+            # 手机本机识别的定稿走另一条队列（2026-10-20），处理逻辑和火山的是同一份。
+            client_consumer = asyncio.create_task(
+                self._consume_client_transcripts(), name="call-brain-client"
+            )
             if self._ptt_mode:
                 # 电话路径不需要：那边没有「按住」这回事，也就没有按太久一说。
                 self._ptt_ticker = asyncio.create_task(
@@ -670,8 +711,12 @@ class CallSession:
 
             # 挂断后 _read_inbound 已经调过 asr.finish()，最后的定稿结果马上就到。
             # 给一个上限，免得 ASR 卡住时把整通电话吊在这里。
+            # 手机本机识别的那条队列同样收尾：断线前已经到了的定稿照常处理完。
+            self._client_results.put_nowait(None)
             with contextlib.suppress(asyncio.TimeoutError):
-                await asyncio.wait_for(consumer, timeout=10.0)
+                await asyncio.wait_for(
+                    asyncio.gather(consumer, client_consumer), timeout=10.0
+                )
         except Exception:
             self._log.exception("会话异常")
         finally:
@@ -684,6 +729,7 @@ class CallSession:
                 self._asr_opening.task if self._asr_opening is not None else None,
                 self._ptt_ticker,
                 consumer,
+                client_consumer,
                 reader,
             ):
                 if task and not task.done():
@@ -691,6 +737,7 @@ class CallSession:
                     with contextlib.suppress(asyncio.CancelledError):
                         await task
             self._save_recording()
+            self._log_latency_summary("连接结束")
             self._log.info("通话结束", seconds=round(time.monotonic() - started, 1))
 
     # ── 出向 ────────────────────────────────────────────
@@ -1386,7 +1433,20 @@ class CallSession:
         """把入向音频同时分给 VAD 和 ASR，并在用户开口时打断播放。"""
         try:
             async for event in self.transport.events():
-                if isinstance(event, AudioIn) and self._call_active:
+                if isinstance(event, AudioIn) and self._client_asr:
+                    # 手机本机识别（2026-10-20）：手机不该送音频；真来了（帧在路上、老 App）
+                    # 一律扔掉——不喂 VAD、不开火山、不花钱。
+                    self._client_audio_dropped += 1
+                    if self._client_audio_dropped == 1:
+                        self._log.warning("本机识别模式下收到音频，丢掉（不开火山）", t=self._t)
+                    continue
+                if isinstance(event, AsrMode):
+                    await self._set_client_asr(event.client)
+                elif isinstance(event, UtteranceStart):
+                    await self._client_utterance_start(event)
+                elif isinstance(event, ClientTranscript):
+                    await self._client_transcript(event)
+                elif isinstance(event, AudioIn) and self._call_active:
                     await self._call_audio(event.pcm)
                 elif isinstance(event, AudioIn):
                     if self._ptt_mode and not self._ptt_active:
@@ -1450,7 +1510,12 @@ class CallSession:
                         # App 替用户松的手（切后台 / 上滑退出）：没松手 = 没说完，丢掉。
                         await self._discard_utterance("被 App 强制松开（切后台），", "按住说话")
                     elif self._ptt_active:
-                        self._log.info("松开说话，收掉这条 ASR 请求", t=self._t)
+                        self._log.info(
+                            "松开说话，等手机送定稿"
+                            if self._client_asr
+                            else "松开说话，收掉这条 ASR 请求",
+                            t=self._t,
+                        )
                         self._end_ptt()
                         await self._finish_utterance("按住说话")
                     else:
@@ -1502,8 +1567,10 @@ class CallSession:
         # 按下才开 ASR 请求——而且要等**第一帧音频真的到了**才开
         # （2026-09-28）。空闲时没有会话，按下了但 App 一帧都没送
         # 上来时也没有：那样的空请求只会换回一句 `fail to resample`。
-        self._utt = UtteranceTally()
+        # 手机本机识别时没有音频的账可记（2026-10-20）。
+        self._utt = None if self._client_asr else UtteranceTally()
         self._utt_opened = False
+        self._client_sentence_final = False
         # 用户按着按钮说的：明确的意图，不做回声比对。
         self._heard_onset = None
         self._heard_call = None
@@ -1552,6 +1619,9 @@ class CallSession:
         if gate is not None and gate.force_close() and self._ptt_active:
             self._end_ptt()
             await self._finish_utterance("按住打断之前那一句")
+        elif self._client_asr and self._ptt_active and not self._call_ptt:
+            # 本机识别：那一句由手机自己收尾、送定稿上来（照常派）。
+            self._end_ptt()
         self._call_ptt = True
         self._press_talk()
         self._heard_call = self._call_ended_event
@@ -1852,58 +1922,90 @@ class CallSession:
 
     async def _consume(self) -> None:
         async for transcript in self._asr.results():
-            if transcript.is_empty:
-                continue
-            if self._is_dropped(transcript):
-                continue
-            if self._is_superseded(transcript):
-                continue
-            self._last_activity = time.monotonic()
+            await self._on_transcript(transcript)
+
+    async def _consume_client_transcripts(self) -> None:
+        """手机本机识别的定稿（2026-10-20）：和火山的结果走同一份 :meth:`_on_transcript`。"""
+        while (transcript := await self._client_results.get()) is not None:
+            await self._on_transcript(transcript, from_client=True)
+
+    async def _on_transcript(self, transcript: Transcript, *, from_client: bool = False) -> None:
+        """一条识别结果（火山的，或手机本机识别的定稿）。只有定稿才当指令。
+
+        ``from_client``：手机自己识别的——字幕不回推（手机上已经有了），延迟由手机量好
+        带上来（见 :meth:`_client_transcript`），这里不再量。
+        """
+        if transcript.is_empty:
+            return
+        if self._is_dropped(transcript):
+            return
+        if self._is_superseded(transcript):
+            return
+        self._last_activity = time.monotonic()
+        if not from_client:
             await self._notify_asr(transcript)
 
-            if not transcript.definite:
-                self._utt_partial = transcript.text
-                self._partial_count += 1
-                # 首个中间结果说明 ASR 已经在出字了。它和定稿之间的差值
-                # 就是端点检测的耗时，是判断"卡在哪"的关键一段。
-                if self._first_partial_at is None:
-                    self._first_partial_at = time.monotonic()
-                    self._log.info("ASR 开始出字", t=self._t, text=transcript.text[:40])
-                else:
-                    self._log.debug("中间结果", text=transcript.text[:80])
-                continue
-
-            self._definite_count += 1
-            if self._is_dropped(transcript):
-                # 推字幕那一下的工夫里，这一句被丢弃了（挂断时没说完）。
-                continue
-            if self._report_in_progress:
-                # 汇报期间说的话不当指令。实测这时候 ASR 收到的基本都是听筒里
-                # 漏回来的回声 —— 把自己念的内容当成新指令派出去过。
+        request = getattr(transcript, "request", None)
+        if not transcript.definite:
+            self._utt_partial = transcript.text
+            self._partial_count += 1
+            first_ms = None if from_client else self._latency.partial(request, time.monotonic())
+            # 首个中间结果说明 ASR 已经在出字了。它和定稿之间的差值
+            # 就是端点检测的耗时，是判断"卡在哪"的关键一段。
+            if self._first_partial_at is None or first_ms is not None:
+                self._first_partial_at = time.monotonic()
                 self._log.info(
-                    "汇报中，这句话不当指令", t=self._t, text=transcript.text[:40]
+                    "ASR 开始出字",
+                    t=self._t,
+                    请求号=request,
+                    首字毫秒=first_ms,
+                    text=transcript.text[:40],
                 )
-                continue
-            waited = (
-                round(time.monotonic() - self._speech_ended_at, 2)
-                if self._speech_ended_at
-                else None
-            )
-            self._log.info("听到（定稿）", t=self._t, 说完后等待=waited, text=transcript.text)
-            self._speech_ended_at = None
-
-            if self._ptt_mode:
-                if self._ptt_active:
-                    self._ptt_pending.append(transcript.text)
-                    self._ptt_pending_from.append(getattr(transcript, "request", None))
-                    self._utt_partial = ""
-                    self._log.info("按住中，定稿先攒着等松手", t=self._t)
-                    continue
-                # 松手后的尾巴到了，不用再等超时。
-                self._cancel_ptt_flush()
-                await self._act_on_heard(self._take_ptt_pending(transcript.text))
             else:
-                await self._act_on(transcript.text)
+                self._log.debug("中间结果", text=transcript.text[:80])
+            return
+
+        self._definite_count += 1
+        if self._is_dropped(transcript):
+            # 推字幕那一下的工夫里，这一句被丢弃了（挂断时没说完）。
+            return
+        if not from_client:
+            fields = self._latency.final(request, time.monotonic())
+            if fields is not None:
+                self._log.info("识别延迟", t=self._t, 请求号=request, **fields)
+        if self._report_in_progress:
+            # 汇报期间说的话不当指令。实测这时候 ASR 收到的基本都是听筒里
+            # 漏回来的回声 —— 把自己念的内容当成新指令派出去过。
+            self._log.info(
+                "汇报中，这句话不当指令", t=self._t, text=transcript.text[:40]
+            )
+            return
+        waited = (
+            round(time.monotonic() - self._speech_ended_at, 2)
+            if self._speech_ended_at
+            else None
+        )
+        self._log.info(
+            "听到（定稿）",
+            t=self._t,
+            说完后等待=waited,
+            来源="手机" if from_client else "火山",
+            text=transcript.text,
+        )
+        self._speech_ended_at = None
+
+        if self._ptt_mode:
+            if self._ptt_active:
+                self._ptt_pending.append(transcript.text)
+                self._ptt_pending_from.append(request)
+                self._utt_partial = ""
+                self._log.info("按住中，定稿先攒着等松手", t=self._t)
+                return
+            # 松手后的尾巴到了，不用再等超时。
+            self._cancel_ptt_flush()
+            await self._act_on_heard(self._take_ptt_pending(transcript.text))
+        else:
+            await self._act_on(transcript.text)
 
     async def _act_on_heard(self, text: str) -> None:
         """一句听到的话要派出去之前，过一道回声兜底（2026-09-29）。
@@ -1998,6 +2100,7 @@ class CallSession:
         )
         if request is not None:
             self._register_request(request)
+        self._latency.begin(request, opening.started)
         self._asr_opening = opening
         opening.task = asyncio.create_task(self._open_asr(opening), name="asr-open")
         return request
@@ -2030,6 +2133,7 @@ class CallSession:
                     opening.request = request
                     if not opening.discarded:
                         self._register_request(request)
+                        self._latency.begin(request, opening.started)
             if opening.discarded:
                 return
             self._log.info(
@@ -2158,7 +2262,13 @@ class CallSession:
         self._heard_call = None
         dropped_requests = list(self._sentence_requests)
         self._dropped_requests.update(self._sentence_requests)
+        for request in dropped_requests:
+            self._latency.forget(request)
         self._sentence_requests = []
+        # 手机本机识别（2026-10-20）：告诉手机这一句作废了（字幕撤掉），之后再来的字不认。
+        dropped_uid, self._client_open = self._client_open, None
+        if dropped_uid is not None:
+            await self._drop_client(dropped_uid, f"{when}{how}".rstrip("，,"))
         self._sentence_audio = bytearray()
         self._carry_requests = []
         self._pending_carry = b""
@@ -2194,7 +2304,7 @@ class CallSession:
             except Exception:
                 self._log.exception("取消 ASR 请求失败", t=self._t)
 
-    async def _finish_utterance(self, how: str) -> None:
+    async def _finish_utterance(self, how: str, *, hangover: float = 0.0) -> None:
         """一句话说完了（松手 / 门因停顿关了）：收掉这条 ASR 请求，等定稿。
 
         **一帧音频都没收到就不去收**——那条请求压根没开（见 `_utt_opened`），
@@ -2203,6 +2313,18 @@ class CallSession:
         """
         tally, self._utt = self._utt, None
         opened, self._utt_opened = self._utt_opened, False
+        if self._client_asr:
+            # 手机本机识别（2026-10-20）：网关这头没有 ASR 请求要收，定稿随
+            # transcript {final: true} 上来（_end_ptt 已经排好等它的兜底）。
+            self._log.info(
+                f"{self._closed_word}等手机送定稿（本机识别，不开火山）",
+                t=self._t,
+                方式=how,
+                编号=self._client_open,
+            )
+            return
+        if tally is not None and opened:
+            self._latency.endpoint(tally.request, time.monotonic(), hangover=hangover)
         if tally is not None and (tally.empty or not opened):
             self._log.warning(
                 "这一句一帧音频都没收到，App 那边没采到声音；没开 ASR 请求",
@@ -2262,8 +2384,11 @@ class CallSession:
         self.prewarm_asr("一句刚收尾")
 
     def prewarm_asr(self, reason: str) -> None:
-        """预计马上要开 ASR 请求：让 AsrSession 先握好一条备用连接（不花钱，见 asr）。"""
-        if not self._ptt_mode:
+        """预计马上要开 ASR 请求：让 AsrSession 先握好一条备用连接（不花钱，见 asr）。
+
+        手机本机识别时一条都不握（2026-10-20）：火山根本用不上。
+        """
+        if not self._ptt_mode or self._client_asr:
             return
         prewarm = getattr(self._asr, "prewarm", None)
         if callable(prewarm):
@@ -2273,6 +2398,9 @@ class CallSession:
                 self._log.exception("预握 ASR 连接失败", t=self._t)
 
     def _set_asr_keep_warm(self, on: bool) -> None:
+        if on and self._client_asr:
+            # 手机本机识别：备用连接一直不握（2026-10-20）。
+            on = False
         if self._ptt_mode and hasattr(self._asr, "keep_warm"):
             self._asr.keep_warm = on
 
@@ -2331,7 +2459,7 @@ class CallSession:
             return fallback
         return text
 
-    def _end_ptt(self) -> None:
+    def _end_ptt(self, *, delay: float | None = None) -> None:
         """松手：按钮就是端点，攒着的定稿等尾巴到齐就行动。
 
         两条路共用它——客户端送来的 ``talk_end``，以及那道超时闸替它松的手
@@ -2344,10 +2472,13 @@ class CallSession:
         self._ptt_started_at = None
         self._last_activity = time.monotonic()
         if self._ptt_mode:
+            if delay is None:
+                delay = self._ptt_endpoint_seconds + PTT_FLUSH_GRACE_SECONDS
+                if self._client_asr:
+                    # 手机本机识别：定稿已经到了就不用等；没到就等手机收尾送上来。
+                    delay = 0.0 if self._client_sentence_final else CLIENT_FINAL_WAIT_SECONDS
             self._ptt_flush = asyncio.create_task(
-                self._flush_ptt_after(
-                    self._ptt_endpoint_seconds + PTT_FLUSH_GRACE_SECONDS
-                ),
+                self._flush_ptt_after(delay),
                 name="ptt-flush",
             )
 
@@ -2400,6 +2531,224 @@ class CallSession:
         else:
             self._log.info(f"{self._closed_word}没听到内容", t=self._t)
             await self._publish_call_state()
+
+    # ── 手机本机识别（2026-10-20）──────────────────────
+
+    @property
+    def client_asr(self) -> bool:
+        return self._client_asr
+
+    async def _set_client_asr(self, client: bool) -> None:
+        """``asr_mode``：这条连接的识别改在手机上做 / 改回火山。
+
+        正在进行的那一句（门开着、按着、或者手机那边一句还没送定稿）一律丢掉：
+        两种输入拼不成一句话。切回火山时通话里的备用连接照常握上。
+        """
+        if not self._ptt_mode:
+            self._log.warning("这条会话不支持手机本机识别，忽略 asr_mode", t=self._t)
+            return
+        if client == self._client_asr:
+            await self._ack_asr_mode()
+            return
+        if self._call_ptt:
+            self._call_ptt = False
+            if self._gate is not None:
+                self._gate.force_close()
+            await self._discard_utterance("切换识别方式时", "还按着按住打断")
+        elif self._ptt_active:
+            if self._gate is not None:
+                self._gate.force_close()
+            await self._discard_utterance("切换识别方式时", "这一句还没说完")
+        if client:
+            self._set_asr_keep_warm(False)
+            self._client_asr = True
+            # 手机不送音频了：接通中不再等「麦克风送来真声音」。
+            self._uplink_ready = True
+        else:
+            self._client_asr = False
+            self._client_open = None
+            if self._call_active:
+                # 手机这一刻起又开始送音频：门、VAD 从干净状态开始认。
+                if self._gate is not None:
+                    self._gate.reset()
+                self._reset_call_vad("切回火山识别")
+                self._set_asr_keep_warm(True)
+                self.prewarm_asr("切回火山识别")
+        self._log.info(
+            "识别方式切换",
+            t=self._t,
+            识别="手机本机" if client else "火山",
+            持续通话=self._call_active,
+        )
+        await self._ack_asr_mode()
+        await self._publish_call_state()
+
+    async def _ack_asr_mode(self) -> None:
+        if self._on_asr_mode is None:
+            return
+        try:
+            await self._on_asr_mode(self._client_asr)
+        except Exception:
+            self._log.exception("on_asr_mode 钩子失败")
+
+    async def _drop_client(self, utterance_id: str, reason: str) -> None:
+        """告诉手机这一句不认（``utterance_drop``）：字幕撤掉、之后的字别再送。"""
+        request = self._client_utts.get(utterance_id)
+        if request is not None:
+            self._dropped_requests.add(request)
+        else:
+            # 没认过的编号也记一笔：之后再来它的字一律不认。
+            self._client_utts[utterance_id] = request = self._new_client_request()
+            self._dropped_requests.add(request)
+        if self._on_utterance_drop is None:
+            return
+        try:
+            await self._on_utterance_drop(utterance_id, reason)
+        except Exception:
+            self._log.exception("on_utterance_drop 钩子失败")
+
+    def _new_client_request(self) -> int:
+        self._client_next_request -= 1
+        return self._client_next_request
+
+    def _client_gate_closed_reason(self) -> str | None:
+        """持续通话里，此刻许不许开始听一句（和音频那条路的门同一套规则）。"""
+        if self._call_muted:
+            return "静音中"
+        hold = self._half_duplex_hold()
+        if hold is not None:
+            return f"agent 在说（{hold}）"
+        if self._connecting():
+            return "正在接通"
+        agent = self._agent_state_now()
+        if not voice_gate_open(agent, speaking=False):
+            return "等你决定（只认按键）" if agent == AGENT_WAITING else "agent 在干活"
+        return None
+
+    async def _client_utterance_start(self, event: UtteranceStart) -> None:
+        uid = event.utterance_id
+        if not self._client_asr:
+            self._log.warning("不在本机识别模式，utterance_start 不认", t=self._t, 编号=uid)
+            await self._drop_client(uid, "网关没在本机识别模式")
+            return
+        if uid in self._client_utts:
+            self._log.debug("重复的 utterance_start，忽略", t=self._t, 编号=uid)
+            return
+        held = event.ptt or not self._call_active or self._call_ptt
+        if held:
+            # 按住说话 / 按住打断：按钮就是门。只把编号绑到按着的这一句上。
+            if not self._ptt_active:
+                self._log.info("没按着，这句不认（本机识别）", t=self._t, 编号=uid)
+                await self._drop_client(uid, "没按住")
+                return
+            request = self._new_client_request()
+            self._client_utts[uid] = request
+            self._register_request(request)
+            self._client_open = uid
+            self._client_sentence_final = False
+            self._log.info("按住的这一句由手机识别", t=self._t, 编号=uid, 请求号=request)
+            return
+        reason = self._client_gate_closed_reason()
+        if reason is not None:
+            self._log.info(f"手机说有人声，但现在不听：{reason}，这句不认", t=self._t, 编号=uid)
+            await self._drop_client(uid, reason)
+            return
+        if self._ptt_active:
+            self._log.warning("上一句还没收尾又来一句，新的不认", t=self._t, 编号=uid, 上一句=self._client_open)
+            await self._drop_client(uid, "上一句还没收尾")
+            return
+        now = time.monotonic()
+        continuing = self._ptt_flush is not None and not self._ptt_flush.done()
+        self._ptt_active = True
+        self._ptt_started_at = now
+        self._last_activity = now
+        self._new_sentence()
+        self._cancel_ptt_flush()
+        self._call_utt_no += 1
+        self._heard_onset = now
+        self._heard_call = self._call_ended_event
+        # 没有音频的账可记（手机不送音频）：别让丢弃 / 收尾的日志里冒出「全是 0」。
+        self._utt = None
+        self._utt_opened = False
+        if self._call_stats is not None:
+            self._call_stats.utterances += 1
+        request = self._new_client_request()
+        self._client_utts[uid] = request
+        self._register_request(request)
+        self._client_open = uid
+        self._client_sentence_final = False
+        self._log.info(
+            "手机听到人声，开一句（本机识别，不开火山）",
+            t=self._t,
+            句号=self._call_utt_no,
+            编号=uid,
+            续上一句=continuing,
+        )
+        await self._publish_call_state()
+
+    async def _client_transcript(self, event: ClientTranscript) -> None:
+        uid = event.utterance_id
+        text = event.text or ""
+        request = self._client_utts.get(uid)
+        if request is None:
+            # 没有 utterance_start 的字（老客户端 / 帧丢了）：只有「此刻本来就在听」时才认，
+            # 当作一句开始 + 结束。
+            if not self._client_asr:
+                self._log.warning("不在本机识别模式，transcript 不认", t=self._t, 编号=uid)
+                await self._drop_client(uid, "网关没在本机识别模式")
+                return
+            await self._client_utterance_start(UtteranceStart(uid, ptt=False))
+            request = self._client_utts.get(uid)
+            if request is None or request in self._dropped_requests:
+                return
+        if request in self._dropped_requests:
+            self._log.info(
+                "被丢弃那一句的字（本机识别），不当指令",
+                t=self._t,
+                编号=uid,
+                定稿=event.final,
+                text=text[:40],
+            )
+            return
+        self._last_activity = time.monotonic()
+        if not event.final:
+            if not self._utt_partial and text.strip():
+                self._log.info("手机识别开始出字", t=self._t, 编号=uid, text=text[:40])
+            self._utt_partial = text
+            self._partial_count += 1
+            return
+        if self._client_open == uid:
+            self._client_open = None
+        self._client_sentence_final = True
+        fields = self._latency.client(event.latency)
+        if fields is not None:
+            self._log.info("识别延迟", t=self._t, 编号=uid, **fields)
+        if self._on_client_utterance is not None:
+            try:
+                self._on_client_utterance()
+            except Exception:
+                self._log.exception("on_client_utterance 钩子失败")
+        empty = not text.strip()
+        gate_sentence = self._call_active and not self._call_ptt and self._ptt_active
+        if gate_sentence:
+            # 持续通话里手机送来定稿 = 这句说完了（门关了）。
+            self._log.info("手机说这句说完了，收尾", t=self._t, 句号=self._call_utt_no, 编号=uid)
+            self._end_ptt(delay=0.0 if empty else CLIENT_FINAL_WAIT_SECONDS)
+        elif empty and not self._ptt_active and self._ptt_flush is not None and not self._ptt_flush.done():
+            # 松手之后手机说「什么都没听到」：不用干等兜底。
+            self._cancel_ptt_flush()
+            self._ptt_flush = asyncio.create_task(self._flush_ptt_after(0.0), name="ptt-flush")
+        if empty:
+            self._utt_partial = ""
+        else:
+            self._client_results.put_nowait(Transcript(text=text, definite=True, request=request))
+        await self._publish_call_state()
+
+    def _log_latency_summary(self, when: str) -> None:
+        """一通电话挂断 / 一条连接结束：这段时间每条识别路的延迟 p50 / p90。"""
+        for line in self._latency.summary():
+            self._log.info("识别延迟汇总", t=self._t, 时机=when, **line)
+        self._latency.samples.clear()
 
     # ── 持续通话（2026-09-28）──────────────────────────
 
@@ -2556,12 +2905,16 @@ class CallSession:
         # 正在接通（2026-09-30）：手机麦克风送来真声音、问候语念完之前门关着，
         # 状态栏写「正在接通…」——以前这一刻直接发 listening，接着问候语一开念
         # 又变 speaking，用户看到的是「在听你说」闪一下。
-        self._uplink_ready = self._uplink_ready_frames == 0
+        # 手机本机识别时手机根本不送音频，「麦克风送来真声音」这一条等不到也不用等：
+        # 手机只在网关说「在听」时才识别，接通中那几秒的全 0 喂不进任何东西。
+        self._uplink_ready = self._uplink_ready_frames == 0 or self._client_asr
         self._uplink_real_run = 0
         # 这一通电话的「挂断了」信号（2026-09-30 问题 2）。
         self._call_ended_event = asyncio.Event()
         self._greeting_pending = bool(greet and self._call_greeting)
-        self._log.info("进入持续通话", t=self._t, 应一声=greet)
+        self._log.info(
+            "进入持续通话", t=self._t, 应一声=greet, 识别="手机本机" if self._client_asr else "火山"
+        )
         # 通话里随时会开口：备用 ASR 连接一直握着（只握手、不送音频，见 asr.SPARE_MAX_AGE）。
         self._set_asr_keep_warm(True)
         self.prewarm_asr("通话开始")
@@ -2642,6 +2995,8 @@ class CallSession:
             await self._discard_utterance(when, "还按着按住打断")
         elif gate is not None and gate.force_close() and self._ptt_active:
             await self._discard_utterance(when, "门还开着，没停顿够")
+        elif self._client_asr and self._ptt_active:
+            await self._discard_utterance(when, "这一句还没说完（本机识别）")
         self._call_active = False
         self._call_muted = False
         self._muted_dropped = 0
@@ -2654,8 +3009,18 @@ class CallSession:
         # 派之前照样过回声兜底（真机 05:38:56：挂断那一刻门里录的是 agent 念的
         # 「汇报完毕。」，没过兜底就被派成了一条指令）。没说完被丢弃的那句已经清掉了。
         stats, self._call_stats = self._call_stats, None
+        self._log_latency_summary("挂断")
         fields = stats.log_fields() if stats is not None else {}
-        if stats is not None and stats.frames_in == 0:
+        if self._client_asr:
+            # 手机本机识别：本来就不送音频，「一帧都没收到」不是毛病（2026-10-20）。
+            self._log.info(
+                "退出持续通话",
+                t=self._t,
+                原因=reason,
+                识别="手机本机",
+                句数=stats.utterances if stats is not None else 0,
+            )
+        elif stats is not None and stats.frames_in == 0:
             self._log.warning("退出持续通话", t=self._t, 原因=reason, **fields)
         else:
             self._log.info("退出持续通话", t=self._t, 原因=reason, **fields)
@@ -2694,6 +3059,8 @@ class CallSession:
                 await self._discard_utterance("静音时", "还按着按住打断")
             elif gate is not None and gate.force_close() and self._ptt_active:
                 await self._discard_utterance("静音时", "门还开着，没停顿够")
+            elif self._client_asr and self._ptt_active:
+                await self._discard_utterance("静音时", "这一句还没说完（本机识别）")
             # 上一句说完了、定稿还在路上：它照常派，但它的音频不许在恢复之后被当成
             # 「续上一句」的前文补进新请求。
             self._sentence_audio = bytearray()
@@ -2869,7 +3236,12 @@ class CallSession:
                             "门被规则关上，收掉这条识别请求", 原因=step.reason, **fields
                         )
                     self._end_ptt()
-                    await self._finish_utterance("持续通话")
+                    await self._finish_utterance(
+                        "持续通话",
+                        hangover=self._call_hangover_ms / 1000
+                        if step.reason == CLOSE_HANGOVER
+                        else 0.0,
+                    )
                 await self._publish_call_state()
         if digital_silence and gate.is_open and self._utt is not None:
             self._utt.zero_frames += 1
@@ -2901,6 +3273,12 @@ class CallSession:
         await asyncio.sleep(CALL_UPLINK_CHECK_SECONDS)
         stats = self._call_stats
         if not self._call_active or stats is None or stats.checked:
+            return
+        if self._client_asr:
+            # 手机本机识别（2026-10-20）：手机本来就不送音频，体检在手机那头做（App 自己
+            # 那个 5 秒体检看的是采集，不是上行）。
+            stats.checked = True
+            self._log.info("持续通话上行体检：手机本机识别，不送音频，不判", t=self._t)
             return
         if self._call_muted:
             # 静音着（2026-10-13；2026-10-15 起不管收没收到帧都不判）：没音频是用户自己

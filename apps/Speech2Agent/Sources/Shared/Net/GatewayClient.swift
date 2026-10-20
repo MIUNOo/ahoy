@@ -69,6 +69,9 @@ final class GatewayClient: ObservableObject {
     /// 握手帧已发出、可以发 `session_open` 了。重连时也会再调一次 ——
     /// 补齐逻辑挂在这里，而不是散在各处的 `if 重连了`。
     var onReady: (() -> Void)?
+    /// `hello.asr` 带什么（2026-10-20）：返回 `"client"` = 想用手机本机识别。每次开连接
+    /// 都现问一次（引擎可能是连上之后才就绪的，那种由 `asr_mode` 帧补）。
+    var helloASR: (() -> String?)?
 
     private var url: URL?
     private var token: String = ""
@@ -167,7 +170,8 @@ final class GatewayClient: ObservableObject {
             token: token.isEmpty ? nil : token,
             deviceToken: nil,
             openReport: openReportTask,
-            platform: ClientPlatform.current
+            platform: ClientPlatform.current,
+            asr: helloASR?()
         ))
         if let task = openReportTask {
             // **不在这里清**，理由见 `openReportTask` 的注释。

@@ -78,6 +78,13 @@ final class AudioIO: @unchecked Sendable {
     /// 攒够一帧就调一次。**在音频实时线程上调**，里面别做重活。
     var onFrame: ((Data) -> Void)?
 
+    /// 手机本机识别（2026-10-20）：采集到的**原样** PCM（还没降到 8k）和这一块的峰值。
+    /// 和 `onFrame` 同一道闸（按住 / 通话里送麦克风、没静音）之后才调，**在采集线程上调**
+    /// （引擎 tap 的实时线程，或兜底采集的回调队列）：buffer 只在这次调用里有效，
+    /// 接的人当场转换 / 拷走。两条采集路（`AVAudioEngine` tap、`AVCaptureSession` 兜底）都
+    /// 经过 `capture()`，所以都有；这条线不碰音频图、不碰会话（CallKit 铁律不受影响）。
+    var onCapturePCM: ((AVAudioPCMBuffer, Int) -> Void)?
+
     /// 采集这半边活没活过来/死掉了。**在 `queue` 上调**，不是主线程。
     ///
     /// **为什么必须有这条回调**：M7 之前 UI 只知道「系统授权给了没有」，
@@ -3028,6 +3035,9 @@ final class AudioIO: @unchecked Sendable {
             pending.withLock { $0.removeAll(keepingCapacity: true) }
             return
         }
+        // 手机本机识别吃原样的 PCM（2026-10-20）：降到 8k 是给网关、给火山的，识别器要
+        // 16k 以上才准。闸和上行同一道（上面那两个 guard），听不听由接的人自己再判。
+        onCapturePCM?(buffer, peak)
 
         // 攒够 320 字节吐一帧。服务端其实也会自己攒（WsTransport._pcm），
         // 但按帧发能让「按住期间发了多少帧」在两边对得上，排查时省事。

@@ -16,7 +16,9 @@ enum ClientFrame: Equatable {
     /// 「我是来听这条播报的」，服务端等同一次 `report_accept`。
     /// `platform` 是 `ios` / `macos`（2026-09-24），Mac 控制台靠它认出哪条
     /// 连接是手机；不传就不带这个字段（服务端当老客户端）。
-    case hello(token: String?, deviceToken: String?, openReport: String? = nil, platform: String? = nil)
+    /// `asr`（2026-10-20）：`"client"` = 想用手机本机识别（引擎就绪才带）。网关认就回
+    /// `asr_mode {mode: "client"}`，App 收到才停送音频；老网关不认这个字段，照旧收音频。
+    case hello(token: String?, deviceToken: String?, openReport: String? = nil, platform: String? = nil, asr: String? = nil)
     /// 按住说话按下。服务端据此打断当前播报。
     case talkStart
     /// 松开。服务端把攒着的尾巴补一帧再判端点。
@@ -75,6 +77,14 @@ enum ClientFrame: Equatable {
     /// 主动结束会话。服务端的读循环收到就 return。
     /// 置顶 / 取消置顶 / 归档 / 恢复（2026-10-05）。网关答 `session_op`。
     case sessionOp(SessionOp, sessionID: String)
+    /// 这条连接的识别在哪做（2026-10-20）：`client` = 手机本机识别，`server` = 回到火山
+    /// （本机识别出错时自动切回来）。只在网关报过 `client_asr` 能力时才发。
+    case asrMode(client: Bool)
+    /// 本机识别：一句话开始了（2026-10-20）。`ptt` = 按住说话 / 按住打断里那一句（紧跟在
+    /// `talk_start` / `talk_interrupt` 后面）；否则是持续通话里「手机听到人声了，请开门」。
+    case utteranceStart(id: String, ptt: Bool)
+    /// 本机识别出的字（2026-10-20）。`final` = 这一句的定稿兼结束；定稿带手机量的延迟。
+    case transcript(id: String, text: String, final: Bool, latency: UtteranceLatency? = nil)
     case bye
 
     /// 日志里认得出是哪一种帧。**不带任何字段值**——token 和工作目录都在
@@ -97,7 +107,7 @@ enum ClientFrame: Equatable {
 
     var payload: [String: JSONValue] {
         switch self {
-        case .hello(let token, let deviceToken, let openReport, let platform):
+        case .hello(let token, let deviceToken, let openReport, let platform, let asr):
             var fields: [String: JSONValue] = ["type": .string("hello")]
             if let token, !token.isEmpty { fields["token"] = .string(token) }
             if let deviceToken, !deviceToken.isEmpty {
@@ -107,6 +117,7 @@ enum ClientFrame: Equatable {
                 fields["open_report"] = .object(["task_id": .string(openReport)])
             }
             if let platform, !platform.isEmpty { fields["platform"] = .string(platform) }
+            if let asr, !asr.isEmpty { fields["asr"] = .string(asr) }
             return fields
         case .talkStart:
             return ["type": .string("talk_start")]
@@ -173,6 +184,19 @@ enum ClientFrame: Equatable {
                 "type": .string(op.frameType), "session_id": .string(sessionID),
             ]
             if case .archive(let stop) = op { fields["stop"] = .bool(stop) }
+            return fields
+        case .asrMode(let client):
+            return ["type": .string("asr_mode"), "mode": .string(client ? "client" : "server")]
+        case .utteranceStart(let id, let ptt):
+            return ["type": .string("utterance_start"), "utterance_id": .string(id), "ptt": .bool(ptt)]
+        case .transcript(let id, let text, let final, let latency):
+            var fields: [String: JSONValue] = [
+                "type": .string("transcript"),
+                "utterance_id": .string(id),
+                "text": .string(text),
+                "final": .bool(final),
+            ]
+            if let latency, !latency.json.isEmpty { fields["latency"] = .object(latency.json) }
             return fields
         case .bye:
             return ["type": .string("bye")]

@@ -88,6 +88,11 @@ struct SessionView: View {
                             .id(item.id)
                         }
                     }
+                    // 正在说的那句（2026-10-20）：灰字跟着识别结果长，定稿变黑，等那一行
+                    // 「▶ 你：…」真的来了就让位。静音 / 挂断 / 网关不认时直接撤掉。
+                    if let bubble = model.liveCaption.bubble {
+                        LiveCaptionRow(bubble: bubble).id("live-caption")
+                    }
                     // 锚点：新的一行到了就滚到底。直接滚 items.last 会在
                     // 折叠块展开时把视图顶走，滚一个零高度的锚点稳当些。
                     Color.clear.frame(height: 1).id("bottom")

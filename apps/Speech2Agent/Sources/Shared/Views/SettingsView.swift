@@ -41,6 +41,27 @@ struct SettingsView: View {
             }
             #endif
             #if os(iOS)
+            // 识别在哪做（2026-10-20）：手机本机（iOS 26 的系统识别，默认）/ 火山（Mac）。
+            VStack(alignment: .leading, spacing: 6) {
+                Picker("识别", selection: $settings.recognition) {
+                    ForEach(RecognitionChoice.allCases, id: \.self) { choice in
+                        Text(choice.label).tag(choice)
+                    }
+                }
+                .pickerStyle(.segmented)
+                HStack(spacing: 8) {
+                    Text(model.recognitionStatusLine)
+                        .font(.caption).foregroundStyle(model.clientASRActive ? .green : .secondary)
+                    if settings.recognition == .onDevice, model.onDeviceStatus.fallback?.retryable == true {
+                        Button("重试") { model.retryRecognition() }
+                            .buttonStyle(.bordered).controlSize(.mini)
+                    }
+                }
+                Text("手机本机：在 iPhone 上把话识别成字，只把字送给 Mac，不花火山的钱；第一次要下载系统的中文模型。用不了（系统低于 iOS 26、模型装不上、出错、Mac 上的网关太旧）时自动改用火山。")
+                    .font(.caption2).foregroundStyle(.secondary)
+            }
+            #endif
+            #if os(iOS)
             VStack(alignment: .leading, spacing: 6) {
                 Toggle("回拨汇报念完不挂断，接着通话", isOn: $settings.continueAfterReport)
                 Text("开着：接了回拨、汇报念完之后电话不挂，可以直接说话回应或派新活，想结束自己挂。关掉：念完 2 秒自动挂断（以前的样子）。")

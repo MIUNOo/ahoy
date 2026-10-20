@@ -31,6 +31,7 @@ final class AppSettings: ObservableObject {
         static let repoRoot = "repoRoot"
         static let continueAfterReport = "continueCallAfterReport"
         static let callIdleMinutes = "callIdleMinutes"
+        static let recognition = "recognition"
     }
 
     /// 仓库根目录。Mac 控制台拿它拼出 `scripts/gatewayctl.sh` 的绝对路径。
@@ -116,6 +117,12 @@ final class AppSettings: ObservableObject {
         didSet { defaults.set(callIdleMinutes, forKey: Key.callIdleMinutes) }
     }
 
+    /// 识别在哪做（2026-10-20）：手机本机（默认，iOS 26+）/ 火山（Mac）。本机用不了时
+    /// 自动走火山，设置页写原因（`RecognitionSelector`）。Mac App 不看它，一直走火山。
+    @Published var recognition: RecognitionChoice {
+        didSet { defaults.set(recognition.rawValue, forKey: Key.recognition) }
+    }
+
     /// 见 `defaultRepoRoot`。设置页里 macOS 才显示这一行。
     @Published var repoRoot: String {
         didSet { defaults.set(repoRoot, forKey: Key.repoRoot) }
@@ -138,6 +145,8 @@ final class AppSettings: ObservableObject {
         repoRoot = defaults.string(forKey: Key.repoRoot) ?? Self.defaultRepoRoot
         continueAfterReport = defaults.object(forKey: Key.continueAfterReport) as? Bool ?? true
         callIdleMinutes = defaults.object(forKey: Key.callIdleMinutes) as? Int ?? CallIdleClock.defaultMinutes
+        recognition = defaults.string(forKey: Key.recognition).flatMap(RecognitionChoice.init(rawValue:))
+            ?? RecognitionChoice.default
     }
 
     var url: URL? { URL(string: gatewayURL) }

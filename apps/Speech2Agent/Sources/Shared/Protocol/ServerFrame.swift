@@ -47,6 +47,12 @@ enum ServerFrame: Equatable {
     /// `code`：服务端给的错误种类（没有就是 nil）。`no_audio` = 上行没声音
     /// （`noAudioCode`，2026-10-15 起 App 认它：取消静音时撤这条横幅）。
     case error(message: String, code: String? = nil)
+    /// 握手后网关报一次它认哪些能力（2026-10-20，比如 `mute`、`client_asr`）。老网关不发。
+    case capabilities([String])
+    /// 网关确认这条连接的识别在哪做（2026-10-20）：`client` = 手机本机识别（手机停送音频）。
+    case asrMode(client: Bool)
+    /// 本机识别的这一句网关不认 / 作废了（2026-10-20）：不在听、静音、挂断、切换识别方式。
+    case utteranceDrop(id: String, reason: String)
     /// 握手时 token 不对：`error {code: "unauthorized"}`，服务端紧接着以 close
     /// code 4003 关连接（2026-09-24）。单拆一个 case，因为客户端对它的反应和
     /// 别的 error 完全不同——**停止自动重试**（见 `ConnectionFailure`）。
@@ -127,6 +133,12 @@ enum ServerFrame: Equatable {
                 session: root["session"]?.objectValue.map(AgentSessionInfo.init(json:)),
                 message: root["message"]?.stringValue
             )
+        case "capabilities":
+            return .capabilities(root["capabilities"]?.arrayValue?.compactMap(\.stringValue) ?? [])
+        case "asr_mode":
+            return .asrMode(client: str("mode") == "client")
+        case "utterance_drop":
+            return .utteranceDrop(id: str("utterance_id"), reason: str("reason"))
         case "error":
             if str("code") == unauthorizedCode {
                 return .unauthorized(message: str("message"))
@@ -161,6 +173,9 @@ extension ServerFrame {
         case .diff: return "diff"
         case .sessionOp: return "session_op"
         case .error: return "error"
+        case .capabilities: return "capabilities"
+        case .asrMode: return "asr_mode"
+        case .utteranceDrop: return "utterance_drop"
         case .unauthorized: return "unauthorized"
         case .unknown(let type): return "unknown(\(type))"
         }

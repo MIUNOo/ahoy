@@ -127,6 +127,20 @@ final class ClientASRFrameTests: XCTestCase {
         let empty = try json(.transcript(id: "x", text: "", final: true, latency: UtteranceLatency()))
         XCTAssertNil(empty["latency"], "一个数都没有就不带")
     }
+
+    func testServerFrames() {
+        XCTAssertEqual(
+            ServerFrame.decode(#"{"type":"capabilities","capabilities":["mute","client_asr"]}"#),
+            .capabilities(["mute", "client_asr"])
+        )
+        XCTAssertEqual(ServerFrame.decode(#"{"type":"asr_mode","mode":"client"}"#), .asrMode(client: true))
+        XCTAssertEqual(ServerFrame.decode(#"{"type":"asr_mode","mode":"server"}"#), .asrMode(client: false))
+        XCTAssertEqual(
+            ServerFrame.decode(#"{"type":"utterance_drop","utterance_id":"ab-2","reason":"静音中"}"#),
+            .utteranceDrop(id: "ab-2", reason: "静音中")
+        )
+        XCTAssertEqual(ServerFrame.capabilities([]).kindForWatchdog, "capabilities")
+    }
 }
 
 // MARK: - 一句话的生命周期

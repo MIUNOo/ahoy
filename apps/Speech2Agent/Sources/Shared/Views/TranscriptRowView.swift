@@ -190,3 +190,18 @@ struct SpeakButton: View {
         .accessibilityHint("用设备本地的语音合成把这行字读出来")
     }
 }
+
+/// 「正在说」的那一行（2026-10-20，手机本机识别 / 火山实时字幕）：样子和 `.userInstruction`
+/// 那一行一样，说着的时候灰、定稿之后黑。没有小喇叭——这句还没派出去，派出去之后
+/// 真正的那一行会带上。
+struct LiveCaptionRow: View {
+    let bubble: LiveCaption.Bubble
+
+    var body: some View {
+        Text("▶ 你：\(bubble.displayText)")
+            .font(.body.weight(.semibold))
+            .foregroundStyle(bubble.final ? .primary : .secondary)
+            .padding(.top, 8)
+            .accessibilityLabel(bubble.final ? "你说：\(bubble.text)" : "正在识别：\(bubble.text)")
+    }
+}

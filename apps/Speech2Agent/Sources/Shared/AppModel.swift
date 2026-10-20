@@ -79,6 +79,27 @@ final class AppModel: ObservableObject {
     @Published var isTalking = false
     @Published var asrPartial = ""
     @Published var asrFinal = ""
+
+    // ── 手机本机识别（2026-10-20，`docs/2026-10-20-手机本机识别.md`）──────
+    /// 识别器 + 一句话的状态机。只有 iOS 26+ 真的起得来；Mac 上一直是「不可用：Mac 上只用火山」。
+    let recognition = ClientRecognition()
+    /// 本机识别引擎的状态（检查 / 下载 xx% / 就绪 / 不可用）。设置页那一行照它写。
+    @Published private(set) var onDeviceStatus: OnDeviceASRStatus = .idle
+    /// 这条连接此刻在用本机识别（网关回了 `asr_mode client`）：手机不送音频，送字。
+    @Published private(set) var clientASRActive = false
+    /// 网关握手后报的能力（`capabilities` 帧）。nil = 还没报（老网关不报）。
+    @Published private(set) var gatewayCapabilities: Set<String>?
+    /// 会话页终端末尾那个「正在说」的气泡。
+    @Published private(set) var liveCaption = LiveCaption()
+    /// 音频线程读：本机识别时 8k 帧不发给网关（采集照跑——识别器、电平、5 秒体检都要它）。
+    private let uplinkTextMode = LockedFlag(false)
+    /// 这条连接上已经请求过切本机识别（hello 里带了、或者发过 `asr_mode client`）。
+    private var clientASRRequested = false
+    /// 告诉过识别器的「通话里在听」。
+    private var recognitionListening = false
+    /// 本机识别的延迟样本：挂断 / 退出会话页时打一行 p50 / p90。
+    private var asrLatency = LatencyStats()
+    private var captionExpiry: Task<Void, Never>?
     @Published var agentSay = ""
     @Published var serverError: String?
     /// `client.status` 的镜像。嵌套的 ObservableObject 变了不会让外层重发
@@ -365,12 +386,36 @@ final class AppModel: ObservableObject {
         audio.onRouteChanged = { [weak self] label in
             MainThread.run { self?.callRoute = label }
         }
+        let textMode = uplinkTextMode
         audio.onFrame = { [weak self] frame in
             // 音频实时线程直接进 WS，不绕 MainActor：20ms 一帧，排一次队
             // 就是一次抖动。`sendAudio` 是 nonisolated 的就为这个。
             // 通话静音的闸在 `AudioIO.capture()` 里（2026-10-15），到这儿的都是该发的。
+            // 手机本机识别时（2026-10-20）音频不上网关：识别在手机上做，只送字。
+            guard !textMode.isOn else { return }
             self?.client.sendAudio(frame)
         }
+        // 本机识别吃原样的 PCM（采集线程上直接喂，不绕主线程；该不该听它自己判）。
+        let recognition = self.recognition
+        audio.onCapturePCM = { buffer, peak in recognition.feed(buffer, peak: peak) }
+        recognition.onOutput = { [weak self] output in self?.handleRecognition(output) }
+        recognition.onStatus = { [weak self] status in self?.onDeviceStatusChanged(status) }
+        recognition.onFailure = { [weak self] why in self?.clientASRFailed(why) }
+        // 每次开连接：hello 里要不要带 `asr: client`。新连接，网关的能力和确认都要重新听。
+        client.helloASR = { [weak self] in
+            guard let self else { return nil }
+            self.gatewayCapabilities = nil
+            self.setClientASRActive(false)
+            let ask = RecognitionSelector.asksForClientASR(choice: self.settings.recognition, status: self.onDeviceStatus)
+            self.clientASRRequested = ask
+            return ask ? "client" : nil
+        }
+        settings.$recognition
+            .dropFirst()
+            .removeDuplicates()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] choice in self?.recognitionChoiceChanged(choice) }
+            .store(in: &cancellables)
         // 系统通知和 CallKit 是同一件事的两个外壳：接听 = report_accept，
         // 拒接 = report_decline。两条路打到同一对方法，行为不许分叉。
         alerts.onAccept = { [weak self] taskID in self?.acceptReport(taskID: taskID) }
@@ -476,6 +521,10 @@ final class AppModel: ObservableObject {
                 autoApprove.connectionLost()
                 autoApproveTimeout?.cancel()
             }
+            // 本机识别是「这条连接」上谈好的（2026-10-20）：断了就作废，重连时 hello 再谈。
+            gatewayCapabilities = nil
+            clientASRRequested = false
+            setClientASRActive(false)
         case .connected, .connecting, .idle:
             break
         }
@@ -494,6 +543,16 @@ final class AppModel: ObservableObject {
             gatewayReconnectTimeout = nil
             AppLog.info("网关重启后连接已恢复")
             Task { @MainActor [weak self] in await self?.refreshGateway() }
+        }
+        if status == .connected {
+            // 新网关握手后紧跟着报能力（`capabilities` 帧）；3 秒还没报就是老网关（2026-10-20）：
+            // 本机识别用不了，设置页写「网关是旧版本」，别一直挂着「等连上网关」。
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(3))
+                guard let self, self.connection == .connected, self.gatewayCapabilities == nil else { return }
+                AppLog.info("网关没报能力（老版本）：本机识别用不了，走火山")
+                self.gatewayCapabilities = []
+            }
         }
         #if os(iOS)
         if inCall {
@@ -551,6 +610,9 @@ final class AppModel: ObservableObject {
         // 那条路上也要 startInput()，而它和这里共用一条串行队列 —— 反过来
         // 的话装麦克风会排在 attach(player) 前面，动的是一张还没接好的图。
         audio.start()
+        // 本机识别：查支持、装中文模型（第一次要下载）、把识别器起好（2026-10-20）。
+        // 不等它：连上之后才就绪的，用 `asr_mode` 帧补切。
+        prepareRecognitionIfWanted()
         // 通知权限首启问一次。回拨的整条链路都指望那声铃，被拒时会话列表
         // 顶上会挂一条横幅说明（NotificationPermissionBanner）——沉默地
         // 不响是最坏的结果。
@@ -970,6 +1032,8 @@ final class AppModel: ObservableObject {
 
     func leaveSession() {
         stopTalking()
+        liveCaption.drop()
+        logASRLatencySummary(when: "退出会话页")
         // 告诉服务端别再推这个会话的 transcript（M5）。不发这一帧的话，
         // 它照推不误、我们收到再丢掉 —— 一个跑得正欢的会话每秒十几条。
         if boundSession != nil {
@@ -1126,6 +1190,10 @@ final class AppModel: ObservableObject {
             client.send(.talkStart)
             AppLog.info("按住说话")
         }
+        // 新的一句：上一句的字幕气泡收起（火山那条路的也一样）。本机识别时这一句由
+        // 手机识别（`utterance_start` 随后从 `handleRecognition` 发出，排在 talk_start 后面）。
+        liveCaption.drop()
+        if clientASRActive { recognition.press() }
         armTalkWatchdog()
         startUplinkMeter()
     }
@@ -1145,6 +1213,9 @@ final class AppModel: ObservableObject {
         asrPartial = ""
         client.send(.talkInterrupt)
         AppLog.info("通话中按住打断：停掉 agent 当前任务，开始录新指令")
+        liveCaption.drop()
+        if clientASRActive { recognition.press() }
+        updateRecognitionGate()
         noteCallActivity()
         armTalkWatchdog()
     }
@@ -1170,11 +1241,14 @@ final class AppModel: ObservableObject {
             talkIsCallInterrupt = false
             talkStartedAt = nil
             client.send(release.frame)
+            releaseClientUtterance(release)
+            updateRecognitionGate()
             AppLog.info(release.discards ? "通话中按住打断被强制松开，这句丢掉不派" : "通话中松开按住打断，新指令发出")
             return
         }
         audio.isTalking = false
         client.send(release.frame)
+        releaseClientUtterance(release)
         if release.discards {
             AppLog.info("按住说话被强制松开，这句丢掉不派")
         }
@@ -1183,8 +1257,10 @@ final class AppModel: ObservableObject {
         // 只能猜。现在按下清零、松开报数，N=0 就是采集断了的铁证。
         let ms = talkStartedAt.map { Int(Date().timeIntervalSince($0) * 1000) } ?? 0
         talkStartedAt = nil
-        AppLog.info(audio.talkTally.summary(milliseconds: ms))
+        AppLog.info(audio.talkTally.summary(milliseconds: ms)
+            + (clientASRActive ? "（本机识别：帧只在手机上识别，没发给网关）" : ""))
         stopUplinkMeter()
+        maybeRequestClientASR()
     }
 
     /// 按住 / 通话期间每 0.25 秒把 `audio.talkTally` 的「此刻音量」抄到 `uplinkMeter` 上。
@@ -1448,6 +1524,8 @@ final class AppModel: ObservableObject {
         #if os(iOS)
         guard inCall else { return }
         MainThreadWatchdog.shared.mark("挂断：\(why)")
+        recognition.drop(reason: "挂断")
+        liveCaption.dropUnfinished()
         // 通话这半边排着的声音立刻清掉；之后到的下行音频（服务端还没收到 call_end
         // 时推出来的那几十毫秒）也不播。
         flushPlaybackSoon(inCall: true)
@@ -1505,6 +1583,9 @@ final class AppModel: ObservableObject {
         }
         callMute.setMuted(on)
         if on {
+            // 本机识别：正在说的那句丢掉（同网关「静音那一刻没说完的半句丢掉」）。
+            recognition.drop(reason: "静音")
+            liveCaption.dropUnfinished()
             // 先关闸再告诉网关：之后的帧一帧都不发；在路上的那几帧网关按「静音前」算。
             audio.setUplinkMuted(true)
             sendMuteFrame(true)
@@ -1533,6 +1614,7 @@ final class AppModel: ObservableObject {
             #endif
         }
         AppLog.info("通话\(on ? "静音" : "取消静音")（\(source)）")
+        updateRecognitionGate()
         noteCallActivity()
         return true
     }
@@ -1606,12 +1688,17 @@ final class AppModel: ObservableObject {
         armCallIdleWatch()
         armCallCaptureCheck(round: 1)
         startUplinkMeter()
+        updateRecognitionGate()
     }
 
     /// 持续通话结束（不管是谁挂的）：统一从这里收尾。幂等。
     private func continuousEnded(why: String) {
         guard inCall else { return }
         AppLog.info("持续通话结束：\(why)")
+        // 本机识别：挂断那一刻没说完的那句丢掉（网关那边同样丢），字幕撤掉。
+        recognition.drop(reason: "挂断")
+        liveCaption.dropUnfinished()
+        logASRLatencySummary(when: "挂断")
         hangUpFallback?.cancel()
         hangUpFallback = nil
         if callStartSent {
@@ -1640,6 +1727,7 @@ final class AppModel: ObservableObject {
         // 自动批准的状态**不跟着通话清掉**（2026-09-30）：它是服务端的开关，
         // 通话外按钮照样要显示它。以前这里清成 nil，挂断后标记就没了。
         callIdle = nil
+        updateRecognitionGate()
         for task in [callIdleTask, callActivationTimeout, callCaptureCheck, redialWait] { task?.cancel() }
         redialWait = nil
         callIdleTask = nil
@@ -2074,18 +2162,228 @@ final class AppModel: ObservableObject {
         sessions.first { $0.id == sessionID }?.displayTitle ?? "会话"
     }
 
+    // ── 手机本机识别（2026-10-20）──────────────────────
+
+    /// 设置页「识别」下面那一行。
+    var recognitionStatusLine: String {
+        RecognitionSelector.statusLine(
+            choice: settings.recognition,
+            status: onDeviceStatus,
+            gatewaySupportsClientASR: GatewayASRCapability.supports(gatewayCapabilities),
+            active: clientASRActive
+        )
+    }
+
+    /// 设置页「重试」：引擎 / 模型出过错的，收摊重来一遍。
+    func retryRecognition() {
+        AppLog.info("重试本机识别（上一次：\(onDeviceStatus.fallback?.reason ?? "无")）")
+        recognition.shutdown(reason: "重试")
+        onDeviceStatus = .checking
+        prepareRecognitionIfWanted(force: true)
+    }
+
+    private func prepareRecognitionIfWanted(force: Bool = false) {
+        #if os(iOS)
+        guard settings.recognition == .onDevice else {
+            onDeviceStatus = .idle
+            return
+        }
+        if onDeviceStatus.isReady && !force { return }
+        if case .downloading = onDeviceStatus, !force { return }
+        recognition.prepare()
+        #else
+        onDeviceStatus = .unavailable(.notOnThisPlatform)
+        #endif
+    }
+
+    private func onDeviceStatusChanged(_ status: OnDeviceASRStatus) {
+        // 设置已经改成火山了：晚到的「就绪」不算数。
+        guard settings.recognition == .onDevice else { return }
+        if onDeviceStatus != status {
+            switch status {
+            case .downloading: break  // 进度每半秒一次，不刷日志
+            default: AppLog.info("本机识别状态：\(RecognitionSelector.statusLine(choice: .onDevice, status: status, gatewaySupportsClientASR: nil, active: false))")
+            }
+        }
+        onDeviceStatus = status
+        if status.isReady { maybeRequestClientASR() }
+    }
+
+    private func recognitionChoiceChanged(_ choice: RecognitionChoice) {
+        AppLog.info("设置：识别改成「\(choice.label)」")
+        switch choice {
+        case .volcano:
+            if clientASRActive || clientASRRequested {
+                client.send(.asrMode(client: false))
+            }
+            clientASRRequested = false
+            setClientASRActive(false)
+            recognition.shutdown(reason: "设置改成火山")
+            onDeviceStatus = .idle
+        case .onDevice:
+            prepareRecognitionIfWanted()
+            maybeRequestClientASR()
+        }
+    }
+
+    /// 能切就切到本机识别：引擎就绪、网关认、这条连接还没请求过、没按着按钮。
+    private func maybeRequestClientASR() {
+        guard connection == .connected, !clientASRActive, !clientASRRequested, !isTalking,
+              GatewayASRCapability.supports(gatewayCapabilities) == true,
+              RecognitionSelector.asksForClientASR(choice: settings.recognition, status: onDeviceStatus)
+        else { return }
+        clientASRRequested = true
+        client.send(.asrMode(client: true))
+        AppLog.info("请求网关改用手机本机识别（asr_mode client）")
+    }
+
+    /// 网关确认了 / 连接换了：这条连接用不用本机识别。
+    private func setClientASRActive(_ on: Bool) {
+        guard clientASRActive != on else { return }
+        clientASRActive = on
+        // 先拨闸再动识别器：关掉时下一帧就恢复送音频（网关已经切回火山、在等音频）。
+        uplinkTextMode.set(on)
+        recognition.setEnabled(on)
+        recognitionListening = false
+        if !on { liveCaption.dropUnfinished() }
+        AppLog.info(on
+            ? "本机识别开始用：手机不再送音频，送识别好的字"
+            : "本机识别不用了（或连接换了）：回到火山，手机送音频")
+        updateRecognitionGate()
+    }
+
+    /// 识别器跑坏了：这次启动里退回火山（设置页写原因、可以点重试）。
+    private func clientASRFailed(_ why: String) {
+        AppLog.warn("本机识别出错，自动改用火山：\(why)")
+        onDeviceStatus = .unavailable(.engineFailed(why))
+        if clientASRActive || clientASRRequested {
+            client.send(.asrMode(client: false))
+        }
+        clientASRRequested = false
+        setClientASRActive(false)
+        recognition.shutdown(reason: "出错：\(why)")
+    }
+
+    /// 持续通话里手机该不该听：网关说「在听」、没静音、不是按着按住打断（那一句走按住那条）。
+    private func updateRecognitionGate() {
+        #if os(iOS)
+        let shown = CallPhase.shown(wire: callPhase, agent: agentActivity)
+        let on = clientASRActive && inCall && callStartSent && !callEndSent
+            && shown == .listening && !callMute.muted && !talkIsCallInterrupt
+        #else
+        let on = false
+        #endif
+        guard on != recognitionListening else { return }
+        recognitionListening = on
+        recognition.setCallListening(on)
+    }
+
+    /// 松手 / 强制松手：本机识别的这一句收尾或丢掉。
+    private func releaseClientUtterance(_ release: TalkRelease) {
+        if release.discards {
+            liveCaption.dropUnfinished()
+        }
+        guard clientASRActive else { return }
+        if release.discards {
+            recognition.drop(reason: "强制松开")
+        } else {
+            recognition.release()
+        }
+    }
+
+    /// 识别器那边一句话的进展。
+    private func handleRecognition(_ output: ClientUtteranceTracker.Output) {
+        let now = ProcessInfo.processInfo.systemUptime
+        switch output {
+        case .begin(let id, let ptt):
+            guard clientASRActive else { return }
+            client.send(.utteranceStart(id: id, ptt: ptt))
+            liveCaption.begin(id: id, now: now)
+            captionChanged()
+            AppLog.info("本机识别：一句开始 \(id)（\(ptt ? "按住" : "通话里听到人声")）")
+            noteCallActivity()
+        case .partial(let id, let text):
+            guard clientASRActive else { return }
+            client.send(.transcript(id: id, text: text, final: false))
+            liveCaption.update(id: id, text: text, now: now)
+            asrPartial = text
+            captionChanged()
+            noteCallActivity()
+        case .endpoint:
+            break  // ClientRecognition 自己处理（叫识别器定稿），不会到这儿
+        case .final(let id, let text, let latency):
+            liveCaption.finish(id: id, text: text, now: now)
+            asrPartial = ""
+            if !text.isEmpty { asrFinal = text }
+            captionChanged()
+            guard clientASRActive else {
+                AppLog.info("本机识别定稿 \(id) 到的时候已经不用本机识别了，不发")
+                return
+            }
+            client.send(.transcript(id: id, text: text, final: true, latency: latency))
+            asrLatency.add(latency)
+            AppLog.info("本机识别定稿 \(id)：\(text.isEmpty ? "（没听到内容）" : TerminalRenderer.short(text, limit: 60))；\(latency.logText)")
+            noteCallActivity()
+        case .dropped(let id, let reason):
+            liveCaption.drop(id: id)
+            asrPartial = ""
+            captionChanged()
+            AppLog.info("本机识别：这一句作废 \(id)（\(reason)）")
+        }
+    }
+
+    /// 字幕气泡变了：滚到底、排一个过期清理。
+    private func captionChanged() {
+        requestScrollToBottom()
+        captionExpiry?.cancel()
+        guard let bubble = liveCaption.bubble else { return }
+        let wait = (bubble.final ? LiveCaption.finalLinger : LiveCaption.partialLinger) + 0.1
+        captionExpiry = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(wait))
+            guard !Task.isCancelled, let self else { return }
+            if self.liveCaption.expire(now: ProcessInfo.processInfo.systemUptime) {
+                self.requestScrollToBottom()
+            } else {
+                self.captionChanged()
+            }
+        }
+    }
+
+    private func logASRLatencySummary(when: String) {
+        guard !asrLatency.isEmpty else { return }
+        AppLog.info("\(asrLatency.summary)（\(when)）")
+        asrLatency.reset()
+    }
+
     // ── 收帧 ────────────────────────────────────────────
 
     private func handle(_ frame: ServerFrame) {
         MainThreadWatchdog.shared.mark("处理 WS 帧 \(frame.kindForWatchdog)")
+        // 通话状态、会话状态、识别方式，哪一样变了都可能改「手机该不该听」。
+        defer { updateRecognitionGate() }
         switch frame {
         case .asrPartial(let text):
             asrPartial = text
+            liveCaption.serverPartial(text, now: ProcessInfo.processInfo.systemUptime)
+            captionChanged()
             noteCallActivity()
         case .asrFinal(let text):
             asrFinal = text
             asrPartial = ""
+            liveCaption.serverFinal(text, now: ProcessInfo.processInfo.systemUptime)
+            captionChanged()
             noteCallActivity()
+        case .capabilities(let list):
+            gatewayCapabilities = Set(list)
+            AppLog.info("网关能力：\(list.joined(separator: ", "))")
+            maybeRequestClientASR()
+        case .asrMode(let client):
+            AppLog.info("网关确认识别方式：\(client ? "手机本机" : "火山")")
+            if !client { clientASRRequested = false }
+            setClientASRActive(client)
+        case .utteranceDrop(let id, let reason):
+            AppLog.info("网关不认本机识别的这一句 \(id)：\(reason)")
+            recognition.drop(id: id, reason: "网关：\(reason)")
         case .callState(let active, let phase, let autoApprove, let capabilities):
             #if os(iOS)
             callPhase = phase
@@ -2237,6 +2535,10 @@ final class AppModel: ObservableObject {
             return
         }
         items.append(.line(line))
+        // 「▶ 你：…」那一行到了：说完了的字幕气泡功成身退（不然同一句出现两遍）。
+        if line.style == .userInstruction {
+            liveCaption.instructionLineArrived()
+        }
         requestScrollToBottom()
         // 权限那一行的按钮，在决定下来之后就该消失。
         if case .decision = line.style { markLatestAnswered() }

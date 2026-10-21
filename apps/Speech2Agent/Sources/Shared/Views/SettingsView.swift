@@ -17,9 +17,22 @@ struct SettingsView: View {
     /// 已配对时，手填的两栏折起来（给排查用）。没配对时直接展开。
     @State private var showManual = false
     @State private var confirmUnpair = false
+    /// 火山直连的 key 输入框（2026-10-21）。**只在这一页的内存里**，点「保存」才进钥匙串；
+    /// 不绑 `AppSettings`（那会写进 UserDefaults）。
+    @State private var cloudAppID = ""
+    @State private var cloudToken = ""
     #endif
 
     var body: some View {
+        #if os(iOS)
+        // 加了「播报」那一节（2026-10-21）之后 iPhone 上一屏放不下：整页可以滚。
+        ScrollView { form }
+        #else
+        form
+        #endif
+    }
+
+    private var form: some View {
         VStack(alignment: .leading, spacing: 16) {
             Text("连接设置").font(.title2).bold()
             #if os(iOS)
@@ -60,6 +73,9 @@ struct SettingsView: View {
                 Text("手机本机：在 iPhone 上把话识别成字，只把字送给 Mac，不花火山的钱；第一次要下载系统的中文模型。用不了（系统低于 iOS 26、模型装不上、出错、Mac 上的网关太旧）时自动改用火山。")
                     .font(.caption2).foregroundStyle(.secondary)
             }
+            #endif
+            #if os(iOS)
+            speechSection
             #endif
             #if os(iOS)
             VStack(alignment: .leading, spacing: 6) {
@@ -131,6 +147,121 @@ struct SettingsView: View {
     }
 
     #if os(iOS)
+    /// 播报在哪合成（2026-10-21）：手机本机（系统语音 / 火山直连）/ 火山（Mac）。
+    /// 和上面「识别」同一个样子：分段选择 + 一行状态 + 一段说明。
+    @ViewBuilder
+    private var speechSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Picker("播报", selection: $settings.speechOutput) {
+                ForEach(SpeechOutputChoice.allCases, id: \.self) { choice in
+                    Text(choice.label).tag(choice)
+                }
+            }
+            .pickerStyle(.segmented)
+            Text(model.speechStatusLine)
+                .font(.caption).foregroundStyle(model.clientTTSActive ? .green : .secondary)
+            if settings.speechOutput == .onDevice {
+                Picker("合成", selection: $settings.speechEngine) {
+                    ForEach(SpeechEngineChoice.allCases, id: \.self) { engine in
+                        Text(engine.label).tag(engine)
+                    }
+                }
+                .pickerStyle(.segmented)
+                systemVoiceRows
+                if settings.speechEngine == .volcano {
+                    cloudRows
+                }
+            }
+            Text("手机本机：Mac 只把要念的字发过来，手机自己合成、自己播，网关不花合成的钱。系统语音免费、不联网；火山（手机直连）用你自己填的 key，花的是你自己的额度，连不上或超时就这一句改用系统语音。网关太旧时自动改回 Mac 合成。")
+                .font(.caption2).foregroundStyle(.secondary)
+        }
+    }
+
+    /// 系统语音：选哪个、语速、试听、去哪下载更好的。
+    @ViewBuilder
+    private var systemVoiceRows: some View {
+        HStack {
+            Text("系统语音").font(.callout)
+            Spacer()
+            Picker("系统语音", selection: $settings.systemVoiceID) {
+                Text("自动（\(model.activeSystemVoice?.label ?? "无")）").tag("")
+                ForEach(model.systemVoices) { voice in
+                    Text(voice.label).tag(voice.id)
+                }
+            }
+            .pickerStyle(.menu)
+        }
+        HStack {
+            Text("语速 \(SpeechRateMapping.label(settings.speechRate))").font(.callout).monospacedDigit()
+            Slider(value: $settings.speechRate, in: SpeechRateMapping.range, step: 0.1)
+        }
+        HStack(spacing: 8) {
+            Button("试听") { model.previewSpeech() }
+                .buttonStyle(.bordered).controlSize(.small)
+            Button("刷新语音列表") { model.refreshSystemVoices() }
+                .buttonStyle(.bordered).controlSize(.small)
+            Button("打开系统设置") { openSystemSettings() }
+                .buttonStyle(.bordered).controlSize(.small)
+        }
+        Text((model.onlyStandardVoices ? "现在只有「标准」质量的中文语音，听着比较机械。" : "")
+            + "更自然的声音：iPhone「设置 → 辅助功能 → 朗读内容 → 声音 → 中文」里下载「增强」或「高级」语音（几十到几百 MB），回来点「刷新语音列表」。")
+            .font(.caption2).foregroundStyle(model.onlyStandardVoices ? .orange : .secondary)
+    }
+
+    /// 火山（手机直连）：key（钥匙串）、音色、每日上限。
+    @ViewBuilder
+    private var cloudRows: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if model.hasCloudKey {
+                HStack {
+                    Text("已保存 key：App ID \(model.maskedCloudAppID)").font(.caption).foregroundStyle(.secondary)
+                    Spacer()
+                    Button("清除", role: .destructive) { model.clearCloudKey() }
+                        .buttonStyle(.bordered).controlSize(.mini)
+                }
+            }
+            TextField(model.hasCloudKey ? "换一个 App ID" : "火山 App ID", text: $cloudAppID)
+                .textFieldStyle(.roundedBorder)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+            SecureField(model.hasCloudKey ? "换一个 Access Token" : "火山 Access Token", text: $cloudToken)
+                .textFieldStyle(.roundedBorder)
+            Button("保存 key 到钥匙串") {
+                model.saveCloudKey(appID: cloudAppID, accessToken: cloudToken)
+                cloudAppID = ""
+                cloudToken = ""
+            }
+            .buttonStyle(.bordered).controlSize(.small)
+            .disabled(cloudAppID.trimmingCharacters(in: .whitespaces).isEmpty || cloudToken.trimmingCharacters(in: .whitespaces).isEmpty)
+            HStack {
+                Text("音色").font(.callout)
+                TextField(VolcTTS.defaultVoice, text: $settings.cloudVoice)
+                    .textFieldStyle(.roundedBorder)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .font(.caption)
+            }
+            Stepper(
+                settings.cloudDailyCap == 0
+                    ? "每天火山直连不设上限"
+                    : "每天火山直连最多 \(settings.cloudDailyCap) 字",
+                value: $settings.cloudDailyCap, in: 0...200_000, step: 1000
+            )
+            Text("今天已用 \(settings.cloudCapToday.used) 字。到了上限当天改用系统语音；固定句（问候、回执、确认）合成一次就存在手机上，之后不再花钱。key 只存在这台 iPhone 的钥匙串里，不写日志、不发给 Mac。")
+                .font(.caption2).foregroundStyle(.secondary)
+        }
+    }
+
+    /// 「打开系统设置」：iOS 不让第三方 App 直达「辅助功能 → 朗读内容」，先试设置首页，
+    /// 打不开就退到本 App 的设置页（从那里返回一级就是设置首页）。
+    private func openSystemSettings() {
+        let fallback = URL(string: UIApplication.openSettingsURLString)
+        guard let root = URL(string: "App-prefs:") else { return }
+        UIApplication.shared.open(root) { opened in
+            if !opened, let fallback { UIApplication.shared.open(fallback) }
+        }
+    }
+
     /// 已配对的那台 Mac 的短名。地址是空的就是没配对。
     private var pairedName: String? {
         PairingLink.shortName(ofGatewayURL: settings.gatewayURL)

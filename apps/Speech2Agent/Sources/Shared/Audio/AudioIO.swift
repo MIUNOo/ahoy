@@ -107,6 +107,10 @@ final class AudioIO: @unchecked Sendable {
     /// **只结束这一通**，不许因此永久关掉 CallKit：下一条播报照样报来电、
     /// 照样走锁屏全屏 UI。
     var onCallKitPlaybackFailed: ((String) -> Void)?
+    /// 一句的音频从硬件播完了（`PlaybackTally` 封口之后、播出帧追上排进队列的帧那一刻，
+    /// 2026-10-21 手机本机播报）。**在播放完成回调的线程上调**：接收方只许转手（`async`），
+    /// 不许碰引擎、不许同步等任何队列（bc5ea64 那把死锁）。
+    var onPlaybackDrained: (() -> Void)?
 
     /// 一代引擎实例：引擎 + 挂在它上面的播放节点，三样绑死在一起。
     ///
@@ -1050,6 +1054,9 @@ final class AudioIO: @unchecked Sendable {
     /// `queue` 上异步打——`async` 不等，死锁就成不了环。
     private func notePlayedBack(frames: Int) {
         guard playbackTally.withLock({ $0.playedBack(frames: frames) }) else { return }
+        // 手机本机播报（2026-10-21）：整句从硬件播完了 = 回网关 `say_ack done`。
+        // 只转手，不碰引擎、不等（这里在播放完成回调里，见上面那段死锁的说明）。
+        onPlaybackDrained?()
         // 整句从硬件播完了，副本没用了，放掉（一句可以有兆字节级的 PCM）。
         recording.withLock { $0.reset() }
         // 账本这一刻的样子先拍下来（纯锁，不碰引擎），引擎那半句诊断到 `queue` 上再补。
@@ -3064,6 +3071,10 @@ final class AudioIO: @unchecked Sendable {
     }
 
     // ── 下行 ────────────────────────────────────────────
+
+    /// 这一句（`beginUtterance` 起）已经从硬件播完了（`PlaybackTally` 的收尾那一下打过了）。
+    /// 手机本机播报封口之后问它：短句可能在封口之前就播空了，那时 `onPlaybackDrained` 不会再响。
+    var utteranceDrained: Bool { playbackTally.withLock { $0.drainReported } }
 
     /// 收到一段下行 PCM（8k/16bit/mono）就排进播放队列。
     ///

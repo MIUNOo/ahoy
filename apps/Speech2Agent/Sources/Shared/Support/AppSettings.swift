@@ -32,6 +32,13 @@ final class AppSettings: ObservableObject {
         static let continueAfterReport = "continueCallAfterReport"
         static let callIdleMinutes = "callIdleMinutes"
         static let recognition = "recognition"
+        static let speechOutput = "speechOutput"
+        static let speechEngine = "speechEngine"
+        static let systemVoiceID = "systemVoiceID"
+        static let speechRate = "speechRate"
+        static let cloudVoice = "cloudTTSVoice"
+        static let cloudDailyCap = "cloudTTSDailyCap"
+        static let cloudUsage = "cloudTTSUsage"
     }
 
     /// 仓库根目录。Mac 控制台拿它拼出 `scripts/gatewayctl.sh` 的绝对路径。
@@ -123,6 +130,49 @@ final class AppSettings: ObservableObject {
         didSet { defaults.set(recognition.rawValue, forKey: Key.recognition) }
     }
 
+    // ── 播报在哪合成（2026-10-21，`docs/2026-10-21-手机本机播报.md`）──────
+    // App ID / Access Token **不在这里**：它们是凭据，存钥匙串（`SecretStore`）。
+
+    /// 播报：手机本机（默认，网关认 `client_tts` 时）/ 火山（Mac）。Mac App 不看它。
+    @Published var speechOutput: SpeechOutputChoice {
+        didSet { defaults.set(speechOutput.rawValue, forKey: Key.speechOutput) }
+    }
+
+    /// 手机本机里用哪个合成器：系统语音（默认）/ 火山（手机直连，要填 key）。
+    @Published var speechEngine: SpeechEngineChoice {
+        didSet { defaults.set(speechEngine.rawValue, forKey: Key.speechEngine) }
+    }
+
+    /// 用户在语音列表里选的那个系统语音（`AVSpeechSynthesisVoice.identifier`）。空 = 自动挑最好的。
+    @Published var systemVoiceID: String {
+        didSet { defaults.set(systemVoiceID, forKey: Key.systemVoiceID) }
+    }
+
+    /// 语速倍数（0.5…2，1 = 正常），系统语音和火山直连共用（`SpeechRateMapping`）。
+    @Published var speechRate: Double {
+        didSet { defaults.set(speechRate, forKey: Key.speechRate) }
+    }
+
+    /// 火山直连的音色。资源 id 跟着它推（`VolcTTS.resourceID(forVoice:)`）。
+    @Published var cloudVoice: String {
+        didSet { defaults.set(cloudVoice, forKey: Key.cloudVoice) }
+    }
+
+    /// 火山直连每天最多合成多少字（0 = 不设上限）。到了就改用系统语音。
+    @Published var cloudDailyCap: Int {
+        didSet {
+            defaults.set(cloudDailyCap, forKey: Key.cloudDailyCap)
+            cloudUsage.limit = max(0, cloudDailyCap)
+        }
+    }
+
+    /// 今天火山直连已经用了多少字（跨天清零，见 `DailyCharCap`）。
+    @Published var cloudUsage: DailyCharCap {
+        didSet {
+            if let data = try? JSONEncoder().encode(cloudUsage) { defaults.set(data, forKey: Key.cloudUsage) }
+        }
+    }
+
     /// 见 `defaultRepoRoot`。设置页里 macOS 才显示这一行。
     @Published var repoRoot: String {
         didSet { defaults.set(repoRoot, forKey: Key.repoRoot) }
@@ -147,6 +197,38 @@ final class AppSettings: ObservableObject {
         callIdleMinutes = defaults.object(forKey: Key.callIdleMinutes) as? Int ?? CallIdleClock.defaultMinutes
         recognition = defaults.string(forKey: Key.recognition).flatMap(RecognitionChoice.init(rawValue:))
             ?? RecognitionChoice.default
+        speechOutput = defaults.string(forKey: Key.speechOutput).flatMap(SpeechOutputChoice.init(rawValue:))
+            ?? SpeechOutputChoice.default
+        speechEngine = defaults.string(forKey: Key.speechEngine).flatMap(SpeechEngineChoice.init(rawValue:))
+            ?? SpeechEngineChoice.default
+        systemVoiceID = defaults.string(forKey: Key.systemVoiceID) ?? ""
+        let rate = defaults.object(forKey: Key.speechRate) as? Double ?? SpeechRateMapping.default
+        speechRate = min(max(rate, SpeechRateMapping.range.lowerBound), SpeechRateMapping.range.upperBound)
+        cloudVoice = defaults.string(forKey: Key.cloudVoice).flatMap { $0.isEmpty ? nil : $0 } ?? VolcTTS.defaultVoice
+        let cap = max(0, defaults.object(forKey: Key.cloudDailyCap) as? Int ?? 0)
+        cloudDailyCap = cap
+        let today = DailyCharCap.dayKey(Date())
+        var usage = defaults.data(forKey: Key.cloudUsage).flatMap { try? JSONDecoder().decode(DailyCharCap.self, from: $0) }
+            ?? DailyCharCap(limit: cap, day: today)
+        usage.limit = cap
+        usage.roll(to: today)
+        cloudUsage = usage
+    }
+
+    /// 火山直连这一句花掉的字数记上（跨天自动清零）。
+    func noteCloudChars(_ chars: Int) {
+        var usage = cloudUsage
+        usage.roll(to: DailyCharCap.dayKey(Date()))
+        usage.add(chars)
+        cloudUsage = usage
+    }
+
+    /// 此刻的上限账（先按今天滚一下）。
+    var cloudCapToday: DailyCharCap {
+        var usage = cloudUsage
+        usage.roll(to: DailyCharCap.dayKey(Date()))
+        usage.limit = cloudDailyCap
+        return usage
     }
 
     var url: URL? { URL(string: gatewayURL) }

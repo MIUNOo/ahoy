@@ -100,6 +100,29 @@ final class AppModel: ObservableObject {
     /// 本机识别的延迟样本：挂断 / 退出会话页时打一行 p50 / p90。
     private var asrLatency = LatencyStats()
     private var captionExpiry: Task<Void, Never>?
+
+    // ── 手机本机播报（2026-10-21，`docs/2026-10-21-手机本机播报.md`）──────
+    /// 合成器 + 一句话的状态机。iPhone 上才真的用（Mac 一直让网关合成）。
+    let clientSpeech = ClientSpeech()
+    /// 火山直连的 App ID / Access Token 在钥匙串里（不进 UserDefaults、不进日志）。
+    let secrets: SecretStore = KeychainSecretStore()
+    /// 这条连接此刻在用本机播报（网关回了 `tts_mode client`）：网关只送字，手机合成。
+    @Published private(set) var clientTTSActive = false
+    /// 这条连接上已经请求过切本机播报（hello 里带了、或者发过 `tts_mode client`）。
+    private var clientTTSRequested = false
+    /// 装着的中文系统语音（设置页列表）。
+    @Published private(set) var systemVoices: [SystemVoiceInfo] = []
+    /// 最近一句没用上火山直连的原因（设置页那一行）。
+    @Published private(set) var lastSpeechFallback: SpeechFallback?
+    /// 钥匙串里有没有完整的火山 key（设置页显示「已保存」，不显示 key 本身）。
+    @Published private(set) var hasCloudKey = false
+    /// 正在本机合成 / 播放（本机识别的半双工也看它）。
+    private var localSpeechActive = false
+    /// 这一句（`say_start` 起）是手机自己合成的：`say_end` 时不再封口（念完那一下已经封过）。
+    private var currentSayIsLocal = false
+    /// 本机播报的首包延迟：挂断 / 退出会话页时打一行 p50 / p90。
+    private var speechLatency = SpeechLatencyStats()
+    private var previewCount = 0
     @Published var agentSay = ""
     @Published var serverError: String?
     /// `client.status` 的镜像。嵌套的 ObservableObject 变了不会让外层重发
@@ -416,6 +439,7 @@ final class AppModel: ObservableObject {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] choice in self?.recognitionChoiceChanged(choice) }
             .store(in: &cancellables)
+        wireClientSpeech()
         // 系统通知和 CallKit 是同一件事的两个外壳：接听 = report_accept，
         // 拒接 = report_decline。两条路打到同一对方法，行为不许分叉。
         alerts.onAccept = { [weak self] taskID in self?.acceptReport(taskID: taskID) }
@@ -1034,6 +1058,7 @@ final class AppModel: ObservableObject {
         stopTalking()
         liveCaption.drop()
         logASRLatencySummary(when: "退出会话页")
+        logTTSLatencySummary(when: "退出会话页")
         // 告诉服务端别再推这个会话的 transcript（M5）。不发这一帧的话，
         // 它照推不误、我们收到再丢掉 —— 一个跑得正欢的会话每秒十几条。
         if boundSession != nil {
@@ -1222,6 +1247,9 @@ final class AppModel: ObservableObject {
 
     /// 清播放缓冲，排在 `playbackLane` 上（和下行音频同序；主线程不碰播放引擎，B1）。
     private func flushPlaybackSoon(inCall: Bool) {
+        // 手机本机播报（2026-10-21）：先同步掐断还在合成 / 排队的块，再清播放缓冲。
+        // 不看 `localSpeechActive`：它是异步跳回主线程的，刚收到 `say` 的那一瞬还没置上。没在念时是空操作。
+        clientSpeech.abort(id: nil, reason: "清播放（按住说话 / 挂断）")
         let audio = self.audio
         playbackLane.async { audio.flushPlayback(inCall: inCall) }
     }
@@ -1699,6 +1727,7 @@ final class AppModel: ObservableObject {
         recognition.drop(reason: "挂断")
         liveCaption.dropUnfinished()
         logASRLatencySummary(when: "挂断")
+        logTTSLatencySummary(when: "挂断")
         hangUpFallback?.cancel()
         hangUpFallback = nil
         if callStartSent {
@@ -2268,8 +2297,10 @@ final class AppModel: ObservableObject {
     private func updateRecognitionGate() {
         #if os(iOS)
         let shown = CallPhase.shown(wire: callPhase, agent: agentActivity)
+        // 手机本机播报（2026-10-21）：手机自己在念的时候也不听——网关那边这时候本来就是
+        // 「agent 在说」（等手机回念完），这一条是手机这头的保险。
         let on = clientASRActive && inCall && callStartSent && !callEndSent
-            && shown == .listening && !callMute.muted && !talkIsCallInterrupt
+            && shown == .listening && !callMute.muted && !talkIsCallInterrupt && !localSpeechActive
         #else
         let on = false
         #endif
@@ -2355,6 +2386,274 @@ final class AppModel: ObservableObject {
         asrLatency.reset()
     }
 
+    // ── 手机本机播报（2026-10-21）──────────────────────
+
+    /// 本机播报只做了 iPhone（Mac App 一直让网关合成；共享代码照样编得过）。
+    private static var isPhone: Bool {
+        #if os(iOS)
+        return true
+        #else
+        return false
+        #endif
+    }
+
+    private var hasChineseVoice: Bool { !SystemVoicePicker.chineseVoices(systemVoices).isEmpty }
+
+    /// 接线：合成器 → 下行播放队列 → 硬件播完 → `say_ack`。只在 init 里调一次。
+    private func wireClientSpeech() {
+        let audio = self.audio
+        let lane = playbackLane
+        let speech = clientSpeech
+        // 每块排到下行播放队列上（和 say_start / say_abort / 网关推下来的音频同一条队列、同序）。
+        // 轮到时这一句已经被停了（`stillLive` 为假）就不播。
+        speech.play = { data, stillLive in
+            lane.async {
+                guard stillLive() else { return }
+                audio.play(data)
+            }
+        }
+        // 合成完了：封口这一句（和 say_end 那一下同一个动作），顺带问「是不是已经播完了」。
+        speech.seal = { stillLive, done in
+            lane.async {
+                guard stillLive() else { return }
+                AppLog.info(audio.utteranceSummary())
+                done(audio.utteranceDrained)
+            }
+        }
+        audio.onPlaybackDrained = { speech.playbackDrained() }
+        speech.onAck = { [weak self] ack in MainThread.run { self?.handleSayAck(ack) } }
+        speech.onActiveChanged = { [weak self] on in
+            MainThread.run {
+                guard let self else { return }
+                self.localSpeechActive = on
+                self.updateRecognitionGate()
+            }
+        }
+        speech.onCloudChars = { [weak self] chars in MainThread.run { self?.settings.noteCloudChars(chars) } }
+        speech.onFallback = { [weak self] why in MainThread.run { self?.lastSpeechFallback = why } }
+        let secrets = self.secrets
+        speech.volcano.credentials = { VolcanoTTSCredentials.load(from: secrets) }
+        speech.volcano.setVoice(settings.cloudVoice)
+        speech.system.setPreferredVoice(settings.systemVoiceID)
+        refreshCloudKeyState()
+        refreshSystemVoices()
+        // 每次开连接：hello 里要不要带 `tts: client`。新连接，网关的确认要重新听。
+        client.helloTTS = { [weak self] in
+            guard let self else { return nil }
+            self.setClientTTSActive(false)
+            let ask = SpeechOutputSelector.asksForClientTTS(
+                choice: self.settings.speechOutput, isPhone: Self.isPhone, hasChineseVoice: self.hasChineseVoice
+            )
+            self.clientTTSRequested = ask
+            return ask ? "client" : nil
+        }
+        settings.$speechOutput
+            .dropFirst()
+            .removeDuplicates()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] choice in self?.speechOutputChoiceChanged(choice) }
+            .store(in: &cancellables)
+        settings.$systemVoiceID
+            .removeDuplicates()
+            .sink { [weak speech] id in speech?.system.setPreferredVoice(id) }
+            .store(in: &cancellables)
+        settings.$cloudVoice
+            .removeDuplicates()
+            .sink { [weak speech] voice in speech?.volcano.setVoice(voice) }
+            .store(in: &cancellables)
+        settings.$speechEngine
+            .dropFirst()
+            .removeDuplicates()
+            .sink { [weak self] engine in
+                AppLog.info("设置：本机播报的合成器改成「\(engine.label)」")
+                self?.lastSpeechFallback = nil
+            }
+            .store(in: &cancellables)
+        #if os(iOS)
+        if settings.speechOutput == .onDevice {
+            // 冷启动首块 250–530 毫秒（Mac 实测）：开 App 时先热身，不让它落在第一句话上。
+            speech.prewarm()
+        }
+        #endif
+    }
+
+    /// 设置页「播报」下面那一行。
+    var speechStatusLine: String {
+        SpeechOutputSelector.statusLine(
+            choice: settings.speechOutput,
+            engine: settings.speechEngine,
+            isPhone: Self.isPhone,
+            hasChineseVoice: hasChineseVoice,
+            gatewaySupportsClientTTS: GatewayTTSCapability.supports(gatewayCapabilities),
+            active: clientTTSActive,
+            hasCloudKey: hasCloudKey,
+            lastFallback: settings.speechEngine == .volcano ? lastSpeechFallback : nil
+        )
+    }
+
+    /// 设置页那句「只有标准语音」提示：系统里只装了标准质量的中文语音。
+    var onlyStandardVoices: Bool { SystemVoicePicker.onlyStandard(systemVoices) }
+
+    /// 自动挑中的 / 用户选的那个系统语音。
+    var activeSystemVoice: SystemVoiceInfo? {
+        SystemVoicePicker.pick(systemVoices, preferred: settings.systemVoiceID.isEmpty ? nil : settings.systemVoiceID)
+    }
+
+    /// 重新读一遍装着的系统语音（用户可能刚去系统设置里下载了增强 / 高级语音）。
+    /// 列一遍要 55–80 毫秒（Mac 实测），不在主线程上做。
+    func refreshSystemVoices() {
+        clientSpeech.system.invalidateVoiceCache()
+        Task.detached(priority: .utility) { [weak self] in
+            let voices = SystemVoicePicker.chineseVoices(SystemSpeechProvider.installedVoices())
+            await MainActor.run {
+                guard let self else { return }
+                self.systemVoices = voices
+                let picked = self.activeSystemVoice.map { "\($0.label)（\($0.id)）" } ?? "没有"
+                AppLog.info("系统中文语音 \(voices.count) 个，用：\(picked)")
+                // 连上网关时语音列表还没读完（hello 没带 tts）：读完了再补请求一次。
+                self.maybeRequestClientTTS()
+            }
+        }
+    }
+
+    /// 设置页「保存」火山的 key：进钥匙串。**日志里只写存没存成，不写 key。**
+    func saveCloudKey(appID: String, accessToken: String) {
+        let ok = VolcanoTTSCredentials.save(appID: appID, accessToken: accessToken, to: secrets)
+        refreshCloudKeyState()
+        lastSpeechFallback = nil
+        AppLog.info("火山直连的 key \(ok ? "已存进钥匙串" : "没存成")（完整：\(hasCloudKey)）")
+    }
+
+    /// 设置页「清除」。
+    func clearCloudKey() {
+        VolcanoTTSCredentials.save(appID: "", accessToken: "", to: secrets)
+        refreshCloudKeyState()
+        AppLog.info("火山直连的 key 已从钥匙串删掉")
+    }
+
+    /// 钥匙串里那串 App ID，设置页只显示尾巴（`VolcanoTTSCredentials.masked`）。存 / 删的时候刷新，
+    /// 不在每次画界面时去读钥匙串。
+    @Published private(set) var maskedCloudAppID = ""
+
+    private func refreshCloudKeyState() {
+        let creds = VolcanoTTSCredentials.load(from: secrets)
+        hasCloudKey = creds != nil
+        maskedCloudAppID = VolcanoTTSCredentials.masked(creds?.appID)
+    }
+
+    /// 能切就切到本机播报：iPhone、选了本机、网关认、这条连接还没请求过。
+    private func maybeRequestClientTTS() {
+        guard connection == .connected, !clientTTSActive, !clientTTSRequested,
+              GatewayTTSCapability.supports(gatewayCapabilities) == true,
+              SpeechOutputSelector.asksForClientTTS(
+                  choice: settings.speechOutput, isPhone: Self.isPhone, hasChineseVoice: hasChineseVoice
+              )
+        else { return }
+        clientTTSRequested = true
+        client.send(.ttsMode(client: true))
+        AppLog.info("请求网关改用手机本机播报（tts_mode client）")
+    }
+
+    /// 网关确认了 / 连接换了：这条连接用不用本机播报。
+    private func setClientTTSActive(_ on: Bool) {
+        guard clientTTSActive != on else { return }
+        clientTTSActive = on
+        if !on {
+            clientSpeech.abort(id: nil, reason: "不用本机播报了")
+        }
+        AppLog.info(on
+            ? "本机播报开始用：网关只送字，手机自己合成（\(settings.speechEngine.label)）"
+            : "本机播报不用了（或连接换了）：回到网关合成、推音频")
+    }
+
+    private func speechOutputChoiceChanged(_ choice: SpeechOutputChoice) {
+        AppLog.info("设置：播报改成「\(choice.label)」")
+        switch choice {
+        case .mac:
+            if clientTTSActive || clientTTSRequested {
+                client.send(.ttsMode(client: false))
+            }
+            clientTTSRequested = false
+            setClientTTSActive(false)
+        case .onDevice:
+            maybeRequestClientTTS()
+        }
+    }
+
+    /// 网关的 `say`：按设置挑合成器，交给 `ClientSpeech`。
+    private func speakLocally(_ request: SayRequest) {
+        if !clientTTSActive {
+            // 网关在等回执：照样念（不念的话它会等满超时、把汇报当合成失败）。
+            AppLog.warn("没确认本机播报却收到 say \(request.speechID)：照样在手机上念")
+        }
+        currentSayIsLocal = true
+        speech.stop()
+        let plan = SpeechProviderPlanner.plan(
+            engine: settings.speechEngine, hasCloudKey: hasCloudKey,
+            cap: settings.cloudCapToday, chars: request.text.count
+        )
+        if case .system(let fallback?) = plan { lastSpeechFallback = fallback }
+        AppLog.info(
+            "本机播报：收到 say \(request.speechID)（\(request.kind)·\(request.priority)，\(request.text.count) 字"
+            + "\(request.fixed ? "，固定句" : "")）→ \(plan.usesCloud ? "火山直连" : "系统语音")"
+        )
+        clientSpeech.say(request, plan: plan, rate: settings.speechRate)
+    }
+
+    /// 设置页「试听」：用此刻的设置念一句（走真的那条路：合成 → 下行播放队列 → 播放引擎），
+    /// 不发任何东西给网关。通话里不试听（别和通话的声音叠在一起）。
+    func previewSpeech() {
+        #if os(iOS)
+        guard !inCall else {
+            serverError = "通话中不能试听，挂断后再试。"
+            return
+        }
+        #endif
+        previewCount += 1
+        let text = "你好，我是你的编程助手。任务做完了，测试全部通过。"
+        let request = SayRequest(speechID: "preview-\(previewCount)", text: text, kind: "preview", fixed: true)
+        let plan = SpeechProviderPlanner.plan(
+            engine: settings.speechEngine, hasCloudKey: hasCloudKey,
+            cap: settings.cloudCapToday, chars: text.count
+        )
+        let audio = self.audio
+        clientSpeech.abort(id: nil, reason: "试听")
+        playbackLane.async {
+            audio.flushPlayback(inCall: false)
+            audio.beginUtterance(text: text)
+        }
+        AppLog.info("试听本机播报（\(plan.usesCloud ? "火山直连" : "系统语音")，\(SpeechRateMapping.label(settings.speechRate))）")
+        clientSpeech.say(request, plan: plan, rate: settings.speechRate)
+    }
+
+    /// `ClientSpeech` 的回执：发给网关，顺带打日志和延迟。试听的那几句不发。
+    private func handleSayAck(_ ack: SayAckFrame) {
+        let preview = ack.speechID.hasPrefix("preview-")
+        let provider = ack.provider?.label ?? "-"
+        switch ack.event {
+        case .started:
+            if let ms = ack.firstAudioMs, !preview { speechLatency.add(provider: provider, firstAudioMs: ms) }
+            AppLog.info(
+                "本机播报首包：\(ack.speechID) \(provider)，收到 say → 第一块音频 \(ack.firstAudioMs ?? -1) 毫秒"
+                + (ack.fallback.map { "（\($0)）" } ?? "")
+            )
+        case .done:
+            AppLog.info("本机播报播完：\(ack.speechID) \(provider)，播了 \(ack.playedMs ?? 0) 毫秒" + (ack.cloudChars > 0 ? "，火山直连 \(ack.cloudChars) 字" : "") + (ack.reason.map { "；\($0)" } ?? ""))
+        case .aborted:
+            AppLog.info("本机播报停了：\(ack.speechID)（\(ack.reason ?? "")），已播 \(ack.playedMs ?? 0) 毫秒")
+        case .failed:
+            AppLog.warn("本机播报没念出来：\(ack.speechID)（\(ack.reason ?? "")）")
+        }
+        guard !preview else { return }
+        client.send(.sayAck(ack))
+    }
+
+    private func logTTSLatencySummary(when: String) {
+        guard !speechLatency.isEmpty else { return }
+        AppLog.info("\(speechLatency.summary)（\(when)）")
+        speechLatency.reset()
+    }
+
     // ── 收帧 ────────────────────────────────────────────
 
     private func handle(_ frame: ServerFrame) {
@@ -2377,6 +2676,13 @@ final class AppModel: ObservableObject {
             gatewayCapabilities = Set(list)
             AppLog.info("网关能力：\(list.joined(separator: ", "))")
             maybeRequestClientASR()
+            maybeRequestClientTTS()
+        case .ttsMode(let client):
+            AppLog.info("网关确认播报方式：\(client ? "手机本机" : "网关合成（火山）")")
+            if !client { clientTTSRequested = false }
+            setClientTTSActive(client)
+        case .say(let request):
+            speakLocally(request)
         case .asrMode(let client):
             AppLog.info("网关确认识别方式：\(client ? "手机本机" : "火山")")
             if !client { clientASRRequested = false }
@@ -2403,6 +2709,8 @@ final class AppModel: ObservableObject {
             #endif
         case .sayStart(let text):
             agentSay = text
+            // 新的一句：是不是手机自己合成，看随后来不来 `say`（2026-10-21）。
+            currentSayIsLocal = false
             // 服务端要出声了：本地朗读必须先让路。两个声音叠在同一个扬声器上
             // 是灾难，两句都听不清（见 `LocalSpeech` 文件头）。
             speech.stop()
@@ -2421,9 +2729,13 @@ final class AppModel: ObservableObject {
                 reportVoiceTimeout?.cancel()
                 reportVoiceTimeout = nil
             }
-        case .sayAbort(let reason):
+        case .sayAbort(let reason, let speechID):
             // 「要你批准」念到一半就被决定掉了（2026-09-29）：网关已经停发，
             // 手机上缓冲的那几百毫秒也不许再响。通话里只清通话播放那一侧。
+            // 手机本机播报（2026-10-21）：先同步掐断这一句的合成（带编号，只停这一句），再清缓冲。
+            if speechID != nil || currentSayIsLocal {
+                clientSpeech.abort(id: speechID, reason: "网关：\(reason)")
+            }
             let audio = self.audio
             let inCall = self.inCall
             playbackLane.async { AppLog.info(SayAbort.apply(reason: reason, inCall: inCall, to: audio)) }
@@ -2431,7 +2743,12 @@ final class AppModel: ObservableObject {
             // **这一行是 B 那条 bug 的判据**：N=0 就分得出是服务端没发还是
             // 我们没播，不用再猜第二次。
             let audio = self.audio
-            playbackLane.async { AppLog.info(audio.utteranceSummary()) }
+            if currentSayIsLocal {
+                // 手机自己合成的这一句：合成完那一刻已经封过口、打过账（`ClientSpeech.seal`）。
+                currentSayIsLocal = false
+            } else {
+                playbackLane.async { AppLog.info(audio.utteranceSummary()) }
+            }
             if let close = handoff.sayEnded() { finish(close) }
         case .sessionList(let list):
             book.replaceAll(list)

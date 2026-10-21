@@ -72,6 +72,8 @@ final class GatewayClient: ObservableObject {
     /// `hello.asr` 带什么（2026-10-20）：返回 `"client"` = 想用手机本机识别。每次开连接
     /// 都现问一次（引擎可能是连上之后才就绪的，那种由 `asr_mode` 帧补）。
     var helloASR: (() -> String?)?
+    /// `hello.tts` 带什么（2026-10-21）：返回 `"client"` = 想用手机本机播报。每次开连接都现问一次。
+    var helloTTS: (() -> String?)?
 
     private var url: URL?
     private var token: String = ""
@@ -171,7 +173,8 @@ final class GatewayClient: ObservableObject {
             deviceToken: nil,
             openReport: openReportTask,
             platform: ClientPlatform.current,
-            asr: helloASR?()
+            asr: helloASR?(),
+            tts: helloTTS?()
         ))
         if let task = openReportTask {
             // **不在这里清**，理由见 `openReportTask` 的注释。

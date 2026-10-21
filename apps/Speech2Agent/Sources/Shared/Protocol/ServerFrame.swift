@@ -15,7 +15,12 @@ enum ServerFrame: Equatable {
     case sayEnd
     /// 这句作废了（2026-09-29）：它说的事已经过去了（比如「要你批准」念到一半
     /// 你已经批了）。已经缓冲的音频立刻清掉，紧接着会来这一句的 `say_end`。
-    case sayAbort(reason: String)
+    /// `speechID`（2026-10-21）：手机本机播报时带上那句的编号，手机只停这一句（合成和播放一起停）。
+    case sayAbort(reason: String, speechID: String? = nil)
+    /// 手机本机播报（2026-10-21）：网关不推这句的音频，请手机自己合成、播放，播完回 `say_ack`。
+    case say(SayRequest)
+    /// 网关确认这条连接的播报在哪合成（2026-10-21）：`client` = 手机本机。
+    case ttsMode(client: Bool)
     case sessionList(sessions: [AgentSessionInfo])
     /// `bound == true` 表示「你现在绑在这个会话上」（可能是 session_open 的
     /// 答复，也可能是没发 session_open 就派活、服务端替我们选的那个）；
@@ -81,7 +86,11 @@ enum ServerFrame: Equatable {
         case "asr_final": return .asrFinal(text: str("text"))
         case "say_start": return .sayStart(text: str("text"))
         case "say_end": return .sayEnd
-        case "say_abort": return .sayAbort(reason: str("reason"))
+        case "say_abort": return .sayAbort(reason: str("reason"), speechID: root["speech_id"]?.stringValue)
+        case "say":
+            guard let request = SayRequest(json: root) else { return .unknown(type: "say（缺字段）") }
+            return .say(request)
+        case "tts_mode": return .ttsMode(client: str("mode") == "client")
         case "session_list":
             let rows = (root["sessions"]?.arrayValue ?? []).compactMap(\.objectValue)
             return .sessionList(sessions: rows.map(AgentSessionInfo.init(json:)))
@@ -160,6 +169,8 @@ extension ServerFrame {
         case .sayStart: return "say_start"
         case .sayEnd: return "say_end"
         case .sayAbort: return "say_abort"
+        case .say: return "say"
+        case .ttsMode: return "tts_mode"
         case .sessionList: return "session_list"
         case .sessionEvent: return "session_event"
         case .transcript: return "transcript"

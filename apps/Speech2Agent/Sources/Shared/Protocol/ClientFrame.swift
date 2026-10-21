@@ -18,7 +18,9 @@ enum ClientFrame: Equatable {
     /// 连接是手机；不传就不带这个字段（服务端当老客户端）。
     /// `asr`（2026-10-20）：`"client"` = 想用手机本机识别（引擎就绪才带）。网关认就回
     /// `asr_mode {mode: "client"}`，App 收到才停送音频；老网关不认这个字段，照旧收音频。
-    case hello(token: String?, deviceToken: String?, openReport: String? = nil, platform: String? = nil, asr: String? = nil)
+    /// `tts`（2026-10-21）：`"client"` = 想用手机本机播报（iPhone、选了本机、有中文语音才带）。
+    /// 网关认就回 `tts_mode {mode: "client"}`，App 收到才自己合成；老网关不认，照旧推音频。
+    case hello(token: String?, deviceToken: String?, openReport: String? = nil, platform: String? = nil, asr: String? = nil, tts: String? = nil)
     /// 按住说话按下。服务端据此打断当前播报。
     case talkStart
     /// 松开。服务端把攒着的尾巴补一帧再判端点。
@@ -85,6 +87,11 @@ enum ClientFrame: Equatable {
     case utteranceStart(id: String, ptt: Bool)
     /// 本机识别出的字（2026-10-20）。`final` = 这一句的定稿兼结束；定稿带手机量的延迟。
     case transcript(id: String, text: String, final: Bool, latency: UtteranceLatency? = nil)
+    /// 这条连接的播报在哪合成（2026-10-21）：`client` = 手机本机，`server` = 回到网关（火山）。
+    /// 只在网关报过 `client_tts` 能力时才发。
+    case ttsMode(client: Bool)
+    /// 手机本机播报的回执（2026-10-21）：开念 / 播完 / 停了 / 合成不出来。
+    case sayAck(SayAckFrame)
     case bye
 
     /// 日志里认得出是哪一种帧。**不带任何字段值**——token 和工作目录都在
@@ -107,7 +114,7 @@ enum ClientFrame: Equatable {
 
     var payload: [String: JSONValue] {
         switch self {
-        case .hello(let token, let deviceToken, let openReport, let platform, let asr):
+        case .hello(let token, let deviceToken, let openReport, let platform, let asr, let tts):
             var fields: [String: JSONValue] = ["type": .string("hello")]
             if let token, !token.isEmpty { fields["token"] = .string(token) }
             if let deviceToken, !deviceToken.isEmpty {
@@ -118,6 +125,7 @@ enum ClientFrame: Equatable {
             }
             if let platform, !platform.isEmpty { fields["platform"] = .string(platform) }
             if let asr, !asr.isEmpty { fields["asr"] = .string(asr) }
+            if let tts, !tts.isEmpty { fields["tts"] = .string(tts) }
             return fields
         case .talkStart:
             return ["type": .string("talk_start")]
@@ -198,6 +206,10 @@ enum ClientFrame: Equatable {
             ]
             if let latency, !latency.json.isEmpty { fields["latency"] = .object(latency.json) }
             return fields
+        case .ttsMode(let client):
+            return ["type": .string("tts_mode"), "mode": .string(client ? "client" : "server")]
+        case .sayAck(let ack):
+            return ack.json
         case .bye:
             return ["type": .string("bye")]
         }

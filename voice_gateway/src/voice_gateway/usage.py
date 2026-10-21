@@ -104,6 +104,11 @@ class UsageLedger:
         # 手机本机识别了几句（2026-10-20）：**不花钱、不计入识别秒数**，只在 status
         # 里报一个数，好看出「今天识别是谁做的」。只记内存（进程重启清零），不进账本文件。
         self._client_asr_utterances = 0
+        # 手机本机播报（2026-10-21）：手机念了几句、其中手机**直连云端**合成花掉多少字。
+        # 网关的 ``tts_chars`` 不动（网关一个字都没合成）；这两个数只在内存里、只进 status，
+        # 好在控制台上看出「今天的播报是谁合成的、手机那边花了多少」。
+        self._client_tts_utterances = 0
+        self._client_tts_cloud_chars = 0
         self._dirty = False
         self._last_flush = clock()
 
@@ -124,6 +129,17 @@ class UsageLedger:
     @property
     def client_asr_utterances(self) -> int:
         return self._client_asr_utterances
+
+    def note_client_tts(self, cloud_chars: int, provider: str | None = None) -> None:
+        """手机本机播报念完一句（2026-10-21）。``cloud_chars`` = 手机直连云端合成花的字数
+        （系统语音是 0）。**不碰网关的合成字数和上限**——那是网关自己花的钱。"""
+        self._roll()
+        self._client_tts_utterances += 1
+        self._client_tts_cloud_chars += max(0, int(cloud_chars))
+
+    @property
+    def client_tts_cloud_chars(self) -> int:
+        return self._client_tts_cloud_chars
 
     def add_tts_chars(self, chars: int) -> None:
         if chars <= 0:
@@ -152,6 +168,8 @@ class UsageLedger:
         self._day = today
         self._asr_seconds, self._tts_chars = self._load_own(today)
         self._client_asr_utterances = 0
+        self._client_tts_utterances = 0
+        self._client_tts_cloud_chars = 0
         self._prune()
 
     def flush(self) -> None:
@@ -238,6 +256,10 @@ class UsageLedger:
             "tts_blocked": self.tts_cap_chars > 0 and tts >= self.tts_cap_chars,
             # 手机本机识别的句数（不花钱，2026-10-20）。老 App 不认这个键。
             "client_asr_utterances": self._client_asr_utterances,
+            # 手机本机播报（2026-10-21）：手机合成念完的句数、手机
+            # 直连云端花掉的字数。网关的 tts_chars 不含它们。老 App 不认这两个键。
+            "client_tts_utterances": self._client_tts_utterances,
+            "client_tts_cloud_chars": self._client_tts_cloud_chars,
         }
 
     # ── 文件 ──────────────────────────────────────────

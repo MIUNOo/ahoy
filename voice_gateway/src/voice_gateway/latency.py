@@ -143,3 +143,50 @@ def _int_or_none(value: object) -> int | None:
     if isinstance(value, (int, float)):
         return int(round(value))
     return None
+
+
+# ── 播报首包延迟（2026-10-21，手机本机播报那一轮补的打点）──────────────
+#
+# 「这句话从网关决定要念，到第一块声音出去」各条路同一个口径，``grep 播报延迟`` 一起看：
+#
+# - ``火山（网关）``：网关开合成 → 火山吐回第一包音频（以前那行「TTS 首包」）；
+# - ``手机·系统语音`` / ``手机·火山直连``：手机收到 ``say`` → 第一块音频交给播放引擎
+#   （手机量好随 ``say_ack started`` 带上来）；另记网关这边「发出 say → 收到 started」，
+#   多出来的就是网络来回。
+
+SPEECH_SOURCE_GATEWAY = "火山（网关）"
+
+
+@dataclass
+class SpeechLatencyBook:
+    """一段时间（一通电话 / 一条连接）里每句播报的首包延迟。"""
+
+    samples: dict[str, list[int]] = field(default_factory=dict)
+    round_trips: dict[str, list[int]] = field(default_factory=dict)
+
+    def add(self, source: str, first_ms: int | None, *, round_trip_ms: int | None = None) -> None:
+        if first_ms is not None:
+            self.samples.setdefault(source, []).append(int(first_ms))
+        if round_trip_ms is not None:
+            self.round_trips.setdefault(source, []).append(int(round_trip_ms))
+
+    def summary(self) -> list[dict]:
+        lines: list[dict] = []
+        for source in sorted(set(self.samples) | set(self.round_trips)):
+            values = [float(v) for v in self.samples.get(source, [])]
+            trips = [float(v) for v in self.round_trips.get(source, [])]
+            line: dict[str, object] = {
+                "来源": source,
+                "句数": max(len(values), len(trips)),
+                "首包p50": _int_or_none(percentile(values, 50)),
+                "首包p90": _int_or_none(percentile(values, 90)),
+            }
+            if trips:
+                line["网关量p50"] = _int_or_none(percentile(trips, 50))
+                line["网关量p90"] = _int_or_none(percentile(trips, 90))
+            lines.append(line)
+        return lines
+
+    def reset(self) -> None:
+        self.samples.clear()
+        self.round_trips.clear()

@@ -15,6 +15,8 @@ CallSession 只面对这个接口，不关心对端是 Asterisk 的 AudioSocket
 - :class:`AsrMode` / :class:`UtteranceStart` / :class:`ClientTranscript` —— 手机
   本机识别（2026-10-20）：手机不送音频、改送识别好的字，网关的状态机照旧决定
   「这一刻许不许听」。只有 WS 会产生。
+- :class:`TtsMode` / :class:`SayAck` —— 手机本机播报（2026-10-21）：网关不合成、只送
+  ``say`` 帧，手机合成、播放，用 ``say_ack`` 报开念 / 念完 / 停了。只有 WS 会产生。
 
 传输层自己的杂音（协议错误帧之类）由各实现就地记日志消化，不进事件流——
 session 对它们无事可做，转发出来只是逼每个消费者写一个忽略分支。
@@ -152,6 +154,39 @@ class ClientTranscript:
     latency: dict | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class TtsMode:
+    """这条连接的播报在哪合成（2026-10-21，``tts_mode {mode}``）。
+
+    ``client=True``：手机本机播报——网关**不调火山 TTS、不推下行音频**，每句话发一帧
+    ``say {speech_id, text, …}``，手机自己合成、播放；``False``：回到老样子（火山合成、
+    网关推 PCM）。手机那头合成坏了 / 设置改成「火山（Mac）」时 App 发它切回来。
+    """
+
+    client: bool
+
+
+@dataclass(frozen=True, slots=True)
+class SayAck:
+    """手机本机播报的回执（2026-10-21，``say_ack {speech_id, event, …}``）。
+
+    ``event``：``started``（第一块音频交给了播放引擎）/ ``done``（整句从硬件播完）/
+    ``aborted``（手机自己停了：按住说话清了播放、``say_abort`` 到了）/ ``failed``
+    （一个字都合成不出来）。其余字段是手机量的：``first_audio_ms`` = 收到 ``say`` →
+    第一块音频出去；``played_ms`` = 实际播了多久；``cloud_chars`` = 这一句手机直连云端
+    合成花掉的字数（系统语音是 0）；``fallback`` = 云端没用上、改用系统语音的原因。
+    """
+
+    speech_id: str
+    event: str
+    provider: str | None = None
+    first_audio_ms: int | None = None
+    played_ms: int | None = None
+    cloud_chars: int = 0
+    fallback: str | None = None
+    reason: str | None = None
+
+
 TransportEvent = (
     AudioIn
     | DtmfIn
@@ -164,6 +199,8 @@ TransportEvent = (
     | AsrMode
     | UtteranceStart
     | ClientTranscript
+    | TtsMode
+    | SayAck
 )
 
 

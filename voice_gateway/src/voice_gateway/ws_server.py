@@ -12,7 +12,7 @@
   =========  =====================================  ===================================
   方向       消息                                   语义
   =========  =====================================  ===================================
-  C→S        ``hello {token, platform?, device_token?, asr?}`` 鉴权 + 报平台（ios/macos）+ APNs 令牌（M4 才用）；``asr="client"`` = 想用手机本机识别（2026-10-20），网关认就回 ``asr_mode {mode: "client"}``
+  C→S        ``hello {token, platform?, device_token?, asr?, tts?}`` 鉴权 + 报平台（ios/macos）+ APNs 令牌（M4 才用）；``asr="client"`` = 想用手机本机识别（2026-10-20），网关认就回 ``asr_mode {mode: "client"}``；``tts="client"`` = 想用手机本机播报（2026-10-21），网关认就回 ``tts_mode {mode: "client"}``
   C→S        ``talk_start`` / ``talk_end {reason?}`` 按住说话按钮按下 / 松开；``reason=forced`` = App 替用户松的手（切后台），这句丢弃不派活
   C→S        ``hotkey {key}``                        1/2/3/5/0 等热键，等价于电话按键
   C→S        ``session_open {session_id, after_seq}`` 绑定这条连接的当前 agent 会话
@@ -32,13 +32,17 @@
   C→S        ``asr_mode {mode}``                     识别在哪做（2026-10-20）：``client`` = 手机本机识别（手机不送音频、改送下面两帧）、``server`` = 回到火山（手机本机识别出错时 App 自动切回来）。网关回一帧 ``asr_mode`` 确认
   C→S        ``utterance_start {utterance_id, ptt?}`` 本机识别：一句话开始。通话里 = 请网关开门，网关按半双工 / 接通中 / agent 在干活 / 等你 / 静音判，不许就回 ``utterance_drop``；``ptt=true`` = 跟在 ``talk_start`` / ``talk_interrupt`` 后面，只是把编号绑到按着的这一句
   C→S        ``transcript {utterance_id, text, final, latency?}`` 本机识别出的字：``final=false`` 是中间结果（只记日志），``final=true`` 是这一句的定稿兼结束；``latency {first_partial_ms, endpoint_to_final_ms, voice_to_final_ms}`` 是手机量的延迟
+  C→S        ``tts_mode {mode}``                     播报在哪合成（2026-10-21）：``client`` = 手机本机（网关不调火山 TTS、不推音频，改发 ``say``）、``server`` = 回到火山（手机合成坏了 / 设置改了时 App 切回来）。网关回一帧 ``tts_mode`` 确认
+  C→S        ``say_ack {speech_id, event, provider?, first_audio_ms?, played_ms?, cloud_chars?, fallback?, reason?}`` 手机本机播报的回执：``started`` 第一块音频出去了 / ``done`` 硬件播完了（网关以此判「念完」，半双工、回声保护期从这一刻算）/ ``aborted`` 手机自己停了 / ``failed`` 合成不出来
   C→S        ``bye``                                 主动结束会话
   S→C        ``asr_partial {text}`` / ``asr_final``  实时字幕（只在火山识别时有；本机识别时字幕手机自己就有）
   S→C        ``capabilities {capabilities}``         握手后一帧：这个网关认哪些能力（2026-10-20，见 :data:`GATEWAY_CAPABILITIES`）。老 App 不认这一帧，忽略
   S→C        ``asr_mode {mode}``                     确认这条连接的识别在哪做（``client`` / ``server``），答 ``hello.asr`` 和 C→S ``asr_mode``
   S→C        ``utterance_drop {utterance_id, reason}`` 本机识别：这一句网关不认 / 作废了（不在听、静音、挂断、切换识别方式），App 撤掉字幕、别再送它的字
   S→C        ``say_start {text}`` / ``say_end``      agent 回复的文字版，随 TTS 音频同步
-  S→C        ``say_abort {reason}``                  这句作废（说的事已经过去了）：已经缓冲的音频立刻清掉，紧接着 ``say_end``
+  S→C        ``say_abort {reason, speech_id?}``      这句作废（说的事已经过去了）：已经缓冲的音频立刻清掉，紧接着 ``say_end``；手机本机播报时带 ``speech_id``，手机只停这一句（合成和播放一起停）
+  S→C        ``tts_mode {mode}``                     确认这条连接的播报在哪合成（``client`` / ``server``），答 ``hello.tts`` 和 C→S ``tts_mode``
+  S→C        ``say {speech_id, text, priority, kind, topic?, fixed}`` 手机本机播报（2026-10-21）：替掉这句的下行音频，夹在 ``say_start`` 和 ``say_end`` 之间。``priority`` / ``kind`` 是话筒那一档（5 confirm > 4 reply > 3 request > 2 report > 1 recall），``topic {task_id, status, kind}`` 是这句说的是哪件事，``fixed`` = 固定句（手机可以缓存云端合成的音频）
   S→C        ``session_list {sessions}``             握手后的会话列表快照（2026-10-05 起含已归档的，每行带 ``archived`` / ``pinned``，App 自己分开）
   S→C        ``session_event {session}``             单个会话的状态变化（全量推；置顶 / 归档 / 恢复也走它，所有设备一起变）
   S→C        ``session_op {op, session_id, ok, session?, message?}`` 答上面四个会话操作帧：``ok=false`` 带中文 ``message``，App 据此回滚乐观更新
@@ -189,8 +193,10 @@ from .transport import (
     Mute,
     TalkEnd,
     TalkInterrupt,
+    SayAck,
     TalkStart,
     TransportEvent,
+    TtsMode,
     UtteranceStart,
 )
 from .tts import TTS_HEALTH, TtsClient, credentials_from_settings as tts_credentials
@@ -268,7 +274,11 @@ CLOSE_UNAUTHORIZED = 4003
 # ``asr_mode {mode: "client"}`` 之后才停送音频；老网关照旧收音频、走火山。
 # 握手后单独一帧 ``capabilities`` 也报一遍（按住说话不在通话里，没有 call_state）。
 CLIENT_ASR = "client_asr"
-GATEWAY_CAPABILITIES: tuple[str, ...] = ("mute", CLIENT_ASR)
+# ``client_tts``（2026-10-21）：认手机本机播报（``hello.tts`` / ``tts_mode`` / ``say`` /
+# ``say_ack``）。App 只在网关报了它、并且回了 ``tts_mode {mode: "client"}`` 之后才自己
+# 合成；之前（和老网关）照旧收下行音频。
+CLIENT_TTS = "client_tts"
+GATEWAY_CAPABILITIES: tuple[str, ...] = ("mute", CLIENT_ASR, CLIENT_TTS)
 
 # 鉴权失败那帧 error 的 code 字段。close code 在 URLSession 那边偶尔拿不到
 # （连接被系统先一步收掉），所以帧里也带一份，客户端任一个看到都算数。
@@ -296,6 +306,40 @@ def _utterance_id(raw: object) -> str | None:
         return None
     raw = raw.strip()
     return raw[:64] or None
+
+
+SAY_ACK_EVENTS = frozenset({"started", "done", "aborted", "failed"})
+
+
+def _small_int(raw: object) -> int | None:
+    """手机报上来的毫秒 / 字数：只收合理范围内的非负整数，别的当没带。"""
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        return None
+    value = int(raw)
+    return value if 0 <= value <= 10_000_000 else None
+
+
+def _short_text(raw: object, limit: int = 200) -> str | None:
+    return raw.strip()[:limit] or None if isinstance(raw, str) else None
+
+
+def _say_ack(msg: dict) -> SayAck | None:
+    """``say_ack`` 帧 → :class:`~voice_gateway.transport.SayAck`（2026-10-21）。"""
+    speech_id = _utterance_id(msg.get("speech_id"))
+    event = msg.get("event")
+    if speech_id is None or event not in SAY_ACK_EVENTS:
+        return None
+    provider = msg.get("provider")
+    return SayAck(
+        speech_id=speech_id,
+        event=event,
+        provider=provider if provider in ("system", "volcano") else None,
+        first_audio_ms=_small_int(msg.get("first_audio_ms")),
+        played_ms=_small_int(msg.get("played_ms")),
+        cloud_chars=_small_int(msg.get("cloud_chars")) or 0,
+        fallback=_short_text(msg.get("fallback")),
+        reason=_short_text(msg.get("reason")),
+    )
 
 
 def _text_frame(type_: str, **fields: object) -> str:
@@ -338,6 +382,8 @@ class WsConnection:
         self.platform: str | None = None
         # hello.asr == "client"：App 想用手机本机识别（2026-10-20）。
         self.client_asr = False
+        # hello.tts == "client"：App 想用手机本机播报（2026-10-21）。
+        self.client_tts = False
 
     @property
     def peer(self) -> str:
@@ -376,6 +422,7 @@ class WsConnection:
         self.open_report = _open_report_task(msg.get("open_report"))
         self.platform = _platform(msg.get("platform"))
         self.client_asr = msg.get("asr") == "client"
+        self.client_tts = msg.get("tts") == "client"
 
     async def messages(self) -> AsyncIterator[str | bytes]:
         """迭代握手之后的所有帧，直到对端关闭连接。"""
@@ -497,6 +544,18 @@ class WsTransport:
                         final=final,
                         latency=latency if isinstance(latency, dict) else None,
                     )
+            elif kind == "tts_mode":
+                mode = msg.get("mode")
+                if mode in ("client", "server"):
+                    yield TtsMode(client=mode == "client")
+                else:
+                    log.warning("tts_mode 帧的 mode 不认识，忽略", mode=str(mode)[:20])
+            elif kind == "say_ack":
+                ack = _say_ack(msg)
+                if ack is None:
+                    log.warning("say_ack 帧缺字段，忽略", speech_id=str(msg.get("speech_id"))[:40])
+                else:
+                    yield ack
             elif kind == "hotkey":
                 key = str(msg.get("key", "")).strip()
                 if key:
@@ -1607,8 +1666,12 @@ def _say_abort_notifier(conn: WsConnection):
     通话里 App 只清通话播放那一侧（``CallPlaybackEngine``），不碰主 rig。
     """
 
-    async def on_say_abort(reason: str) -> None:
-        await conn.send_text("say_abort", reason=reason)
+    async def on_say_abort(reason: str, *, speech_id: str | None = None) -> None:
+        if speech_id is not None:
+            # 手机本机播报（2026-10-21）：带上编号，手机只停这一句。
+            await conn.send_text("say_abort", reason=reason, speech_id=speech_id)
+        else:
+            await conn.send_text("say_abort", reason=reason)
 
     return on_say_abort
 
@@ -1649,6 +1712,22 @@ def _client_asr_notifiers(conn: WsConnection, ledger=None):
             ledger.note_client_asr()
 
     return on_asr_mode, on_utterance_drop, on_client_utterance
+
+
+def _client_tts_notifiers(conn: WsConnection, ledger=None):
+    """手机本机播报的三个钩子（2026-10-21）：``tts_mode`` 确认、``say`` 帧、记手机直连云端的字数。"""
+
+    async def on_tts_mode(client: bool) -> None:
+        await conn.send_text("tts_mode", mode="client" if client else "server")
+
+    async def on_say(frame: dict) -> None:
+        await conn.send_text("say", **frame)
+
+    def on_client_tts_usage(chars: int, provider: str | None) -> None:
+        if ledger is not None:
+            ledger.note_client_tts(chars, provider)
+
+    return on_tts_mode, on_say, on_client_tts_usage
 
 
 def _uplink_notifier(conn: WsConnection):
@@ -1861,6 +1940,7 @@ def _make_session(
 ) -> CallSession:
     on_asr, on_say_start, on_say_end = _notifiers(conn)
     on_asr_mode, on_utterance_drop, on_client_utterance = _client_asr_notifiers(conn, ledger)
+    on_tts_mode, on_say, on_client_tts_usage = _client_tts_notifiers(conn, ledger)
     return CallSession(
         WsTransport(conn, on_control=on_control),
         context,
@@ -1901,6 +1981,12 @@ def _make_session(
         on_asr_mode=on_asr_mode,
         on_utterance_drop=on_utterance_drop,
         on_client_utterance=on_client_utterance,
+        # 手机本机播报（2026-10-21）：hello 里说了要用就从一开始就是——一句火山 TTS
+        # 都不合成，每句话发 say，等手机念完。
+        client_tts=conn.client_tts,
+        on_say=on_say,
+        on_tts_mode=on_tts_mode,
+        on_client_tts_usage=on_client_tts_usage,
     )
 
 
@@ -2009,6 +2095,8 @@ async def run_session(conn: WsConnection) -> None:
                 usage=ledger,
                 # 额度用完 / 鉴权失败记进进程级健康状态，冷静期内不再去合成（2026-10-03）。
                 health=TTS_HEALTH,
+                # 手机本机播报（2026-10-21）：一句都不在这里合成，连接也别先开。
+                connect_on_enter=not conn.client_tts,
             ) as volc_tts,
         ):
             # 固定句走磁盘缓存，命中不花钱（2026-09-28）。
@@ -2067,6 +2155,10 @@ async def run_session(conn: WsConnection) -> None:
                 # hello 里要了手机本机识别：确认一声，App 收到才停送音频（2026-10-20）。
                 clog.info("这条连接用手机本机识别，不开火山")
                 await conn.send_text("asr_mode", mode="client")
+            if getattr(session, "client_tts", False):
+                # hello 里要了手机本机播报：确认一声，App 收到才自己合成（2026-10-21）。
+                clog.info("这条连接用手机本机播报，不调火山 TTS")
+                await conn.send_text("tts_mode", mode="client")
             client.on_agent_status = session.agent_state_changed
             # 过时的播报要撤回、汇报马上要念时别闪「在听」（2026-09-29）。
             client.report_tracker = session

@@ -30,8 +30,9 @@ from pathlib import Path
 import structlog
 
 from .asr import AsrSession, Transcript
+from .client_speech import KIND_BY_PRIORITY, PROVIDER_LABELS, ClientSpeechPlayer, ClientTtsFailed
 from .echo_guard import RecentSpeech
-from .latency import LatencyBook
+from .latency import SPEECH_SOURCE_GATEWAY, LatencyBook, SpeechLatencyBook
 from .audio import _Pacer, PlaybackResult, Player, pcm_duration_seconds, silence_pcm, write_wav
 from .constants import FRAME_MS, SAMPLE_RATE, SAMPLE_WIDTH
 from .gate import (
@@ -52,15 +53,17 @@ from .transport import (
     ClientTranscript,
     DtmfIn,
     Mute,
+    SayAck,
     TalkEnd,
     TalkInterrupt,
     TalkStart,
     Transport,
+    TtsMode,
     UtteranceStart,
 )
 from .taskclient import interrupt_failure_message
 from .tts import TtsClient, TtsError, TtsFatalError
-from .tts_cache import TtsBudgetExceeded
+from .tts_cache import TtsBudgetExceeded, is_fixed
 from .uplink import (
     DIGITAL_SILENCE_PEAK,
     NO_AUDIO_MESSAGE,
@@ -401,6 +404,13 @@ AsrHook = Callable[[Transcript], Awaitable[None]]
 SayHook = Callable[[str], Awaitable[None]]
 
 
+def _topic_frame(topic: ReportTopic | None) -> dict | None:
+    """``say`` 帧里的 ``topic``：这句说的是哪件事（手机只拿来记日志 / 以后做界面）。"""
+    if topic is None:
+        return None
+    return {"task_id": topic.task_id, "status": topic.status, "kind": topic.kind}
+
+
 async def echo_responder(text: str) -> str:
     """M3 阶段的占位实现：复述听到的内容，用来验证语音闭环。"""
     return f"我听到你说：{text}"
@@ -445,7 +455,23 @@ class CallSession:
         on_asr_mode: Callable[[bool], Awaitable[None]] | None = None,
         on_utterance_drop: Callable[[str, str], Awaitable[None]] | None = None,
         on_client_utterance: Callable[[], None] | None = None,
+        client_tts: bool = False,
+        on_say: Callable[[dict], Awaitable[None]] | None = None,
+        on_tts_mode: Callable[[bool], Awaitable[None]] | None = None,
+        on_client_tts_usage: Callable[[int, str | None], None] | None = None,
     ) -> None:
+        # ── 手机本机播报（2026-10-21，docs/2026-10-21-手机本机播报.md）──────
+        # 开着时网关**不调火山 TTS、不推下行音频**：每句话发一帧 ``say``，手机合成、播放，
+        # 「念完」以手机回的 ``say_ack done`` 为准。话筒优先级 / 让位、撤回、按 0 / 按 3、
+        # 半双工、回声兜底这些一行不换——换掉的只是「播放器」（见 client_speech 模块）。
+        # 只在按住说话模式（App）下、并且接了 on_say 钩子时可用。
+        self._on_say = on_say
+        self._client_tts = bool(client_tts) and vad is None and on_say is not None
+        self._on_tts_mode = on_tts_mode
+        self._on_client_tts_usage = on_client_tts_usage
+        self._client_speech = ClientSpeechPlayer(self._send_say, logger=log)
+        # 播报首包延迟（火山 / 手机两条路同口径，见 latency 模块）。
+        self._speech_latency = SpeechLatencyBook()
         # ── 手机本机识别（2026-10-20）──────────────────────
         # 开着时手机不送音频、改送识别好的字（UtteranceStart / ClientTranscript）；
         # 门、半双工、静音 / 挂断丢半句、回声兜底、按键这些照旧由这里的状态机说了算，
@@ -672,6 +698,7 @@ class CallSession:
             caller=context.caller_number,
             direction=context.direction,
         )
+        self._client_speech._log = self._log
 
     async def run(self) -> None:
         started = time.monotonic()
@@ -972,7 +999,7 @@ class CallSession:
                 接着念=confirmation,
             )
             if speaking:
-                self.player.interrupt()
+                self._stop_playback()
             if not topic.closed:
                 absorbed = True
         return absorbed
@@ -1151,6 +1178,7 @@ class CallSession:
                     if first_byte is None:
                         first_byte = time.monotonic() - started
                         self._log.info("TTS 首包", t=self._t, 用时=round(first_byte, 2))
+                        self._note_speech_latency(SPEECH_SOURCE_GATEWAY, int(first_byte * 1000))
                     synthesized += len(chunk)
                     yield chunk
 
@@ -1166,9 +1194,35 @@ class CallSession:
                 yield chunk
                 await asyncio.sleep(0)
 
-        if audio is not None:
+        # 手机本机播报（2026-10-21）：不合成、不推帧，发 say 等手机念完。留着的音频
+        # （服务端播报时录下的）这条路用不上——手机按字重新合成（系统语音不花钱）。
+        client = self._client_tts
+        if client:
+            source = None
+        elif audio is not None:
             self._log.info("直接回放留着的音频，不合成", t=self._t, 字节=len(audio), 稿子=text[:30])
-        source = _Tee(replay() if audio is not None else timed())
+            source = _Tee(replay())
+        else:
+            source = _Tee(timed())
+        priority_value = int(turn.priority) if turn is not None else int(SpeechPriority.REPLY)
+        player = self._client_speech if client else self.player
+
+        def abort_id() -> str | None:
+            # say_abort 带上手机那句的编号：手机只停这一句，晚到的不误伤下一句。
+            return self._client_speech.current_id if client else None
+
+        def start_play():
+            if client:
+                return self._client_speech.play(
+                    text,
+                    priority=priority_value,
+                    kind=KIND_BY_PRIORITY.get(priority_value, "reply"),
+                    topic=_topic_frame(topic),
+                    fixed=is_fixed(text),
+                )
+            assert source is not None
+            return self.player.play_stream(source.reader())
+
         # 挂断时当场停（2026-09-30 问题 2）：_stop_call 置位它。
         cut = asyncio.Event()
         self._current_say_cut = cut
@@ -1183,7 +1237,7 @@ class CallSession:
         try:
             while True:
                 result = await self._play_retractable(
-                    source.reader(), topic, cut=cut, restart=restart, preempt=preempt
+                    start_play, topic, cut=cut, restart=restart, preempt=preempt, player=player
                 )
                 if (
                     restart is not None
@@ -1196,7 +1250,7 @@ class CallSession:
                     restart.clear()
                     restarts += 1
                     self._log.info("按 0：从头重念这一句", t=self._t, 第几次=restarts, 稿子=text[:30])
-                    await self._notify_say_abort("重听，从头念")
+                    await self._notify_say_abort("重听，从头念", speech_id=abort_id())
                     self.player.drop_playout()
                     await self._notify_say_end()
                     await self._notify_say_start(text)
@@ -1221,6 +1275,11 @@ class CallSession:
                 "语音合成不可用，这句只出文字", t=self._t, 字数=len(text), 原因=exc.user_message
             )
             synthesized = -1
+        except ClientTtsFailed as exc:
+            # 手机本机播报一个字都没念出来（2026-10-21）：和火山合成彻底失败一个待遇——
+            # 汇报不销账、交给分发器有限次重念。
+            self._log.warning("手机没念出来这句", t=self._t, 字数=len(text), 原因=str(exc))
+            ok = False
         except TtsError:
             # 合成彻底失败（TtsClient 已经重连重试过）。汇报据此不销账、稍后重念。
             self._log.exception("合成或播放失败")
@@ -1234,8 +1293,9 @@ class CallSession:
             if self._current_restart is restart:
                 self._current_restart = None
             # 被打断时合成还开着：关掉它，别在后台接着要 TTS 的字。
-            with contextlib.suppress(Exception):
-                await source.aclose()
+            if source is not None:
+                with contextlib.suppress(Exception):
+                    await source.aclose()
             self._last_say_end = time.monotonic()
             hung_up = cut.is_set() and result is not PlaybackResult.COMPLETED
             stale = topic is not None and topic.stale
@@ -1248,12 +1308,12 @@ class CallSession:
             )
             if stale:
                 # 这句作废了：App 那边已经缓冲的也不许再响（say_end 之前到）。
-                await self._notify_say_abort(topic.reason or "这句说的事已经过去了")
+                await self._notify_say_abort(topic.reason or "这句说的事已经过去了", speech_id=abort_id())
                 self.player.drop_playout()
             elif hung_up:
                 # 挂断了：当场停、App 那边缓冲的也清掉（它已经在收线，这一帧是保险）。
                 self._log.info("挂断了，这句没念完就停", t=self._t, 稿子=text[:30])
-                await self._notify_say_abort("挂断了")
+                await self._notify_say_abort("挂断了", speech_id=abort_id())
                 self.player.drop_playout()
             elif preempted:
                 # 更要紧的话来了（2026-10-06 B3）：当场停、App 那边缓冲的清掉，话筒让出去。
@@ -1263,13 +1323,18 @@ class CallSession:
                     稿子=text[:30],
                     让给=turn.preempted_by.name if turn and turn.preempted_by else None,
                 )
-                await self._notify_say_abort("让位给更要紧的话")
+                await self._notify_say_abort("让位给更要紧的话", speech_id=abort_id())
                 self.player.drop_playout()
+            elif client and result is PlaybackResult.INTERRUPTED and self._client_speech.last is not None and self._client_speech.last.outcome == "被打断":
+                # 手机本机播报被按住说话 / 按住打断停下：手机多半已经自己清了播放，
+                # 这一帧是保险（手机只停这个编号的那句，重复到达是空操作）。
+                await self._notify_say_abort("打断", speech_id=abort_id())
             self._last_say_cut = hung_up
             self._last_say_preempted = preempted
             if (
                 remember is not None
                 and result is PlaybackResult.COMPLETED
+                and source is not None
                 and source.complete
                 and not stale
                 and not hung_up
@@ -1284,10 +1349,121 @@ class CallSession:
             RecentSpeech.finished(
                 spoken, max(self._last_say_end, self.player.playout_ends_at)
             )
-            if synthesized >= 0:
+            if client:
+                self._log_client_say(text, result, started)
+            elif synthesized >= 0:
                 self._log_say_tally(text, synthesized, first_byte, result, started)
             await self._notify_say_end()
         return ok
+
+    # ── 手机本机播报（2026-10-21）────────────────────────
+
+    @property
+    def client_tts(self) -> bool:
+        return self._client_tts
+
+    def _playing_now(self) -> bool:
+        """正在出声：推帧中（服务端播报）或者在等手机念完（手机本机播报）。"""
+        return self.player.is_playing or self._client_speech.is_playing
+
+    def _stop_playback(self) -> None:
+        """停下正在念的这句（撤回、按住说话、按住打断）。两种播放器都叫一声，没在念的是空操作。"""
+        self.player.interrupt()
+        self._client_speech.interrupt()
+
+    async def _send_say(self, frame: dict) -> None:
+        assert self._on_say is not None
+        await self._on_say(frame)
+
+    async def _set_client_tts(self, client: bool) -> None:
+        """``tts_mode``：这条连接的播报改在手机上合成 / 改回火山。
+
+        正在等手机念完的那句不硬停（手机切回火山时自己会停、回 ``aborted``）；
+        从下一句起按新方式念。
+        """
+        if client and (not self._ptt_mode or self._on_say is None):
+            self._log.warning("这条会话不支持手机本机播报，忽略 tts_mode", t=self._t)
+            client = False
+        if client != self._client_tts:
+            self._client_tts = client
+            self._log.info(
+                "播报方式切换",
+                t=self._t,
+                播报="手机本机" if client else "火山（网关）",
+                正在念=self._client_speech.is_playing,
+            )
+            if not client and self._client_speech.is_playing:
+                # 手机说不念了：别把话筒吊在一句永远不会有回执的话上。
+                self._client_speech.interrupt()
+        await self._ack_tts_mode()
+
+    async def _ack_tts_mode(self) -> None:
+        if self._on_tts_mode is None:
+            return
+        try:
+            await self._on_tts_mode(self._client_tts)
+        except Exception:
+            self._log.exception("on_tts_mode 钩子失败")
+
+    def _on_say_ack(self, ack: SayAck) -> None:
+        """手机回的 ``say_ack``：交给播放器替身；花了云端的字记一笔账；开念的那一刻打延迟。"""
+        if ack.event == "started":
+            self._log.info(
+                "手机开念",
+                t=self._t,
+                speech=ack.speech_id,
+                方式=PROVIDER_LABELS.get(ack.provider or "", ack.provider),
+                首包毫秒=ack.first_audio_ms,
+                退回原因=ack.fallback,
+            )
+        elif ack.event in ("aborted", "failed"):
+            self._log.info(
+                "手机停了这句" if ack.event == "aborted" else "手机没合成出来",
+                t=self._t,
+                speech=ack.speech_id,
+                原因=ack.reason,
+                已播毫秒=ack.played_ms,
+            )
+        pending = self._client_speech.current_id == ack.speech_id and self._client_speech.is_playing
+        self._client_speech.on_ack(ack)
+        if ack.event == "started" and pending:
+            last = self._client_speech.last
+            self._note_speech_latency(
+                PROVIDER_LABELS.get(ack.provider or "", f"手机·{ack.provider or '?'}"),
+                ack.first_audio_ms,
+                round_trip_ms=last.gateway_first_ms if last is not None else None,
+            )
+        if ack.event == "done" or (ack.event in ("aborted", "failed") and ack.cloud_chars > 0):
+            if self._on_client_tts_usage is not None:
+                try:
+                    self._on_client_tts_usage(ack.cloud_chars, ack.provider)
+                except Exception:
+                    self._log.exception("on_client_tts_usage 钩子失败")
+
+    def _note_speech_latency(
+        self, source: str, first_ms: int | None, *, round_trip_ms: int | None = None
+    ) -> None:
+        self._speech_latency.add(source, first_ms, round_trip_ms=round_trip_ms)
+        self._log.info(
+            "播报延迟", t=self._t, 来源=source, 首包毫秒=first_ms, 网关量毫秒=round_trip_ms
+        )
+
+    def _log_client_say(self, text: str, result: PlaybackResult | None, started: float) -> None:
+        """手机本机播报那一句的账（对应服务端播报的 :meth:`_log_say_tally`）。"""
+        last = self._client_speech.last
+        self._log.info(
+            "这句念完（手机合成）",
+            t=self._t,
+            speech=last.speech_id if last else None,
+            字数=len(text),
+            方式=PROVIDER_LABELS.get(last.provider or "", last.provider) if last else None,
+            首包毫秒=last.first_audio_ms if last else None,
+            已播毫秒=last.played_ms if last else None,
+            云端字数=last.cloud_chars if last else 0,
+            退回原因=last.fallback if last else None,
+            结果=(last.outcome if last and last.outcome else (result.name if result else "异常")),
+            用时=round(time.monotonic() - started, 2),
+        )
 
     def request_restart(self) -> bool:
         """按 0：正在念的是汇报 / 请求 / 进度的话，从头重念它（2026-10-01）。
@@ -1308,20 +1484,26 @@ class CallSession:
 
     async def _play_retractable(
         self,
-        chunks: AsyncIterator[bytes],
+        start_play: Callable[[], Awaitable[PlaybackResult]],
         topic: ReportTopic | None,
         *,
         cut: asyncio.Event | None = None,
         restart: asyncio.Event | None = None,
         preempt: asyncio.Event | None = None,
+        player: Player | ClientSpeechPlayer | None = None,
     ) -> PlaybackResult:
         """播一句可能中途作废的话：播报过时撤回了、或者挂断了，就停，不等念完。
 
         ``restart``（按 0 从头重念）也停，但**不取消**底下的合成：卡在等首包时
         取消会把 TTS 那条流一起掐断，重来就没东西可念了。等首包到了、推第一帧
         之前播放器自己看到打断就停（那时一个字都还没出去）。
+
+        ``player``（2026-10-21）：服务端播报是 :class:`Player`（推帧），手机本机播报是
+        :class:`~voice_gateway.client_speech.ClientSpeechPlayer`（发 ``say``、等手机念完）。
+        停法同一套：先 ``interrupt()``、等一小会儿、再取消。
         """
-        play = asyncio.create_task(self.player.play_stream(chunks), name="say-play")
+        player = player if player is not None else self.player
+        play = asyncio.create_task(start_play(), name="say-play")
         waits = [
             e
             for e in ((topic.retracted if topic is not None else None), cut, preempt)
@@ -1340,13 +1522,13 @@ class CallSession:
                 return play.result()
             if not (done & stoppers):
                 # 只是按 0 要从头来：停下这一遍，合成留着。
-                self.player.interrupt()
+                player.interrupt()
                 done, _ = await asyncio.wait({play, *stoppers}, return_when=asyncio.FIRST_COMPLETED)
                 if play in done:
                     return play.result()
             # 撤回了。先温和地停：正在推帧的话下一帧之前就停（20ms 内），不会把
             # 一帧写到一半；卡在等 TTS 首包上的话等不到，直接取消。
-            self.player.interrupt()
+            player.interrupt()
             try:
                 return await asyncio.wait_for(asyncio.shield(play), RETRACT_GRACE_SECONDS)
             except TimeoutError:
@@ -1364,11 +1546,14 @@ class CallSession:
                 with contextlib.suppress(asyncio.CancelledError, Exception):
                     await play
 
-    async def _notify_say_abort(self, reason: str) -> None:
+    async def _notify_say_abort(self, reason: str, *, speech_id: str | None = None) -> None:
         if self._on_say_abort is None:
             return
         try:
-            await self._on_say_abort(reason)
+            if speech_id is not None:
+                await self._on_say_abort(reason, speech_id=speech_id)
+            else:
+                await self._on_say_abort(reason)
         except Exception:
             self._log.exception("on_say_abort 钩子失败")
 
@@ -1442,6 +1627,14 @@ class CallSession:
                     continue
                 if isinstance(event, AsrMode):
                     await self._set_client_asr(event.client)
+                elif isinstance(event, TtsMode):
+                    await self._set_client_tts(event.client)
+                elif isinstance(event, SayAck):
+                    # 回执处理炸了也不能拖垮读循环（读循环一停，整条连接就聋了）。
+                    try:
+                        self._on_say_ack(event)
+                    except Exception:
+                        self._log.exception("处理 say_ack 失败", speech=event.speech_id)
                 elif isinstance(event, UtteranceStart):
                     await self._client_utterance_start(event)
                 elif isinstance(event, ClientTranscript):
@@ -1561,9 +1754,9 @@ class CallSession:
         self._sentence_audio = bytearray()
         self._carry_requests = []
         self._log.info(
-            "按住说话", t=self._t, 正在播放=self.player.is_playing
+            "按住说话", t=self._t, 正在播放=self._playing_now()
         )
-        self.player.interrupt()
+        self._stop_playback()
         # 按下才开 ASR 请求——而且要等**第一帧音频真的到了**才开
         # （2026-09-28）。空闲时没有会话，按下了但 App 一帧都没送
         # 上来时也没有：那样的空请求只会换回一句 `fail to resample`。
@@ -1597,7 +1790,7 @@ class CallSession:
             t=self._t,
             agent=state or "不知道",
             取消任务=busy,
-            正在播放=self.player.is_playing,
+            正在播放=self._playing_now(),
             持续通话=self._call_active,
         )
         if busy:
@@ -1859,7 +2052,7 @@ class CallSession:
                 正在念=self._saying_topic is topic,
             )
             if self._saying_topic is topic:
-                self.player.interrupt()
+                self._stop_playback()
 
     async def _flush_deferred_digit(self) -> None:
         digit, self._deferred_digit = self._deferred_digit, None
@@ -2749,6 +2942,10 @@ class CallSession:
         for line in self._latency.summary():
             self._log.info("识别延迟汇总", t=self._t, 时机=when, **line)
         self._latency.samples.clear()
+        # 播报首包（2026-10-21）：火山（网关）/ 手机·系统语音 / 手机·火山直连 各一行。
+        for line in self._speech_latency.summary():
+            self._log.info("播报延迟汇总", t=self._t, 时机=when, **line)
+        self._speech_latency.reset()
 
     # ── 持续通话（2026-09-28）──────────────────────────
 
@@ -2768,7 +2965,7 @@ class CallSession:
         4. 回声保护期：上面这些都结束之后再多关 ``call_unmute_guard_ms``；
         5. 马上要念一条汇报、还没被认领（:meth:`expect_report`，5 秒兜底）。
         """
-        if self._speaking.locked() or self.player.is_playing:
+        if self._speaking.locked() or self._playing_now():
             return HOLD_SAYING
         if self._claimed_reports:
             return HOLD_CLAIMED

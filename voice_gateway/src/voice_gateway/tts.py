@@ -259,7 +259,11 @@ class TtsClient:
         response_timeout: float = 6.0,
         usage: UsageLedger | None = None,
         health: TtsHealth | None = None,
+        connect_on_enter: bool = True,
     ) -> None:
+        # ``async with`` 时先连上（省下第一句的握手）。手机本机播报的连接（2026-10-21）
+        # 传 False：一句都不在网关合成，就一条火山连接都不开；切回火山时第一句再连。
+        self._connect_on_enter = connect_on_enter
         # 永久错误的记录与冷静期（2026-10-03）。None = 不记、不拦。
         self._health = health
         # 用量账本（2026-09-28）：每开一次合成记一笔字数。None = 不记。
@@ -281,7 +285,8 @@ class TtsClient:
         self.abandoned = 0
 
     async def __aenter__(self) -> TtsClient:
-        await self.connect()
+        if self._connect_on_enter:
+            await self.connect()
         return self
 
     async def __aexit__(self, *_exc) -> None:

@@ -149,3 +149,19 @@ enum ConnectionCard: Equatable, Sendable {
         return .failed(failure, macName: name, retrying: failure.retriesAutomatically)
     }
 }
+
+/// 断线时挂上的那条红横幅，连接回来时要不要撤（2026-10-19）。
+///
+/// 通话中 WS 断了会挂「和 Mac 的连接断了，通话已挂断。」——那一刻说的是实话；
+/// 可 `serverError` 没有别的地方会清，连接回来之后它还一直挂在会话页和列表页
+/// 顶上，看着像「现在还断着」（离开局域网走 Tailscale DERP 中继时断线重连是常事）。
+/// 和 `MuteAlarm` 同一个套路：只撤**我们断线时挂上的那一条**——横幅这期间被
+/// 别的错误（配额没了之类）顶掉的话，那条不归重连管。
+enum DisconnectBanner {
+    static let callDropped = "和 Mac 的连接断了，通话已挂断。"
+
+    static func clearsOnReconnect(serverError: String?, raised: String?) -> Bool {
+        guard let serverError, let raised else { return false }
+        return serverError == raised
+    }
+}

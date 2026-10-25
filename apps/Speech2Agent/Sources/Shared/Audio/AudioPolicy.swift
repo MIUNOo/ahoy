@@ -774,6 +774,12 @@ enum CallPlaybackPrime: Equatable {
     case start(Data)
     /// 已经开播过了，后面的照常流式追加。
     case stream(Data)
+    /// 开播之后又攒过一阵（一句开头、或者播放队列被网络饿空了），现在攒够 /
+    /// 到点 / 封口了：把攒着的**合成一段**排进去（2026-10-19，抖动缓冲）。
+    ///
+    /// 和 `.stream` 分开是给账本用的：这一段里有之前记在「还压着」名下的字节，
+    /// 调用方要按补播（`PlaybackTally.flushed`）记，而不是当成新排进去的。
+    case release(Data)
 }
 
 /// 通话专用播放引擎「先攒一小段再开播」的策略（第九轮）。
@@ -789,6 +795,32 @@ enum CallPlaybackPrime: Equatable {
 ///
 /// **攒不够也得开播**：短句可能整句还不到 400 毫秒。调用方在收到第一段时给
 /// `armDeadline()` 上弦、到点调 `flush()`，`say_end` 也调一次。
+///
+/// ## 开播之后：抖动缓冲（2026-10-19）
+///
+/// 离开局域网走 Tailscale DERP 中继时（RTT 330ms～1.3s、抖得厉害），播报会在
+/// 字中间卡一下。病根：网关按**实时**节奏往下推（`Player.play_stream` 20ms 一帧，
+/// 它要拿自己的发送进度做回声闸 / 打断，不能提前发），手机这边来一段排一段，
+/// 队列里**零余量**——网络晚到一下，播放节点就饿空了，耳朵里就是一个缝；
+/// 晚到的那几帧随后一股脑涌来，接着念。局域网上抖动小，听不出来。
+///
+/// 所以开播之后这个类也管「攒一点余量再放」，**两条播放路共用**（主 rig 用
+/// `streaming()` 造一个开播过的，跳过探针 B 那一下）：
+///
+/// - **什么时候攒**：每句开头（`beginUtterance()`），和一句中间播放队列被饿空
+///   的时候（`accept` 时调用方报的 `queuedBytes` 为 0——断供，记一次 `underruns`）。
+/// - **攒到什么时候**：队列里排着的 + 手里攒着的够 `cushionMilliseconds`；或者
+///   离第一段被压住已经过了 `holdDeadlineMilliseconds`（网络慢得赶不上实时，
+///   也得让它念，不然就成了一直不出声）；或者这一句封口了（`seal()`，`say_end`
+///   ——短句、句尾不许卡在手里）。
+/// - **放的时候**：攒着的合成一段一次排进去（`.release`），之后照常来一段排一段。
+///
+/// **代价**：每句开头多等 ≤ 200 毫秒；每次断供之后多等 ≤ 200 毫秒——本来就是
+/// 一个缝，把它拉长一点换后面不再一卡一卡。
+///
+/// **「队列里排着多少」由调用方报**（`PlaybackQueueDepth`，按 `.dataPlayedBack`
+/// 回调减）：这个类在调用方的串行队列上跑，回调在引擎自己的线程上来，账得单独
+/// 加锁记。调用方报不出来（nil）就当不知道，不判断供——退回以前的逐段直排。
 struct CallPlaybackPrimer: Equatable {
     /// 8k / 16bit / mono：一毫秒 16 字节。和 `PlaybackTally.bytesPerMillisecond` 同源。
     static let bytesPerMillisecond = 16
@@ -798,6 +830,17 @@ struct CallPlaybackPrimer: Equatable {
     /// 同一个数，给 `asyncAfter` 用的秒。
     static var primeSeconds: Double { Double(primeMilliseconds) / 1000 }
 
+    /// 开播之后，每句开头 / 断供之后要攒出多少余量才放（2026-10-19）。
+    ///
+    /// 200 毫秒：DERP 上一次「晚到」通常是一两百毫秒的量级；再大的抖动（1 秒以上）
+    /// 靠这点余量也盖不住，而每句开头多等的就是这个数，再加就能听出「慢半拍」了。
+    static let cushionMilliseconds = 200
+    static var cushionBytes: Int { cushionMilliseconds * bytesPerMillisecond }
+    /// 从第一段被压住起，最多攒多久就得放（2026-10-19）。网络慢于实时、怎么也攒
+    /// 不够 200 毫秒的时候，靠它保证慢慢来的音频照样一段一段念出来。
+    static let holdDeadlineMilliseconds = 300
+    static var holdDeadlineSeconds: Double { Double(holdDeadlineMilliseconds) / 1000 }
+
     /// `player.play()` 已经调过了。**这是引擎级的状态，不是一句一清的**：
     /// 一通电话里的第二句不用再攒一次，那台引擎早就在渲染了。
     private(set) var started = false
@@ -806,19 +849,142 @@ struct CallPlaybackPrimer: Equatable {
     /// 那条「攒不够也要开播」的死线已经排过了。一台引擎只排一次。
     private(set) var deadlineArmed = false
 
-    mutating func accept(_ pcm: Data) -> CallPlaybackPrime {
-        if started { return .stream(pcm) }
+    // ── 开播之后的抖动缓冲（2026-10-19）──
+    /// 开播之后又在攒（一句开头 / 断供之后）。
+    private(set) var rebuffering = false
+    /// 这一轮第一段被压住的时刻（调用方的时钟，`systemUptime`）。
+    private(set) var rebufferSince: TimeInterval?
+    /// 第几轮攒。死线闹钟按它认人：上一轮的闹钟晚到了，不许把这一轮提前放掉。
+    private(set) var rebufferCycle = 0
+    /// 这一轮的死线闹钟排过了。
+    private(set) var rebufferDeadlineArmed = false
+    /// 这一句封口了（`say_end`）：后面不会再有音频，不攒、不判断供。
+    private(set) var sealed = false
+    /// 这一句已经有音频放出去过了。断供只在这之后才算——一句开头那次攒是计划内的。
+    private(set) var streamedThisUtterance = false
+    /// 这一句播放队列被网络饿空了几次。
+    private(set) var underruns = 0
+    /// 上一次打「断供」日志的时刻（节流用）。
+    private var lastUnderrunLog: TimeInterval?
+    /// 「断供」日志最多多久打一次。
+    static let underrunLogIntervalSeconds: Double = 5
+
+    /// 主 rig 用的：不走探针 B 那一下开播形状，一上来就是「开播过」的状态，
+    /// 只用抖动缓冲那一半。
+    static func streaming() -> CallPlaybackPrimer {
+        var primer = CallPlaybackPrimer()
+        primer.started = true
+        return primer
+    }
+
+    /// `queuedBytes`：此刻播放节点里排着、硬件还没播完的字节数（`PlaybackQueueDepth`），
+    /// nil = 不知道。`now`：调用方的单调时钟，死线用。两个都只在开播之后有用。
+    mutating func accept(
+        _ pcm: Data, queuedBytes: Int? = nil, now: TimeInterval = 0
+    ) -> CallPlaybackPrime {
+        guard started else {
+            pending.append(pcm)
+            pendingBytes += pcm.count
+            guard pendingBytes >= Self.primeBytes else { return .hold }
+            return startNow()
+        }
+        if !rebuffering {
+            // 一句念到一半，队列空了：网络没跟上，硬件已经在出空白了。
+            guard !sealed, streamedThisUtterance, let queuedBytes, queuedBytes <= 0 else {
+                streamedThisUtterance = true
+                return .stream(pcm)
+            }
+            underruns += 1
+            beginRebuffer()
+        }
         pending.append(pcm)
         pendingBytes += pcm.count
-        guard pendingBytes >= Self.primeBytes else { return .hold }
-        return startNow()
+        if rebufferSince == nil { rebufferSince = now }
+        return releaseIfReady(queuedBytes: queuedBytes ?? 0, now: now)
     }
 
     /// 死线到了 / `say_end` 了 / 通话要结束了：攒着的立刻开播，别再等。
     /// 没攒到东西或者早开播过了就 `.hold`（调用方什么都不用做）。
+    ///
+    /// 开播之后再调（2026-10-19）：抖动缓冲攒着的也立刻放（`.release`）。
     mutating func flush() -> CallPlaybackPrime {
-        guard !started, !pending.isEmpty else { return .hold }
-        return startNow()
+        guard !pending.isEmpty else { return .hold }
+        guard started else { return startNow() }
+        return releaseNow()
+    }
+
+    /// 新的一句开念（`say_start`）。开播过的话先攒一点余量再放（2026-10-19）。
+    /// 还没开播（通话专用引擎第一段）不动——那边本来就在攒 400 毫秒。
+    mutating func beginUtterance() {
+        sealed = false
+        streamedThisUtterance = false
+        underruns = 0
+        guard started, !rebuffering else { return }
+        beginRebuffer()
+    }
+
+    /// 这一句封口了（`say_end`）：攒着的立刻放，后面不攒（2026-10-19）。
+    /// 还没开播的话和 `flush()` 一样，直接开播。
+    mutating func seal() -> CallPlaybackPrime {
+        sealed = true
+        return flush()
+    }
+
+    /// 这一轮的死线该不该排。返回这一轮的编号，到点了拿它来调 `deadlinePassed`；
+    /// 不在攒 / 这一轮已经排过就 nil（2026-10-19）。
+    mutating func armRebufferDeadline() -> Int? {
+        guard rebuffering, !rebufferDeadlineArmed else { return nil }
+        rebufferDeadlineArmed = true
+        return rebufferCycle
+    }
+
+    /// 死线闹钟响了。还是同一轮、还在攒、手里有东西才放（2026-10-19）。
+    mutating func deadlinePassed(cycle: Int) -> CallPlaybackPrime {
+        guard rebuffering, cycle == rebufferCycle, !pending.isEmpty else { return .hold }
+        return releaseNow()
+    }
+
+    /// 这一次断供该不该打日志（节流，2026-10-19）。
+    mutating func underrunLogDue(now: TimeInterval) -> Bool {
+        if let last = lastUnderrunLog, now - last < Self.underrunLogIntervalSeconds { return false }
+        lastUnderrunLog = now
+        return true
+    }
+
+    /// 攒着的这些交出去，不播（引擎停了，调用方要把它们挪去 stash；2026-10-19）。
+    mutating func takePending() -> [Data] {
+        let held = pending
+        pending = []
+        pendingBytes = 0
+        rebufferSince = nil
+        return held
+    }
+
+    private mutating func beginRebuffer() {
+        rebuffering = true
+        rebufferSince = nil
+        rebufferCycle += 1
+        rebufferDeadlineArmed = false
+    }
+
+    private mutating func releaseIfReady(queuedBytes: Int, now: TimeInterval) -> CallPlaybackPrime {
+        let buffered = max(0, queuedBytes) + pendingBytes
+        let waited = now - (rebufferSince ?? now)
+        guard sealed || buffered >= Self.cushionBytes || waited >= Self.holdDeadlineSeconds
+        else { return .hold }
+        return releaseNow()
+    }
+
+    private mutating func releaseNow() -> CallPlaybackPrime {
+        rebuffering = false
+        rebufferSince = nil
+        streamedThisUtterance = true
+        var joined = Data()
+        joined.reserveCapacity(pendingBytes)
+        for chunk in pending { joined.append(chunk) }
+        pending = []
+        pendingBytes = 0
+        return .release(joined)
     }
 
     /// 这一句作废了（用户按住打断、服务端 `say_abort`）：还攒着没开播的那一段
@@ -833,6 +999,9 @@ struct CallPlaybackPrimer: Equatable {
         let dropped = pendingBytes
         pending = []
         pendingBytes = 0
+        // 抖动缓冲那一轮也作废：攒着的没了，下一句开头会重新攒（2026-10-19）。
+        rebuffering = false
+        rebufferSince = nil
         return dropped
     }
 
@@ -845,12 +1014,47 @@ struct CallPlaybackPrimer: Equatable {
 
     private mutating func startNow() -> CallPlaybackPrime {
         started = true
+        streamedThisUtterance = true
         var joined = Data()
         joined.reserveCapacity(pendingBytes)
         for chunk in pending { joined.append(chunk) }
         pending = []
         pendingBytes = 0
         return .start(joined)
+    }
+}
+
+/// 播放节点里排着、硬件还没播完的字节数（2026-10-19，抖动缓冲用）。
+///
+/// **为什么不直接拿 `PlaybackTally` 的「排进 − 播出」**：那本账是**一句一清**的
+/// （`say_start` 就清零），而上一句的尾巴这时候常常还在播，它的 `.dataPlayedBack`
+/// 回调会记到新一句头上——减出来的数是错的，会把「还排着上一句的尾巴」误读成
+/// 「队列空了」。这里不按句清，只在调用方真的把播放节点清空（`player.stop()`、
+/// 换引擎）时 `reset()`；`stop()` 会把没播的 buffer 的回调立刻打回来，那些回调
+/// 带着上一代的编号，认出来扔掉，不会把新一代的账减成负数。
+///
+/// 回调在引擎自己的线程上来，调用方用锁包着它；锁里只有加减，不碰任何引擎 API
+/// （`notePlayedBack` 那段 AB-BA 死锁的教训）。
+struct PlaybackQueueDepth: Equatable {
+    private(set) var generation = 0
+    private(set) var bytes = 0
+
+    /// 排进去了一块。返回这一块的代号，回调时原样交回来。
+    mutating func scheduled(_ count: Int) -> Int {
+        bytes += count
+        return generation
+    }
+
+    /// 硬件播完了一块（`.dataPlayedBack`）。上一代的回调不算。
+    mutating func playedBack(_ count: Int, generation: Int) {
+        guard generation == self.generation else { return }
+        bytes = max(0, bytes - count)
+    }
+
+    /// 播放节点被清空了（`player.stop()` / 换引擎）：从零记，之前排的那些的回调一律不认。
+    mutating func reset() {
+        generation += 1
+        bytes = 0
     }
 }
 
@@ -1349,6 +1553,9 @@ struct PlaybackTally: Equatable {
     /// 「实际播出 160 帧 / 应播 160 帧」在整句才念了 20 毫秒时就打了出来，
     /// 而真正的 16000 帧还在后头。只有 `say_end` 之后这个比较才有意义。
     private(set) var sealed = false
+    /// 这一句念到一半播放队列被网络饿空了几次（2026-10-19，抖动缓冲那边报上来的）。
+    /// 每一次都是耳朵里一个缝；不为 0 就去看那段时间的网络（DERP 中继、RTT）。
+    private(set) var underruns = 0
 
     /// 排进队列的采样帧数。8k/16bit/mono：两字节一帧。
     var scheduledFrames: Int { scheduled / 2 }
@@ -1372,6 +1579,7 @@ struct PlaybackTally: Equatable {
         drainReported = false
     }
 
+    mutating func noteUnderrun() { underruns += 1 }
     mutating func addReceived(_ bytes: Int) { received += bytes }
     mutating func addScheduled(_ bytes: Int) { scheduled += bytes }
     mutating func addStashed(_ bytes: Int) { stashed += bytes }
@@ -1424,7 +1632,12 @@ struct PlaybackTally: Equatable {
     func drainSummary() -> String {
         "这句「\(TextPreview.short(text, limit: 20))」的音频硬件播完了："
             + "实际播出 \(playedFrames) 帧 / 应播 \(scheduledFrames) 帧"
-            + "（≈\(Self.ms(scheduled)) 毫秒）"
+            + "（≈\(Self.ms(scheduled)) 毫秒）" + underrunNote
+    }
+
+    /// 断供那一小句。没断过就是空串，不往日志里塞噪音。
+    private var underrunNote: String {
+        underruns > 0 ? "，中途网络断供 \(underruns) 次（每次重新攒了一点余量再放）" : ""
     }
 
     private static func ms(_ bytes: Int) -> Int { bytes / bytesPerMillisecond }
@@ -1442,6 +1655,7 @@ struct PlaybackTally: Equatable {
             // 带「此刻」两个字是因为 say_end 时音频通常才刚开始播，这个数偏小是
             // 正常的；定案看队列排空时那行 `drainSummary()`。
             + "硬件实际播出 \(playedFrames) 帧 / 应播 \(scheduledFrames) 帧（此刻）"
+            + underrunNote
         if received == 0 {
             return head + "——一个下行音频帧都没收到，声音断在服务端或连接上"
                 + "（去网关日志看那一句的「这句念完 合成字节/发出帧」）"

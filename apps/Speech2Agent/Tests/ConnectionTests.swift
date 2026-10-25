@@ -195,3 +195,23 @@ final class AudioBackpressureTests: XCTestCase {
     }
 }
 
+/// 断线横幅在重连后撤掉，但只撤断线那条（2026-10-19）。
+final class DisconnectBannerTests: XCTestCase {
+    func testReconnectClearsTheBannerTheDisconnectRaised() {
+        XCTAssertTrue(DisconnectBanner.clearsOnReconnect(
+            serverError: DisconnectBanner.callDropped, raised: DisconnectBanner.callDropped))
+    }
+
+    func testReconnectLeavesAnUnrelatedErrorAlone() {
+        // 断线之后又来了一条别的错误，把断线横幅顶掉了：重连不该把它也抹了。
+        XCTAssertFalse(DisconnectBanner.clearsOnReconnect(
+            serverError: "额度用完了", raised: DisconnectBanner.callDropped))
+        // 根本没因为断线挂过横幅。
+        XCTAssertFalse(DisconnectBanner.clearsOnReconnect(serverError: "额度用完了", raised: nil))
+    }
+
+    func testNothingToClear() {
+        XCTAssertFalse(DisconnectBanner.clearsOnReconnect(serverError: nil, raised: DisconnectBanner.callDropped))
+        XCTAssertFalse(DisconnectBanner.clearsOnReconnect(serverError: nil, raised: nil))
+    }
+}

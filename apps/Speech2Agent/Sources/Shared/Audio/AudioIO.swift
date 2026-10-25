@@ -235,6 +235,19 @@ final class AudioIO: @unchecked Sendable {
     private let watchdog = OSAllocatedUnfairLock(initialState: CallPlaybackWatchdog())
     /// 引擎的起停全在这条队列上。理由见 `start()`。
     private let queue = DispatchQueue(label: "audio-io")
+    /// 下行这一路（`play` / `beginUtterance` / `utteranceSummary` / `flushPlayback`）
+    /// 由调用方排在这条串行队列上调（`AppModel.playbackLane` 就是它，B1：主线程不碰
+    /// 播放引擎）。放在这儿是因为抖动缓冲的死线闹钟也得排回同一条队列：排到 `queue`
+    /// 上的话，闹钟放出来的那一段和 `play()` 同时在排，先后就乱了（2026-10-19）。
+    let downlinkLane = DispatchQueue(label: "app-playback-lane", qos: .userInitiated)
+    /// 主 rig 的抖动缓冲（2026-10-19）：每句开头、播放队列被网络饿空之后先攒一点
+    /// 余量再放。规则在 `CallPlaybackPrimer`（和通话专用引擎共用一套）。
+    /// 只在 `downlinkLane` 上做决定；锁是给 `prepareForNewCall` 那几条别的队列上的
+    /// 清空路径用的。
+    private let mainPrimer = OSAllocatedUnfairLock(initialState: CallPlaybackPrimer.streaming())
+    /// 主 rig 播放节点里排着、硬件还没播完的字节（2026-10-19）。为什么不拿
+    /// `playbackTally` 减见 `PlaybackQueueDepth`。`.dataPlayedBack` 回调里减。
+    private let mainDepth = OSAllocatedUnfairLock(initialState: PlaybackQueueDepth())
 
     // 下面这几个只在 `queue` 上读写，所以是裸的。
     /// 造过几个引擎实例了。观察者按它认人，日志里也带着，真机上一眼看得出
@@ -902,6 +915,8 @@ final class AudioIO: @unchecked Sendable {
                 old.inputNodeIfAllowed(context: "rebuildEngine 换实例前摘 tap")?.removeTap(onBus: 0)
             }
             old.player.stop()
+            // 换实例：旧节点里排着的都没了，抖动缓冲的队列账从零记（2026-10-19）。
+            mainDepth.withLock { $0.reset() }
             #if os(iOS)
             old.keepAlivePlayer.stop()
             #endif
@@ -1175,6 +1190,7 @@ final class AudioIO: @unchecked Sendable {
             return
         }
         rig.player.stop()
+        mainDepth.withLock { $0.reset() }
         rig.engine.stop()
         do {
             rig.engine.prepare()
@@ -1305,8 +1321,15 @@ final class AudioIO: @unchecked Sendable {
             requestRepair(reason: "通话刚结束，报告音频退回普通播放")
             return
         }
-        let submission = engine.accept(pcm) { [weak self] frames in
+        let now = ProcessInfo.processInfo.systemUptime
+        let underrunsBefore = engine.underruns
+        let submission = engine.accept(pcm, now: now) { [weak self] frames in
             self?.notePlayedBack(frames: frames)
+        }
+        if engine.underruns > underrunsBefore {
+            noteDownlinkUnderrun(
+                path: "通话专用引擎", count: engine.underruns, logDue: engine.underrunLogDue(now: now)
+            )
         }
         switch submission {
         case .scheduled(let bytes):
@@ -1316,16 +1339,76 @@ final class AudioIO: @unchecked Sendable {
             playbackTally.withLock { $0.flushed(bytes) }
         case .held:
             if !fromStash { playbackTally.withLock { $0.addStashed(pcm.count) } }
-            guard engine.armPrimeDeadline() else { return }
-            queue.asyncAfter(deadline: .now() + CallPlaybackPrimer.primeSeconds) { [self] in
-                flushCallPrime(
-                    reason: "攒够 \(CallPlaybackPrimer.primeMilliseconds) 毫秒那条死线到了"
-                )
+            if engine.armPrimeDeadline() {
+                queue.asyncAfter(deadline: .now() + CallPlaybackPrimer.primeSeconds) { [self] in
+                    flushCallPrime(
+                        reason: "攒够 \(CallPlaybackPrimer.primeMilliseconds) 毫秒那条死线到了"
+                    )
+                }
+            } else if let cycle = engine.armRebufferDeadline() {
+                // 开播之后的抖动缓冲（2026-10-19）：网络慢得攒不够也得到点就放。
+                // 同在 `queue` 上，和 `routeToCallPlayback` 不会抢先后。
+                queue.asyncAfter(deadline: .now() + CallPlaybackPrimer.holdDeadlineSeconds) { [self] in
+                    releaseCallRebuffer(cycle: cycle)
+                }
             }
         case .engineDead(let why):
             claimRescueNow(why: why)
         }
     }
+
+    /// 通话专用引擎抖动缓冲那一轮的死线到了（2026-10-19）。只在 `queue` 上调。
+    private func releaseCallRebuffer(cycle: Int) {
+        guard let engine = callRig else { return }
+        let submission = engine.rebufferDeadlinePassed(cycle: cycle) { [weak self] frames in
+            self?.notePlayedBack(frames: frames)
+        }
+        switch submission {
+        case .scheduled(let bytes):
+            playbackTally.withLock { $0.flushed(bytes) }
+        case .held:
+            break
+        case .engineDead(let why):
+            claimRescueNow(why: why)
+        }
+    }
+
+    /// `say_end`：通话专用引擎这一句封口，攒着的立刻放（2026-10-19）。只在 `queue` 上调。
+    ///
+    /// 还没开播的话就是以前那一下 `flushCallPrime`——整句还不到 400 毫秒的短句，
+    /// 攒着的那点音频等不到死线就没人放它出来。
+    private func sealCallPlayback() {
+        guard let engine = callRig else { return }
+        let submission = engine.seal { [weak self] frames in
+            self?.notePlayedBack(frames: frames)
+        }
+        switch submission {
+        case .scheduled(let bytes):
+            AppLog.info("通话专用播放引擎：say_end，这一句到此为止，把攒着的 \(bytes) 字节一次排进去")
+            playbackTally.withLock { $0.flushed(bytes) }
+        case .held:
+            break
+        case .engineDead(let why):
+            claimRescueNow(why: why)
+        }
+    }
+    #endif
+
+    /// 下行播放队列被网络饿空了一次（2026-10-19）。账记进这一句的 `PlaybackTally`
+    /// （say_end 那行和整句播完那行会带上次数）；日志按 `logDue` 节流，网络烂的时候
+    /// 不至于每秒刷几行。
+    private func noteDownlinkUnderrun(path: String, count: Int, logDue: Bool) {
+        playbackTally.withLock { $0.noteUnderrun() }
+        guard logDue else { return }
+        AppLog.warn(
+            "下行断供（\(path)）：一句念到一半播放队列被网络饿空了，耳朵里已经有一个缝"
+            + "——先攒 \(CallPlaybackPrimer.cushionMilliseconds) 毫秒余量"
+            + "（最多等 \(CallPlaybackPrimer.holdDeadlineMilliseconds) 毫秒）再放。"
+            + "这句第 \(count) 次；同类日志 \(Int(CallPlaybackPrimer.underrunLogIntervalSeconds)) 秒内只打一条，"
+            + "总数看 say_end 那行账"
+        )
+    }
+    #if os(iOS)
 
     /// 攒着的那点音频别再等了，现在就开播。死线到了、`say_end` 了都会调。
     /// 只在 `queue` 上调。
@@ -3106,15 +3189,71 @@ final class AudioIO: @unchecked Sendable {
         }
         #endif
         guard let rig, rig.engine.isRunning, rig.player.isPlaying else {
+            // 抖动缓冲手里攒着的比这一段早，先挪进 stash，补播时先后才对（2026-10-19）。
+            for held in mainPrimer.withLock({ $0.takePending() }) {
+                stashForPlayback(held, alreadyCounted: true)
+            }
             stashForPlayback(pcm)
             requestRepair(reason: "要播音频但引擎没在跑")
             return
         }
-        schedule(pcm, on: rig)
+        scheduleThroughJitterBuffer(pcm, on: rig)
+    }
+
+    /// 主 rig：经过抖动缓冲再排（2026-10-19，规则见 `CallPlaybackPrimer`）。
+    /// 只在 `downlinkLane` 上调。
+    private func scheduleThroughJitterBuffer(_ pcm: Data, on rig: Rig) {
+        let now = ProcessInfo.processInfo.systemUptime
+        let queued = mainDepth.withLock { $0.bytes }
+        let (prime, underrun, cycle) = mainPrimer.withLock {
+            primer -> (CallPlaybackPrime, (count: Int, logDue: Bool)?, Int?) in
+            let before = primer.underruns
+            let prime = primer.accept(pcm, queuedBytes: queued, now: now)
+            let underrun = primer.underruns > before
+                ? (count: primer.underruns, logDue: primer.underrunLogDue(now: now)) : nil
+            let cycle = prime == .hold ? primer.armRebufferDeadline() : nil
+            return (prime, underrun, cycle)
+        }
+        if let underrun {
+            noteDownlinkUnderrun(path: "主 rig", count: underrun.count, logDue: underrun.logDue)
+        }
+        switch prime {
+        case .hold:
+            // 攒着的记在「还压着」名下，放出来时按补播挪进「排进队列」。
+            playbackTally.withLock { $0.addStashed(pcm.count) }
+        case .stream(let data):
+            schedule(data, on: rig)
+        case .start(let data), .release(let data):
+            schedule(data, on: rig, fromStash: true)
+        }
+        if let cycle {
+            downlinkLane.asyncAfter(deadline: .now() + CallPlaybackPrimer.holdDeadlineSeconds) {
+                [weak self] in self?.releaseMainRebuffer(cycle: cycle)
+            }
+        }
+    }
+
+    /// 主 rig 抖动缓冲那一轮的死线到了：网络慢得攒不够，也得把攒着的放出去
+    /// （2026-10-19）。在 `downlinkLane` 上跑，和 `play()` 不抢先后。
+    private func releaseMainRebuffer(cycle: Int) {
+        guard case .release(let data) = mainPrimer.withLock({ $0.deadlinePassed(cycle: cycle) })
+        else { return }
+        releaseMainHeld(data)
+    }
+
+    /// 主 rig 抖动缓冲放出来的一段：引擎在跑就排，停了就退回 stash 等补播。
+    private func releaseMainHeld(_ data: Data) {
+        guard let rig, rig.engine.isRunning, rig.player.isPlaying else {
+            stashForPlayback(data, alreadyCounted: true)
+            requestRepair(reason: "抖动缓冲要放音频但引擎没在跑")
+            return
+        }
+        schedule(data, on: rig, fromStash: true)
     }
 
     /// 引擎没在跑，这一段先压进 stash，账一起记上。
-    private func stashForPlayback(_ pcm: Data) {
+    /// `alreadyCounted`：抖动缓冲攒着时已经记过「还压着」了，别记两遍（2026-10-19）。
+    private func stashForPlayback(_ pcm: Data, alreadyCounted: Bool = false) {
         // 挤掉的那一段**要单独记一笔**：它是永久丢失的声音，和"还压着"
         // 完全是两回事。以前这一下是静默的 `removeFirst()`。
         let dropped = stash.withLock { buf -> Int in
@@ -3124,7 +3263,7 @@ final class AudioIO: @unchecked Sendable {
             return dropped
         }
         playbackTally.withLock { tally in
-            tally.addStashed(pcm.count)
+            if !alreadyCounted { tally.addStashed(pcm.count) }
             if dropped > 0 { tally.addDropped(dropped) }
         }
     }
@@ -3139,6 +3278,13 @@ final class AudioIO: @unchecked Sendable {
         // 新的一句：上一句的副本放掉（内存），看门狗重新上弦。
         recording.withLock { $0.reset() }
         watchdog.withLock { $0.reset() }
+        // 抖动缓冲：这一句开头先攒一点余量再放（2026-10-19，`CallPlaybackPrimer`）。
+        // 两条路都告诉一声，谁在接这一句的音频谁用得上；通话那边排到 `queue` 上，
+        // 和随后的 `routeToCallPlayback` 同序。
+        mainPrimer.withLock { $0.beginUtterance() }
+        #if os(iOS)
+        queue.async { [self] in callRig?.beginUtterance() }
+        #endif
     }
 
     /// 一句念完了（收到 `say_end`）。返回那一行账，由 `AppModel` 打进日志。
@@ -3148,9 +3294,13 @@ final class AudioIO: @unchecked Sendable {
     /// 不用在两个子系统之间来回跳。
     func utteranceSummary() -> String {
         #if os(iOS)
-        // 整句还不到 400 毫秒的短句，攒着的那点音频等不到死线就没人放它出来。
-        queue.async { [self] in flushCallPrime(reason: "say_end：这一句到此为止") }
+        // 整句还不到 400 毫秒的短句，攒着的那点音频等不到死线就没人放它出来；
+        // 抖动缓冲攒着的句尾也一样（2026-10-19）。
+        queue.async { [self] in sealCallPlayback() }
         #endif
+        // 主 rig 的抖动缓冲：句尾攒着的立刻放（2026-10-19）。要排在下面 `seal()` 之前，
+        // 「排进队列」的账里才有它，不然整句播完那行会在句尾之前就打出来。
+        if case .release(let data) = mainPrimer.withLock({ $0.seal() }) { releaseMainHeld(data) }
         // `say_end` = 这一句的音频不会再多了。封了口，「播出帧 ≥ 排进队列的帧」
         // 才真的等于整句播完（理由见 `PlaybackTally.sealed`）。
         let drainedAlready = playbackTally.withLock { $0.seal() }
@@ -3195,6 +3345,8 @@ final class AudioIO: @unchecked Sendable {
     private func schedule(_ pcm: Data, on rig: Rig, fromStash: Bool = false) {
         guard let buffer = Self.pcmBuffer(pcm, format: playFormat) else { return }
         let samples = Int(buffer.frameLength)
+        // 抖动缓冲的队列账（2026-10-19）：排之前先记上，回调可能比这行之后的代码先跑。
+        let depthGeneration = mainDepth.withLock { $0.scheduled(samples * 2) }
         // **`.dataPlayedBack` 不是随手选的**：默认的 `.dataConsumed` 只说明
         // 播放节点把数据交出去了，而这次的 bug 恰恰是「交出去了、没人渲染」。
         // 只有 `.dataPlayedBack` 是硬件那一侧回来的，它一响就证明这块音频
@@ -3202,6 +3354,7 @@ final class AudioIO: @unchecked Sendable {
         rig.player.scheduleBuffer(
             buffer, at: nil, options: [], completionCallbackType: .dataPlayedBack
         ) { [weak self] _ in
+            self?.mainDepth.withLock { $0.playedBack(samples * 2, generation: depthGeneration) }
             self?.notePlayedBack(frames: samples)
         }
         playbackTally.withLock { tally in
@@ -3279,12 +3432,17 @@ final class AudioIO: @unchecked Sendable {
         if dropped > 0 {
             AppLog.info("打断播放：扔掉 stash 里还没播的 \(dropped) 字节（用户开口了）")
         }
+        // 主 rig 抖动缓冲攒着还没放的也作废（2026-10-19）。通话里也清：那时它本该是空的，
+        // 清一下不碰引擎。
+        let held = mainPrimer.withLock { $0.discardPending() }
+        if held > 0 { AppLog.info("打断播放：扔掉抖动缓冲里攒着没放的 \(held) 字节") }
         if inCall { return }
         guard let rig, rig.engine.isRunning else {
             requestRepair(reason: "要打断播放但引擎停着")
             return
         }
         rig.player.stop()
+        mainDepth.withLock { $0.reset() }
         rig.player.play()
     }
 
@@ -3300,6 +3458,7 @@ final class AudioIO: @unchecked Sendable {
         staleCallAudio.withLock { $0.close() }
         recording.withLock { $0.reset() }
         watchdog.withLock { $0.reset() }
+        mainPrimer.withLock { _ = $0.discardPending() }
         queue.async { [self] in
             let dropped = drainStash().reduce(0) { $0 + $1.count }
             #if os(iOS)
@@ -3318,11 +3477,13 @@ final class AudioIO: @unchecked Sendable {
         staleCallAudio.withLock { $0.close() }
         recording.withLock { $0.reset() }
         watchdog.withLock { $0.reset() }
+        mainPrimer.withLock { _ = $0.discardPending() }
         queue.async { [self] in
             let dropped = drainStash().reduce(0) { $0 + $1.count }
             var cleared = false
             if !callKitOwnsSession, let rig, rig.engine.isRunning, rig.player.isPlaying {
                 rig.player.stop()
+                mainDepth.withLock { $0.reset() }
                 rig.player.play()
                 cleared = true
             }
@@ -3823,8 +3984,12 @@ final class CallPlaybackEngine: @unchecked Sendable {
     private let engine = AVAudioEngine()
     private let player = AVAudioPlayerNode()
     private let format: AVAudioFormat
-    /// 攒帧策略。只在 `AudioIO.queue` 上读写。
+    /// 攒帧策略。只在 `AudioIO.queue` 上读写。开播之后还管抖动缓冲（2026-10-19）。
     private var primer = CallPlaybackPrimer()
+    /// 播放节点里排着、硬件还没播完的字节（2026-10-19，抖动缓冲判断供用）。
+    /// `.dataPlayedBack` 回调在引擎自己的线程上来，所以单独一把锁——这个类里
+    /// 唯一的锁，锁里只有加减。
+    private let depth = OSAllocatedUnfairLock(initialState: PlaybackQueueDepth())
 
     /// `sampleRate` 就是 `AudioIO.sampleRate`（8k）——和探针 B 用的一模一样。
     init?(sampleRate: Double) {
@@ -3844,9 +4009,34 @@ final class CallPlaybackEngine: @unchecked Sendable {
             + " mainMixer=\(engine.mainMixerNode.outputFormat(forBus: 0))"
     }
 
-    /// 一段下行 PCM 进来。
-    func accept(_ pcm: Data, onPlayed: @escaping (Int) -> Void) -> CallPlaybackSubmission {
-        submit(primer.accept(pcm), onPlayed: onPlayed)
+    /// 一段下行 PCM 进来。`now` 是抖动缓冲的死线时钟（`systemUptime`）。
+    func accept(
+        _ pcm: Data, now: TimeInterval, onPlayed: @escaping (Int) -> Void
+    ) -> CallPlaybackSubmission {
+        let queued = depth.withLock { $0.bytes }
+        return submit(primer.accept(pcm, queuedBytes: queued, now: now), onPlayed: onPlayed)
+    }
+
+    /// 这一句播放队列被网络饿空了几次（2026-10-19）。
+    var underruns: Int { primer.underruns }
+    func underrunLogDue(now: TimeInterval) -> Bool { primer.underrunLogDue(now: now) }
+
+    /// `say_start`：开播过的话，这一句开头先攒一点余量（2026-10-19）。
+    func beginUtterance() { primer.beginUtterance() }
+
+    /// `say_end`：攒着的立刻放（没开播的话就是开播），这一句不再攒（2026-10-19）。
+    func seal(onPlayed: @escaping (Int) -> Void) -> CallPlaybackSubmission {
+        submit(primer.seal(), onPlayed: onPlayed)
+    }
+
+    /// 抖动缓冲那一轮的死线：返回这一轮的编号，没在攒 / 排过了就 nil（2026-10-19）。
+    func armRebufferDeadline() -> Int? { primer.armRebufferDeadline() }
+
+    /// 抖动缓冲那一轮的死线到了（2026-10-19）。
+    func rebufferDeadlinePassed(
+        cycle: Int, onPlayed: @escaping (Int) -> Void
+    ) -> CallPlaybackSubmission {
+        submit(primer.deadlinePassed(cycle: cycle), onPlayed: onPlayed)
     }
 
     /// 别再等攒够了，现在就开播。
@@ -3863,6 +4053,7 @@ final class CallPlaybackEngine: @unchecked Sendable {
         primer.discardPending()
         guard primer.started else { return }
         player.stop()
+        depth.withLock { $0.reset() }
         player.play()
     }
 
@@ -3872,6 +4063,7 @@ final class CallPlaybackEngine: @unchecked Sendable {
             configObserver = nil
         }
         player.stop()
+        depth.withLock { $0.reset() }
         engine.stop()
     }
 
@@ -3923,7 +4115,9 @@ final class CallPlaybackEngine: @unchecked Sendable {
                 + "一步不差地照探针 B 走完了；\(diagnostics())"
             )
             return .scheduled(bytes)
-        case .stream(let pcm):
+        case .stream(let pcm), .release(let pcm):
+            // `.release`：抖动缓冲攒着的合成一段（2026-10-19）。引擎早就在渲染了，
+            // 和流式追加一样排进去就行。
             guard let bytes = schedule(pcm, onPlayed: onPlayed) else { return .held }
             return .scheduled(bytes)
         }
@@ -3932,10 +4126,14 @@ final class CallPlaybackEngine: @unchecked Sendable {
     private func schedule(_ pcm: Data, onPlayed: @escaping (Int) -> Void) -> Int? {
         guard let buffer = AudioIO.pcmBuffer(pcm, format: format) else { return nil }
         let frames = Int(buffer.frameLength)
+        let bytes = frames * 2
+        // 排之前先记上（2026-10-19）：回调可能比这行之后的代码先跑。
+        let generation = depth.withLock { $0.scheduled(bytes) }
         // `.dataPlayedBack` 是唯一能问到硬件那一侧的回调，看门狗判的就是它。
         player.scheduleBuffer(
             buffer, at: nil, options: [], completionCallbackType: .dataPlayedBack
-        ) { _ in
+        ) { [depth] _ in
+            depth.withLock { $0.playedBack(bytes, generation: generation) }
             onPlayed(frames)
         }
         return pcm.count

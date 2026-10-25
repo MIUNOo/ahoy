@@ -49,7 +49,10 @@ final class AppModel: ObservableObject {
     /// 现在这几样排到这一条串行队列上：顺序和以前一样（帧序、`say_abort` 在
     /// `say_end` 之前……全由同一条队列保证），卡住的也只是这条队列——声音没了，
     /// 界面还活着，退出 / 挂断照样立即生效。
-    private let playbackLane = DispatchQueue(label: "app-playback-lane", qos: .userInitiated)
+    ///
+    /// 这条队列归 `AudioIO` 所有（`downlinkLane`，2026-10-19）：抖动缓冲的死线闹钟
+    /// 也得排在它上面，和下行音频同序。
+    private var playbackLane: DispatchQueue { audio.downlinkLane }
     /// 终端里每条文字右边那个小喇叭（M7，用户明确要的）。走设备本地的
     /// `AVSpeechSynthesizer`，不碰 WS 协议、不走服务端 TTS —— 取舍写在
     /// `LocalSpeech` 的文件头里。
@@ -252,6 +255,9 @@ final class AppModel: ObservableObject {
     /// 这通电话里跟上行有关、挂在 `serverError` 上的那条横幅（App 自己的 5 秒体检、
     /// 网关 `error {code: no_audio}`）。取消静音时撤掉它（`MuteAlarm`，2026-10-15）。
     private var callUplinkAlarm: String?
+    /// 通话中断线时挂上的那条横幅。连接回来时撤掉它（`DisconnectBanner`，2026-10-19）。
+    /// 不跟着通话清：断线那一刻电话就挂了，重连在通话结束之后才来。
+    private var disconnectBanner: String?
     /// 这通电话的 5 秒上行体检过了没有。静音时体检暂停，取消静音时没过的从头再数。
     private var callCaptureVerified = false
     /// 这一通电话里网关报过的通话能力（`call_state.capabilities`）。nil = 还没听它说过。
@@ -568,6 +574,8 @@ final class AppModel: ObservableObject {
             AppLog.info("网关重启后连接已恢复")
             Task { @MainActor [weak self] in await self?.refreshGateway() }
         }
+        // 连接回来了：断线时挂的那条「通话已挂断」撤掉，不然它一直挂在会话页和
+        // 列表页顶上，看着像现在还断着。只撤那一条（2026-10-19）。
         if status == .connected {
             // 新网关握手后紧跟着报能力（`capabilities` 帧）；3 秒还没报就是老网关（2026-10-20）：
             // 本机识别用不了，设置页写「网关是旧版本」，别一直挂着「等连上网关」。
@@ -577,6 +585,11 @@ final class AppModel: ObservableObject {
                 AppLog.info("网关没报能力（老版本）：本机识别用不了，走火山")
                 self.gatewayCapabilities = []
             }
+            if DisconnectBanner.clearsOnReconnect(serverError: serverError, raised: disconnectBanner) {
+                AppLog.info("连接已恢复，撤掉断线横幅：\(serverError ?? "")")
+                serverError = nil
+            }
+            disconnectBanner = nil
         }
         #if os(iOS)
         if inCall {
@@ -584,7 +597,8 @@ final class AppModel: ObservableObject {
             case .waiting, .failed, .unauthorized:
                 // 服务端那头的通话状态随连接一起没了，重连上来是一条全新的会话。
                 // 留着一通永远不会有人应的电话在状态栏上是最差的结果。
-                serverError = "和 Mac 的连接断了，通话已挂断。"
+                serverError = DisconnectBanner.callDropped
+                disconnectBanner = DisconnectBanner.callDropped
                 hangUpCall(why: "WS 连接断了（\(status.label)）")
             case .connected, .connecting, .idle:
                 break

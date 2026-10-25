@@ -1493,6 +1493,201 @@ final class CallPlaybackPrimerTests: XCTestCase {
     }
 }
 
+/// 开播之后的抖动缓冲（2026-10-19）：离开局域网走 DERP 中继时播报字中间卡一下。
+/// 网关按实时节奏推、手机来一段排一段，队列零余量，网络晚到一下播放节点就饿空。
+/// 两条播放路（主 rig、通话专用引擎）共用这一套判断。
+final class PlaybackJitterBufferTests: XCTestCase {
+    private let frame = 320  // 20ms
+    private func chunk(_ bytes: Int, fill: UInt8 = 1) -> Data { Data(repeating: fill, count: bytes) }
+
+    /// 主 rig 一上来就是「开播过」：不走探针 B 那 400 毫秒。
+    func testTheMainRigPrimerStartsStreaming() {
+        var primer = CallPlaybackPrimer.streaming()
+        XCTAssertTrue(primer.started)
+        XCTAssertEqual(primer.accept(chunk(frame), queuedBytes: 0, now: 0), .stream(chunk(frame)))
+    }
+
+    /// 每句开头先攒够 200 毫秒，攒够了合成一段放。
+    func testAnUtteranceStartHoldsUntilTheCushionIsFull() {
+        var primer = CallPlaybackPrimer.streaming()
+        primer.beginUtterance()
+        let frames = CallPlaybackPrimer.cushionBytes / frame
+        for i in 0..<(frames - 1) {
+            XCTAssertEqual(primer.accept(chunk(frame), queuedBytes: 0, now: Double(i) * 0.02), .hold)
+        }
+        guard case .release(let joined) = primer.accept(chunk(frame), queuedBytes: 0, now: 0.2) else {
+            return XCTFail("攒够 200 毫秒就该放")
+        }
+        XCTAssertEqual(joined.count, CallPlaybackPrimer.cushionBytes)
+        XCTAssertEqual(primer.underruns, 0, "句头那次攒是计划内的，不算断供")
+        // 放出去之后照常一段一段排。
+        XCTAssertEqual(primer.accept(chunk(frame), queuedBytes: 3000, now: 0.22), .stream(chunk(frame)))
+    }
+
+    /// 上一句的尾巴还排着够多：句头不用干等。
+    func testAnUtteranceStartDoesNotWaitWhenThePlayerAlreadyHasACushion() {
+        var primer = CallPlaybackPrimer.streaming()
+        primer.beginUtterance()
+        XCTAssertEqual(
+            primer.accept(chunk(frame), queuedBytes: CallPlaybackPrimer.cushionBytes, now: 0),
+            .release(chunk(frame))
+        )
+    }
+
+    /// 一句念到一半队列空了：记一次断供，重新攒。
+    func testAnUnderrunMidUtteranceRebuffers() {
+        var primer = CallPlaybackPrimer.streaming()
+        primer.beginUtterance()
+        _ = primer.accept(chunk(CallPlaybackPrimer.cushionBytes), queuedBytes: 0, now: 0)
+        XCTAssertEqual(primer.accept(chunk(frame), queuedBytes: 1600, now: 0.1), .stream(chunk(frame)))
+        // 网络晚了，硬件把队列播空了。
+        XCTAssertEqual(primer.accept(chunk(frame, fill: 5), queuedBytes: 0, now: 1.0), .hold)
+        XCTAssertEqual(primer.underruns, 1)
+        XCTAssertTrue(primer.rebuffering)
+        // 攒着的时候不重复记断供。
+        XCTAssertEqual(primer.accept(chunk(frame), queuedBytes: 0, now: 1.02), .hold)
+        XCTAssertEqual(primer.underruns, 1)
+    }
+
+    /// 队列还有东西就不算断供：照常流式。
+    func testNoUnderrunWhileThePlayerStillHasAudio() {
+        var primer = CallPlaybackPrimer.streaming()
+        _ = primer.accept(chunk(frame), queuedBytes: 0, now: 0)
+        XCTAssertEqual(primer.accept(chunk(frame), queuedBytes: 160, now: 0.02), .stream(chunk(frame)))
+        XCTAssertEqual(primer.underruns, 0)
+    }
+
+    /// 网络慢于实时、怎么也攒不够：离第一段被压住 300 毫秒就放，慢慢来的照样念。
+    func testASlowTrickleIsReleasedAtTheDeadline() {
+        var primer = CallPlaybackPrimer.streaming()
+        primer.beginUtterance()
+        XCTAssertEqual(primer.accept(chunk(frame), queuedBytes: 0, now: 10.0), .hold)
+        XCTAssertEqual(primer.accept(chunk(frame), queuedBytes: 0, now: 10.15), .hold)
+        guard case .release(let joined) = primer.accept(chunk(frame), queuedBytes: 0, now: 10.31) else {
+            return XCTFail("到点就得放")
+        }
+        XCTAssertEqual(joined.count, frame * 3)
+    }
+
+    /// 后面一段都不来了：靠死线闹钟把攒着的放出去。上一轮的闹钟不许放这一轮。
+    func testTheDeadlineAlarmOnlyReleasesItsOwnRound() {
+        var primer = CallPlaybackPrimer.streaming()
+        primer.beginUtterance()
+        XCTAssertEqual(primer.accept(chunk(frame), queuedBytes: 0, now: 0), .hold)
+        guard let first = primer.armRebufferDeadline() else { return XCTFail("该排闹钟") }
+        XCTAssertNil(primer.armRebufferDeadline(), "一轮只排一个")
+        XCTAssertEqual(primer.deadlinePassed(cycle: first), .release(chunk(frame)))
+        XCTAssertEqual(primer.deadlinePassed(cycle: first), .hold, "放过了就没东西了")
+
+        // 断供，新一轮；上一轮的闹钟晚到，不许把这一轮提前放掉。
+        XCTAssertEqual(primer.accept(chunk(frame), queuedBytes: 0, now: 1), .hold)
+        XCTAssertEqual(primer.deadlinePassed(cycle: first), .hold)
+        guard let second = primer.armRebufferDeadline() else { return XCTFail("新一轮该排闹钟") }
+        XCTAssertNotEqual(first, second)
+        XCTAssertEqual(primer.deadlinePassed(cycle: second), .release(chunk(frame)))
+    }
+
+    /// `say_end` 封口：短句、句尾不许卡在手里；封口之后也不再判断供。
+    func testSealingFlushesWhatIsHeldAndStopsHolding() {
+        var primer = CallPlaybackPrimer.streaming()
+        primer.beginUtterance()
+        XCTAssertEqual(primer.accept(chunk(frame, fill: 3), queuedBytes: 0, now: 0), .hold)
+        XCTAssertEqual(primer.seal(), .release(chunk(frame, fill: 3)))
+        XCTAssertEqual(primer.seal(), .hold, "没东西可放")
+        XCTAssertEqual(primer.accept(chunk(frame), queuedBytes: 0, now: 5), .stream(chunk(frame)))
+        XCTAssertEqual(primer.underruns, 0)
+    }
+
+    /// 打断 / `say_abort`：攒着的扔掉，紧跟着的 `say_end` 不许把它放出去。
+    func testDiscardingDropsTheHeldAudio() {
+        var primer = CallPlaybackPrimer.streaming()
+        primer.beginUtterance()
+        _ = primer.accept(chunk(frame), queuedBytes: 0, now: 0)
+        XCTAssertEqual(primer.discardPending(), frame)
+        XCTAssertEqual(primer.seal(), .hold)
+    }
+
+    /// 通话专用引擎：第一段照旧攒 400 毫秒（探针 B 的开播形状），之后的句子走 200 毫秒的抖动缓冲。
+    func testTheCallEngineKeepsItsFirstPrimeThenRebuffersPerUtterance() {
+        var primer = CallPlaybackPrimer()
+        primer.beginUtterance()
+        XCTAssertFalse(primer.rebuffering, "还没开播：那 400 毫秒归开播形状管")
+        guard case .start = primer.accept(chunk(CallPlaybackPrimer.primeBytes), queuedBytes: 0, now: 0) else {
+            return XCTFail("攒够 400 毫秒开播")
+        }
+        _ = primer.seal()
+        primer.beginUtterance()
+        XCTAssertEqual(primer.accept(chunk(frame), queuedBytes: 0, now: 3), .hold)
+        XCTAssertTrue(primer.rebuffering)
+    }
+
+    /// 引擎停了：攒着的交出去挪进 stash，顺序不乱。
+    func testTakingPendingHandsOverTheHeldChunksInOrder() {
+        var primer = CallPlaybackPrimer.streaming()
+        primer.beginUtterance()
+        _ = primer.accept(chunk(frame, fill: 1), queuedBytes: 0, now: 0)
+        _ = primer.accept(chunk(frame, fill: 2), queuedBytes: 0, now: 0.02)
+        XCTAssertEqual(primer.takePending(), [chunk(frame, fill: 1), chunk(frame, fill: 2)])
+        XCTAssertEqual(primer.pendingBytes, 0)
+    }
+
+    /// 断供日志节流：5 秒内只打一条。
+    func testUnderrunLogsAreThrottled() {
+        var primer = CallPlaybackPrimer.streaming()
+        XCTAssertTrue(primer.underrunLogDue(now: 100))
+        XCTAssertFalse(primer.underrunLogDue(now: 103))
+        XCTAssertTrue(primer.underrunLogDue(now: 105.1))
+    }
+
+    /// 余量和死线：死线得比余量长（不然永远攒不满就放），而且都远在看门狗 1.5 秒之内。
+    func testTheCushionAndDeadlineConstants() {
+        XCTAssertEqual(CallPlaybackPrimer.cushionBytes, 3200, "8k / 16bit / mono 的 200 毫秒")
+        XCTAssertGreaterThan(CallPlaybackPrimer.holdDeadlineMilliseconds, CallPlaybackPrimer.cushionMilliseconds)
+        XCTAssertLessThan(CallPlaybackPrimer.holdDeadlineSeconds, CallPlaybackWatchdog.silenceSeconds)
+    }
+}
+
+/// 播放节点里还排着多少（2026-10-19）。`player.stop()` 会把没播的回调立刻打回来，
+/// 那些带着上一代编号，不许把新一代的账减掉。
+final class PlaybackQueueDepthTests: XCTestCase {
+    func testScheduledMinusPlayedBack() {
+        var depth = PlaybackQueueDepth()
+        let gen = depth.scheduled(640)
+        _ = depth.scheduled(320)
+        depth.playedBack(320, generation: gen)
+        XCTAssertEqual(depth.bytes, 640)
+    }
+
+    func testCallbacksFromBeforeAResetAreIgnored() {
+        var depth = PlaybackQueueDepth()
+        let old = depth.scheduled(3200)
+        depth.reset()
+        let new = depth.scheduled(320)
+        depth.playedBack(3200, generation: old)
+        XCTAssertEqual(depth.bytes, 320)
+        depth.playedBack(320, generation: new)
+        XCTAssertEqual(depth.bytes, 0)
+        depth.playedBack(320, generation: new)
+        XCTAssertEqual(depth.bytes, 0, "不减成负数")
+    }
+}
+
+/// 断供次数进 say_end 那行账（2026-10-19）。
+final class PlaybackTallyUnderrunTests: XCTestCase {
+    func testUnderrunsShowUpInTheSummaryOnlyWhenTheyHappened() {
+        var tally = PlaybackTally()
+        tally.begin(text: "你好")
+        tally.addReceived(3200)
+        tally.addScheduled(3200)
+        XCTAssertFalse(tally.summary().contains("断供"))
+        tally.noteUnderrun()
+        tally.noteUnderrun()
+        XCTAssertTrue(tally.summary().contains("断供 2 次"))
+        tally.begin(text: "下一句")
+        XCTAssertEqual(tally.underruns, 0, "一句一清")
+    }
+}
+
 /// 兜底的顺序。**顺序是真机结论定的**：探针 C（WAV + `AVAudioPlayer`）出过声，
 /// 所以能在通话里救就别挂电话——挂了用户得先听着电话断掉、再等整句重来。
 final class CallPlaybackRescuePolicyTests: XCTestCase {

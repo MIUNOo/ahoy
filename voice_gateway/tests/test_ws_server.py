@@ -481,6 +481,84 @@ class TestServerRoundTrip:
 
         assert opened == ["apns-1"]
 
+    async def test_a_closed_connection_is_logged_with_why_and_how_long(self, monkeypatch):
+        """断开要留一行日志（2026-10-19，远程连接不稳）：以前只记「连接建立」，
+        iOS 走 DERP 中继时通话每 ~42 秒断一次，看不出是谁关的、为什么。"""
+
+        async def until_closed(conn):
+            async for _ in conn.messages():
+                pass
+
+        monkeypatch.setattr(ws_server.settings, "ws_auth_token", "")
+        monkeypatch.setattr(ws_server, "run_session", until_closed)
+
+        with capture_logs() as logs:
+            server, url = await self._serve(_handle)
+            try:
+                async with websockets.connect(url) as client:
+                    await client.send(_hello(platform="ios"))
+                    await client.close(code=1000, reason="bye")
+
+                async def logged():
+                    while not any(e["event"] == "WS 连接关闭" for e in logs):
+                        await asyncio.sleep(0.01)
+
+                await asyncio.wait_for(logged(), 5)
+            finally:
+                server.close()
+                await server.wait_closed()
+
+        [entry] = [e for e in logs if e["event"] == "WS 连接关闭"]
+        assert entry["peer"].startswith("127.0.0.1:")
+        assert entry["platform"] == "ios"
+        assert entry["close_code"] == 1000
+        assert entry["close_reason"] == "bye"
+        assert entry["rcvd"] == "1000 bye"
+        assert entry["对端先关"] is True
+        assert isinstance(entry["时长秒"], float) and entry["时长秒"] >= 0
+
+
+class TestKeepalive:
+    """网关的 keepalive 要比库默认的 20/20 宽（2026-10-19，远程连接不稳）。"""
+
+    async def test_serve_forever_passes_an_explicit_lenient_keepalive(self, monkeypatch):
+        seen: dict = {}
+
+        class _Stop(Exception):
+            pass
+
+        class FakeServe:
+            def __init__(self, handler, host, port, **kwargs):
+                seen.update(kwargs)
+
+            async def __aenter__(self):
+                raise _Stop
+
+            async def __aexit__(self, *exc):
+                return False
+
+        class FakeDispatcher:
+            async def run_forever(self):
+                await asyncio.Future()
+
+        class FakeLedger:
+            def flush(self):
+                pass
+
+        monkeypatch.setattr(ws_server.settings, "volc_app_id", "app")
+        monkeypatch.setattr(ws_server.settings, "volc_access_token", "token")
+        monkeypatch.setattr(ws_server, "serve", FakeServe)
+        monkeypatch.setattr(ws_server, "event_hub", lambda: object())
+        monkeypatch.setattr(ws_server, "app_dispatcher", lambda *_: FakeDispatcher())
+        monkeypatch.setattr(ws_server, "process_ledger", lambda: FakeLedger())
+
+        with pytest.raises(_Stop):
+            await ws_server.serve_forever("127.0.0.1", 0)
+
+        assert seen == {"ping_interval": 20.0, "ping_timeout": 30.0}
+        # 超时要比间隔长：DERP 中继下 pong 晚到几秒是常态，不能一次没赶上就判死。
+        assert ws_server.WS_PING_TIMEOUT > ws_server.WS_PING_INTERVAL
+
 
 class TestCliArgs:
     """命令行只覆盖监听地址，其余仍走 .env。"""

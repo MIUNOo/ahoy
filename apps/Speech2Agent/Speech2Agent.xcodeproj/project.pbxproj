@@ -39,6 +39,7 @@
 		34592F346222242F75D3DEF0 /* SpeechRecognizerProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4117F2069C39B5106140FF17 /* SpeechRecognizerProvider.swift */; };
 		35FFDA5BB9FD13C3C3F7A838 /* ReadReceipts.swift in Sources */ = {isa = PBXBuildFile; fileRef = 07651BE49507E04E95B19C17 /* ReadReceipts.swift */; };
 		360C1671D5B4E602ECCD41CD /* TaskServerProbeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8F33AB82646CA8BCF92918A7 /* TaskServerProbeTests.swift */; };
+		3671C291353D4327B95C61E6 /* AudioBackpressure.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6D9DFDF37486269C7AF47D11 /* AudioBackpressure.swift */; };
 		3A364BCA7AB9D0D24F96FE13 /* DiffViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4F13AC4C269CEF588D482C92 /* DiffViews.swift */; };
 		3ABBD89892159FD283C597DC /* AudioPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA0B13857F2536F225D2C847 /* AudioPolicy.swift */; };
 		3F5142AFAC32E14446CF9D7E /* SayAbort.swift in Sources */ = {isa = PBXBuildFile; fileRef = EE6C5FB60A73CD3ADBEBCC2A /* SayAbort.swift */; };
@@ -154,6 +155,7 @@
 		D9C726EFED8FC57D33331189 /* Speech2AgentApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 31D5BB3C505D765F6844F113 /* Speech2AgentApp.swift */; };
 		DC6A1F131CB80A0DA5BAC290 /* SessionListing.swift in Sources */ = {isa = PBXBuildFile; fileRef = D67D530627E57DCB8B378FF3 /* SessionListing.swift */; };
 		DD8A555D43F4E5DFB5C61B86 /* SessionListingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FD763C5D50662E147874C2E0 /* SessionListingTests.swift */; };
+		DDFD9B917239FC93A982B289 /* AudioBackpressure.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6D9DFDF37486269C7AF47D11 /* AudioBackpressure.swift */; };
 		DEAD97ECE313E8EAE6151ADA /* TaskServerProbe.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6D0C3AEEA4A421CC3D1F197F /* TaskServerProbe.swift */; };
 		DFFF9F2C2CCCA320EA4C0808 /* SayAbort.swift in Sources */ = {isa = PBXBuildFile; fileRef = EE6C5FB60A73CD3ADBEBCC2A /* SayAbort.swift */; };
 		E1B4025138DEC70679878B0B /* Models.swift in Sources */ = {isa = PBXBuildFile; fileRef = E451EF7C13F2284AD09A0468 /* Models.swift */; };
@@ -170,6 +172,7 @@
 		F61F38FF081FE8B567F6E693 /* MenuBarPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = F8E5EA3BDD40403B8D147BC4 /* MenuBarPanel.swift */; };
 		F6DFB388A7955133C217F175 /* MainThreadWatchdog.swift in Sources */ = {isa = PBXBuildFile; fileRef = A90897F5118E61B88CBAFCEA /* MainThreadWatchdog.swift */; };
 		F8F0C3B58E0F3300813436D0 /* ConnectionFailure.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9E1096B04EA1C6DDD23D01ED /* ConnectionFailure.swift */; };
+		FBFF1401A05D237018CD4648 /* AudioBackpressure.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6D9DFDF37486269C7AF47D11 /* AudioBackpressure.swift */; };
 		FCA7558E725C1F3F762899BE /* VolcTTSWire.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A6F5865816378349D0EBDC6 /* VolcTTSWire.swift */; };
 		FCC26B055D155D181520E2D5 /* ReportAlerts.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4FCBA32B7A2B60A3BF45A714 /* ReportAlerts.swift */; };
 		FDBF9A82C4F1CA99E4EA5DD0 /* AppModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15DEE1D77FE1C15130D90B7E /* AppModel.swift */; };
@@ -211,6 +214,7 @@
 		69D0B33B6239D9A34D5E2AD7 /* SayAbortTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SayAbortTests.swift; sourceTree = "<group>"; };
 		6CA22E2005E3705BB9E3D77D /* CallStartTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CallStartTests.swift; sourceTree = "<group>"; };
 		6D0C3AEEA4A421CC3D1F197F /* TaskServerProbe.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TaskServerProbe.swift; sourceTree = "<group>"; };
+		6D9DFDF37486269C7AF47D11 /* AudioBackpressure.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioBackpressure.swift; sourceTree = "<group>"; };
 		7022955B8C10208F8A179893 /* ClientUtterance.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClientUtterance.swift; sourceTree = "<group>"; };
 		75FBBC81187142A967B1BDDA /* ServerFrame.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ServerFrame.swift; sourceTree = "<group>"; };
 		7717E47DCB6D22F87A95D885 /* OnDeviceTTSTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnDeviceTTSTests.swift; sourceTree = "<group>"; };
@@ -415,6 +419,7 @@
 		C9AEA6776B2E934D53B8A536 /* Net */ = {
 			isa = PBXGroup;
 			children = (
+				6D9DFDF37486269C7AF47D11 /* AudioBackpressure.swift */,
 				9D9B76238220EAB7F8CBDD7F /* GatewayClient.swift */,
 			);
 			path = Net;
@@ -554,6 +559,7 @@
 				FDBF9A82C4F1CA99E4EA5DD0 /* AppModel.swift in Sources */,
 				9D16887D751ABEAFEEBA3E46 /* AppSettings.swift in Sources */,
 				CA8B55ACB194922E77370E9A /* ArchivedSessionsView.swift in Sources */,
+				DDFD9B917239FC93A982B289 /* AudioBackpressure.swift in Sources */,
 				76655AE4047B94495D47F52E /* AudioIO.swift in Sources */,
 				2BDAFEB016DA27D122448721 /* AudioPolicy.swift in Sources */,
 				65CA2E8A12FF1AB48ECF6A0E /* AutoApprove.swift in Sources */,
@@ -615,6 +621,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				FBFF1401A05D237018CD4648 /* AudioBackpressure.swift in Sources */,
 				3ABBD89892159FD283C597DC /* AudioPolicy.swift in Sources */,
 				51EEAADD3F54D3DE2EBC9AC2 /* AutoApprove.swift in Sources */,
 				86BB097EA59164CD8755BB37 /* AutoApproveTests.swift in Sources */,
@@ -677,6 +684,7 @@
 				E61848166DE1F29FE7620594 /* AppModel.swift in Sources */,
 				D0B2522C411FD88D5C2FAE7A /* AppSettings.swift in Sources */,
 				A11B28B77B8F79EE8FA2A7E8 /* ArchivedSessionsView.swift in Sources */,
+				3671C291353D4327B95C61E6 /* AudioBackpressure.swift in Sources */,
 				FDFB2129F32ECE35C7BF9483 /* AudioIO.swift in Sources */,
 				1BC0DA9D3853C03C55DB6F69 /* AudioPolicy.swift in Sources */,
 				55A237F2B74FCF1884B9EA05 /* AutoApprove.swift in Sources */,

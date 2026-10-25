@@ -133,3 +133,65 @@ final class ConnectionCardTests: XCTestCase {
         )
     }
 }
+
+/// 上行音频背压（2026-10-19，远程连接不稳）：走 DERP 中继时链路慢，
+/// 以前音频无限排队，心跳排在几秒音频后面超时，通话每 ~42 秒断一次。
+final class AudioBackpressureTests: XCTestCase {
+    func testFramesAreSentUntilTheLimitThenDropped() {
+        let gate = AudioBackpressure(limit: 3, warnInterval: 5)
+        for _ in 0..<3 {
+            XCTAssertEqual(gate.admit(now: 0), .send(generation: 0))
+        }
+        XCTAssertEqual(gate.inFlightCount, 3)
+        // 第 4 帧：丢，而且是这一轮第一次丢，要记一条告警。
+        XCTAssertEqual(gate.admit(now: 0), .drop(report: 1))
+        XCTAssertEqual(gate.inFlightCount, 3, "丢掉的帧不算在途")
+    }
+
+    func testACompletionFreesASlot() {
+        let gate = AudioBackpressure(limit: 1, warnInterval: 5)
+        guard case .send(let generation) = gate.admit(now: 0) else { return XCTFail() }
+        XCTAssertEqual(gate.admit(now: 0), .drop(report: 1))
+        gate.completed(generation: generation)
+        XCTAssertEqual(gate.inFlightCount, 0)
+        XCTAssertEqual(gate.admit(now: 0), .send(generation: generation))
+    }
+
+    /// 慢链路上每秒丢几十帧：几秒才记一条，带上这段时间累计丢了多少。
+    func testDropWarningsAreThrottledAndCountTheFramesInBetween() {
+        let gate = AudioBackpressure(limit: 0, warnInterval: 5)
+        XCTAssertEqual(gate.admit(now: 100), .drop(report: 1))
+        XCTAssertEqual(gate.admit(now: 101), .drop(report: nil))
+        XCTAssertEqual(gate.admit(now: 102), .drop(report: nil))
+        XCTAssertEqual(gate.admit(now: 104.9), .drop(report: nil))
+        XCTAssertEqual(gate.admit(now: 105), .drop(report: 4))
+        XCTAssertEqual(gate.admit(now: 106), .drop(report: nil))
+    }
+
+    /// 换了 socket 就从 0 数起；旧连接迟到的完成回调不能把新连接的计数减掉。
+    func testResetStartsOverAndIgnoresLateCompletionsFromTheOldSocket() {
+        let gate = AudioBackpressure(limit: 2, warnInterval: 5)
+        guard case .send(let old) = gate.admit(now: 0) else { return XCTFail() }
+        _ = gate.admit(now: 0)
+        XCTAssertEqual(gate.admit(now: 0), .drop(report: 1))
+
+        gate.reset()
+        XCTAssertEqual(gate.inFlightCount, 0)
+        guard case .send(let new) = gate.admit(now: 0) else { return XCTFail() }
+        XCTAssertNotEqual(old, new)
+
+        gate.completed(generation: old)
+        XCTAssertEqual(gate.inFlightCount, 1, "旧 socket 的完成回调不算")
+        gate.completed(generation: new)
+        XCTAssertEqual(gate.inFlightCount, 0)
+        // 多回一次（不该发生）也不会减成负数。
+        gate.completed(generation: new)
+        XCTAssertEqual(gate.inFlightCount, 0)
+    }
+
+    func testTheDefaultLimitIsAboutHalfASecondOfAudio() {
+        // 20ms 一帧。
+        XCTAssertEqual(AudioBackpressure.maxInFlight * 20, 500)
+    }
+}
+

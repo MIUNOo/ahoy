@@ -206,6 +206,15 @@ log = structlog.get_logger(__name__)
 # 握手帧要在这么多秒内到，否则当作坏连接踢掉。
 HANDSHAKE_TIMEOUT = 5.0
 
+# websockets 的 keepalive（2026-10-19，远程连接不稳）。库默认 20 / 20：每 20 秒
+# ping 一次、20 秒没 pong 就以 1011 关连接。手机不在家走 Tailscale DERP 中继时
+# RTT 实测 330ms–1.3s、TCP 套 TCP，App 上行音频积压时 pong 又排在几秒音频后面——
+# 持续通话就这么每 ~42 秒（20 秒间隔 + 20 秒超时 + 握手）被判死一次。间隔照旧
+# 20 秒（真断了还是要认得出来），超时放宽到 30 秒；App 那头同时加了上行背压，
+# pong 不再被音频堵住。显式写出来，免得哪天库改了默认值没人察觉。
+WS_PING_INTERVAL = 20.0
+WS_PING_TIMEOUT = 30.0
+
 # 事件流断了之后隔多久重连。断线期间发生的事不会丢：重连时带 after=<seq>，
 # 服务端把这中间的补齐（补不齐会先给一条 reset，见 EventHub._fanout）。
 EVENT_RECONNECT_SECONDS = 2.0
@@ -2280,9 +2289,34 @@ async def run_session(conn: WsConnection) -> None:
         clog.info("App 会话结束")
 
 
+def _close_fields(ws: ServerConnection) -> dict[str, object]:
+    """连接关闭的原因，拆成日志字段。
+
+    ``close_code`` / ``close_reason`` 是 websockets 认定的那一个：收到过对端的
+    关闭帧就是对端的，没收到（对端消失、keepalive 超时）就是 1006。所以另记
+    「收到的」和「发出的」各一份——keepalive 超时时我们发的是 ``1011
+    keepalive ping timeout``，对端什么也没回，只看 close_code 只会看到 1006。
+    """
+    protocol = ws.protocol
+    rcvd, sent = protocol.close_rcvd, protocol.close_sent
+    return {
+        "close_code": ws.close_code,
+        "close_reason": ws.close_reason or None,
+        "rcvd": f"{rcvd.code} {rcvd.reason}".strip() if rcvd else None,
+        "sent": f"{sent.code} {sent.reason}".strip() if sent else None,
+        # 谁先关的：True = 对端先发的关闭帧（App 主动断 / 退出），False = 我们先关
+        # （会话结束、keepalive 超时），None = 至少一边没有关闭帧（链路直接没了）。
+        "对端先关": protocol.close_rcvd_then_sent,
+    }
+
+
 async def _handle(ws: ServerConnection) -> None:
     conn = WsConnection(ws)
     log.info("WS 连接建立", peer=conn.peer)
+    # 记连接时长和断开原因用（2026-10-19，远程连接不稳）。peer 先存一份：
+    # 连接一关 remote_address 可能就拿不到了。
+    started = time.monotonic()
+    peer = conn.peer
     try:
         await conn.handshake(settings.ws_auth_token)
     except WsUnauthorized as exc:
@@ -2318,6 +2352,17 @@ async def _handle(ws: ServerConnection) -> None:
     finally:
         with contextlib.suppress(Exception):
             await ws.close()
+        # 以前断开这一侧一个字都不记：iOS 走 DERP 中继时持续通话每 ~42 秒断一次，
+        # 日志里只有一串「连接建立」，看不出是谁关的、为什么关、连了多久
+        # （2026-10-19，远程连接不稳）。
+        with contextlib.suppress(Exception):
+            log.info(
+                "WS 连接关闭",
+                peer=peer,
+                platform=conn.platform,
+                时长秒=round(time.monotonic() - started, 1),
+                **_close_fields(ws),
+            )
 
 
 def _is_loopback(host: str) -> bool:
@@ -2363,7 +2408,13 @@ async def serve_forever(host: str, port: int) -> None:
     dispatcher = app_dispatcher(hub, TaskClient(settings.task_server_url))
     announcer = asyncio.create_task(dispatcher.run_forever(), name="app-announcer")
     try:
-        async with serve(_handle, host, port):
+        async with serve(
+            _handle,
+            host,
+            port,
+            ping_interval=WS_PING_INTERVAL,
+            ping_timeout=WS_PING_TIMEOUT,
+        ):
             log.info(
                 "WS 已监听",
                 host=host,

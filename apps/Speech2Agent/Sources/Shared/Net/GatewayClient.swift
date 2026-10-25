@@ -94,8 +94,14 @@ final class GatewayClient: ObservableObject {
     /// 心跳（2026-10-06，B1「连接卡顿」）：见 `startHeartbeat`。
     private var heartbeatTask: Task<Void, Never>?
     /// 隔多久问一次「还活着吗」、多久不回算断。
+    ///
+    /// 超时从 6 秒放宽到 15 秒（2026-10-19，远程连接不稳）：手机不在家、走
+    /// Tailscale DERP 中继时 RTT 实测 330ms–1.3s，TCP 套 TCP 偶尔一抖就是好几秒，
+    /// 6 秒会把一条只是慢、并没断的连接判死。以前 pong 还得排在积压的几秒音频
+    /// 后面，现在上行有了背压（`AudioBackpressure`，在途最多 ~0.5 秒），pong
+    /// 不再被音频堵住，15 秒不回就真是卡死了。
     static let heartbeatInterval: Duration = .seconds(10)
-    static let heartbeatTimeout: TimeInterval = 6
+    static let heartbeatTimeout: TimeInterval = 15
     private var attempt = 0
     /// 用户主动断开（退出会话）时置位，防止 `disconnect()` 触发重连。
     private var stopped = false
@@ -109,9 +115,13 @@ final class GatewayClient: ObservableObject {
     private final class SocketBox: @unchecked Sendable {
         private let lock = NSLock()
         private var task: URLSessionWebSocketTask?
+        /// 上行音频的在途计数（2026-10-19，远程连接不稳）。跟着 socket 走：
+        /// 换 socket 的唯一入口就是 `set`，在这里清零就不会漏掉哪条重连路径。
+        let audio = AudioBackpressure()
 
         func set(_ task: URLSessionWebSocketTask?) {
             lock.lock(); defer { lock.unlock() }
+            if self.task !== task { audio.reset() }
             self.task = task
         }
 
@@ -193,7 +203,7 @@ final class GatewayClient: ObservableObject {
     /// Wi-Fi / 蜂窝切换、Tailscale 掉线、Mac 睡着——TCP 不会报错，`receive()`
     /// 就一直挂着，状态卡片照写「已连接」，通话里说什么都石沉大海，要等系统几分钟后
     /// 才认输。现在每 10 秒发一个 WebSocket ping（网关那头的 websockets 库自动回 pong），
-    /// 6 秒没回就当这条连接死了：掐掉、走正常的退避重连（持续通话会因此照常收线，
+    /// `heartbeatTimeout`（15 秒）没回就当这条连接死了：掐掉、走正常的退避重连（持续通话会因此照常收线，
     /// 见 `AppModel.connectionChanged`）。全程不碰主线程以外的东西，也不阻塞它：
     /// 等 pong 是 `await`，不是同步等待。
     private func startHeartbeat(_ task: URLSessionWebSocketTask) {
@@ -420,10 +430,24 @@ final class GatewayClient: ObservableObject {
     }
 
     /// 上行 PCM。可以从任何线程调（音频回调直接调这条）。
+    ///
+    /// **有背压**（2026-10-19，远程连接不稳）：在途超过 ~0.5 秒的帧就丢掉这一帧，
+    /// 不再无限往 socket 里排——理由见 `AudioBackpressure`。这里跑在实时音频线程上：
+    /// 不跳 MainActor，只做一次加锁计数；告警限流到几秒一条。
     nonisolated func sendAudio(_ data: Data) {
-        socketBox.get()?.send(.data(data)) { _ in
-            // 失败不记日志：一帧 20ms，连接刚断的那一刻会连着失败几十次，
-            // 日志会被刷爆，而「断了」这件事 receiveLoop 已经报过一次了。
+        guard let task = socketBox.get() else { return }
+        let gate = socketBox.audio
+        switch gate.admit() {
+        case .send(let generation):
+            task.send(.data(data)) { _ in
+                // 失败不记日志：一帧 20ms，连接刚断的那一刻会连着失败几十次，
+                // 日志会被刷爆，而「断了」这件事 receiveLoop 已经报过一次了。
+                gate.completed(generation: generation)
+            }
+        case .drop(let report):
+            if let report {
+                AppLog.warn("WS 上行积压超过 \(AudioBackpressure.maxInFlight) 帧（≈0.5 秒），链路太慢，丢掉 \(report) 帧音频")
+            }
         }
     }
 }

@@ -206,6 +206,9 @@ targets:
       # 主线程约定（只 import Foundation，同样见文件头）。它守着「通知点开 →
       # 接听」那条路，M7 的崩溃就出在那儿——把它编进单测，线程约定才钉得住。
       - path: Sources/Shared/Support/MainThread.swift
+      # 上行音频的背压闸：纯计数（只 import Foundation），在途帧数和丢帧限流
+      # 要钉在单测里（2026-10-19，远程连接不稳）。
+      - path: Sources/Shared/Net/AudioBackpressure.swift
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.speech2agent.tests

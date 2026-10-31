@@ -208,6 +208,10 @@ struct ConsoleView: View {
                 Text("查询中…").foregroundStyle(.secondary)
             case .ready(let text)?:
                 Text(text).textSelection(.enabled).font(.body.monospaced())
+            case .lan(let text)?:
+                // Tailscale 不在时的局域网地址（2026-10-25，D9）：标明出了这个 Wi-Fi 就连不上。
+                Text(text).textSelection(.enabled).font(.body.monospaced())
+                Text("仅同一 Wi-Fi").foregroundStyle(.orange)
             case .unavailable(let why)?:
                 Text("未知 · \(why)").foregroundStyle(.secondary)
             }
@@ -299,7 +303,8 @@ struct ConsoleView: View {
             guard pairing == .loading else { return }
             pairing = .offer(offer)
             if case .ready(let link, _) = offer {
-                address = .ready("\(link.host):\(link.port)")
+                let text = "\(link.host):\(link.port)"
+                address = PairingLink.hostKind(link.host) == .lan ? .lan(text) : .ready(text)
             }
         }
     }

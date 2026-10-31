@@ -7,6 +7,9 @@ import Foundation
 // token（读 `<repoRoot>/.env`）。真正跑命令、读文件在 `PairingSource`（macOS
 // only）；这里只放**纯判断**，好编进单测：`.env` 怎么解析、Tailscale 的 JSON
 // 怎么读、什么情况下不出码、出码时要附带什么提醒。
+//
+// Tailscale 不在时退到局域网码（2026-10-25，D9）：挑哪个地址在 `LANAddress`，
+// 「什么时候退、退了码下面写什么」在这里。
 
 /// `.env` 里只取指定的几个键。
 ///
@@ -88,6 +91,8 @@ enum PairingOffer: Equatable, Sendable {
 /// 控制台上那行地址。
 enum ConsoleAddress: Equatable, Sendable {
     case ready(String)
+    /// 只在同一个 Wi-Fi 下能用的局域网地址（Tailscale 不在，2026-10-25，D9）。
+    case lan(String)
     case unavailable(String)
 }
 
@@ -101,6 +106,7 @@ enum PairingReadiness {
 
     static func evaluate(
         tailscale: TailscaleProbe,
+        lan: LANProbe = .none,
         env: [String: String],
         appToken: String
     ) -> PairingOffer {
@@ -114,7 +120,8 @@ enum PairingReadiness {
         if let bind = env["WS_HOST"], isLoopback(bind) {
             return .blocked(
                 title: "网关只监听本机，手机连不上",
-                detail: "把 .env 里的 WS_HOST=\(bind) 那一行删掉或改掉，再在「更多」里重启网关。"
+                // 删掉这一行也行：代码默认 0.0.0.0，局域网和 Tailscale 两边都进得来（2026-10-25，D9）。
+                detail: "把 .env 里的 WS_HOST=\(bind) 改成 WS_HOST=0.0.0.0（或删掉这一行，代码默认就是 0.0.0.0），再在「更多」里重启网关。"
             )
         }
         let port: Int
@@ -127,49 +134,101 @@ enum PairingReadiness {
             port = defaultPort
         }
 
-        let me: TailscaleSelf
-        switch tailscale {
-        case .notInstalled:
-            return .blocked(
-                title: "没装 Tailscale",
-                detail: "手机在外面连 Mac 靠 Tailscale。先在 Mac 和 iPhone 上都装好、登录同一个账号。"
-            )
-        case .failed(let why):
-            return .blocked(title: "读不到 Tailscale 的状态", detail: why)
-        case .status(let status):
-            me = status
-        }
-        guard me.backendState == "Running" else {
-            return .blocked(
-                title: "Tailscale 没开",
-                detail: "先在菜单栏打开 Tailscale 并登录（现在是 \(me.backendState.isEmpty ? "未知" : me.backendState)）。"
-            )
-        }
-        guard PairingLink.hostKind(me.dnsName) == .tailnet else {
-            return .blocked(
-                title: "拿不到这台 Mac 的 Tailscale 名字",
-                detail: "Tailscale 报的名字是「\(me.dnsName)」，不是 *.ts.net 形式。"
-            )
-        }
-        guard me.magicDNSEnabled else {
-            return .blocked(
-                title: "MagicDNS 没开",
-                detail: "去 Tailscale 管理后台的 DNS 页打开 MagicDNS，手机才解析得了 Mac 的名字。"
-            )
-        }
-
         var notes: [String] = []
         if appToken != token {
             // 顺手把 Mac 自己连不上的原因也抓出来：设置页那个 token 是手填的
             // 副本，可能是旧的；`.env` 才是网关真正在比对的那份。
             notes.append("Mac app 自己设置页里的 token 和 .env 不一样，Mac 这边会连不上网关。")
         }
-        return .ready(PairingLink(host: me.dnsName, port: port, token: token), notes: notes)
+
+        // Tailscale 好好的：和以前一模一样，出 MagicDNS 码。
+        let why: TailnetGap
+        switch tailnet(tailscale) {
+        case .ready(let dnsName):
+            return .ready(PairingLink(host: dnsName, port: port, token: token), notes: notes)
+        case .unavailable(let gap):
+            why = gap
+        }
+
+        // Tailscale 不在（2026-10-25，D9）：以前这里一律挡着不出码；现在退到局域网码，
+        // 码下面写明「只在同一个 Wi-Fi 下能用」和怎么换成在外面也能用的码。
+        guard let lanIP = LANAddress.primaryIPv4(lan.interfaces, primaryInterface: lan.primaryInterface) else {
+            return .blocked(
+                title: "\(why.title)，这台 Mac 也没连局域网",
+                detail: "Mac 现在没有局域网地址（Wi-Fi、网线都没连上），同一个 Wi-Fi 下的码也出不了。"
+                    + "连上和 iPhone 同一个 Wi-Fi 再点一次显示配对码；要在外面也能用，\(why.fix)"
+            )
+        }
+        var host = LANAddress.bonjourHost(localHostName: lan.localHostName) ?? lanIP.ipv4
+        if let rawBind = env["WS_HOST"]?.trimmingCharacters(in: .whitespaces), !rawBind.isEmpty,
+           !isWildcard(rawBind) {
+            // 网关只绑了一个具体地址（`.env.example` 教的是绑 `tailscale ip -4`）：
+            // 绑的正好是这块网卡就照它写 IP；绑的是别处，局域网里的手机注定连不上。
+            guard rawBind == lanIP.ipv4 else {
+                return .blocked(
+                    title: "网关只监听 \(rawBind)，同一个 Wi-Fi 下的手机连不上",
+                    detail: "\(why.title)，只能出局域网码，可网关没在这台 Mac 的局域网地址 \(lanIP.ipv4) 上听。"
+                        + "把 .env 里的 WS_HOST 改成 0.0.0.0（或删掉这一行，代码默认就是 0.0.0.0），再在「更多」里重启网关。"
+                )
+            }
+            host = lanIP.ipv4
+        }
+        notes.insert("\(why.title)，这个码只在同一个 Wi-Fi 下能用（在家里）。要在外面也能用，\(why.fix)", at: 0)
+        return .ready(PairingLink(host: host, port: port, token: token), notes: notes)
+    }
+
+    /// Tailscale 为什么出不了 MagicDNS 码。`title` 是一句状态，`fix` 接在
+    /// 「要在外面也能用，」后面。
+    struct TailnetGap: Equatable, Sendable {
+        var title: String
+        var fix: String
+    }
+
+    enum Tailnet: Equatable, Sendable {
+        /// MagicDNS 名字，可以出码。
+        case ready(String)
+        case unavailable(TailnetGap)
+    }
+
+    static func tailnet(_ tailscale: TailscaleProbe) -> Tailnet {
+        let install = "先在 Mac 和 iPhone 上都装好 Tailscale、登录同一个账号，再点一次显示配对码。"
+        switch tailscale {
+        case .notInstalled:
+            return .unavailable(TailnetGap(title: "没装 Tailscale", fix: install))
+        case .failed(let why):
+            return .unavailable(TailnetGap(title: "读不到 Tailscale 的状态", fix: "先看看 Tailscale 怎么了（\(why)），好了再点一次显示配对码。"))
+        case .status(let me):
+            guard me.backendState == "Running" else {
+                let state = me.backendState.isEmpty ? "未知" : me.backendState
+                return .unavailable(TailnetGap(
+                    title: "Tailscale 没开",
+                    fix: "先在菜单栏打开 Tailscale 并登录（现在是 \(state)），再点一次显示配对码。"
+                ))
+            }
+            guard PairingLink.hostKind(me.dnsName) == .tailnet else {
+                return .unavailable(TailnetGap(
+                    title: "拿不到这台 Mac 的 Tailscale 名字",
+                    fix: "Tailscale 报的名字是「\(me.dnsName)」，不是 *.ts.net 形式，先在 Tailscale 里看看这台 Mac 的设置。"
+                ))
+            }
+            guard me.magicDNSEnabled else {
+                return .unavailable(TailnetGap(
+                    title: "Tailscale 的 MagicDNS 没开",
+                    fix: "去 Tailscale 管理后台的 DNS 页打开 MagicDNS，再点一次显示配对码。"
+                ))
+            }
+            return .ready(me.dnsName)
+        }
     }
 
     /// 控制台「手机」一节那行「地址」：手机该连的 MagicDNS 名 + 端口。**不含
-    /// token**，所以可以常驻显示。拿不到就说为什么（显示成「未知」那一类）。
-    static func address(tailscale: TailscaleProbe, env: [String: String]) -> ConsoleAddress {
+    /// token**，所以可以常驻显示。Tailscale 不在时给局域网地址（`.lan`，界面上
+    /// 标「仅同一 Wi-Fi」，2026-10-25，D9）；两样都没有就说为什么。
+    static func address(
+        tailscale: TailscaleProbe,
+        lan: LANProbe = .none,
+        env: [String: String]
+    ) -> ConsoleAddress {
         var port = defaultPort
         if let raw = env["WS_PORT"], !raw.isEmpty {
             guard let value = Int(raw), (1...65535).contains(value) else {
@@ -177,18 +236,24 @@ enum PairingReadiness {
             }
             port = value
         }
-        switch tailscale {
-        case .notInstalled:
-            return .unavailable("没装 Tailscale")
-        case .failed:
-            return .unavailable("读不到 Tailscale 的状态")
-        case .status(let me):
-            guard me.backendState == "Running" else { return .unavailable("Tailscale 没开") }
-            guard PairingLink.hostKind(me.dnsName) == .tailnet else {
-                return .unavailable("拿不到这台 Mac 的 Tailscale 名字")
-            }
-            return .ready("\(me.dnsName):\(port)")
+        let why: TailnetGap
+        switch tailnet(tailscale) {
+        case .ready(let dnsName):
+            return .ready("\(dnsName):\(port)")
+        case .unavailable(let gap):
+            why = gap
         }
+        guard let ip = LANAddress.primaryIPv4(lan.interfaces, primaryInterface: lan.primaryInterface) else {
+            return .unavailable("\(why.title)，也没连局域网")
+        }
+        return .lan("\(LANAddress.bonjourHost(localHostName: lan.localHostName) ?? ip.ipv4):\(port)")
+    }
+
+    /// 监听所有 IPv4 网卡的写法：局域网和 Tailscale 都进得来。**`::` 不算**：
+    /// asyncio 给 IPv6 监听口设了 `IPV6_V6ONLY`，绑 `::` 的网关收不到 IPv4 的
+    /// 192.168.x.x 连接。
+    private static func isWildcard(_ host: String) -> Bool {
+        host == "0.0.0.0"
     }
 
     private static func isLoopback(_ host: String) -> Bool {

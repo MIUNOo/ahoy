@@ -507,7 +507,8 @@ final class PairingReadinessTests: XCTestCase {
         )))
     }
 
-    func testTailscaleNotInstalledNotRunningOrNoMagicDNS() {
+    /// Tailscale 不在、这台 Mac 也没连局域网：两条路都没有，才挡着不出码（2026-10-25，D9）。
+    func testNoTailscaleAndNoLANNoCode() {
         let env = ["WS_AUTH_TOKEN": "t"]
         XCTAssertTrue(isBlocked(PairingReadiness.evaluate(tailscale: .notInstalled, env: env, appToken: "t")))
         XCTAssertTrue(isBlocked(PairingReadiness.evaluate(tailscale: .failed("x"), env: env, appToken: "t")))
@@ -517,11 +518,148 @@ final class PairingReadinessTests: XCTestCase {
         var noDNS = running
         noDNS.magicDNSEnabled = false
         XCTAssertTrue(isBlocked(PairingReadiness.evaluate(tailscale: .status(noDNS), env: env, appToken: "t")))
+        // 只有虚拟机网卡和 Tailscale 的 utun：也不算连了局域网。
+        let onlyVirtual = LANProbe(localHostName: "your-mac", primaryInterface: "utun3", interfaces: [
+            NetworkInterfaceAddress(name: "utun3", ipv4: "100.101.102.103"),
+            NetworkInterfaceAddress(name: "vmnet8", ipv4: "192.168.64.1"),
+        ])
+        XCTAssertTrue(isBlocked(PairingReadiness.evaluate(tailscale: .notInstalled, lan: onlyVirtual, env: env, appToken: "t")))
+    }
+
+    // ── 局域网码（2026-10-25，D9）────────────────────────
+
+    private let home = LANProbe(
+        localHostName: "Your-Mac",
+        primaryInterface: "en0",
+        interfaces: [
+            NetworkInterfaceAddress(name: "lo0", ipv4: "127.0.0.1"),
+            NetworkInterfaceAddress(name: "en0", ipv4: "192.168.1.20"),
+            NetworkInterfaceAddress(name: "bridge100", ipv4: "192.168.2.1"),
+        ]
+    )
+
+    /// 没装 / 没开 / 没登录 / MagicDNS 没开 / 读不到状态：都退到局域网码，写 `.local` 名字，
+    /// 第一条提醒说清「只在同一个 Wi-Fi 下能用」和要在外面用该怎么办。
+    func testWithoutTailscaleTheCodeFallsBackToTheBonjourName() {
+        var stopped = running
+        stopped.backendState = "NeedsLogin"
+        var noDNS = running
+        noDNS.magicDNSEnabled = false
+        var badName = running
+        badName.dnsName = "your-mac"
+        let probes: [TailscaleProbe] = [.notInstalled, .failed("x"), .status(stopped), .status(noDNS), .status(badName)]
+        for probe in probes {
+            let offer = PairingReadiness.evaluate(tailscale: probe, lan: home, env: ["WS_AUTH_TOKEN": "tok"], appToken: "tok")
+            guard case .ready(let link, let notes) = offer else { XCTFail("\(probe) → \(offer)"); continue }
+            XCTAssertEqual(link, PairingLink(host: "your-mac.local", port: 8092, token: "tok"))
+            XCTAssertEqual(PairingLink.hostKind(link.host), .lan)
+            XCTAssertEqual(notes.count, 1)
+            XCTAssertTrue(notes[0].contains("只在同一个 Wi-Fi 下能用"), notes[0])
+            XCTAssertTrue(notes[0].contains("要在外面也能用"), notes[0])
+        }
+    }
+
+    /// Tailscale 好好的时候，局域网信息再全也不用：和以前一模一样出 MagicDNS 码。
+    func testAHealthyTailscaleStillWins() {
+        let offer = PairingReadiness.evaluate(tailscale: .status(running), lan: home, env: ["WS_AUTH_TOKEN": "tok"], appToken: "tok")
+        XCTAssertEqual(offer, .ready(PairingLink(host: running.dnsName, port: 8092, token: "tok"), notes: []))
+    }
+
+    func testNoBonjourNameFallsBackToTheIP() {
+        var lan = home
+        lan.localHostName = nil
+        let offer = PairingReadiness.evaluate(tailscale: .notInstalled, lan: lan, env: ["WS_AUTH_TOKEN": "tok", "WS_PORT": "9000"], appToken: "tok")
+        guard case .ready(let link, _) = offer else { return XCTFail("\(offer)") }
+        XCTAssertEqual(link.host, "192.168.1.20")
+        XCTAssertEqual(link.port, 9000)
+    }
+
+    /// Tailscale 以外的拦路条件照旧：没 token、只绑回环。
+    func testTheOtherBlockersStillBlockTheLANCode() {
+        XCTAssertTrue(isBlocked(PairingReadiness.evaluate(tailscale: .notInstalled, lan: home, env: [:], appToken: "")))
+        let offer = PairingReadiness.evaluate(
+            tailscale: .notInstalled, lan: home, env: ["WS_AUTH_TOKEN": "t", "WS_HOST": "127.0.0.1"], appToken: "t"
+        )
+        guard case .blocked(_, let detail) = offer else { return XCTFail("\(offer)") }
+        XCTAssertTrue(detail.contains("0.0.0.0"), detail)
+    }
+
+    /// 网关绑在 Tailscale 地址（`.env.example` 教的写法）或 `::` 上：局域网的 IPv4 进不来。
+    /// 绑 0.0.0.0 照常；正好绑这块网卡的 IP 就写 IP。
+    func testTheLANCodeChecksWhereTheGatewayListens() {
+        func offer(_ bind: String) -> PairingOffer {
+            PairingReadiness.evaluate(tailscale: .notInstalled, lan: home, env: ["WS_AUTH_TOKEN": "t", "WS_HOST": bind], appToken: "t")
+        }
+        XCTAssertTrue(isBlocked(offer("100.101.102.103")))
+        XCTAssertTrue(isBlocked(offer("::")))
+        guard case .ready(let any, _) = offer("0.0.0.0") else { return XCTFail() }
+        XCTAssertEqual(any.host, "your-mac.local")
+        guard case .ready(let exact, _) = offer("192.168.1.20") else { return XCTFail() }
+        XCTAssertEqual(exact.host, "192.168.1.20")
+    }
+
+    func testTheConsoleAddressRowFallsBackToTheLAN() {
+        XCTAssertEqual(PairingReadiness.address(tailscale: .status(running), lan: home, env: [:]), .ready("\(running.dnsName):8092"))
+        XCTAssertEqual(PairingReadiness.address(tailscale: .notInstalled, lan: home, env: ["WS_PORT": "9000"]), .lan("your-mac.local:9000"))
+        guard case .unavailable = PairingReadiness.address(tailscale: .notInstalled, lan: .none, env: [:]) else { return XCTFail() }
+    }
+
+    func testTheLANCodeRoundTrips() {
+        for host in ["your-mac.local", "192.168.1.20"] {
+            let link = PairingLink(host: host, port: 8092, token: "a+b/c=")
+            XCTAssertEqual(try PairingLink.parse(link.url).get(), link)
+            XCTAssertEqual(link.gatewayURL, "ws://\(host):8092")
+        }
     }
 
     func testTheBlockedTextNeverContainsTheToken() {
         let offer = PairingReadiness.evaluate(tailscale: .notInstalled, env: ["WS_AUTH_TOKEN": "SECRET123"], appToken: "")
         guard case .blocked(let title, let detail) = offer else { return XCTFail() }
         XCTAssertFalse((title + detail).contains("SECRET123"))
+    }
+}
+
+/// 没装 Tailscale 时挑哪个局域网地址（2026-10-25，D9）。
+final class LANAddressTests: XCTestCase {
+    private func iface(_ name: String, _ ip: String, up: Bool = true) -> NetworkInterfaceAddress {
+        NetworkInterfaceAddress(name: name, ipv4: ip, isUp: up)
+    }
+
+    func testOnlyEnInterfacesCount() {
+        for name in ["en0", "en1", "en12"] { XCTAssertTrue(LANAddress.isCandidateInterface(name), name) }
+        for name in ["lo0", "utun3", "bridge100", "ap1", "awdl0", "llw0", "vmnet8", "en", "enx", "anpi0"] {
+            XCTAssertFalse(LANAddress.isCandidateInterface(name), name)
+        }
+    }
+
+    /// 只要 RFC1918：链路本地、Tailscale 的 100.64/10、公网地址都不要；网卡得开着。
+    func testSkipsTailscaleLinkLocalBridgesAndDownInterfaces() {
+        let all = [
+            iface("utun3", "100.101.102.103"),
+            iface("bridge100", "192.168.2.1"),
+            iface("vmnet8", "192.168.64.1"),
+            iface("en0", "169.254.10.20"),
+            iface("en1", "10.0.0.5", up: false),
+            iface("en2", "203.0.113.9"),
+            iface("en7", "172.16.4.2"),
+        ]
+        XCTAssertEqual(LANAddress.primaryIPv4(all, primaryInterface: "utun3")?.ipv4, "172.16.4.2")
+        XCTAssertNil(LANAddress.primaryIPv4(Array(all.dropLast()), primaryInterface: nil))
+    }
+
+    /// 系统认的主网卡优先（插着网线时是有线网卡），其次 en0，再其次编号最小的。
+    func testPreferenceOrder() {
+        let wifiAndCable = [iface("en0", "192.168.1.20"), iface("en5", "192.168.1.30"), iface("en3", "10.0.0.8")]
+        XCTAssertEqual(LANAddress.primaryIPv4(wifiAndCable, primaryInterface: "en5")?.name, "en5")
+        XCTAssertEqual(LANAddress.primaryIPv4(wifiAndCable, primaryInterface: nil)?.name, "en0")
+        XCTAssertEqual(LANAddress.primaryIPv4(Array(wifiAndCable.dropFirst()), primaryInterface: "utun2")?.name, "en3")
+    }
+
+    func testBonjourHost() {
+        XCTAssertEqual(LANAddress.bonjourHost(localHostName: "Alices-MacBook-Pro"), "alices-macbook-pro.local")
+        XCTAssertEqual(LANAddress.bonjourHost(localHostName: "your-mac.local"), "your-mac.local")
+        XCTAssertNil(LANAddress.bonjourHost(localHostName: nil))
+        XCTAssertNil(LANAddress.bonjourHost(localHostName: ""))
+        XCTAssertNil(LANAddress.bonjourHost(localHostName: "has space"))
     }
 }

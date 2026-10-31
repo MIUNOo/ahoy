@@ -4,11 +4,12 @@ import AppKit
 import CoreImage
 import CoreImage.CIFilterBuiltins
 import Foundation
+import SystemConfiguration
 
 /// 出配对码要的那几样东西从哪来（Mac 控制台，2026-09-24）。
 ///
-/// 判断都在 `PairingReadiness`（编进单测），这里只干两件有副作用的事：
-/// 跑 Tailscale CLI、读 `.env`。走法和 `GatewayCtl` 一样：`Process()`、显式
+/// 判断都在 `PairingReadiness`（编进单测），这里只干有副作用的事：
+/// 跑 Tailscale CLI、读 `.env`、读网卡和 Bonjour 名字（`probeLAN`，2026-10-25，D9）。走法和 `GatewayCtl` 一样：`Process()`、显式
 /// `PATH`、**先读干管道再 `waitUntilExit()`**（控制台方案风险 7 的两个坑）。
 enum PairingSource {
     /// Tailscale 官方给 Mac 的 CLI 用法就是这条路径（独立版和 App Store 版都在
@@ -24,6 +25,7 @@ enum PairingSource {
             let env = readEnv(repoRoot: repoRoot, keys: PairingReadiness.envKeys)
             return PairingReadiness.evaluate(
                 tailscale: probeTailscale(),
+                lan: probeLAN(),
                 env: env,
                 appToken: appToken
             )
@@ -38,6 +40,7 @@ enum PairingSource {
         return await Task.detached(priority: .utility) {
             PairingReadiness.address(
                 tailscale: probeTailscale(),
+                lan: probeLAN(),
                 env: readEnv(repoRoot: repoRoot, keys: ["WS_PORT"])
             )
         }.value
@@ -51,7 +54,48 @@ enum PairingSource {
         return DotEnv.values(in: text, keys: keys)
     }
 
+    /// 这台 Mac 在局域网里叫什么、有哪些 IPv4（2026-10-25，D9）。不跑子进程：
+    /// Bonjour 名字和主网卡问 SystemConfiguration，网卡问 `getifaddrs`，都是毫秒级。
+    /// 挑哪个在 `LANAddress`（纯函数，单测钉着）。
+    static func probeLAN() -> LANProbe {
+        let localHostName = SCDynamicStoreCopyLocalHostName(nil) as String?
+        var primary: String?
+        if let global = SCDynamicStoreCopyValue(nil, "State:/Network/Global/IPv4" as CFString) as? [String: Any] {
+            primary = global["PrimaryInterface"] as? String
+        }
+        return LANProbe(localHostName: localHostName, primaryInterface: primary, interfaces: ipv4Interfaces())
+    }
+
+    private static func ipv4Interfaces() -> [NetworkInterfaceAddress] {
+        var head: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&head) == 0, let first = head else { return [] }
+        defer { freeifaddrs(head) }
+        var result: [NetworkInterfaceAddress] = []
+        for entry in sequence(first: first, next: { $0.pointee.ifa_next }) {
+            let ifa = entry.pointee
+            guard let addr = ifa.ifa_addr, addr.pointee.sa_family == UInt8(AF_INET) else { continue }
+            var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+            guard getnameinfo(addr, socklen_t(addr.pointee.sa_len), &host, socklen_t(host.count),
+                              nil, 0, NI_NUMERICHOST) == 0 else { continue }
+            let flags = Int32(ifa.ifa_flags)
+            result.append(NetworkInterfaceAddress(
+                name: String(cString: ifa.ifa_name),
+                ipv4: String(cString: host),
+                isUp: flags & IFF_UP != 0 && flags & IFF_RUNNING != 0
+            ))
+        }
+        return result
+    }
+
+    /// 临时测试开关：Tailscale 开着也当它不在，出局域网码（D9 真机验收用，
+    /// Mac 上 Tailscale 不能关）。`defaults write com.speech2agent.mac
+    /// pairing.ignoreTailscale -bool YES` 打开，`defaults delete` 关掉。
+    static let ignoreTailscaleKey = "pairing.ignoreTailscale"
+
     static func probeTailscale() -> TailscaleProbe {
+        if UserDefaults.standard.bool(forKey: ignoreTailscaleKey) {
+            return .failed("测试开关 \(ignoreTailscaleKey) 开着，当作 Tailscale 不在")
+        }
         guard FileManager.default.isExecutableFile(atPath: tailscaleCLI) else {
             return .notInstalled
         }

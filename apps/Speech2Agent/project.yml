@@ -132,7 +132,10 @@ targets:
         # iOS 14+ 的本地网络隐私：连的是同一个局域网（或 Tailscale 内网）里那台跑网关的 Mac，
         # 系统会为此弹一次「本地网络」授权。不给这条键，系统不弹权限框，
         # 直接静默不让连——症状跟网关没启动、地址填错一模一样，极难排查。
-        NSLocalNetworkUsageDescription: 连接同一局域网（或 Tailscale 内网）里跑 voice-gateway 的 Mac。
+        # 2026-10-25（D9）：Mac 没装 Tailscale 时配对码里是 `<名字>.local`（mDNS）或
+        # 192.168.x.x，正是这条授权管的，文案跟着改成说同一个 Wi-Fi。ATS 不用动：NSAllowsLocalNetworking 放行 `.local` 和 IP 字面量
+        # （iOS 17 起 IP 字面量默认被拦，就靠这个键放行，见 Apple 该键的文档）。
+        NSLocalNetworkUsageDescription: 连接同一个 Wi-Fi 下跑着 Speech2Agent 网关的 Mac（没装 Tailscale 时的局域网配对码就靠它）。
         CFBundleURLTypes:
           - CFBundleURLName: com.speech2agent.report
             CFBundleURLSchemes:

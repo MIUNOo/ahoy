@@ -240,10 +240,12 @@ final class ConsoleAddressTests: XCTestCase {
         XCTAssertEqual(PairingReadiness.address(tailscale: running(), env: ["WS_PORT": "9000"]), .ready("your-mac.your-tailnet.ts.net:9000"))
     }
 
+    /// Tailscale 不在、也没有局域网地址才是「未知」（有局域网地址时给 `.lan`，见
+    /// `PairingReadinessTests`，2026-10-25，D9）。
     func testWhyItIsUnavailable() {
-        XCTAssertEqual(PairingReadiness.address(tailscale: .notInstalled, env: [:]), .unavailable("没装 Tailscale"))
+        XCTAssertEqual(PairingReadiness.address(tailscale: .notInstalled, env: [:]), .unavailable("没装 Tailscale，也没连局域网"))
         let stopped = TailscaleProbe.status(TailscaleSelf(backendState: "Stopped", dnsName: "", magicDNSEnabled: true))
-        XCTAssertEqual(PairingReadiness.address(tailscale: stopped, env: [:]), .unavailable("Tailscale 没开"))
+        XCTAssertEqual(PairingReadiness.address(tailscale: stopped, env: [:]), .unavailable("Tailscale 没开，也没连局域网"))
         XCTAssertEqual(PairingReadiness.address(tailscale: running(), env: ["WS_PORT": "abc"]), .unavailable(".env 里的 WS_PORT 不对"))
     }
 }

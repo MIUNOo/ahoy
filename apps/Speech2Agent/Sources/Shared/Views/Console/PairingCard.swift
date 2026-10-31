@@ -30,7 +30,8 @@ struct PairingCard: View {
             case .loading:
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
-                    Text("正在问 Tailscale 这台 Mac 叫什么…").font(.callout)
+                    // 不只问 Tailscale 了：它不在时还要看局域网地址（2026-10-25，D9）。
+                    Text("正在查这台 Mac 的地址…").font(.callout)
                 }
             case .offer(.blocked(let title, let detail)):
                 Label(title, systemImage: "exclamationmark.triangle.fill")
@@ -64,8 +65,15 @@ struct PairingCard: View {
         VStack(alignment: .leading, spacing: 2) {
             Text("Mac：\(link.host)").font(.caption)
             Text("端口：\(String(link.port)) · 已包含连接密钥（不显示）").font(.caption)
-            Label("Tailscale 已登录", systemImage: "checkmark.circle.fill")
-                .font(.caption).foregroundStyle(.green)
+            // 同一行换说法，不加新的块（2026-10-25，D9）：局域网码只在同一个 Wi-Fi
+            // 下能用，为什么、怎么换成在外面也能用的码，在下面第一条提醒里。
+            if PairingLink.hostKind(link.host) == .lan {
+                Label("局域网码 · 只在同一个 Wi-Fi 下能用", systemImage: "wifi")
+                    .font(.caption.weight(.semibold)).foregroundStyle(.orange)
+            } else {
+                Label("Tailscale 已登录", systemImage: "checkmark.circle.fill")
+                    .font(.caption).foregroundStyle(.green)
+            }
         }
         ForEach(notes, id: \.self) { note in
             Label(note, systemImage: "exclamationmark.triangle")

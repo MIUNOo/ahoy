@@ -11,7 +11,7 @@ import Foundation
 /// |---|---|
 /// | Mac 网关关着 | `URLError.cannotConnectToHost`（-1004）：TCP 被对端拒掉 |
 /// | iPhone 上 Tailscale 没开 | -1003 且 host 是 `*.ts.net`：MagicDNS 名字只有 Tailscale 的 DNS 答得上来 |
-/// | 找不到 Mac（局域网） | -1003 且 host 是局域网地址 |
+/// | 找不到 Mac（局域网） | -1003 或 -1001 超时，且 host 是局域网地址 |
 /// | Mac 睡了 / 断网 / Mac 上 Tailscale 没开 | -1001 超时（三个子原因分不开，合并说） |
 /// | token 不对 | close code 4003，或握手期 `error {code: "unauthorized"}` |
 /// | 手机没网 | -1009 |
@@ -51,12 +51,20 @@ enum ConnectionFailure: Equatable, Sendable {
         case NSURLErrorCannotFindHost, NSURLErrorDNSLookupFailed:
             return PairingLink.hostKind(host) == .tailnet ? .tailscaleOff : .macNotFound
         case NSURLErrorTimedOut:
-            return .macUnreachable
+            return unresponsive(host: host)
         case NSURLErrorNotConnectedToInternet, NSURLErrorDataNotAllowed:
             return .phoneOffline
         default:
             return .other(fallback)
         }
+    }
+
+    /// 连接没回音（握手超时、心跳没回）归哪类。局域网码（Tailscale 不在时出的，
+    /// 2026-10-25，D9）离开那个 Wi-Fi 后最常见的就是这个：192.168.x.x 在蜂窝网上
+    /// 没人应，等到超时。那时说「Mac 上的 Tailscale 没开」是误导，要说「只能在同一个
+    /// Wi-Fi 下用」。
+    static func unresponsive(host: String) -> ConnectionFailure {
+        PairingLink.hostKind(host) == .lan ? .macNotFound : .macUnreachable
     }
 
     /// 要不要自动重试。**token 不对就停**：同一个 token 重试多少次都是同一个
@@ -93,7 +101,11 @@ enum ConnectionFailure: Equatable, Sendable {
         case .tailscaleOff:
             return "打开 iPhone 上的 Tailscale，连上之后这里会自己接上。"
         case .macNotFound:
-            return "手机和 \(macName) 不在同一个 Wi-Fi 下？"
+            // 只有局域网地址会归到这一类（2026-10-25，D9）。最后半句是 iOS「本地网络」
+            // 授权被拒时的样子——症状和不在同一个 Wi-Fi 下分不开，一起说。
+            return "这个配对码只能在同一个 Wi-Fi 下用：手机和 \(macName) 连的是同一个 Wi-Fi 吗？"
+                + "回到那个 Wi-Fi 这里会自己连上；要在外面也能用，Mac 和 iPhone 都装上 Tailscale 再重新配对。"
+                + "明明在同一个 Wi-Fi 下还连不上，看看「设置 › 隐私与安全性 › 本地网络」里 Speech2Agent 开着没有。"
         case .macUnreachable:
             return "\(macName) 可能睡着了、断网了，或 Mac 上的 Tailscale 没开。"
         case .unauthorized:

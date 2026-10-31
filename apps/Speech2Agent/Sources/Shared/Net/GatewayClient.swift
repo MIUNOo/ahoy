@@ -252,7 +252,8 @@ final class GatewayClient: ObservableObject {
     /// 心跳没回：这条连接当它断了。
     private func heartbeatLost(_ task: URLSessionWebSocketTask) {
         AppLog.warn("WS 心跳 \(Int(Self.heartbeatTimeout)) 秒没回，连接卡住了，当它断了重连")
-        lastFailure = .macUnreachable
+        // 局域网码离开那个 Wi-Fi 时心跳也是这样断的，别说成「Tailscale 没开」（2026-10-25，D9）。
+        lastFailure = ConnectionFailure.unresponsive(host: url?.host ?? "")
         // 先把 socket 摘掉，receiveLoop 被 cancel 唤醒时就认得「不是我这条了」，不会再排一次重连。
         socket = nil
         socketBox.set(nil)

@@ -35,6 +35,20 @@ final class ConnectionFailureTests: XCTestCase {
         XCTAssertEqual(classify(url: NSURLErrorTimedOut), .macUnreachable)
     }
 
+    /// 局域网码（2026-10-25，D9）离开那个 Wi-Fi：192.168.x.x 没人应、`.local` 查不到，
+    /// 都说「只能在同一个 Wi-Fi 下用」，不说「Tailscale 没开」。
+    func testALanHostOffTheWiFiSaysSameWiFiOnly() {
+        for host in ["192.168.1.20", "your-mac.local"] {
+            XCTAssertEqual(classify(url: NSURLErrorTimedOut, host: host), .macNotFound, host)
+            XCTAssertEqual(classify(url: NSURLErrorCannotFindHost, host: host), .macNotFound, host)
+            XCTAssertEqual(ConnectionFailure.unresponsive(host: host), .macNotFound, host)
+        }
+        XCTAssertEqual(ConnectionFailure.unresponsive(host: tailnetHost), .macUnreachable)
+        let detail = ConnectionFailure.macNotFound.detail(macName: "your-mac")
+        XCTAssertTrue(detail.contains("只能在同一个 Wi-Fi 下用"), detail)
+        XCTAssertFalse(detail.contains("Tailscale 没开"), detail)
+    }
+
     func testNoInternet() {
         XCTAssertEqual(classify(url: NSURLErrorNotConnectedToInternet), .phoneOffline)
     }

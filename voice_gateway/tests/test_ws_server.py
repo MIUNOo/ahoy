@@ -395,6 +395,25 @@ class TestServerRoundTrip:
         assert seen[4] == DtmfIn("1")
         assert len(seen) == 5
 
+    async def test_handshake_failure_frame_says_it_is_a_handshake(self, monkeypatch):
+        """握手没走完的 error 带 code=handshake：App 认它不挂红横幅（2026-10-31）。"""
+        monkeypatch.setattr(ws_server.settings, "ws_auth_token", "secret")
+
+        server, url = await self._serve(_handle)
+        try:
+            async with websockets.connect(url) as client:
+                await client.send(json.dumps({"type": "ping"}))
+                frame = json.loads(await asyncio.wait_for(client.recv(), 5))
+                assert frame["type"] == "error"
+                assert frame["code"] == ws_server.ERROR_CODE_HANDSHAKE
+        finally:
+            server.close()
+            await server.wait_closed()
+
+    def test_handshake_timeout_leaves_room_for_a_slow_relay(self):
+        # 经 iroh 境外中继实测 5.8 秒才握上手（2026-10-31）。
+        assert ws_server.HANDSHAKE_TIMEOUT >= 15
+
     async def test_bad_token_gets_an_error_frame_then_the_door(self, monkeypatch):
         """鉴权失败即断 —— 对应 SIP 链路的主叫白名单。"""
         ran = False
@@ -423,8 +442,37 @@ class TestServerRoundTrip:
 
         assert not ran, "握手没过却开了会话"
 
+    async def test_a_loopback_peer_still_needs_the_token(self, monkeypatch):
+        """远程服务（iroh 桥，2026-10-30）从 127.0.0.1 连网关：手机经它进来时，网关看到的
+        对端就是本机回环。token 校验**只看 .env、不看对端地址**——哪天有人给回环地址加个
+        「本机免 token」的豁免，从任何网络进来的人就都免了。这条钉住它。"""
+        ran = False
+
+        async def never(_conn):
+            nonlocal ran
+            ran = True
+
+        monkeypatch.setattr(ws_server.settings, "ws_auth_token", "secret")
+        monkeypatch.setattr(ws_server, "run_session", never)
+
+        server, url = await self._serve(_handle)
+        assert url.startswith("ws://127.0.0.1:")
+        try:
+            async with websockets.connect(url) as client:
+                await client.send(_hello())  # 不带 token，像一个经桥摸进来的陌生人
+                frame = json.loads(await asyncio.wait_for(client.recv(), 5))
+                assert frame["code"] == "unauthorized"
+                with pytest.raises(websockets.ConnectionClosed):
+                    await asyncio.wait_for(client.recv(), 5)
+                assert client.close_code == 4003
+        finally:
+            server.close()
+            await server.wait_closed()
+
+        assert not ran, "回环地址没带 token 却开了会话"
+
     async def test_a_malformed_handshake_is_closed_as_retryable(self, monkeypatch):
-        """不是 token 的问题（首帧不对）：4001、error 不带 code——客户端照常重试。"""
+        """不是 token 的问题（首帧不对）：4001、code 是 handshake 不是 unauthorized——客户端照常重试。"""
         monkeypatch.setattr(ws_server.settings, "ws_auth_token", "secret")
         server, url = await self._serve(_handle)
         try:
@@ -432,7 +480,7 @@ class TestServerRoundTrip:
                 await client.send(json.dumps({"type": "talk_start"}))
                 frame = json.loads(await asyncio.wait_for(client.recv(), 5))
                 assert frame["type"] == "error"
-                assert "code" not in frame
+                assert frame.get("code") == ws_server.ERROR_CODE_HANDSHAKE
                 with pytest.raises(websockets.ConnectionClosed):
                     await asyncio.wait_for(client.recv(), 5)
                 assert client.close_code == 4001

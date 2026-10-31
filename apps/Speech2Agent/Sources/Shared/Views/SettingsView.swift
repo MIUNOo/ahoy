@@ -21,6 +21,8 @@ struct SettingsView: View {
     /// 不绑 `AppSettings`（那会写进 UserDefaults）。
     @State private var cloudAppID = ""
     @State private var cloudToken = ""
+    /// 「当前路径：…」那一行（2026-10-30）。页面开着时每两秒现查一次。
+    @State private var pathLine = TransportPath.line(nil, rttMs: nil)
     #endif
 
     var body: some View {
@@ -271,6 +273,15 @@ struct SettingsView: View {
     private func pairedRow(_ name: String) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Text("已配对：\(name)").font(.body.weight(.semibold))
+            // 当前走的哪条路（2026-10-30，用户定的：只在这里显示，别的页面不加东西）。
+            Text(pathLine).font(.caption).foregroundStyle(.secondary)
+                .task {
+                    while !Task.isCancelled {
+                        let (path, rtt) = await model.client.currentPath()
+                        pathLine = TransportPath.line(path, rttMs: rtt)
+                        try? await Task.sleep(for: .seconds(2))
+                    }
+                }
             Text("重新配对：在 Mac 菜单栏点「显示配对码」，用 iPhone 相机再扫一次，新的会替掉旧的。")
                 .font(.caption2).foregroundStyle(.secondary)
             Button("取消配对", role: .destructive) { confirmUnpair = true }

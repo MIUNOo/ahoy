@@ -39,6 +39,9 @@ final class AppSettings: ObservableObject {
         static let cloudVoice = "cloudTTSVoice"
         static let cloudDailyCap = "cloudTTSDailyCap"
         static let cloudUsage = "cloudTTSUsage"
+        static let irohID = "irohEndpointID"
+        static let irohRelay = "irohRelayURL"
+        static let lastRoute = "transportLastRoute"
     }
 
     /// 仓库根目录。Mac 控制台拿它拼出 `scripts/gatewayctl.sh` 的绝对路径。
@@ -173,6 +176,32 @@ final class AppSettings: ObservableObject {
         }
     }
 
+    // ── 远程连接（2026-10-30，`docs/2026-10-30-远程连接iroh.md`）──────────
+    // 都来自配对码，用户不手填：Mac 的 iroh endpoint id、自建中继（空 = n0 公共中继）。
+    // 不是凭据（id 是公钥，中继是个公开地址），和网关地址一样放 UserDefaults。
+
+    /// 配对码里 Mac 的 iroh endpoint id。空 = 码里没有，只走直连。
+    @Published var irohID: String {
+        didSet { defaults.set(irohID, forKey: Key.irohID) }
+    }
+
+    /// 配对码里的自建中继。空 = n0 公共中继。
+    @Published var irohRelay: String {
+        didSet { defaults.set(irohRelay, forKey: Key.irohRelay) }
+    }
+
+    /// 上次连上走的哪条路（`TransportLadder` 先试它）。
+    var lastRoute: TransportRoute? {
+        get { defaults.string(forKey: Key.lastRoute).flatMap(TransportRoute.init(rawValue:)) }
+        set { defaults.set(newValue?.rawValue, forKey: Key.lastRoute) }
+    }
+
+    /// 经 iroh 连 Mac 要的那两样。没有 id 就是 nil。
+    var irohPeer: IrohPeer? {
+        guard let id = IrohEndpointID.normalize(irohID) else { return nil }
+        return IrohPeer(endpointID: id, relayURL: irohRelay.isEmpty ? nil : irohRelay)
+    }
+
     /// 见 `defaultRepoRoot`。设置页里 macOS 才显示这一行。
     @Published var repoRoot: String {
         didSet { defaults.set(repoRoot, forKey: Key.repoRoot) }
@@ -193,6 +222,8 @@ final class AppSettings: ObservableObject {
         // `bool(forKey:)` 对没写过的键返回 false，而这个开关要默认开。
         onDuty = defaults.object(forKey: Key.onDuty) as? Bool ?? true
         repoRoot = defaults.string(forKey: Key.repoRoot) ?? Self.defaultRepoRoot
+        irohID = defaults.string(forKey: Key.irohID) ?? ""
+        irohRelay = defaults.string(forKey: Key.irohRelay) ?? ""
         continueAfterReport = defaults.object(forKey: Key.continueAfterReport) as? Bool ?? true
         callIdleMinutes = defaults.object(forKey: Key.callIdleMinutes) as? Int ?? CallIdleClock.defaultMinutes
         recognition = defaults.string(forKey: Key.recognition).flatMap(RecognitionChoice.init(rawValue:))

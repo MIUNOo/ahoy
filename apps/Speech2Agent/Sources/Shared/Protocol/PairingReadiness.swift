@@ -99,16 +99,20 @@ enum ConsoleAddress: Equatable, Sendable {
 enum PairingReadiness {
     static let defaultPort = 8092
     /// `.env` 里要读的键。只这几个。
-    static let envKeys: Set<String> = ["WS_AUTH_TOKEN", "WS_PORT", "WS_HOST"]
+    /// `IROH_RELAY_URL`（2026-10-30）：自建中继，跟着码走到手机。
+    static let envKeys: Set<String> = ["WS_AUTH_TOKEN", "WS_PORT", "WS_HOST", "IROH_RELAY_URL"]
     /// 和 `ws_server._insecure_bind_reason` 里给的那条一样。
     static let tokenCommand =
         #"python3 -c 'import secrets; print("WS_AUTH_TOKEN=" + secrets.token_urlsafe(32))' >> .env"#
 
+    /// `iroh`：远程服务此刻怎么样（2026-10-30）。知道它的 endpoint id 就塞进码里（中继是自建的
+    /// 话连中继地址一起），手机在外面连不上 `host` 时经它连。
     static func evaluate(
         tailscale: TailscaleProbe,
         lan: LANProbe = .none,
         env: [String: String],
-        appToken: String
+        appToken: String,
+        iroh: IrohRemote = .absent
     ) -> PairingOffer {
         let token = env["WS_AUTH_TOKEN"] ?? ""
         guard !token.isEmpty else {
@@ -141,11 +145,17 @@ enum PairingReadiness {
             notes.append("Mac app 自己设置页里的 token 和 .env 不一样，Mac 这边会连不上网关。")
         }
 
+        let irohID = iroh.endpointID
+        let relay = env["IROH_RELAY_URL"]
+        func link(_ host: String) -> PairingLink {
+            PairingLink(host: host, port: port, token: token, irohID: irohID, relayURL: relay)
+        }
+
         // Tailscale 好好的：和以前一模一样，出 MagicDNS 码。
         let why: TailnetGap
         switch tailnet(tailscale) {
         case .ready(let dnsName):
-            return .ready(PairingLink(host: dnsName, port: port, token: token), notes: notes)
+            return .ready(link(dnsName), notes: notes)
         case .unavailable(let gap):
             why = gap
         }
@@ -173,8 +183,20 @@ enum PairingReadiness {
             }
             host = lanIP.ipv4
         }
-        notes.insert("\(why.title)，这个码只在同一个 Wi-Fi 下能用（在家里）。要在外面也能用，\(why.fix)", at: 0)
-        return .ready(PairingLink(host: host, port: port, token: token), notes: notes)
+        // 远程服务在线（2026-10-30）：在外面也能连，「只在同一个 Wi-Fi 下能用」那条提醒就是错的，不加。
+        // 不在线：照旧提醒，办法里先说远程服务（不用两头都装 Tailscale）。
+        if !iroh.isOnline {
+            let fix: String
+            if iroh == .absent {
+                fix = why.fix
+            } else {
+                // 码里已经有 id：服务起来之后手机自己就走得通，不用重扫。
+                let rescan = irohID == nil ? "，再点一次显示配对码" : "（码不用重扫）"
+                fix = "在「…」菜单里启动远程服务\(rescan)；或者\(why.fix)"
+            }
+            notes.insert("\(why.title)，这个码只在同一个 Wi-Fi 下能用（在家里）。要在外面也能用，\(fix)", at: 0)
+        }
+        return .ready(link(host), notes: notes)
     }
 
     /// Tailscale 为什么出不了 MagicDNS 码。`title` 是一句状态，`fix` 接在

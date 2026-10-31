@@ -16,6 +16,9 @@ venv/
 *.egg-info/
 dist/
 build/
+# SwiftPM 的构建产物（apps/IrohBridge，2026-10-30）
+.build/
+.swiftpm/
 .claude/settings.local.json
 
 # Xcode

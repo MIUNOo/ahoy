@@ -68,6 +68,15 @@ enum ServerFrame: Equatable {
     static let unauthorizedCode = "unauthorized"
     /// 上行没声音那帧 error 的 `code`（`ws_server._uplink_notifier`）。
     static let noAudioCode = "no_audio"
+    /// 握手没走完那帧 error 的 `code`（`ws_server.ERROR_CODE_HANDSHAKE`，2026-10-31）。
+    static let handshakeCode = "handshake"
+
+    /// 这条 error 是不是「这条连接没握上手」——是的话连接层自己会重连，不挂红横幅
+    /// （2026-10-31 iroh 真机：中继慢、握手超时，重连上之后「握手超时」还一直挂着）。
+    /// 老网关不带 code，按文案认。
+    static func isHandshakeFailure(message: String, code: String?) -> Bool {
+        code == handshakeCode || message.hasPrefix("握手")
+    }
     /// 鉴权失败时服务端关连接用的 close code（`ws_server.CLOSE_UNAUTHORIZED`）。
     static let unauthorizedCloseCode = 4003
 

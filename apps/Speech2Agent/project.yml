@@ -10,10 +10,20 @@ options:
   bundleIdPrefix: com.speech2agent
   deploymentTarget:
     macOS: "14.0"
-    iOS: "17.0"
+    # 17.5（2026-10-30）：iroh-ffi 1.2.0 的最低要求（远程连接，见下面 packages）。
+    iOS: "17.5"
   createIntermediateGroups: true
   # 生成的工程不带 scheme 里的 test action 之外的花活，保持最小。
   generateEmptyDirectories: false
+
+# 远程连接（2026-10-30，`docs/2026-10-30-远程连接iroh.md`）：手机不在同一个 Wi-Fi 时经 iroh
+# （n0-computer，P2P QUIC，能打洞就直连、打不通走中继）连 Mac。预编译 xcframework，不用装 Rust。
+# **只给 iOS target**：Mac App 连的是本机 127.0.0.1，用不着；而且 iroh-ffi 要 macOS 14.5，
+# Mac App 是 14.0。Mac 上跑的桥是另一个 SwiftPM 包 `apps/IrohBridge`，钉的是同一个版本。
+packages:
+  IrohFFI:
+    url: https://github.com/n0-computer/iroh-ffi.git
+    exactVersion: 1.2.0
 
 settings:
   base:
@@ -80,6 +90,10 @@ targets:
     platform: iOS
     sources:
       - path: Sources/Shared
+    dependencies:
+      # 远程连接用（`Sources/Shared/Net/IrohTunnel.swift`，整个文件包在 `#if os(iOS)` 里）。
+      - package: IrohFFI
+        product: IrohLib
     info:
       path: Sources/iOS/Info.plist
       properties:

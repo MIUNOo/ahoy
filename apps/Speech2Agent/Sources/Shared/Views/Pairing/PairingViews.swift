@@ -68,10 +68,13 @@ struct PairingPrompts: ViewModifier {
                 Button("连接") { model.confirmPairing(link) }
             } message: { link in
                 // **写明要连哪台 Mac**：`speech2agent://` 谁都能调，确认框是最后一道。
+                // 带了远程 id 的码（2026-10-30）把 id 也写出来：iroh 不受 host 白名单约束，
+                // 一条恶意链接换掉的可能正是这个 id，得让人看得见。
+                let remote = link.irohID.map { "\n远程：\(IrohEndpointID.short($0))" } ?? ""
                 if let suffix = link.domainSuffix {
-                    Text("\(link.shortName)\n(\(suffix))")
+                    Text("\(link.shortName)\n(\(suffix))\(remote)")
                 } else {
-                    Text(link.shortName)
+                    Text(link.shortName + remote)
                 }
             }
             .alert(

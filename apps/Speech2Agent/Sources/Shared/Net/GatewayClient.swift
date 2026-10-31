@@ -15,6 +15,11 @@ import Foundation
 /// 再以 close code 4003 关连接，看到任一个就置 `.unauthorized`、不再自动重试
 /// ——以前把那帧 error 当成「连上了」，退避清零，每秒重连一次永不停止。
 /// 为什么断的归类在 `ConnectionFailure`（`lastFailure`）。
+///
+/// **走哪条路**（2026-10-30，`TransportLadder`）：配对码里有 Mac 的 iroh id 时（iOS），开连接
+/// 之前先选路——直连地址探一下（2.5 秒），不通就经 iroh（`IrohTunnel`，手机本地开个
+/// 127.0.0.1 口）。选完照旧 `URLSessionWebSocketTask` 连过去，只是地址可能换成了本地口；
+/// hello、心跳、背压、重连一样不差。上次哪条通了下次先试哪条（`lastWorkedRoute`）。
 @MainActor
 final class GatewayClient: ObservableObject {
     enum Status: Equatable {
@@ -42,6 +47,16 @@ final class GatewayClient: ObservableObject {
     @Published private(set) var status: Status = .idle
     /// 最近一次断线的原因。连上了就清掉。状态卡片按它换文案。
     @Published private(set) var lastFailure: ConnectionFailure?
+    /// 这条连接走的哪条路（连上了才有值；断了保留最后一次的，状态看 `status`）。
+    @Published private(set) var route: TransportRoute?
+    /// 最近一次心跳的往返（毫秒）。设置页「当前路径」直连时的延迟就是它。
+    @Published private(set) var heartbeatRTTms: Int?
+
+    /// 上次通的是哪条路，开连接时先试它。`AppModel` 从 UserDefaults 填进来、连上后经
+    /// `onRouteConnected` 存回去。
+    var lastWorkedRoute: TransportRoute?
+    /// 经某条路真连上了（收到第一帧）。
+    var onRouteConnected: ((TransportRoute) -> Void)?
 
     /// 在不在前台：决定退避封顶 5 秒还是 30 秒（`ReconnectBackoff`）。
     /// iOS 由 `AppModel` 跟着 scenePhase 改；Mac 上一直当后台——它连的是
@@ -77,6 +92,16 @@ final class GatewayClient: ObservableObject {
 
     private var url: URL?
     private var token: String = ""
+    /// 配对码里 Mac 的 iroh 身份。nil = 只走直连（和 2026-10-30 之前一模一样）。
+    private var iroh: IrohPeer?
+    /// 正在选路（探直连 / 拨 iroh）。这段时间 socket 还没开，但连接「在路上」了。
+    private var routeTask: Task<Void, Never>?
+    /// 这一发 socket 走的路，连上时转正成 `route`。
+    private var pendingRoute: TransportRoute = .direct
+    #if os(iOS)
+    /// 跟着 client 活（= 跟着 App 活），理由见 `IrohTunnel` 的注释。
+    private let tunnel = IrohTunnel()
+    #endif
     /// 冷启动直达 / 接听时连接是断的：下一发 `hello` 要带上「我是来听这条
     /// 播报的」。
     ///
@@ -133,14 +158,17 @@ final class GatewayClient: ObservableObject {
 
     // ── 连接 ────────────────────────────────────────────
 
-    func connect(url: URL, token: String) {
+    func connect(url: URL, token: String, iroh: IrohPeer? = nil) {
         self.url = url
         self.token = token
+        self.iroh = iroh
         stopped = false
         attempt = 0
         lastFailure = nil
         reconnectTask?.cancel()
         reconnectTask = nil
+        routeTask?.cancel()
+        routeTask = nil
         if let old = socket {
             // 换了地址 / token（重新配对）：旧连接不要了，别让它的断线回调
             // 再排一次重连（`receiveLoop` 靠 `socket === task` 认这一点）。
@@ -155,6 +183,8 @@ final class GatewayClient: ObservableObject {
         stopped = true
         reconnectTask?.cancel()
         reconnectTask = nil
+        routeTask?.cancel()
+        routeTask = nil
         if sendBye { send(.bye) }
         receiveTask?.cancel()
         receiveTask = nil
@@ -167,11 +197,81 @@ final class GatewayClient: ObservableObject {
         AppLog.info("WS 已断开（主动）")
     }
 
+    /// 开一条连接：先选路（有 iroh 时），再开 socket。
     private func openSocket() {
         guard let url else { return }
+        #if os(iOS)
+        if let iroh {
+            status = .connecting
+            routeTask?.cancel()
+            let order = TransportLadder.order(hasIroh: true, lastWorked: lastWorkedRoute)
+            routeTask = Task { @MainActor [weak self] in
+                guard let self else { return }
+                let (target, route) = await self.pickRoute(url: url, peer: iroh, order: order)
+                guard !Task.isCancelled, !self.stopped, self.socket == nil else { return }
+                self.routeTask = nil
+                self.openSocket(to: target, route: route)
+            }
+            return
+        }
+        #endif
+        openSocket(to: url, route: .direct)
+    }
+
+    #if os(iOS)
+    /// 按顺序试，第一条通的就用。都不通：照旧直连那个地址——让原来那套失败归类
+    /// （「Tailscale 没开」「Mac 离线」…）和退避重连接手，用户看到的还是熟悉的那几句。
+    private func pickRoute(url: URL, peer: IrohPeer, order: [TransportRoute]) async -> (URL, TransportRoute) {
+        let host = url.host ?? ""
+        for route in order {
+            guard !Task.isCancelled else { break }
+            let timeout = TransportLadder.timeout(for: route)
+            switch route {
+            case .direct:
+                if await DirectProbe.reachable(host: host, port: url.port ?? 80, timeout: timeout) {
+                    return (url, .direct)
+                }
+                AppLog.info("直连 \(host) 此刻不通，试下一条")
+            case .iroh:
+                do {
+                    let port = try await tunnel.open(peer: peer, timeout: timeout)
+                    var local = URLComponents(url: url, resolvingAgainstBaseURL: false)
+                    local?.host = "127.0.0.1"
+                    local?.port = Int(port)
+                    if let target = local?.url { return (target, .iroh) }
+                } catch {
+                    AppLog.warn("iroh 连不上 Mac（\(error)），试下一条")
+                }
+            }
+        }
+        return (url, .direct)
+    }
+    #endif
+
+    /// 设置页「当前路径」那一行要的：哪条路 + 延迟。没连上就是 (nil, nil)。现查（iroh 的路径
+    /// 会从中继升级成直连，延迟也在变），设置页开着时每两秒问一次。
+    func currentPath() async -> (TransportPath?, Int?) {
+        guard status == .connected, let route else { return (nil, nil) }
+        switch route {
+        case .direct:
+            return (.direct(host: url?.host ?? ""), heartbeatRTTms)
+        case .iroh:
+            #if os(iOS)
+            if let snap = await tunnel.snapshot() {
+                return (.iroh(selectedIsRelay: snap.selectedIsRelay, relayAddr: snap.relayAddr ?? iroh?.relayURL),
+                        snap.rttMs ?? heartbeatRTTms)
+            }
+            #endif
+            return (.iroh(selectedIsRelay: nil, relayAddr: iroh?.relayURL), heartbeatRTTms)
+        }
+    }
+
+    private func openSocket(to target: URL, route: TransportRoute) {
         status = .connecting
-        AppLog.info("WS 连接 \(url.absoluteString)")
-        let task = URLSession.shared.webSocketTask(with: url)
+        pendingRoute = route
+        // iroh 那条路的地址是本地口，日志里写清楚是经 iroh，别让人以为连的是手机自己。
+        AppLog.info("WS 连接 \(target.absoluteString)\(route == .iroh ? "（经 iroh 到 \(url?.host ?? "?")）" : "")")
+        let task = URLSession.shared.webSocketTask(with: target)
         socket = task
         socketBox.set(task)
         task.resume()
@@ -214,9 +314,13 @@ final class GatewayClient: ObservableObject {
                 guard !Task.isCancelled, let self, self.socket === task else { return }
                 // 还没真连上（等第一帧）时不催：握手超时有 URLSession 自己管。
                 guard self.status == .connected else { continue }
+                let sentAt = Date()
                 let alive = await Self.ping(task, timeout: Self.heartbeatTimeout)
                 guard !Task.isCancelled, self.socket === task else { return }
-                if !alive {
+                if alive {
+                    // 顺手记下往返：设置页「当前路径」的延迟（2026-10-30）。
+                    self.heartbeatRTTms = Int(Date().timeIntervalSince(sentAt) * 1000)
+                } else {
                     self.heartbeatLost(task)
                     return
                 }
@@ -254,6 +358,13 @@ final class GatewayClient: ObservableObject {
         AppLog.warn("WS 心跳 \(Int(Self.heartbeatTimeout)) 秒没回，连接卡住了，当它断了重连")
         // 局域网码离开那个 Wi-Fi 时心跳也是这样断的，别说成「Tailscale 没开」（2026-10-25，D9）。
         lastFailure = ConnectionFailure.unresponsive(host: url?.host ?? "")
+        #if os(iOS)
+        // 经 iroh 的这条卡住了：iroh 连接本身多半也卡着（它自己还没察觉），丢掉让重连重拨。
+        if pendingRoute == .iroh {
+            let tunnel = self.tunnel
+            Task { await tunnel.dropConnection() }
+        }
+        #endif
         // 先把 socket 摘掉，receiveLoop 被 cancel 唤醒时就认得「不是我这条了」，不会再排一次重连。
         socket = nil
         socketBox.set(nil)
@@ -279,7 +390,11 @@ final class GatewayClient: ObservableObject {
                     status = .connected
                     attempt = 0
                     lastFailure = nil
-                    AppLog.info("WS 已连接")
+                    if route != pendingRoute { heartbeatRTTms = nil }
+                    route = pendingRoute
+                    lastWorkedRoute = pendingRoute
+                    onRouteConnected?(pendingRoute)
+                    AppLog.info("WS 已连接（\(pendingRoute == .iroh ? "经 iroh" : "直连")）")
                     if let delivered = openReportTask {
                         // 这一刻才敢说"捎带的播报确实送到了"。不清的话每次
                         // 重连都会再带一次，服务端会去队列里取一条早已销账的
@@ -412,6 +527,11 @@ final class GatewayClient: ObservableObject {
         }
         guard socket == nil else {
             if !quiet { AppLog.info("连接还在，不用重连（\(reason)）") }
+            return
+        }
+        // 正在选路（探直连 / 拨 iroh）：连接已经在路上了，再起一次只会把它掐掉重来。
+        guard routeTask == nil else {
+            if !quiet { AppLog.info("正在选路，不用重连（\(reason)）") }
             return
         }
         if !quiet { AppLog.info("立刻重连（\(reason)），不等退避") }

@@ -62,7 +62,7 @@
 | Python 3.11+（本机用 3.12） | 两个 Python 包一个 venv |
 | Xcode + [XcodeGen](https://github.com/yonaskolb/XcodeGen)（`brew install xcodegen`） | 编 iPhone / Mac App |
 | 免费 Apple ID | iPhone 真机安装（7 天过期，见下） |
-| [Tailscale](https://tailscale.com)，Mac 装 App 版（`/Applications/Tailscale.app`），手机也登进同一个 tailnet | 手机在外面也能连回 Mac；配对码靠它拿 Mac 的 MagicDNS 名 |
+| [Tailscale](https://tailscale.com)，Mac 装 App 版（`/Applications/Tailscale.app`），手机也登进同一个 tailnet | 手机在外面也能连回 Mac；配对码靠它拿 Mac 的 MagicDNS 名。**可选**：不装的话，装上「远程服务」（`./scripts/install-launchagents.sh iroh`，见 `docs/2026-10-30-远程连接iroh.md`）也能在外面连 |
 | 火山引擎账号，开通**豆包流式语音识别 2.0（小时版）**和**豆包语音合成 2.0** | ASR / TTS |
 | Claude Code，已登录（订阅） | task-server 用 `CLAUDE_BIN` 指向的那个 `claude` 干活 |
 
@@ -233,6 +233,7 @@ Mac 控制台「服务状态」→「今日花费」（「今日 ≈ ¥0.42 · �
 | [`docs/2026-10-05-会话列表.md`](docs/2026-10-05-会话列表.md) | 置顶 / 归档 / 恢复，归档在跑的会话为什么要停掉 |
 | [`docs/2026-10-20-手机本机识别.md`](docs/2026-10-20-手机本机识别.md) | iPhone 上用系统的 SpeechAnalyzer 识别、只送字：核实过的 API、协议帧、回退规则、网关状态机怎么换输入、两条路的延迟打点、真机测试清单 |
 | [`docs/2026-10-21-手机本机播报.md`](docs/2026-10-21-手机本机播报.md) | iPhone 自己合成播报（系统语音 / 手机直连火山）、网关只送字：核实过的 `AVSpeechSynthesizer.write` 行为、协议帧、回退规则、网关上留着的那些播报逻辑、延迟打点、真机测试清单 |
+| [`docs/2026-10-30-远程连接iroh.md`](docs/2026-10-30-远程连接iroh.md) | 不装 Tailscale 也能在外面连：Mac 上的远程服务（iroh 桥）、连接梯子（先直连再 iroh）、配对码的两个新键、实测数据、怎么自建中继（iroh-relay，推荐香港）、真机测试清单 |
 | [`docs/2026-10-18-开源准备.md`](docs/2026-10-18-开源准备.md) | 开源前的决定（AGPL + CLA、改写历史保留时间线）、密钥扫描、隐私清扫、依赖许可证审计、发布前还要手动做的事 |
 | [`docs/2026-08-30-迁移到-macOS-方案.md`](docs/2026-08-30-迁移到-macOS-方案.md) | 从 Windows + WSL2 搬到 Mac（SIP 时代） |
 | [`docs/2026-08-17-播报中途没声音的五处修复.md`](docs/2026-08-17-播报中途没声音的五处修复.md)、[`docs/2026-08-15-语音链路延迟归因与自建服务器评估.md`](docs/2026-08-15-语音链路延迟归因与自建服务器评估.md)、[`docs/2026-08-13-小红书开源TTS替换评估.md`](docs/2026-08-13-小红书开源TTS替换评估.md) | SIP 时代的排查与调研，留作历史 |

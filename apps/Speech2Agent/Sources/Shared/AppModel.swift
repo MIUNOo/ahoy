@@ -197,6 +197,14 @@ final class AppModel: ObservableObject {
     var taskServerHealthy: Bool? { taskServerProbe?.reachable }
     /// 「重启任务服务」正在跑（脚本那一下要一两秒）。
     @Published private(set) var taskServerRestarting = false
+    /// 远程服务（iroh 桥，2026-10-30）：最近一次现查的结果。nil = 还没查过。只在 Mac 上有值。
+    @Published private(set) var irohRemote: IrohRemote?
+    /// `.env` 里此刻配的中继（空 = 公共中继）。
+    @Published private(set) var irohRelayConfigured = ""
+    /// 启停 / 重启远程服务的脚本还在跑。
+    @Published private(set) var irohBusy = false
+    /// 上一次启停远程服务失败的话，给人看的那句话。
+    @Published private(set) var irohNote: String?
     /// 上一次重启任务服务的结果（给人看的那句话）。
     @Published private(set) var taskServerRestartNote: String?
     /// 见过手机连上来没有（持久化）。面板「手机没连上」下面那句「还没配过对？」
@@ -404,6 +412,12 @@ final class AppModel: ObservableObject {
             }
         }
         client.onReady = { [weak self] in self?.resumeAfterConnect() }
+        // 记下这次通的是哪条路（2026-10-30），下次开连接先试它。
+        client.onRouteConnected = { [weak self] route in
+            guard let self, self.settings.lastRoute != route else { return }
+            AppLog.info("这次经\(route == .iroh ? " iroh " : "直连")连上，下次先试它")
+            self.settings.lastRoute = route
+        }
         // 采集活没活着要一路捅到界面上。回调在 AudioIO 自己的队列上来，
         // 跳回 MainActor 再改 @Published —— 不跳的话 SwiftUI 会在后台线程
         // 上收到 objectWillChange，运行时紫色警告起步、偶发崩溃收尾。
@@ -702,7 +716,8 @@ final class AppModel: ObservableObject {
             AppLog.error("网关地址不合法：\(settings.gatewayURL)")
             return
         }
-        client.connect(url: url, token: settings.token)
+        client.lastWorkedRoute = settings.lastRoute
+        client.connect(url: url, token: settings.token, iroh: settings.irohPeer)
     }
 
     /// 设置改了 / 刚配好对：起过了就按新设置重连，没起过就起。
@@ -720,8 +735,14 @@ final class AppModel: ObservableObject {
         pendingPairing = nil
         settings.gatewayURL = link.gatewayURL
         settings.token = link.token
+        // 远程连接（2026-10-30）：新码里有就换上，没有就清掉——老 Mac 出的码不该留着上一台的 id。
+        settings.irohID = link.irohID ?? ""
+        settings.irohRelay = link.relayURL ?? ""
+        // 换了一台 Mac / 换了中继：上次哪条路通的记录作废，从直连开始试。
+        settings.lastRoute = nil
         settings.configured = true
-        AppLog.info("已配对 \(link.host):\(link.port)（token 不记）")
+        let remote = link.irohID.map { "，远程 id \(IrohEndpointID.short($0))" } ?? "，码里没有远程"
+        AppLog.info("已配对 \(link.host):\(link.port)（token 不记）\(remote)")
         startOrReconnect()
     }
 
@@ -735,6 +756,9 @@ final class AppModel: ObservableObject {
         client.disconnect()
         settings.gatewayURL = ""
         settings.token = ""
+        settings.irohID = ""
+        settings.irohRelay = ""
+        settings.lastRoute = nil
         settings.configured = false
         AppLog.info("已取消配对")
     }
@@ -943,15 +967,81 @@ final class AppModel: ObservableObject {
 
     /// 「显示配对码」按下去：问 Tailscale、读 `.env`，决定出不出码。
     /// 日志里只记结论和主机名，**不记 token**。
-    func pairingOffer() async -> PairingOffer {
-        let offer = await PairingSource.offer(settings: settings)
+    func pairingOffer() async -> (PairingOffer, IrohRemote) {
+        let (offer, iroh) = await PairingSource.offer(settings: settings)
+        irohRemote = iroh
         switch offer {
         case .ready(let link, let notes):
-            AppLog.info("显示配对码：\(link.host):\(link.port)（token 不记），提醒 \(notes.count) 条")
+            let remote = link.irohID.map { "，远程 id \(IrohEndpointID.short($0))\(link.relayURL == nil ? "" : "（自建中继）")" } ?? "，不带远程"
+            AppLog.info("显示配对码：\(link.host):\(link.port)（token 不记）\(remote)，提醒 \(notes.count) 条")
         case .blocked(let title, _):
             AppLog.info("配对码不出：\(title)")
         }
-        return offer
+        return (offer, iroh)
+    }
+
+    // ── 远程服务（iroh 桥，2026-10-30）──────────────────────
+
+    /// 现查一次远程服务的状态（读状态文件，微秒级）。「…」菜单打开、按完启停、改完中继时调。
+    func refreshIrohRemote() {
+        irohRemote = PairingSource.irohRemote()
+        irohRelayConfigured = PairingSource.configuredRelay(repoRoot: settings.repoRoot)
+    }
+
+    /// 「…」菜单里的「启动 / 停止远程服务」：`gatewayctl.sh start|stop iroh`。
+    func controlIroh(_ action: GatewayConsole.Action) {
+        guard !irohBusy else { return }
+        irohBusy = true
+        irohNote = nil
+        AppLog.info("控制台：远程服务 \(action.rawValue)")
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let outcome = await GatewayCtl.run(action.rawValue, service: "iroh", settings: self.settings)
+            let tail = outcome.output.trimmingCharacters(in: .whitespacesAndNewlines)
+            AppLog.info("gatewayctl \(action.rawValue) iroh 退出码 \(outcome.exitCode)：\(tail)")
+            if outcome.exitCode != 0 {
+                let last = tail.split(separator: "\n").last.map(String.init) ?? ""
+                self.irohNote = "远程服务\(action.label)失败（退出码 \(outcome.exitCode)）\(last.isEmpty ? "" : "：\(last)")"
+            } else if action != .stop {
+                // 上线（拿到中继）要 1–4 秒：等一下再读状态，免得刚启动就显示「正在上线」。
+                try? await Task.sleep(for: .seconds(4))
+            }
+            self.irohBusy = false
+            self.refreshIrohRemote()
+        }
+    }
+
+    /// 「中转地址」保存：写 `.env` 里的 `IROH_RELAY_URL`（只这一行），远程服务在跑就重启它
+    /// 让它重读。返回给人看的那句话（成功也说一句：要重扫配对码）。
+    func saveRelay(_ raw: String) async -> (ok: Bool, message: String) {
+        switch PairingSource.writeRelay(raw, repoRoot: settings.repoRoot) {
+        case .failure(let why):
+            AppLog.warn("中转地址没存：\(why.message)")
+            return (false, why.message)
+        case .success(let value):
+            AppLog.info("中转地址已写入 .env：\(value.isEmpty ? "公共中继" : RelayAddress.host(of: value))")
+            refreshIrohRemote()
+            var message = "已保存。改完要用手机重新扫一次配对码。"
+            // 只在它跑着时重启；没在跑就不偷偷打开它，下次启动自然读新值。
+            let running: Bool
+            switch PairingSource.irohRemote() {
+            case .starting, .online: running = true
+            case .absent, .down: running = false
+            }
+            if running {
+                irohBusy = true
+                let outcome = await GatewayCtl.run("restart", service: "iroh", settings: settings)
+                AppLog.info("gatewayctl restart iroh 退出码 \(outcome.exitCode)")
+                if outcome.exitCode == 0 {
+                    try? await Task.sleep(for: .seconds(4))
+                } else {
+                    message = "已保存，但远程服务没能重启（退出码 \(outcome.exitCode)），在「…」菜单里停止再启动一次。"
+                }
+                irohBusy = false
+                refreshIrohRemote()
+            }
+            return (true, message)
+        }
     }
     #endif
 
@@ -2806,6 +2896,10 @@ final class AppModel: ObservableObject {
             }
             refreshAttention()
         case .error(let message, let code):
+            if ServerFrame.isHandshakeFailure(message: message, code: code) {
+                AppLog.warn("这条连接没握上手（\(message)），等重连")
+                return
+            }
             serverError = message
             #if os(iOS)
             // 网关说上行没声音（`code=no_audio`）：记下来，取消静音时撤（`MuteAlarm`）。

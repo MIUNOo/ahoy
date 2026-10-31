@@ -2,13 +2,20 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # 两个网关进程的启停控制。
 #
-#   gatewayctl.sh [--dry-run] [start|stop|restart|status] [sip|ws|task|all]
+#   gatewayctl.sh [--dry-run] [start|stop|restart|status] [sip|ws|task|iroh|all]
 #
 #   sip（默认）  com.speech2agent.gateway     python -m voice_gateway            :8090
 #   ws           com.speech2agent.wsgateway   python -m voice_gateway.ws_server  :8092
 #   task         com.speech2agent.taskserver  python -m task_server              :8091
+#   iroh         com.speech2agent.irohbridge  speech2agent-iroh serve            （不占 TCP 端口）
 #   all          sip + ws（**不含 task**：all 一直是「两个网关」，别让老调用顺手
 #                把正在跑的任务也停了）
+#
+# iroh 是 2026-10-30 加的远程服务（`apps/IrohBridge`，手机不在同一个 Wi-Fi 时经 iroh
+# 连进来）。它不是 python 模块、也不听 TCP 端口：服务表里 SVC_BIN 非空、SVC_PORT 为空，
+# start（没装 LaunchAgent 时）和 status 按这两样分叉。Mac 控制台「…」菜单里的
+# 「启动 / 停止远程服务」走 `start|stop iroh`，改中继地址后走 `restart iroh`。
+# 它也不在 all 里：all 一直是「两个网关」。
 #
 # task 是 2026-09-28 晚加的：常驻的 task-server 不会随拉代码换新，真机上就出过
 # 「网关已经会调取消接口、task-server 还是三天前的进程」——Mac 控制台「…」菜单
@@ -60,6 +67,7 @@ GUI="gui/$(id -u)"
 # 一模一样的，不同的只有 label、模块名、端口、pid 文件这几个值。抄一份出来，
 # 日后改一处就必然漏一处。
 select_service() {
+    SVC_BIN=""   # 非空 = 不是 python 模块，是这个二进制（远程服务）
     case "$1" in
         sip|gateway)
             SVC_LABEL=com.speech2agent.gateway
@@ -85,8 +93,17 @@ select_service() {
             SVC_DESC="任务服务"
             SVC_PORT_DESC="task-server HTTP"
             ;;
+        iroh|irohbridge)
+            SVC_LABEL=com.speech2agent.irohbridge
+            SVC_MODULE=""
+            SVC_BIN="$REPO_ROOT/apps/IrohBridge/.build/release/speech2agent-iroh"
+            SVC_PORT=""
+            SVC_PIDFILE="${TMPDIR:-/tmp}/speech2agent-irohbridge.pid"
+            SVC_DESC="远程服务"
+            SVC_PORT_DESC=""
+            ;;
         *)
-            echo "未知服务：${1}（可选 sip / ws / task / all）" >&2
+            echo "未知服务：${1}（可选 sip / ws / task / iroh / all）" >&2
             return 1
             ;;
     esac
@@ -100,6 +117,11 @@ select_service() {
     # 后面必须咬死「空白或行尾」，点号也要转义。
     # 开头用 [[:space:]] 而不是 `-m`：pkill 会把以 - 开头的模式当成选项。
     SVC_PSRE="[[:space:]]-m[[:space:]]+${SVC_MODULE//./\\.}([[:space:]]|\$)"
+    # 远程服务认二进制名 + serve。**不能只认 `iroh-bridge`**：spikes/iroh 的试验桥也叫那个名字，
+    # 可能正跑着，别顺手打死它（所以正式的这个起名 speech2agent-iroh）。
+    if [[ -n "$SVC_BIN" ]]; then
+        SVC_PSRE="speech2agent-iroh[[:space:]]+serve([[:space:]]|\$)"
+    fi
 }
 
 managed_by_launchd() {
@@ -144,6 +166,8 @@ running_pid() {
 }
 
 listening() {
+    # 不听 TCP 的服务（远程服务）：进程在就算。
+    [[ -z "$SVC_PORT" ]] && return 0
     lsof -nP -iTCP:"$SVC_PORT" -sTCP:LISTEN >/dev/null 2>&1
 }
 
@@ -175,8 +199,27 @@ start() {
     fi
 
     if [[ "$DRY_RUN" == 1 ]]; then
-        echo "[dry-run] 没装 LaunchAgent：会用 nohup 直接起 $SVC_MODULE"
+        echo "[dry-run] 没装 LaunchAgent：会用 nohup 直接起 ${SVC_MODULE:-$SVC_BIN}"
         return 0
+    fi
+
+    if [[ -n "$SVC_BIN" ]]; then
+        if [[ ! -x "$SVC_BIN" ]]; then
+            echo "找不到 ${SVC_BIN}，先编译：cd apps/IrohBridge && swift build -c release" >&2
+            return 1
+        fi
+        mkdir -p "$(dirname "$SVC_LOGFILE")"
+        cd "$REPO_ROOT" || return 1
+        nohup "$SVC_BIN" serve >>"$SVC_LOGFILE" 2>&1 &
+        echo $! > "$SVC_PIDFILE"
+        sleep 2
+        if pid="$(running_pid)"; then
+            echo "$SVC_DESC 已启动（pid ${pid}），日志 $SVC_LOGFILE"
+            return 0
+        fi
+        echo "$SVC_DESC 没起来（没设 WS_AUTH_TOKEN 时它会自己退出），日志尾部：" >&2
+        tail -20 "$SVC_LOGFILE" >&2
+        return 1
     fi
 
     if [[ ! -x "$VENV/bin/python" ]]; then
@@ -260,9 +303,11 @@ status() {
     if managed_by_launchd; then
         if launchd_running; then
             echo "运行中（launchd，登录自启）"
-            listening \
-                && echo "$SVC_PORT_DESC 监听正常（:${SVC_PORT}）" \
-                || echo "警告：服务在但 $SVC_PORT 没监听"
+            if [[ -n "$SVC_PORT" ]]; then
+                listening \
+                    && echo "$SVC_PORT_DESC 监听正常（:${SVC_PORT}）" \
+                    || echo "警告：服务在但 $SVC_PORT 没监听"
+            fi
             return 0
         fi
         if launchd_disabled; then
@@ -275,9 +320,11 @@ status() {
 
     if pid="$(running_pid)"; then
         echo "运行中（pid ${pid}）"
-        listening \
-            && echo "$SVC_PORT_DESC 监听正常（:${SVC_PORT}）" \
-            || echo "警告：进程在但 $SVC_PORT 没监听"
+        if [[ -n "$SVC_PORT" ]]; then
+            listening \
+                && echo "$SVC_PORT_DESC 监听正常（:${SVC_PORT}）" \
+                || echo "警告：进程在但 $SVC_PORT 没监听"
+        fi
     else
         echo "未运行"
         return 1
@@ -300,11 +347,12 @@ restart() {
 
 usage() {
     cat >&2 <<'USAGE'
-用法: gatewayctl.sh [--dry-run] [start|stop|restart|status] [sip|ws|task|all]
+用法: gatewayctl.sh [--dry-run] [start|stop|restart|status] [sip|ws|task|iroh|all]
   stop 会一直关到下次 start（重启也不自启）；--dry-run 只打印要执行的 launchctl
   sip   SIP 网关（默认）  com.speech2agent.gateway     :8090
   ws    WS 网关           com.speech2agent.wsgateway   :8092  原生 App 走这条
   task  任务服务          com.speech2agent.taskserver  :8091  重启会打断正在跑的任务
+  iroh  远程服务          com.speech2agent.irohbridge         手机不在同一 Wi-Fi 时经它连进来
   all   sip + ws（不含 task）
 USAGE
 }
@@ -322,6 +370,7 @@ case "$TARGET" in
     sip|gateway)  SERVICES="sip" ;;
     ws)           SERVICES="ws" ;;
     task|taskserver) SERVICES="task" ;;
+    iroh|irohbridge) SERVICES="iroh" ;;
     *)            usage; exit 1 ;;
 esac
 

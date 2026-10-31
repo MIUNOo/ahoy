@@ -6,12 +6,16 @@
 #   ./scripts/install-launchagents.sh              四个全装上并立即启动
 #   ./scripts/install-launchagents.sh ws           只装其中几个
 #   ./scripts/install-launchagents.sh --uninstall  卸掉（同样可以只点名几个）
+#   ./scripts/install-launchagents.sh iroh         装远程服务（2026-10-30，手机不在同一 Wi-Fi 也能连）
 #
 # 为什么能只装几个：全量重装会把正在服务用户的另外几个也 bootout 一次再拉起来，
 # 只为加一个新服务而中断电话链路，不值当。
 #
 # 服务名：asterisk / gateway（SIP 那条，:8090）/ ws（原生 App 那条，:8092）/
-# taskserver。
+# taskserver / iroh（远程服务，`apps/IrohBridge`，不占 TCP 端口）。
+#
+# iroh **不在默认的「全装」里**：它要先用 Xcode 的工具链编一次（`swift build -c release`，
+# 首次会下载约 40 MB 的 iroh 预编译库），没装 Xcode 的机器上全装会卡在这一步。要用就点名装。
 #
 # 四个都是用户级 LaunchAgent，不是 root 的 LaunchDaemon。理由：task-server 要跑
 # claude CLI，而 claude 的登录态在 ~/.claude；做成 root daemon 就得处理跨用户凭据
@@ -36,6 +40,9 @@ ASTERISK_LABEL=com.speech2agent.asterisk
 GATEWAY_LABEL=com.speech2agent.gateway
 WS_LABEL=com.speech2agent.wsgateway
 TASK_LABEL=com.speech2agent.taskserver
+IROH_LABEL=com.speech2agent.irohbridge
+IROH_DIR="$REPO_ROOT/apps/IrohBridge"
+IROH_BIN="$IROH_DIR/.build/release/speech2agent-iroh"
 
 label_of() {
     case "$1" in
@@ -43,6 +50,7 @@ label_of() {
         gateway)    echo "$GATEWAY_LABEL" ;;
         ws)         echo "$WS_LABEL" ;;
         taskserver) echo "$TASK_LABEL" ;;
+        iroh)       echo "$IROH_LABEL" ;;
     esac
 }
 
@@ -53,10 +61,10 @@ picked=""
 for a in "$@"; do
     case "$a" in
         --uninstall) DO_UNINSTALL=1 ;;
-        asterisk|gateway|ws|taskserver) picked="$picked $a" ;;
+        asterisk|gateway|ws|taskserver|iroh) picked="$picked $a" ;;
         *)
             echo "不认识的参数：$a" >&2
-            echo "用法: install-launchagents.sh [--uninstall] [asterisk|gateway|ws|taskserver ...]" >&2
+            echo "用法: install-launchagents.sh [--uninstall] [asterisk|gateway|ws|taskserver|iroh ...]" >&2
             exit 1
             ;;
     esac
@@ -93,6 +101,19 @@ fi
 if wants asterisk && [[ ! -x "$ASTERISK_BIN" ]]; then
     echo "找不到 ${ASTERISK_BIN}。先跑 ./scripts/install-asterisk.sh" >&2
     exit 1
+fi
+
+if wants iroh && [[ ! -x "$IROH_BIN" ]]; then
+    # 编远程服务。xcode-select 常指着 Command Line Tools，那套工具链编不了 iroh 的 xcframework，
+    # 有 Xcode 就显式用它。
+    echo "编译远程服务（首次会下载 iroh 预编译库）…"
+    if [[ -z "${DEVELOPER_DIR:-}" && -d /Applications/Xcode.app/Contents/Developer ]]; then
+        export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+    fi
+    if ! (cd "$IROH_DIR" && swift build -c release); then
+        echo "远程服务编译失败。要装 Xcode（不是只装 Command Line Tools）。" >&2
+        exit 1
+    fi
 fi
 
 mkdir -p "$AGENT_DIR" "$LOG_DIR"
@@ -173,6 +194,11 @@ kill_manual() {   # kill_manual <服务名> <模块名>
 kill_manual gateway voice_gateway
 kill_manual ws voice_gateway.ws_server
 kill_manual taskserver task_server
+if wants iroh && pgrep -f "speech2agent-iroh[[:space:]]+serve" >/dev/null 2>&1; then
+    # 只认正式的二进制名：spikes/iroh 的试验桥叫 iroh-bridge，别碰它。
+    echo "  停掉手工启动的远程服务"
+    pkill -f "speech2agent-iroh[[:space:]]+serve" || true
+fi
 
 if wants asterisk && "$ASTERISK_BIN" -rx 'core show version' >/dev/null 2>&1; then
     echo "  停掉手工启动的 Asterisk"
@@ -188,6 +214,7 @@ wants asterisk   && install_one "$ASTERISK_LABEL" "$ASTERISK_BIN" -f
 wants gateway    && install_one "$GATEWAY_LABEL" "$PYTHON" -m voice_gateway
 wants ws         && install_one "$WS_LABEL" "$PYTHON" -m voice_gateway.ws_server
 wants taskserver && install_one "$TASK_LABEL" "$PYTHON" -m task_server
+wants iroh       && install_one "$IROH_LABEL" "$IROH_BIN" serve
 
 echo
 echo "等服务起来…"
@@ -247,6 +274,17 @@ if wants ws; then
         echo "  ws-gateway: 没起来，看 $LOG_DIR/$WS_LABEL.log"
         echo "              最常见的原因：.env 里 WS_HOST 绑了非回环地址却没设"
         echo "              WS_AUTH_TOKEN，这时网关会拒绝启动（日志里有中文指引）。"
+        ok=1
+    fi
+fi
+
+if wants iroh; then
+    sleep 2
+    if launchctl print "$GUI/$IROH_LABEL" 2>/dev/null | grep -qE 'state = running'; then
+        echo "  远程服务: running（上线要 1–4 秒，状态在 ~/Library/Application Support/speech2agent/iroh-status.json）"
+    else
+        echo "  远程服务: 没在跑，看 $LOG_DIR/${IROH_LABEL}.log"
+        echo "            最常见的原因：.env 里没设 WS_AUTH_TOKEN，远程服务会拒绝开张。"
         ok=1
     fi
 fi

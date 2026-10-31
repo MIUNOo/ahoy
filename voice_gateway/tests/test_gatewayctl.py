@@ -238,3 +238,41 @@ def test_all_still_means_the_two_gateways_only(task_env):
     """all 一直是「两个网关」：老调用不该顺手把正在跑的任务也停了。"""
     result = run(task_env, "--dry-run", "stop", "all")
     assert TASK_LABEL not in result.stdout
+
+
+# ── 远程服务（2026-10-30：iroh 桥，Mac 控制台「…」菜单里启停）──────────────
+
+IROH_LABEL = "com.speech2agent.irohbridge"
+
+
+@pytest.fixture
+def iroh_env(env):
+    agents = Path(env["HOME"]) / "Library" / "LaunchAgents"
+    (agents / f"{IROH_LABEL}.plist").write_text("<plist/>")
+    return env
+
+
+def test_stop_iroh_stays_off_like_the_gateway(iroh_env):
+    result = run(iroh_env, "stop", "iroh")
+    assert result.returncode == 0, result.stderr
+    assert mutating(iroh_env) == [f"disable {gui(IROH_LABEL)}", f"bootout {gui(IROH_LABEL)}"]
+    assert "远程服务" in result.stdout
+
+
+def test_restart_iroh_kickstarts_the_bridge(iroh_env):
+    """改了中继地址之后控制台走这条：桥重读 .env。"""
+    result = run(iroh_env, "restart", "iroh")
+    assert result.returncode == 0, result.stderr
+    assert mutating(iroh_env) == [f"kickstart -k {gui(IROH_LABEL)}"]
+
+
+def test_iroh_status_has_no_port_line(iroh_env):
+    """远程服务不听 TCP：status 不该冒出一句「: 没监听」的假警告。"""
+    result = run(iroh_env, "status", "iroh")
+    assert result.returncode == 0
+    assert "没监听" not in result.stdout
+
+
+def test_all_does_not_touch_the_remote_service(iroh_env):
+    result = run(iroh_env, "--dry-run", "stop", "all")
+    assert IROH_LABEL not in result.stdout

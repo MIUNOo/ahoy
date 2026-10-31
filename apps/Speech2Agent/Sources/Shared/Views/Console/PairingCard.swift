@@ -16,7 +16,8 @@ import SwiftUI
 struct PairingCard: View {
     enum Phase: Equatable {
         case loading
-        case offer(PairingOffer)
+        /// 第二个值：远程服务此刻怎么样（2026-10-30），卡片上那一行总结看它。
+        case offer(PairingOffer, IrohRemote)
     }
 
     let phase: Phase
@@ -33,14 +34,14 @@ struct PairingCard: View {
                     // 不只问 Tailscale 了：它不在时还要看局域网地址（2026-10-25，D9）。
                     Text("正在查这台 Mac 的地址…").font(.callout)
                 }
-            case .offer(.blocked(let title, let detail)):
+            case .offer(.blocked(let title, let detail), _):
                 Label(title, systemImage: "exclamationmark.triangle.fill")
                     .font(.callout.weight(.semibold)).foregroundStyle(.orange)
                 Text(detail).font(.caption).foregroundStyle(.secondary)
                     .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
-            case .offer(.ready(let link, let notes)):
-                ready(link, notes: notes)
+            case .offer(.ready(let link, let notes), let remote):
+                ready(link, notes: notes, remote: remote)
             }
             HStack {
                 Spacer()
@@ -55,7 +56,7 @@ struct PairingCard: View {
     }
 
     @ViewBuilder
-    private func ready(_ link: PairingLink, notes: [String]) -> some View {
+    private func ready(_ link: PairingLink, notes: [String], remote: IrohRemote) -> some View {
         Text("用 iPhone 相机扫这个码").font(.callout.weight(.semibold))
         HStack {
             Spacer()
@@ -65,15 +66,13 @@ struct PairingCard: View {
         VStack(alignment: .leading, spacing: 2) {
             Text("Mac：\(link.host)").font(.caption)
             Text("端口：\(String(link.port)) · 已包含连接密钥（不显示）").font(.caption)
-            // 同一行换说法，不加新的块（2026-10-25，D9）：局域网码只在同一个 Wi-Fi
-            // 下能用，为什么、怎么换成在外面也能用的码，在下面第一条提醒里。
-            if PairingLink.hostKind(link.host) == .lan {
-                Label("局域网码 · 只在同一个 Wi-Fi 下能用", systemImage: "wifi")
-                    .font(.caption.weight(.semibold)).foregroundStyle(.orange)
-            } else {
-                Label("Tailscale 已登录", systemImage: "checkmark.circle.fill")
-                    .font(.caption).foregroundStyle(.green)
-            }
+            // **只有这一行总结**（2026-10-30，用户定的）：在外面能不能连。远程服务的细节
+            // （id、中继、中转地址）在「…」菜单的「远程连接」里，不往这儿堆。
+            // 局域网码只在同一个 Wi-Fi 下能用时，为什么、怎么办在下面第一条提醒里（D9）。
+            let summary = remote.pairingSummary(tailnet: PairingLink.hostKind(link.host) == .tailnet)
+            Label(summary.text, systemImage: summary.ok ? "checkmark.circle.fill" : "wifi")
+                .font(summary.ok ? .caption : .caption.weight(.semibold))
+                .foregroundStyle(summary.ok ? .green : .orange)
         }
         ForEach(notes, id: \.self) { note in
             Label(note, systemImage: "exclamationmark.triangle")

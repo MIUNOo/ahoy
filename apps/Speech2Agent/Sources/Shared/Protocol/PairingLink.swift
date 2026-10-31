@@ -12,6 +12,13 @@ import Foundation
 /// 链接、别的 App 一次 `open`），不设白名单的话，一次点击就能把 App 的网关改指
 /// 到别处。白名单挡一部分，确认框兜剩下的（确认框在 iOS 那边）。
 ///
+/// **远程连接（2026-10-30）**：可选再带两个键——`iroh=<Mac 的 iroh endpoint id>`，以及只在
+/// 用了自建中继时才有的 `relay=<https://…>`。手机连不上 `host` 时经 iroh 连（`TransportLadder`）。
+/// **版本号不升，仍是 v=1**：老 App 的 `parse` 只认它要的那几个键、别的键不看（下面那个循环
+/// 只拒绝**重复**的键），所以老 App 扫新码照样能在同一个 Wi-Fi / Tailscale 下用，只是不会
+/// 走 iroh；新 App 扫老码就是没有 iroh，只走直连。升到 v=2 的话老 App 会直接拒收新码，
+/// 换来的只是一句「先更新 App」——没有任何一方因为这两个新键而连错地方，不值得。
+///
 /// 纯值类型、只依赖 Foundation，编进单测 target。
 struct PairingLink: Equatable, Sendable {
     static let scheme = "speech2agent"
@@ -22,6 +29,10 @@ struct PairingLink: Equatable, Sendable {
     let host: String
     let port: Int
     let token: String
+    /// Mac 的 iroh endpoint id（64 位小写十六进制）。nil = 码里没有（老 Mac / 远程服务没跑过）。
+    let irohID: String?
+    /// 自建中继。nil = n0 公共中继。只在 `irohID` 有值时有意义。
+    let relayURL: String?
 
     /// host 属于哪一类。只有这两类放行——正好也是 iOS 的 ATS 放行的两类
     /// （`project.yml` iOS 段：`ts.net` 域名例外 + `NSAllowsLocalNetworking`），
@@ -38,7 +49,7 @@ struct PairingLink: Equatable, Sendable {
         case notPairLink
         /// `v` 不是 1（以后改格式时老 App 会走到这儿）。
         case unsupportedVersion
-        /// 缺字段、字段重复、host 不是合法主机名。
+        /// 缺字段、字段重复、host 不是合法主机名、iroh id / 中继地址的格式不对。
         case malformed
         /// host 合法但不在白名单里。
         case hostNotAllowed(String)
@@ -58,10 +69,22 @@ struct PairingLink: Equatable, Sendable {
         }
     }
 
-    init(host: String, port: Int, token: String) {
+    init(host: String, port: Int, token: String, irohID: String? = nil, relayURL: String? = nil) {
         self.host = Self.normalize(host)
         self.port = port
         self.token = token
+        self.irohID = irohID.flatMap(IrohEndpointID.normalize)
+        // 没有 id 时中继地址没用，不带。
+        if self.irohID != nil, case .custom(let url)? = relayURL.map(RelayAddress.check) {
+            self.relayURL = url
+        } else {
+            self.relayURL = nil
+        }
+    }
+
+    /// 手机经 iroh 连 Mac 要的那两样。
+    var irohPeer: IrohPeer? {
+        irohID.map { IrohPeer(endpointID: $0, relayURL: relayURL) }
     }
 
     // ── 编码（Mac 端出码）────────────────────────────────
@@ -69,12 +92,16 @@ struct PairingLink: Equatable, Sendable {
     /// 编成配对链接。token 做百分号编码：`token_urlsafe` 生成的本来就安全，
     /// 但别指望用户的 token 一定是这么生成的（`+` 在有些解析器里会变成空格）。
     var url: URL {
-        let items = [
+        var items = [
             ("v", Self.version),
             ("host", host),
             ("port", String(port)),
             ("token", token),
         ]
+        if let irohID {
+            items.append(("iroh", irohID))
+            if let relayURL { items.append(("relay", relayURL)) }
+        }
         let query = items.map { "\($0.0)=\(Self.encode($0.1))" }.joined(separator: "&")
         // 拼出来的每一段都只含非保留字符，这个 URL 一定解析得出来。
         return URL(string: "\(Self.scheme)://\(Self.action)?\(query)")!
@@ -115,7 +142,19 @@ struct PairingLink: Equatable, Sendable {
             return .failure(.badPort)
         }
         guard let token = fields["token"], !token.isEmpty else { return .failure(.missingToken) }
-        return .success(PairingLink(host: host, port: port, token: token))
+        // 远程连接的两个键都是可选的；带了就必须合法——一个写坏的 id 留着只会让手机在
+        // 外面白等 10 秒，一个奇怪的中继地址更不该悄悄收下。
+        var irohID: String?
+        if let raw = fields["iroh"] {
+            guard let id = IrohEndpointID.normalize(raw) else { return .failure(.malformed) }
+            irohID = id
+        }
+        var relayURL: String?
+        if let raw = fields["relay"] {
+            guard irohID != nil, case .custom(let url) = RelayAddress.check(raw) else { return .failure(.malformed) }
+            relayURL = url
+        }
+        return .success(PairingLink(host: host, port: port, token: token, irohID: irohID, relayURL: relayURL))
     }
 
     /// 日志里能写的样子：token 换成 `***`。`AppModel.handleOpenURL` 以前把

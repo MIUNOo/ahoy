@@ -23,6 +23,8 @@ struct ConsoleView: View {
     @State private var window: NSWindow?
     /// 「重启任务服务」按下时有任务在跑：先问的那句话。nil = 没在问。
     @State private var restartTaskQuestion: String?
+    /// 「…」▸ 远程连接 ▸「中转地址…」那一页开着没有（2026-10-30）。
+    @State private var showRemote = false
 
     var body: some View {
         ScrollView {
@@ -64,12 +66,19 @@ struct ConsoleView: View {
         // Tailscale 没开，用户顺手一起开了）。
         .task(id: model.console.switchState == .on) {
             address = await PairingSource.address(settings: settings)
+            // 远程服务的状态也在这时读一眼（读一个小文件，不 fork 进程）；不进 3 秒那个刷新循环。
+            model.refreshIrohRemote()
         }
+        .sheet(isPresented: $showRemote) { RemoteConnectionSheet() }
         // ── 配对码什么时候收（规则在 `PairingCodeGuard`，单测钉着）──
         .onDisappear { hidePairing(.disappeared) }
         .onChange(of: navigation.section) { _, section in hidePairing(.sectionChanged(to: section)) }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { note in
             if let window, (note.object as? NSWindow) === window { hidePairing(.windowResignedKey) }
+        }
+        // 窗口回到前台时再读一眼远程服务（用户可能刚在终端里装好 / 启停过它）。
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { note in
+            if let window, (note.object as? NSWindow) === window { model.refreshIrohRemote() }
         }
     }
 
@@ -139,6 +148,22 @@ struct ConsoleView: View {
                 }
             }
             .disabled(model.taskServerRestarting)
+            Divider()
+            // 远程连接（2026-10-30）：状态两行 + 启停 + 改中转地址。细节只在这里，首页不放。
+            Section("远程连接") {
+                let remote = model.irohRemote ?? .absent
+                Text(remote.statusLine)
+                Text(remote.relayLine(configured: model.irohRelayConfigured))
+                Button("中转地址…") { showRemote = true }
+                switch remote {
+                case .starting, .online:
+                    Button("停止远程服务") { model.controlIroh(.stop) }
+                        .disabled(model.irohBusy)
+                case .absent, .down:
+                    Button("启动远程服务") { model.controlIroh(.start) }
+                        .disabled(model.irohBusy)
+                }
+            }
             Divider()
             // 逐条列，不按设备去重：一台设备可以同时开好几条连接。
             Section("连接明细") {
@@ -298,10 +323,10 @@ struct ConsoleView: View {
     private func showPairing() {
         pairing = .loading
         Task { @MainActor in
-            let offer = await model.pairingOffer()
+            let (offer, remote) = await model.pairingOffer()
             // 等 Tailscale 的那半秒里可能已经切走 / 失焦 / 点了收起。
             guard pairing == .loading else { return }
-            pairing = .offer(offer)
+            pairing = .offer(offer, remote)
             if case .ready(let link, _) = offer {
                 let text = "\(link.host):\(link.port)"
                 address = PairingLink.hostKind(link.host) == .lan ? .lan(text) : .ready(text)

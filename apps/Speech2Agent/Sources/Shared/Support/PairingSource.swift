@@ -16,20 +16,85 @@ enum PairingSource {
     /// 这儿）。这台机器上 `tailscale` 不在 `PATH` 里，**必须用绝对路径**。
     static let tailscaleCLI = "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
 
-    /// 只在按「显示配对码」时跑一次（约 0.5 秒），不进轮询。
+    /// 只在按「显示配对码」时跑一次（约 0.5 秒），不进轮询。顺带读一眼远程服务的状态
+    /// （2026-10-30）：码里要不要带 iroh id、卡片上那一行怎么说，都看它。
     @MainActor
-    static func offer(settings: AppSettings) async -> PairingOffer {
+    static func offer(settings: AppSettings) async -> (PairingOffer, IrohRemote) {
         let repoRoot = settings.repoRoot
         let appToken = settings.token
         return await Task.detached(priority: .userInitiated) {
             let env = readEnv(repoRoot: repoRoot, keys: PairingReadiness.envKeys)
-            return PairingReadiness.evaluate(
+            let iroh = irohRemote()
+            let offer = PairingReadiness.evaluate(
                 tailscale: probeTailscale(),
                 lan: probeLAN(),
                 env: env,
-                appToken: appToken
+                appToken: appToken,
+                iroh: iroh
             )
+            return (offer, iroh)
         }.value
+    }
+
+    // ── 远程服务（iroh 桥，2026-10-30）──────────────────────
+
+    /// 桥写的状态文件。路径是和 `apps/IrohBridge` 的约定（`BridgePaths.statusFile`）。
+    static var irohStatusFile: URL {
+        FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/speech2agent/iroh-status.json")
+    }
+
+    /// 远程服务此刻怎么样：读状态文件 + 看文件里那个 pid 还在不在。一次文件读 + 一次
+    /// `kill(pid, 0)`，微秒级，不 fork 进程，所以菜单每次打开都可以现查。
+    static func irohRemote() -> IrohRemote {
+        guard let data = try? Data(contentsOf: irohStatusFile) else { return .absent }
+        let status = IrohServiceStatus.parse(data)
+        let alive = status.map { $0.pid > 0 && (kill($0.pid, 0) == 0 || errno == EPERM) } ?? false
+        return IrohRemote.evaluate(status: status, processAlive: alive)
+    }
+
+    /// `.env` 里此刻配的中继（控制台「中转地址」输入框的初值）。
+    static func configuredRelay(repoRoot: String) -> String {
+        readEnv(repoRoot: repoRoot, keys: ["IROH_RELAY_URL"])["IROH_RELAY_URL"] ?? ""
+    }
+
+    enum RelayWriteError: Error, Equatable {
+        case invalid
+        case noEnvFile
+        case writeFailed(String)
+
+        var message: String {
+            switch self {
+            case .invalid: return "中转地址要写成 https://你的中继地址（不带空格和引号），留空就用公共中继。"
+            case .noEnvFile: return "仓库根目录下没有 .env，先照 README 建好再来改。"
+            case .writeFailed(let why): return "写不进 .env：\(why)"
+            }
+        }
+    }
+
+    /// 把中继地址写进 `.env`：**只动 `IROH_RELAY_URL` 这一行**，其余字节原样（`DotEnvEdit`），
+    /// 文件权限也保持原样（`.env` 常是 0600，原子写会换 inode，不手动还原就成了 0644）。
+    static func writeRelay(_ raw: String, repoRoot: String) -> Result<String, RelayWriteError> {
+        let value: String
+        switch RelayAddress.check(raw) {
+        case .publicRelay: value = ""
+        case .custom(let url): value = url
+        case .invalid: return .failure(.invalid)
+        }
+        let url = URL(fileURLWithPath: repoRoot).appendingPathComponent(".env")
+        guard let text = try? String(contentsOf: url, encoding: .utf8) else { return .failure(.noEnvFile) }
+        let updated = DotEnvEdit.setting("IROH_RELAY_URL", to: value, in: text)
+        guard updated != text else { return .success(value) }
+        do {
+            let mode = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.posixPermissions]
+            try Data(updated.utf8).write(to: url, options: .atomic)
+            if let mode {
+                try? FileManager.default.setAttributes([.posixPermissions: mode], ofItemAtPath: url.path)
+            }
+            return .success(value)
+        } catch {
+            return .failure(.writeFailed(error.localizedDescription))
+        }
     }
 
     /// 控制台「地址」那一行：问一次 Tailscale、读 `.env` 里的端口。**只读

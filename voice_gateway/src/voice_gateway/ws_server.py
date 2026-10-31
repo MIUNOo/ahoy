@@ -204,7 +204,12 @@ from .tts import TTS_HEALTH, TtsClient, credentials_from_settings as tts_credent
 log = structlog.get_logger(__name__)
 
 # 握手帧要在这么多秒内到，否则当作坏连接踢掉。
-HANDSHAKE_TIMEOUT = 5.0
+#
+# 5 → 15 秒（2026-10-31，iroh 真机）：经 iroh 中继时，转接程序一拨通就连上
+# 本机的网关，计时从这一刻开始；可手机的 HTTP 升级和 hello 还要在 400–1400ms
+# 往返的境外中继上再走两三个来回，实测 5.8 秒才到，被 5 秒掐掉。15 秒和 App
+# 的心跳超时对齐。
+HANDSHAKE_TIMEOUT = 15.0
 
 # websockets 的 keepalive（2026-10-19，远程连接不稳）。库默认 20 / 20：每 20 秒
 # ping 一次、20 秒没 pong 就以 1011 关连接。手机不在家走 Tailscale DERP 中继时
@@ -292,6 +297,9 @@ GATEWAY_CAPABILITIES: tuple[str, ...] = ("mute", CLIENT_ASR, CLIENT_TTS)
 # 鉴权失败那帧 error 的 code 字段。close code 在 URLSession 那边偶尔拿不到
 # （连接被系统先一步收掉），所以帧里也带一份，客户端任一个看到都算数。
 ERROR_CODE_UNAUTHORIZED = "unauthorized"
+# 握手没走完（超时、半路断）那帧 error 的 code（2026-10-31）。这是连接这一层
+# 的事，客户端照常重连就好，不该当成「服务端出故障」挂一条红横幅。
+ERROR_CODE_HANDSHAKE = "handshake"
 
 
 def _platform(raw: object) -> str | None:
@@ -2331,7 +2339,7 @@ async def _handle(ws: ServerConnection) -> None:
     except WsProtocolError as exc:
         log.warning("WS 握手失败", peer=conn.peer, error=str(exc))
         with contextlib.suppress(Exception):
-            await conn.send_text("error", message=str(exc))
+            await conn.send_text("error", message=str(exc), code=ERROR_CODE_HANDSHAKE)
             await ws.close(code=CLOSE_HANDSHAKE_FAILED, reason="handshake failed")
         return
 

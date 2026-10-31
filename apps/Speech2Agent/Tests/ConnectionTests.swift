@@ -210,6 +210,22 @@ final class AudioBackpressureTests: XCTestCase {
 }
 
 /// 断线横幅在重连后撤掉，但只撤断线那条（2026-10-19）。
+final class HandshakeFailureFrameTests: XCTestCase {
+    func testHandshakeCodeIsConnectionScoped() {
+        XCTAssertTrue(ServerFrame.isHandshakeFailure(message: "握手超时", code: "handshake"))
+    }
+
+    func testOldGatewayWithoutCodeIsRecognisedByText() {
+        XCTAssertTrue(ServerFrame.isHandshakeFailure(message: "握手超时", code: nil))
+        XCTAssertTrue(ServerFrame.isHandshakeFailure(message: "握手期间连接被关闭", code: nil))
+    }
+
+    func testOtherErrorsStillRaiseTheBanner() {
+        XCTAssertFalse(ServerFrame.isHandshakeFailure(message: "额度用完了", code: nil))
+        XCTAssertFalse(ServerFrame.isHandshakeFailure(message: "通话里没收到声音", code: "no_audio"))
+    }
+}
+
 final class DisconnectBannerTests: XCTestCase {
     func testReconnectClearsTheBannerTheDisconnectRaised() {
         XCTAssertTrue(DisconnectBanner.clearsOnReconnect(

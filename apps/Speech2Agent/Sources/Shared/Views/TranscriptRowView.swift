@@ -25,14 +25,15 @@ struct TranscriptRowView: View {
             // 要的）。只给文字类——工具调用那几行是给眼睛看的摘要，读出来是
             // 一串路径和参数，没有人想听。
             HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text("▶ 你：\(line.text)")
+                Text(linkified("▶ 你：" + line.text))
                     .font(.body.weight(.semibold))
+                    .textSelection(.enabled)
                 SpeakButton(id: "line-\(line.id)", text: line.text)
             }
             .padding(.top, 8)
         case .assistantText:
             HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text(line.text)
+                Text(linkified(line.text))
                     .font(.body)
                     .textSelection(.enabled)
                 SpeakButton(id: "line-\(line.id)", text: line.text)
@@ -42,7 +43,7 @@ struct TranscriptRowView: View {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Text("·").foregroundStyle(.secondary)
                 Text(line.toolName).font(.system(.callout, design: .monospaced).weight(.medium))
-                Text(line.text).font(.system(.caption, design: .monospaced))
+                Text(linkified(line.text)).font(.system(.caption, design: .monospaced))
                     .foregroundStyle(.secondary).lineLimit(1)
             }
             .padding(.leading, 12)
@@ -57,7 +58,9 @@ struct TranscriptRowView: View {
                         Text(isError ? "✖" : "→").foregroundStyle(isError ? .red : .secondary)
                         Text(line.toolName).font(.system(.caption, design: .monospaced))
                             .foregroundStyle(.secondary)
-                        Text(line.text).font(.system(.caption, design: .monospaced))
+                        // 折叠那一行整行是展开按钮：网址照样染色，但点它是展开，
+                        // 展开后的全文里才能点开网址（一个按钮里塞不下两种点法）。
+                        Text(linkified(line.text)).font(.system(.caption, design: .monospaced))
                             .foregroundStyle(isError ? .red : .secondary)
                             .lineLimit(1)
                         if line.isExpandable {
@@ -70,7 +73,7 @@ struct TranscriptRowView: View {
                 .buttonStyle(.plain)
                 .disabled(!line.isExpandable)
                 if expanded {
-                    Text(line.detail)
+                    Text(linkified(line.detail))
                         .font(.system(.caption, design: .monospaced))
                         .textSelection(.enabled)
                         .padding(8)
@@ -89,8 +92,9 @@ struct TranscriptRowView: View {
                 .font(.caption).foregroundStyle(.secondary)
                 .padding(.leading, 12).padding(.bottom, 6)
         case .error:
-            Text("✖ \(line.text)")
+            Text(linkified("✖ " + line.text))
                 .font(.callout).foregroundStyle(.red)
+                .textSelection(.enabled)
                 .padding(.leading, 12)
         case .fileDiff:
             if let diff = line.diff {
@@ -122,7 +126,7 @@ struct PermissionRowView: View {
                     if !request.isChoice, !request.tool.isEmpty {
                         Text("需要授权：\(request.tool)").font(.callout.weight(.semibold))
                     }
-                    Text(request.prompt)
+                    Text(linkified(request.prompt))
                         .font(.callout)
                         .textSelection(.enabled)
                 }
@@ -198,10 +202,27 @@ struct LiveCaptionRow: View {
     let bubble: LiveCaption.Bubble
 
     var body: some View {
-        Text("▶ 你：\(bubble.displayText)")
+        Text(linkified("▶ 你：" + bubble.displayText))
             .font(.body.weight(.semibold))
             .foregroundStyle(bubble.final ? .primary : .secondary)
             .padding(.top, 8)
             .accessibilityLabel(bubble.final ? "你说：\(bubble.text)" : "正在识别：\(bubble.text)")
     }
+}
+
+/// 字里的网址染成链接色、可点（2026-11-01，`LinkText`）。
+///
+/// 识别和缓存在 `LinkText`（纯 Foundation、有单测）；这里只补颜色——Foundation 层
+/// 没有颜色，而 iOS / macOS 上 `Text` 给链接默认用的 tint 不一定是蓝（Mac 跟着系统
+/// 强调色走），用户要的是一眼认得出的「蓝色网址」，所以显式上 `Color.blue`（系统蓝，
+/// 深浅色模式下自己会调亮度）。显式的属性色压得过外面的 `.foregroundStyle(.secondary)`，
+/// 所以灰字行里的网址也是蓝的。点了走 SwiftUI 的 `openURL`，默认就是系统浏览器。
+///
+/// 小喇叭（`SpeakButton`）照旧拿原始纯文本念，不经过这里。
+func linkified(_ text: String) -> AttributedString {
+    var result = LinkText.attributed(text)
+    for run in result.runs where run.link != nil {
+        result[run.range].foregroundColor = .blue
+    }
+    return result
 }

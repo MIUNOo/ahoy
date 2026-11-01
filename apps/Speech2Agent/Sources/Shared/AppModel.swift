@@ -304,6 +304,18 @@ final class AppModel: ObservableObject {
     @Published private(set) var answered: Set<String> = []
     /// 全屏 diff 页取到的完整 diff（2026-10-02），按 diff_id。换会话时清掉。
     @Published private(set) var diffLoads: [String: DiffLoad] = [:]
+
+    // ── 发图片（2026-11-01，`docs/2026-11-01-发图片.md`）──────
+    /// 图片字节的取用和缓存。transcript 里的缩略图、看大图都找它（单独注入成环境对象）。
+    let images = ImageStore()
+    /// 会话页底部的「待发」托盘：服务端的整份真相 + 本机还在传的几张（`PendingTray`）。
+    @Published private(set) var tray = PendingTray()
+    /// 传着的图的字节（upload_id → 处理好的 JPEG）：回执到了把它 seed 进 `images`，自己的图不用再取。
+    private var uploadsInFlight: [String: ImagePrep.Prepared] = [:]
+    private var trayNoticeTask: Task<Void, Never>?
+    private var trayExpiryTask: Task<Void, Never>?
+    /// 网关认不认图片（握手后的 `capabilities` 里有 `images`）。老网关不显示「图片」按钮。
+    var imagesSupported: Bool { gatewayCapabilities?.contains("images") == true }
     private let renderer = TerminalRenderer()
     /// 想进的会话。`session_open` 发出去到 `bound` 回来之间用它顶着。
     private var desiredSessionID: String?
@@ -393,6 +405,7 @@ final class AppModel: ObservableObject {
         client.$status.assign(to: &$connection)
         client.$lastFailure.assign(to: &$connectionFailure)
         client.onFrame = { [weak self] frame in self?.handle(frame) }
+        images.send = { [weak self] frame in self?.client.send(frame) ?? false }
         client.onAudio = { [weak self] data in
             guard let self else { return }
             // 只记第一帧。没有这一行的时候，「服务端根本没说」和「说了但我们
@@ -1171,6 +1184,132 @@ final class AppModel: ObservableObject {
         boundSession = nil
         desiredSessionID = nil
         desiredWorkdir = nil
+        // 托盘只在会话页上有意义；待发的图还在服务端挂着，回来时 `image_pending` 会再带回来。
+        tray.bind(nil)
+        uploadsInFlight.removeAll()
+        images.trimMemory()
+    }
+
+    // ── 发图片（2026-11-01）─────────────────────────────
+
+    /// 挑好的图（相册 / 拖进来 / 粘贴的原始字节，HEIC、PNG 都行）：本机处理完立刻传。
+    ///
+    /// 处理（解码、缩放、转 JPEG、去元数据）放后台；每张一处理完就传，不等别的。超过托盘
+    /// 剩余格数的那几张不要（相册选择器本来就限了张数，拖拽 / 粘贴靠这里挡）。
+    func addImages(_ items: [Data]) {
+        guard let sessionID = boundSession?.id else { return }
+        guard imagesSupported else {
+            showTrayNotice("Mac 上的网关版本旧，不认图片：在 Mac 控制台重启一下网关")
+            return
+        }
+        let room = tray.remaining
+        if items.count > room { showTrayNotice("一次最多带 \(PendingTray.limit) 张图") }
+        for raw in items.prefix(room) {
+            Task.detached(priority: .userInitiated) { [weak self] in
+                let result: Result<ImagePrep.Prepared, ImagePrep.Failure>
+                do { result = .success(try ImagePrep.prepare(raw)) } catch let failure as ImagePrep.Failure {
+                    result = .failure(failure)
+                } catch { result = .failure(.unreadable) }
+                let b64 = (try? result.get()).map { ($0.full.base64EncodedString(), $0.thumb.base64EncodedString()) }
+                await MainActor.run { self?.upload(result, base64: b64, sessionID: sessionID) }
+            }
+        }
+    }
+
+    private func upload(_ result: Result<ImagePrep.Prepared, ImagePrep.Failure>, base64: (String, String)?,
+                        sessionID: String) {
+        guard boundSession?.id == sessionID else { return }  // 处理期间离开了会话页
+        let prepared: ImagePrep.Prepared
+        switch result {
+        case .failure(let failure):
+            AppLog.warn("图片处理失败：\(failure.message)")
+            showTrayNotice(failure.message)
+            return
+        case .success(let value):
+            prepared = value
+        }
+        guard let base64 else { return }
+        let uploadID = "up-" + UUID().uuidString.prefix(8).lowercased()
+        let now = ProcessInfo.processInfo.systemUptime
+        guard tray.beginUpload(uploadID: uploadID, width: prepared.width, height: prepared.height,
+                               thumb: prepared.thumb, now: now)
+        else {
+            trayNoticeChanged()
+            return
+        }
+        // 日志只有尺寸和字节数，没有内容。
+        AppLog.info("传图片 \(uploadID)：\(prepared.width)×\(prepared.height)，\(prepared.full.count / 1024) KB（缩略图 \(prepared.thumb.count / 1024) KB）")
+        let sent = client.send(.imageUpload(
+            uploadID: uploadID, sessionID: sessionID, data: base64.0, thumb: base64.1,
+            width: prepared.width, height: prepared.height
+        ))
+        guard sent else {
+            tray.fail(uploadID: uploadID, message: "没连上 Mac，图片没传出去")
+            trayNoticeChanged()
+            return
+        }
+        uploadsInFlight[uploadID] = prepared
+        scheduleTrayExpiry()
+    }
+
+    /// 托盘上点 ✕。
+    func removeTrayImage(_ entryID: String) {
+        guard let sessionID = boundSession?.id else { return }
+        uploadsInFlight[entryID] = nil
+        if let imageID = tray.remove(entryID: entryID) {
+            AppLog.info("删掉待发图片 \(imageID)")
+            client.send(.imageDiscard(sessionID: sessionID, imageID: imageID))
+        }
+    }
+
+    private func handleImageAck(uploadID: String, sessionID: String, ok: Bool, image: ImageRef?, message: String?) {
+        let prepared = uploadsInFlight.removeValue(forKey: uploadID)
+        guard ok, let image else {
+            AppLog.warn("图片 \(uploadID) 没传上去：\(message ?? "")")
+            tray.fail(uploadID: uploadID, message: message ?? "图片没传上去")
+            trayNoticeChanged()
+            return
+        }
+        AppLog.info("图片 \(uploadID) 已挂到会话上待发：\(image.id)")
+        if let prepared, !sessionID.isEmpty {
+            images.seed(sessionID: sessionID, imageID: image.id, thumb: prepared.thumb, full: prepared.full)
+        }
+        tray.ack(uploadID: uploadID, image: image)
+    }
+
+    private func showTrayNotice(_ message: String) {
+        tray.notice = message
+        trayNoticeChanged()
+    }
+
+    /// 托盘那句提示挂几秒自己消失。
+    private func trayNoticeChanged() {
+        trayNoticeTask?.cancel()
+        guard tray.notice != nil else { return }
+        trayNoticeTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(5))
+            guard !Task.isCancelled else { return }
+            self?.tray.notice = nil
+        }
+    }
+
+    /// 传着的图隔一会儿查一次超时（连接半路断了，回执不会来了）。
+    private func scheduleTrayExpiry() {
+        guard trayExpiryTask == nil else { return }
+        trayExpiryTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(5))
+                guard let self else { return }
+                let dropped = self.tray.expire(now: ProcessInfo.processInfo.systemUptime)
+                if !dropped.isEmpty {
+                    AppLog.warn("图片传了太久没回执，撤掉：\(dropped.joined(separator: ", "))")
+                    dropped.forEach { self.uploadsInFlight[$0] = nil }
+                    self.trayNoticeChanged()
+                }
+                if self.tray.uploadingCount == 0 { break }
+            }
+            self?.trayExpiryTask = nil
+        }
     }
 
     // ── 置顶 / 归档 / 恢复（2026-10-05）──────────────────
@@ -2913,6 +3052,12 @@ final class AppModel: ObservableObject {
             // 的事（它先看到这一帧）；这里不挂 serverError——那条红横幅说的
             // 是「服务端出故障了」，而这是「配对失效了」，状态卡片会说。
             AppLog.warn("服务端拒绝了 token（鉴权失败）")
+        case .imageAck(let uploadID, let sessionID, let ok, let image, let message):
+            handleImageAck(uploadID: uploadID, sessionID: sessionID, ok: ok, image: image, message: message)
+        case .imagePending(let sessionID, let list):
+            tray.reconcile(sessionID: sessionID, images: list)
+        case .image(let result):
+            images.receive(result)
         case .unknown:
             break
         }
@@ -2934,6 +3079,8 @@ final class AppModel: ObservableObject {
             lastSeq = 0
             diffLoads.removeAll()
         }
+        // 托盘跟着会话走（2026-11-01）：换了会话就清空，等这个会话的 `image_pending`。
+        tray.bind(session.id)
         boundSession = session
         desiredSessionID = session.id
         desiredWorkdir = nil

@@ -65,6 +65,7 @@ from .diffs import (
     redact_input,
     target_path,
 )
+from .images import StoredImage, content_blocks
 from .policy import (
     EXTRA_SYSTEM_PROMPT,
     PATH_TOOLS,
@@ -487,6 +488,22 @@ def _deny_hook(reason: str) -> dict[str, Any]:
     }
 
 
+async def _with_images(text: str, images: list[StoredImage]):
+    """文字 + 图片 → 一条 stream-json 用户消息（给 ``client.query`` 的异步迭代器）。
+
+    读文件放线程里（几张几百 KB 的 JPEG，不值得卡事件循环）。读不到的图（文件被
+    手动删了）跳过并记一条警告——这句话照样发，只是少了那张图；日志里只有 id。
+    """
+    blocks, missing = await asyncio.to_thread(content_blocks, text, images)
+    if missing:
+        log.warning("有图片文件读不到，这句话不带它们", images=missing)
+    yield {
+        "type": "user",
+        "message": {"role": "user", "content": blocks},
+        "parent_tool_use_id": None,
+    }
+
+
 async def run_task(
     instruction: str,
     policy: ExecutionPolicy,
@@ -502,6 +519,7 @@ async def run_task(
     preface: str | None = None,
     save_diff: DiffSink | None = None,
     sensitive: SensitiveRules | None = None,
+    images: list[StoredImage] | None = None,
 ) -> RunResult:
     """跑一条任务，直到模型结束、超时，或用户 deny 掉整轮。
 
@@ -522,6 +540,12 @@ async def run_task(
     ``save_diff`` 存起来按需取；这一轮结束后推一条 ``change_summary``（本次净改动）。
     ``sensitive`` 匹配上的文件只报行数，内容不出去——连 tool_use 的入参、
     tool_result 的正文都换成「已隐藏」。见 :mod:`task_server.diffs`。
+
+    ``images``（2026-11-01）：跟着这句话发出去的图片。有图时指令不再是一个字符串，
+    而是一条 stream-json 用户消息，``content`` = 文字块 + 每张图一个 base64 图片块
+    （``ClaudeSDKClient.query`` 收异步迭代器，0.2.152 起就有），模型直接「看见」图，
+    不用再去 Read 文件。transcript 里的 ``user_instruction`` 只多一个
+    ``images: [{id, width, height}]``——**不带字节**，App 按 id 另取。
     """
     from claude_agent_sdk import ClaudeAgentOptions, ClaudeSDKClient
     from claude_agent_sdk.types import (
@@ -586,7 +610,10 @@ async def run_task(
         instruction=instruction[:120],
     )
     if on_event is not None:
-        on_event("user_instruction", {"text": instruction})
+        instruction_event: dict = {"text": instruction}
+        if images:
+            instruction_event["images"] = [image.ref() for image in images]
+        on_event("user_instruction", instruction_event)
 
     state = RunResult(ok=False)
     started = time.monotonic()
@@ -758,7 +785,11 @@ async def run_task(
             await client.connect()
         bridge.client = client
         try:
-            await client.query(f"{preface}\n\n{instruction}" if preface else instruction)
+            prompt = f"{preface}\n\n{instruction}" if preface else instruction
+            if images:
+                await client.query(_with_images(prompt, images))
+            else:
+                await client.query(prompt)
             guard = asyncio.create_task(watchdog(client), name="run-timeout")
             pumping = asyncio.create_task(pump(client), name="run-pump")
             jobs = {guard, pumping}

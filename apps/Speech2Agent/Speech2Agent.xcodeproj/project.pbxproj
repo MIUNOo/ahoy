@@ -17,6 +17,7 @@
 		0E2829AC5A01B4D76ED1320D /* ProtocolTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CF47C5798915795BCA7F85E9 /* ProtocolTests.swift */; };
 		106B64C177770EC5483FEDC8 /* LANAddress.swift in Sources */ = {isa = PBXBuildFile; fileRef = C2B1651DBA9213504A0D741A /* LANAddress.swift */; };
 		113F739AE4ECD553EFB5CD6A /* MainThread.swift in Sources */ = {isa = PBXBuildFile; fileRef = 668443A9559FCE941019002F /* MainThread.swift */; };
+		11A993F46EE77716785A2284 /* ImageViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A6234F902C6A485F2902A6E /* ImageViews.swift */; };
 		12D421A9F9A9D151609D982F /* ClientFrame.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4695B7022AECE71D15C56167 /* ClientFrame.swift */; };
 		1394B6DE0D0295C33529AC3E /* ReadReceipts.swift in Sources */ = {isa = PBXBuildFile; fileRef = 07651BE49507E04E95B19C17 /* ReadReceipts.swift */; };
 		13F40324F5074CC8B239F296 /* GatewayClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9D9B76238220EAB7F8CBDD7F /* GatewayClient.swift */; };
@@ -33,6 +34,7 @@
 		2298A03DFF0A0DE91A4761A7 /* TransportLadder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5CB570A07DD2B6D401AE7645 /* TransportLadder.swift */; };
 		22A2979A21B8901505C85613 /* TranscriptRowView.swift in Sources */ = {isa = PBXBuildFile; fileRef = DBC6F2D5476F5227F3DAC3BF /* TranscriptRowView.swift */; };
 		233ECD891D15FDAAEBABFDEA /* OnDeviceTTS.swift in Sources */ = {isa = PBXBuildFile; fileRef = F6319AAD0A690710C8A48003 /* OnDeviceTTS.swift */; };
+		23D4D41AE5951986A6492B81 /* ImageViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A6234F902C6A485F2902A6E /* ImageViews.swift */; };
 		249544651AD27E671145B830 /* JSONValue.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AC7A4BA33A1349427897DB6 /* JSONValue.swift */; };
 		260E3EA2F0479A1EB27128BE /* TransportLadder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5CB570A07DD2B6D401AE7645 /* TransportLadder.swift */; };
 		26CE8F282AB1D613E9D10149 /* NetworkWatcher.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1BE87A6450FB1F62B2D10391 /* NetworkWatcher.swift */; };
@@ -47,6 +49,7 @@
 		3671C291353D4327B95C61E6 /* AudioBackpressure.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6D9DFDF37486269C7AF47D11 /* AudioBackpressure.swift */; };
 		3A364BCA7AB9D0D24F96FE13 /* DiffViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4F13AC4C269CEF588D482C92 /* DiffViews.swift */; };
 		3ABBD89892159FD283C597DC /* AudioPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA0B13857F2536F225D2C847 /* AudioPolicy.swift */; };
+		3C13991931FED900F58A5315 /* ImageAttachmentTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C55621D589DC10BD9F6A2402 /* ImageAttachmentTests.swift */; };
 		3F5142AFAC32E14446CF9D7E /* SayAbort.swift in Sources */ = {isa = PBXBuildFile; fileRef = EE6C5FB60A73CD3ADBEBCC2A /* SayAbort.swift */; };
 		40CCBC1958F7B742DB16B5DB /* ClientSpeechState.swift in Sources */ = {isa = PBXBuildFile; fileRef = D8E13F002DB241DD2A4B12AA /* ClientSpeechState.swift */; };
 		43D048D10FE3406F9DEDBD2F /* ConnectionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F58481B973EA501924EFDD63 /* ConnectionTests.swift */; };
@@ -54,6 +57,7 @@
 		47046A40F78E8DE70B4EBA95 /* CallMute.swift in Sources */ = {isa = PBXBuildFile; fileRef = 26399C9E5CA3B7819EB7B84A /* CallMute.swift */; };
 		47264BA3B530A0E7DB65197F /* ConsoleModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 95249B74473125FFF4286AA1 /* ConsoleModel.swift */; };
 		4754AE1253764962BB2C32B8 /* ConsoleModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 95249B74473125FFF4286AA1 /* ConsoleModel.swift */; };
+		496E921FAE073A2367B4A513 /* ImageStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 19D632B56242E7A6BB247819 /* ImageStore.swift */; };
 		4974930BAEEADBE1969C9173 /* MacMainView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F57506284FF5BCA1B836A0ED /* MacMainView.swift */; };
 		49AD32D5552142EA39BC0488 /* SessionListing.swift in Sources */ = {isa = PBXBuildFile; fileRef = D67D530627E57DCB8B378FF3 /* SessionListing.swift */; };
 		4A78B6046FC9781A20353E4D /* ClientSpeech.swift in Sources */ = {isa = PBXBuildFile; fileRef = D002C82255464F7EA5795D06 /* ClientSpeech.swift */; };
@@ -118,6 +122,7 @@
 		8E8291D0793EB7700D52BF9A /* UplinkTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 84238F7B2D9352AE910CFAA6 /* UplinkTests.swift */; };
 		93807354B0A61A8E91653954 /* GatewayConsole.swift in Sources */ = {isa = PBXBuildFile; fileRef = C2A7DE09C4760223BBE69778 /* GatewayConsole.swift */; };
 		93AE0C6DC3623519AD5D00D7 /* GatewayConsole.swift in Sources */ = {isa = PBXBuildFile; fileRef = C2A7DE09C4760223BBE69778 /* GatewayConsole.swift */; };
+		9532D7B5459C3158ECBEC211 /* ImagePrep.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1D080D1159707A5B55167D6C /* ImagePrep.swift */; };
 		95358C608BEE2A540966C050 /* SessionListView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D46339EE1DF6EB6DB42EDA15 /* SessionListView.swift */; };
 		96ABF9962232D46D40F9E7DE /* SessionListView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D46339EE1DF6EB6DB42EDA15 /* SessionListView.swift */; };
 		99A86601EF0DE52F22D800CC /* ConnectionFailure.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9E1096B04EA1C6DDD23D01ED /* ConnectionFailure.swift */; };
@@ -134,6 +139,7 @@
 		A37EF4374E3BF6F2DFC26F16 /* CallProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB73AA07F4DAF4601B0ED2DF /* CallProvider.swift */; };
 		A48060F41DDEF5267C5D09EF /* SessionListing.swift in Sources */ = {isa = PBXBuildFile; fileRef = D67D530627E57DCB8B378FF3 /* SessionListing.swift */; };
 		A48E720BF8E9AB7E5F79835C /* ConsoleModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 95249B74473125FFF4286AA1 /* ConsoleModel.swift */; };
+		A4C736CAE7AAEEAEC8309DB3 /* ImageStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 19D632B56242E7A6BB247819 /* ImageStore.swift */; };
 		A694CB594D6DD0AEAE54352F /* TaskServerProbe.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6D0C3AEEA4A421CC3D1F197F /* TaskServerProbe.swift */; };
 		A891EEA2DB9548C87635B7A4 /* OnDeviceTTS.swift in Sources */ = {isa = PBXBuildFile; fileRef = F6319AAD0A690710C8A48003 /* OnDeviceTTS.swift */; };
 		ABD0F1673EBB99CA080B4809 /* CallMute.swift in Sources */ = {isa = PBXBuildFile; fileRef = 26399C9E5CA3B7819EB7B84A /* CallMute.swift */; };
@@ -158,16 +164,19 @@
 		C4FD9D2BD3CC508660BBB23F /* SecretStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = F886E478DA3B97B1E15FA37D /* SecretStore.swift */; };
 		C7EAA38448ED5F2E40B28633 /* GatewayConsole.swift in Sources */ = {isa = PBXBuildFile; fileRef = C2A7DE09C4760223BBE69778 /* GatewayConsole.swift */; };
 		CA8B55ACB194922E77370E9A /* ArchivedSessionsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 30D92D4B2B2CBD5C6D69A8FD /* ArchivedSessionsView.swift */; };
+		CBCF9C22E496E0A7EA1B4FDB /* ImagePrep.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1D080D1159707A5B55167D6C /* ImagePrep.swift */; };
 		CC488B8736E1E0197C3C0C9D /* StatusBanners.swift in Sources */ = {isa = PBXBuildFile; fileRef = D3D1A3AEEA40E1EEC9D64A51 /* StatusBanners.swift */; };
 		CCEE5E240BFB49D984686A7E /* FileDiffTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A7AA181FEC1FA66A3F9CDD8 /* FileDiffTests.swift */; };
 		CD11E066EDF226D1B1EE28D6 /* RemoteConnectionSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6929FBD9CCF1750EDDAB6BA1 /* RemoteConnectionSheet.swift */; };
 		CDDE4934A2B705AA57906147 /* PairingLink.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2EEF699BA8DEF27A005DBA55 /* PairingLink.swift */; };
 		CF29156276248A46461CF865 /* ClientUtterance.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7022955B8C10208F8A179893 /* ClientUtterance.swift */; };
+		CF2F509F1C5D996C275B0DE1 /* ImageAttachments.swift in Sources */ = {isa = PBXBuildFile; fileRef = EF347001F9197E43BD0AB568 /* ImageAttachments.swift */; };
 		D0B2522C411FD88D5C2FAE7A /* AppSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = C5E222988857FA6D3E6BD18D /* AppSettings.swift */; };
 		D2C765954FDA437142E866AB /* RemoteConnectionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B64D14B66E659366B8494939 /* RemoteConnectionTests.swift */; };
 		D46025F80A6610CE886A445E /* Models.swift in Sources */ = {isa = PBXBuildFile; fileRef = E451EF7C13F2284AD09A0468 /* Models.swift */; };
 		D466773C566510F97BA0BBAF /* PairingSource.swift in Sources */ = {isa = PBXBuildFile; fileRef = C2E5AF2CDF0B934BB01DE5C0 /* PairingSource.swift */; };
 		D6468DB25864E0A9F32E8501 /* OnDeviceASR.swift in Sources */ = {isa = PBXBuildFile; fileRef = BDC8545683670F4D0506A854 /* OnDeviceASR.swift */; };
+		D67356BDB5B04A23C7720CD4 /* ImagePrep.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1D080D1159707A5B55167D6C /* ImagePrep.swift */; };
 		D7C519CD1A004B522019FC77 /* FileDiff.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7BF97A14FF6582F738E5C9FA /* FileDiff.swift */; };
 		D8547E4CC4AE2F06E9C40E09 /* PairingLink.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2EEF699BA8DEF27A005DBA55 /* PairingLink.swift */; };
 		D8E98DB51F61C2261E19B2AD /* ConnectionFailure.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9E1096B04EA1C6DDD23D01ED /* ConnectionFailure.swift */; };
@@ -180,6 +189,7 @@
 		E1B4025138DEC70679878B0B /* Models.swift in Sources */ = {isa = PBXBuildFile; fileRef = E451EF7C13F2284AD09A0468 /* Models.swift */; };
 		E1E70AA624CB693AADBD356B /* OnDeviceASR.swift in Sources */ = {isa = PBXBuildFile; fileRef = BDC8545683670F4D0506A854 /* OnDeviceASR.swift */; };
 		E2F1E82EF6817B33342E7F66 /* LANAddress.swift in Sources */ = {isa = PBXBuildFile; fileRef = C2B1651DBA9213504A0D741A /* LANAddress.swift */; };
+		E61204122E4634ED1BBBAB17 /* ImageAttachments.swift in Sources */ = {isa = PBXBuildFile; fileRef = EF347001F9197E43BD0AB568 /* ImageAttachments.swift */; };
 		E61848166DE1F29FE7620594 /* AppModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15DEE1D77FE1C15130D90B7E /* AppModel.swift */; };
 		E6221A7214C02723C524895D /* TTSPhraseCache.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8F612E15A34EF67BE5943FD2 /* TTSPhraseCache.swift */; };
 		E7DA2A2E99FE75930A255D31 /* ClientUtterance.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7022955B8C10208F8A179893 /* ClientUtterance.swift */; };
@@ -191,6 +201,7 @@
 		F44123027935E0155E795F12 /* OnDeviceASRTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D36D500F9B708955888059C3 /* OnDeviceASRTests.swift */; };
 		F51FF7D986F54EB6F8EE9B3B /* LocalSpeech.swift in Sources */ = {isa = PBXBuildFile; fileRef = 59FBFA39421E16C35E4FC3D4 /* LocalSpeech.swift */; };
 		F61F38FF081FE8B567F6E693 /* MenuBarPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = F8E5EA3BDD40403B8D147BC4 /* MenuBarPanel.swift */; };
+		F6D03318F3F6456CAC6F062C /* ImageAttachments.swift in Sources */ = {isa = PBXBuildFile; fileRef = EF347001F9197E43BD0AB568 /* ImageAttachments.swift */; };
 		F6DFB388A7955133C217F175 /* MainThreadWatchdog.swift in Sources */ = {isa = PBXBuildFile; fileRef = A90897F5118E61B88CBAFCEA /* MainThreadWatchdog.swift */; };
 		F8F0C3B58E0F3300813436D0 /* ConnectionFailure.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9E1096B04EA1C6DDD23D01ED /* ConnectionFailure.swift */; };
 		FBFF1401A05D237018CD4648 /* AudioBackpressure.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6D9DFDF37486269C7AF47D11 /* AudioBackpressure.swift */; };
@@ -205,10 +216,13 @@
 		0F15511390FBD2F00001D8CF /* HangUpRedialTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HangUpRedialTests.swift; sourceTree = "<group>"; };
 		15DEE1D77FE1C15130D90B7E /* AppModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppModel.swift; sourceTree = "<group>"; };
 		1716CFD0DB2B02500A1DC6AC /* LockScreenCallTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LockScreenCallTests.swift; sourceTree = "<group>"; };
+		19D632B56242E7A6BB247819 /* ImageStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ImageStore.swift; sourceTree = "<group>"; };
+		1A6234F902C6A485F2902A6E /* ImageViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ImageViews.swift; sourceTree = "<group>"; };
 		1ACAE302F88A63E92A0AB420 /* SessionView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionView.swift; sourceTree = "<group>"; };
 		1AD61D7CC0A16A0B3B899C46 /* DirectProbe.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DirectProbe.swift; sourceTree = "<group>"; };
 		1BAD3E7E13C084515D4099C8 /* AudioIO.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioIO.swift; sourceTree = "<group>"; };
 		1BE87A6450FB1F62B2D10391 /* NetworkWatcher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NetworkWatcher.swift; sourceTree = "<group>"; };
+		1D080D1159707A5B55167D6C /* ImagePrep.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ImagePrep.swift; sourceTree = "<group>"; };
 		24F298CD4D86AC835438AFD8 /* ReadReceiptsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReadReceiptsTests.swift; sourceTree = "<group>"; };
 		26399C9E5CA3B7819EB7B84A /* CallMute.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CallMute.swift; sourceTree = "<group>"; };
 		2762E5AEE902DEF193F0A61C /* AutoApproveTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AutoApproveTests.swift; sourceTree = "<group>"; };
@@ -269,6 +283,7 @@
 		C2A7DE09C4760223BBE69778 /* GatewayConsole.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GatewayConsole.swift; sourceTree = "<group>"; };
 		C2B1651DBA9213504A0D741A /* LANAddress.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LANAddress.swift; sourceTree = "<group>"; };
 		C2E5AF2CDF0B934BB01DE5C0 /* PairingSource.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PairingSource.swift; sourceTree = "<group>"; };
+		C55621D589DC10BD9F6A2402 /* ImageAttachmentTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ImageAttachmentTests.swift; sourceTree = "<group>"; };
 		C5E222988857FA6D3E6BD18D /* AppSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppSettings.swift; sourceTree = "<group>"; };
 		C952A82ADE79A47704308E31 /* AppLog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppLog.swift; sourceTree = "<group>"; };
 		CA0B13857F2536F225D2C847 /* AudioPolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioPolicy.swift; sourceTree = "<group>"; };
@@ -287,6 +302,7 @@
 		E2CC79BDE81F265D7806D928 /* TerminalLine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalLine.swift; sourceTree = "<group>"; };
 		E451EF7C13F2284AD09A0468 /* Models.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Models.swift; sourceTree = "<group>"; };
 		EE6C5FB60A73CD3ADBEBCC2A /* SayAbort.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SayAbort.swift; sourceTree = "<group>"; };
+		EF347001F9197E43BD0AB568 /* ImageAttachments.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ImageAttachments.swift; sourceTree = "<group>"; };
 		F4CA9404171D9C3CE0C0EE9D /* IrohRemote.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IrohRemote.swift; sourceTree = "<group>"; };
 		F57506284FF5BCA1B836A0ED /* MacMainView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacMainView.swift; sourceTree = "<group>"; };
 		F58481B973EA501924EFDD63 /* ConnectionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnectionTests.swift; sourceTree = "<group>"; };
@@ -336,6 +352,7 @@
 				9697AAA64008234F872A0B79 /* ConsolePairingTests.swift */,
 				5A7AA181FEC1FA66A3F9CDD8 /* FileDiffTests.swift */,
 				0F15511390FBD2F00001D8CF /* HangUpRedialTests.swift */,
+				C55621D589DC10BD9F6A2402 /* ImageAttachmentTests.swift */,
 				AC91A3D2806B889DF1F18EF2 /* LinkTextTests.swift */,
 				1716CFD0DB2B02500A1DC6AC /* LockScreenCallTests.swift */,
 				BEFDE8DF7A2E1AFF5CEB195F /* MainThreadWatchdogTests.swift */,
@@ -367,6 +384,8 @@
 				95249B74473125FFF4286AA1 /* ConsoleModel.swift */,
 				7BF97A14FF6582F738E5C9FA /* FileDiff.swift */,
 				C2A7DE09C4760223BBE69778 /* GatewayConsole.swift */,
+				EF347001F9197E43BD0AB568 /* ImageAttachments.swift */,
+				1D080D1159707A5B55167D6C /* ImagePrep.swift */,
 				F4CA9404171D9C3CE0C0EE9D /* IrohRemote.swift */,
 				5AC7A4BA33A1349427897DB6 /* JSONValue.swift */,
 				C2B1651DBA9213504A0D741A /* LANAddress.swift */,
@@ -398,6 +417,7 @@
 			children = (
 				30D92D4B2B2CBD5C6D69A8FD /* ArchivedSessionsView.swift */,
 				4F13AC4C269CEF588D482C92 /* DiffViews.swift */,
+				1A6234F902C6A485F2902A6E /* ImageViews.swift */,
 				98B8B42BC3F11DE58A90282A /* RootView.swift */,
 				D46339EE1DF6EB6DB42EDA15 /* SessionListView.swift */,
 				1ACAE302F88A63E92A0AB420 /* SessionView.swift */,
@@ -456,6 +476,7 @@
 				C952A82ADE79A47704308E31 /* AppLog.swift */,
 				C5E222988857FA6D3E6BD18D /* AppSettings.swift */,
 				BB73AA07F4DAF4601B0ED2DF /* CallProvider.swift */,
+				19D632B56242E7A6BB247819 /* ImageStore.swift */,
 				668443A9559FCE941019002F /* MainThread.swift */,
 				1BE87A6450FB1F62B2D10391 /* NetworkWatcher.swift */,
 				C2E5AF2CDF0B934BB01DE5C0 /* PairingSource.swift */,
@@ -634,6 +655,10 @@
 				59A1B1A7C1EF3E2BC9ECDF15 /* FileDiff.swift in Sources */,
 				13F40324F5074CC8B239F296 /* GatewayClient.swift in Sources */,
 				93807354B0A61A8E91653954 /* GatewayConsole.swift in Sources */,
+				CF2F509F1C5D996C275B0DE1 /* ImageAttachments.swift in Sources */,
+				CBCF9C22E496E0A7EA1B4FDB /* ImagePrep.swift in Sources */,
+				496E921FAE073A2367B4A513 /* ImageStore.swift in Sources */,
+				23D4D41AE5951986A6492B81 /* ImageViews.swift in Sources */,
 				B2EA863136CA64FBB31C6F2D /* IrohRemote.swift in Sources */,
 				1EA0BDB97C0AB57A247CCE3C /* IrohTunnel.swift in Sources */,
 				77FF0137A68CAFD0F21BD718 /* JSONValue.swift in Sources */,
@@ -704,6 +729,9 @@
 				CCEE5E240BFB49D984686A7E /* FileDiffTests.swift in Sources */,
 				93AE0C6DC3623519AD5D00D7 /* GatewayConsole.swift in Sources */,
 				50A7EE3E0B76B177F7F4DED7 /* HangUpRedialTests.swift in Sources */,
+				3C13991931FED900F58A5315 /* ImageAttachmentTests.swift in Sources */,
+				E61204122E4634ED1BBBAB17 /* ImageAttachments.swift in Sources */,
+				9532D7B5459C3158ECBEC211 /* ImagePrep.swift in Sources */,
 				6A0BBC95C0BE92D8D24E98D6 /* IrohRemote.swift in Sources */,
 				249544651AD27E671145B830 /* JSONValue.swift in Sources */,
 				106B64C177770EC5483FEDC8 /* LANAddress.swift in Sources */,
@@ -772,6 +800,10 @@
 				BAA04F89A75C22EAF85E2C68 /* FileDiff.swift in Sources */,
 				04EDD3F828985796779ADFF1 /* GatewayClient.swift in Sources */,
 				C7EAA38448ED5F2E40B28633 /* GatewayConsole.swift in Sources */,
+				F6D03318F3F6456CAC6F062C /* ImageAttachments.swift in Sources */,
+				D67356BDB5B04A23C7720CD4 /* ImagePrep.swift in Sources */,
+				A4C736CAE7AAEEAEC8309DB3 /* ImageStore.swift in Sources */,
+				11A993F46EE77716785A2284 /* ImageViews.swift in Sources */,
 				A2A1B32A882713BB255543F4 /* IrohRemote.swift in Sources */,
 				BE49FEA4ECB5714336E17362 /* IrohTunnel.swift in Sources */,
 				6C59E24314BD34F81E73F9E4 /* JSONValue.swift in Sources */,

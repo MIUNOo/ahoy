@@ -92,6 +92,13 @@ enum ClientFrame: Equatable {
     case ttsMode(client: Bool)
     /// 手机本机播报的回执（2026-10-21）：开念 / 播完 / 停了 / 合成不出来。
     case sayAck(SayAckFrame)
+    /// 发图片（2026-11-01）：挑完图立刻传（`ImagePrep` 处理过的 JPEG，base64）。网关回 `image_ack`。
+    /// `uploadID` 是本机编的号，回执靠它认领托盘上那一格。
+    case imageUpload(uploadID: String, sessionID: String, data: String, thumb: String, width: Int, height: Int)
+    /// 托盘上点 ✕：删一张待发的。
+    case imageDiscard(sessionID: String, imageID: String)
+    /// 取一张图（缩略图 / 原图）。网关回 `image`。
+    case imageFetch(sessionID: String, imageID: String, variant: ImageVariant)
     case bye
 
     /// 日志里认得出是哪一种帧。**不带任何字段值**——token 和工作目录都在
@@ -210,6 +217,23 @@ enum ClientFrame: Equatable {
             return ["type": .string("tts_mode"), "mode": .string(client ? "client" : "server")]
         case .sayAck(let ack):
             return ack.json
+        case .imageUpload(let uploadID, let sessionID, let data, let thumb, let width, let height):
+            return [
+                "type": .string("image_upload"),
+                "upload_id": .string(uploadID),
+                "session_id": .string(sessionID),
+                "data": .string(data),
+                "thumb": .string(thumb),
+                "width": .number(Double(width)),
+                "height": .number(Double(height)),
+            ]
+        case .imageDiscard(let sessionID, let imageID):
+            return ["type": .string("image_discard"), "session_id": .string(sessionID), "image_id": .string(imageID)]
+        case .imageFetch(let sessionID, let imageID, let variant):
+            return [
+                "type": .string("image_fetch"), "session_id": .string(sessionID),
+                "image_id": .string(imageID), "variant": .string(variant.rawValue),
+            ]
         case .bye:
             return ["type": .string("bye")]
         }

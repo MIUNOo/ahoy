@@ -40,6 +40,8 @@ from pathlib import Path
 
 import structlog
 
+from .images import MAX_PENDING_IMAGES, ImageRejected, StoredImage
+
 log = structlog.get_logger(__name__)
 
 
@@ -354,6 +356,22 @@ CREATE TABLE IF NOT EXISTS file_diffs (
     rows_json    TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_file_diffs_session ON file_diffs(session_id);
+
+-- 用户发给 agent 的图片（2026-11-01，见 images.py）。文件在数据库旁边的
+-- images/<session_id>/ 下，这里只记元数据。task_id 为空 = 还挂在会话上「待发」，
+-- 下一句话派活时整批领走（attach_pending_images）。新表，老库靠 CREATE TABLE
+-- IF NOT EXISTS 就补上了，不用 ALTER。
+CREATE TABLE IF NOT EXISTS session_images (
+    id           TEXT PRIMARY KEY,
+    session_id   TEXT NOT NULL,
+    task_id      TEXT,
+    width        INTEGER NOT NULL,
+    height       INTEGER NOT NULL,
+    bytes        INTEGER NOT NULL,
+    created_at   TEXT NOT NULL,
+    attached_at  TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_session_images_session ON session_images(session_id, task_id);
 """
 
 # 建在"迁移之后才一定存在"的列上的索引。
@@ -1023,6 +1041,102 @@ class TaskStore:
             "summary": json.loads(row["summary_json"]),
             "rows": json.loads(row["rows_json"]),
         }
+
+    # ── 图片（2026-11-01）───────────────────────────────
+
+    @property
+    def images_dir(self) -> Path | None:
+        """图片文件放哪：数据库旁边的 ``images/``。内存库（只在测试里）没有。"""
+        if str(self.db_path) == ":memory:":
+            return None
+        return self.db_path.parent / "images"
+
+    @staticmethod
+    def _row_to_image(row: sqlite3.Row, root: Path) -> StoredImage:
+        return StoredImage(
+            id=row["id"],
+            session_id=row["session_id"],
+            width=row["width"],
+            height=row["height"],
+            path=root / row["session_id"] / f"{row['id']}.jpg",
+        )
+
+    def add_pending_image(
+        self, session_id: str, image_id: str, width: int, height: int, size: int
+    ) -> None:
+        """登记一张「待发」。超过 :data:`MAX_PENDING_IMAGES` 抛 :class:`ImageRejected`
+        ——数和插在同一把写锁里，两台设备同时传也不会挂上第五张。"""
+        with self._write() as conn:
+            (count,) = conn.execute(
+                "SELECT COUNT(*) FROM session_images WHERE session_id = ? AND task_id IS NULL",
+                (session_id,),
+            ).fetchone()
+            if count >= MAX_PENDING_IMAGES:
+                raise ImageRejected(f"一次最多带 {MAX_PENDING_IMAGES} 张图")
+            conn.execute(
+                "INSERT INTO session_images (id, session_id, width, height, bytes, created_at)"
+                " VALUES (?, ?, ?, ?, ?, ?)",
+                (image_id, session_id, width, height, size, _now()),
+            )
+
+    def pending_images(self, session_id: str) -> list[StoredImage]:
+        root = self.images_dir or Path(".")
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM session_images WHERE session_id = ? AND task_id IS NULL"
+                " ORDER BY created_at, rowid",
+                (session_id,),
+            ).fetchall()
+        return [self._row_to_image(r, root) for r in rows]
+
+    def discard_pending_image(self, session_id: str, image_id: str) -> bool:
+        """删掉一张「待发」的元数据。已经跟着某句话发出去的不删（返回 False）。"""
+        with self._write() as conn:
+            cur = conn.execute(
+                "DELETE FROM session_images WHERE id = ? AND session_id = ? AND task_id IS NULL",
+                (image_id, session_id),
+            )
+        return cur.rowcount > 0
+
+    def attach_pending_images(self, session_id: str, task_id: str) -> list[StoredImage]:
+        """把这个会话所有「待发」的图挂到这个任务上，返回挂上的那几张（按传上来的顺序）。
+
+        查和改在同一把写锁里：派活的同时有一张刚传完，要么整张跟这句走、要么整张
+        留给下一句，不会出现「元数据挂上了、列表里却还显示待发」。
+        """
+        root = self.images_dir or Path(".")
+        with self._write() as conn:
+            rows = conn.execute(
+                "SELECT * FROM session_images WHERE session_id = ? AND task_id IS NULL"
+                " ORDER BY created_at, rowid",
+                (session_id,),
+            ).fetchall()
+            if rows:
+                conn.execute(
+                    "UPDATE session_images SET task_id = ?, attached_at = ?"
+                    " WHERE session_id = ? AND task_id IS NULL",
+                    (task_id, _now(), session_id),
+                )
+        return [self._row_to_image(r, root) for r in rows]
+
+    def task_images(self, task_id: str) -> list[StoredImage]:
+        root = self.images_dir or Path(".")
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM session_images WHERE task_id = ? ORDER BY created_at, rowid",
+                (task_id,),
+            ).fetchall()
+        return [self._row_to_image(r, root) for r in rows]
+
+    def get_image(self, session_id: str, image_id: str) -> StoredImage | None:
+        """按会话取一张（待发的、发出去的都算）。不是这个会话的当没有。"""
+        root = self.images_dir or Path(".")
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM session_images WHERE id = ? AND session_id = ?",
+                (image_id, session_id),
+            ).fetchone()
+        return self._row_to_image(row, root) if row is not None else None
 
     def record_announce_attempt(self, task_id: str) -> Task:
         """记一次回拨尝试。达到上限后调度器就不再拨了。"""

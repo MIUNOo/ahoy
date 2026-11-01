@@ -412,6 +412,12 @@ class TaskExecutor:
         preface = None
         if task.session_id:
             preface = self._stopped_sessions.pop(task.session_id, None)
+        # 跟着这句话发出去的图片（2026-11-01）。只在有图时才传这个参数：没图的任务
+        # 和以前一模一样地调 run_task。
+        extra: dict = {}
+        images = self._store.task_images(task.id)
+        if images:
+            extra["images"] = images
         try:
             result = await run_task(
                 task.instruction,
@@ -432,6 +438,7 @@ class TaskExecutor:
                     task.id, diff_id, summary, rows
                 ),
                 sensitive=self._sensitive,
+                **extra,
             )
         except ClaudeNotFound as exc:
             bound.error("找不到 claude 可执行文件", error=str(exc))

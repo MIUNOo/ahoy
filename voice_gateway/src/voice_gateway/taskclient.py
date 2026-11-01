@@ -67,14 +67,19 @@ class SpokenReply:
     status: str | None = None
     # 服务端把这个活落在了哪个 agent 会话里。不指定会话派活时靠它知道答案。
     agent_session_id: str | None = None
+    # 跟着这句话发出去的图片（2026-11-01）：``({id, width, height}, ...)``。老
+    # task-server 不回这个字段，就是空的。
+    images: tuple = ()
 
     @classmethod
     def of(cls, data: dict) -> SpokenReply:
+        images = data.get("images")
         return cls(
             spoken=data.get("spoken") or "",
             task_id=data.get("task_id"),
             status=data.get("status"),
             agent_session_id=data.get("session_id"),
+            images=tuple(i for i in images if isinstance(i, dict)) if isinstance(images, list) else (),
         )
 
 
@@ -285,6 +290,10 @@ class TaskClient:
         payload: dict[str, Any] = {"instruction": instruction, "caller_id": caller_id}
         if agent_session_id:
             payload["session_id"] = agent_session_id
+            # 这个会话托盘里「待发」的图片跟这句话一起走（2026-11-01）。只在指明了
+            # 会话时带：电话入口不带会话，落到「最近活跃」的那个，不该顺手捎走
+            # 别人在 App 上挑好、还没说话的图。老 task-server 忽略这个字段。
+            payload["attach_images"] = True
         return SpokenReply.of(await self._post("/tasks", json=payload))
 
     async def status(self) -> SpokenReply:
@@ -365,6 +374,36 @@ class TaskClient:
         data = await self._get(f"/sessions/{agent_session_id}/diffs/{diff_id}")
         if not isinstance(data, dict):
             raise TaskServerError("task-server 返回的 diff 不是对象")
+        return data
+
+    # ── 图片（2026-11-01）：传上来挂会话上「待发」、删、取 ─────────────
+
+    async def upload_image(
+        self, agent_session_id: str, *, data: str, thumb: str, width: int, height: int
+    ) -> dict:
+        """``{image: {id, width, height}, pending: [...]}``。data / thumb 是 base64 JPEG。"""
+        return await self._post(
+            f"/sessions/{agent_session_id}/images",
+            json={"data": data, "thumb": thumb, "width": width, "height": height},
+        )
+
+    async def pending_images(self, agent_session_id: str) -> list[dict]:
+        data = await self._get(f"/sessions/{agent_session_id}/images")
+        pending = data.get("pending") if isinstance(data, dict) else None
+        return [i for i in pending if isinstance(i, dict)] if isinstance(pending, list) else []
+
+    async def discard_image(self, agent_session_id: str, image_id: str) -> list[dict]:
+        data = await self._delete(f"/sessions/{agent_session_id}/images/{image_id}")
+        pending = data.get("pending") if isinstance(data, dict) else None
+        return [i for i in pending if isinstance(i, dict)] if isinstance(pending, list) else []
+
+    async def fetch_image(self, agent_session_id: str, image_id: str, variant: str) -> dict:
+        """``{image_id, variant, width, height, data}``（data 是 base64）。"""
+        data = await self._get(
+            f"/sessions/{agent_session_id}/images/{image_id}?variant={variant}"
+        )
+        if not isinstance(data, dict):
+            raise TaskServerError("task-server 返回的图片不是对象")
         return data
 
     async def cancel_agent_session(self, agent_session_id: str) -> SpokenReply:

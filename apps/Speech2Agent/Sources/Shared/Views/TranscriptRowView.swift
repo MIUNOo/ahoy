@@ -16,6 +16,8 @@ struct TranscriptRowView: View {
     var sessionID: String? = nil
     /// 「全屏查看」/ 汇总里点了某个文件。
     var onOpenDiff: (DiffTarget) -> Void = { _ in }
+    /// 点了「▶ 你：…」下面那排缩略图里的一张（2026-11-01）。
+    var onOpenImage: (ImageViewerTarget) -> Void = { _ in }
     @State private var expanded = false
 
     var body: some View {
@@ -24,11 +26,17 @@ struct TranscriptRowView: View {
             // 文字类的行右边挂一个小喇叭：点一下把这句读出来（M7，用户明确
             // 要的）。只给文字类——工具调用那几行是给眼睛看的摘要，读出来是
             // 一串路径和参数，没有人想听。
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text(linkified("▶ 你：" + line.text))
-                    .font(.body.weight(.semibold))
-                    .textSelection(.enabled)
-                SpeakButton(id: "line-\(line.id)", text: line.text)
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(linkified("▶ 你：" + line.text))
+                        .font(.body.weight(.semibold))
+                        .textSelection(.enabled)
+                    SpeakButton(id: "line-\(line.id)", text: line.text)
+                }
+                // 跟着这句话发出去的图（2026-11-01）：一排缩略图，点开看大图。
+                if !line.images.isEmpty, let sessionID {
+                    UserImagesRow(sessionID: sessionID, refs: line.images, onOpen: onOpenImage)
+                }
             }
             .padding(.top, 8)
         case .assistantText:

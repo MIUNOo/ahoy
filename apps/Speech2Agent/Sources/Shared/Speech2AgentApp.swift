@@ -58,6 +58,8 @@ struct Speech2AgentApp: App {
             // `model.speech.speakingID` 是不会刷新的（嵌套 ObservableObject
             // 那个安静的坑，见 `AppModel.connection` 上的注释）。
             .environmentObject(model.speech)
+            // 图片缓存（2026-11-01）：transcript 每一行的缩略图都要它，理由同上。
+            .environmentObject(model.images)
     }
 
     var body: some Scene {

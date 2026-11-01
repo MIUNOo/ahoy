@@ -110,6 +110,8 @@ class FakeAgent:
     # 每一轮收到的 cancel / preface，测试据此断言「打断真的传到了 runner」。
     cancels: list[asyncio.Event | None] = field(default_factory=list, init=False)
     prefaces: list[str | None] = field(default_factory=list, init=False)
+    # 每一轮收到的图片（2026-11-01）：没图时 executor 不传这个参数，记 None。
+    images: list[list | None] = field(default_factory=list, init=False)
 
     async def run(
         self,
@@ -127,8 +129,10 @@ class FakeAgent:
         preface: str | None = None,
         save_diff=None,
         sensitive=None,
+        images=None,
     ) -> RunResult:
         self.runs += 1
+        self.images.append(images)
         self.cancels.append(cancel)
         self.prefaces.append(preface)
         self.calls.append(

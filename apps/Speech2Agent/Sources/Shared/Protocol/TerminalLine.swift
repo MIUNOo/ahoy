@@ -39,6 +39,8 @@ struct TerminalLine: Identifiable, Equatable {
     /// 一次 Edit 在终端里原本是「· Edit 路径」+「→ 已更新」两行；有了 diff，
     /// 这两行换成一个「✎ 文件名 +12 −3」，transcript 的节奏不变。
     var replaces: Int? = nil
+    /// `.userInstruction` 跟着这句话发出去的图（2026-11-01）：只有 id 和尺寸，缩略图按需取。
+    var images: [ImageRef] = []
 
     var isExpandable: Bool { !detail.isEmpty && detail != text }
 }
@@ -74,7 +76,8 @@ final class TerminalRenderer {
         switch event.kind {
         case "user_instruction":
             return TerminalLine(id: event.seq, style: .userInstruction,
-                                text: event.text("text"), ts: event.ts)
+                                text: event.text("text"), ts: event.ts,
+                                images: ImageRef.list(p["images"]))
         case "assistant_text":
             let text = event.text("text").trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty else { return nil }

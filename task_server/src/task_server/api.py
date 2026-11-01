@@ -11,6 +11,7 @@ voice-gateway 是唯一的调用方，所以接口按「电话里能说出口的
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
 import time
 from collections.abc import AsyncIterator
@@ -23,7 +24,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from .config import settings
-from .events import EVENT_MODE, EVENT_SESSION, sse_frame
+from .events import EVENT_IMAGES, EVENT_MODE, EVENT_SESSION, sse_frame
 from .executor import TaskExecutor
 from .policy import PolicyViolation, resolve_workdir
 from .store import (
@@ -35,6 +36,17 @@ from .store import (
     TaskStatus,
     TaskStore,
     WAITING_STATUSES,
+)
+from .images import (
+    MAX_IMAGE_BYTES,
+    MAX_THUMB_BYTES,
+    ImageRejected,
+    check_dimensions,
+    decode_jpeg,
+    delete_image,
+    new_image_id,
+    read_image,
+    write_image,
 )
 from .progress import describe_session_progress
 from .summarize import PLAN_SPEECH_MAX_CHARS, to_speech
@@ -147,6 +159,19 @@ class CreateTask(BaseModel):
     # 不传就落"最近活跃"的会话，一个都没有就自动新建 —— 这是电话入口
     # （和还没发过 session_open 的 App）的默认行为，见 resolve_session。
     session_id: str | None = None
+    # 把这个会话「待发」的图片一起带上（2026-11-01）。网关只在 App 那条路（带了
+    # session_id）上传 true；老网关不带这个字段 = 不带图，图片留着等下一句。
+    # 老 task-server 不认这个字段——pydantic 默认忽略多余字段，派活照常。
+    attach_images: bool = False
+
+
+class UploadImage(BaseModel):
+    """``POST /sessions/{id}/images``：客户端处理好的 JPEG（原图 + 缩略图），base64。"""
+
+    data: str
+    thumb: str
+    width: int
+    height: int
 
 
 class CreateSession(BaseModel):
@@ -302,6 +327,8 @@ class SpokenReply(BaseModel):
     status: str | None = None
     # 这个活落在哪个会话里。网关不指定会话时靠它知道服务端替它选了哪个。
     session_id: str | None = None
+    # 跟着这句话发出去的图片（2026-11-01）：``[{id, width, height}]``，没带图是空列表。
+    images: list[dict[str, Any]] = Field(default_factory=list)
 
 
 def default_workdir(active: ActiveProject | None = None) -> str:
@@ -591,6 +618,103 @@ def create_app(
             "rows": found["rows"],
         }
 
+    # ── 图片（2026-11-01，见 images.py）─────────────────
+
+    def _images_root() -> Path:
+        root = store.images_dir
+        if root is None:
+            raise HTTPException(status_code=503, detail="这个任务服务没有存图片的地方")
+        return root
+
+    def _pending_view(session_id: str) -> list[dict[str, Any]]:
+        return [image.ref() for image in store.pending_images(session_id)]
+
+    def _publish_pending(session_id: str) -> list[dict[str, Any]]:
+        """「待发」变了：推一条 ``images`` 事件，所有看着这个会话的设备的托盘跟着变。"""
+        pending = _pending_view(session_id)
+        executor.bus.publish(EVENT_IMAGES, {"session_id": session_id, "images": pending})
+        return pending
+
+    @app.post("/sessions/{session_id}/images")
+    async def upload_image(session_id: str, payload: UploadImage) -> dict[str, Any]:
+        """传一张图挂到会话上「待发」。回 ``{image: {id, width, height}, pending: [...]}``。
+
+        超过 4 张 409，不是图 / 太大 422——``detail`` 是一句中文，网关原样给 App。
+        """
+        _get_session(session_id)
+        root = _images_root()
+        try:
+            width, height = check_dimensions(payload.width, payload.height)
+            full = decode_jpeg(payload.data, limit=MAX_IMAGE_BYTES, what="图片")
+            thumb = decode_jpeg(payload.thumb, limit=MAX_THUMB_BYTES, what="缩略图")
+        except ImageRejected as exc:
+            raise HTTPException(status_code=422, detail=str(exc))
+        image_id = new_image_id()
+        # 先占位再写文件：满了的话一个字节都不落盘。
+        try:
+            store.add_pending_image(session_id, image_id, width, height, len(full))
+        except ImageRejected as exc:
+            raise HTTPException(status_code=409, detail=str(exc))
+        try:
+            await asyncio.to_thread(write_image, root, session_id, image_id, full, thumb)
+        except OSError as exc:
+            store.discard_pending_image(session_id, image_id)
+            log.warning("图片落盘失败", session=session_id, image=image_id, error=str(exc))
+            raise HTTPException(status_code=500, detail="图片存不下来（磁盘写不进去）")
+        log.info("收到一张待发图片", session=session_id, image=image_id,
+                 width=width, height=height, bytes=len(full))
+        return {
+            "image": {"id": image_id, "width": width, "height": height},
+            "pending": _publish_pending(session_id),
+        }
+
+    @app.get("/sessions/{session_id}/images")
+    async def list_pending_images(session_id: str) -> dict[str, Any]:
+        """这个会话此刻「待发」的图（App 进会话页 / 重连时对一次托盘）。"""
+        _get_session(session_id)
+        return {"session_id": session_id, "pending": _pending_view(session_id)}
+
+    @app.delete("/sessions/{session_id}/images/{image_id}")
+    async def discard_image(session_id: str, image_id: str) -> dict[str, Any]:
+        """托盘上点 ✕：删掉一张待发的（文件一起删）。已经发出去的不让删（409）。"""
+        _get_session(session_id)
+        root = _images_root()
+        if not store.discard_pending_image(session_id, image_id):
+            if store.get_image(session_id, image_id) is not None:
+                raise HTTPException(status_code=409, detail="这张图已经跟着话发出去了")
+            # 已经不在了也算删成功（两台设备同时点 ✕）：回当前的托盘。
+            return {"session_id": session_id, "pending": _pending_view(session_id)}
+        await asyncio.to_thread(delete_image, root, session_id, image_id)
+        log.info("删掉一张待发图片", session=session_id, image=image_id)
+        return {"session_id": session_id, "pending": _publish_pending(session_id)}
+
+    @app.get("/sessions/{session_id}/images/{image_id}")
+    async def get_image(session_id: str, image_id: str, variant: str = "thumb") -> dict[str, Any]:
+        """取一张图（缩略图 / 原图），base64。transcript 和托盘里的缩略图、点开看大图都走它。
+
+        走 JSON + base64 而不是直接回 image/jpeg：网关拿到就原样塞进 WS 文本帧，
+        不用再编码一次，和 diff 那对帧一个样子。
+        """
+        _get_session(session_id)
+        root = _images_root()
+        image = store.get_image(session_id, image_id)
+        thumb = variant != "full"
+        raw = (
+            await asyncio.to_thread(read_image, root, session_id, image_id, thumb=thumb)
+            if image is not None
+            else None
+        )
+        if image is None or raw is None:
+            raise HTTPException(status_code=404, detail="这张图已经不在了")
+        return {
+            "session_id": session_id,
+            "image_id": image_id,
+            "variant": "thumb" if thumb else "full",
+            "width": image.width,
+            "height": image.height,
+            "data": base64.b64encode(raw).decode("ascii"),
+        }
+
     @app.get("/project")
     async def get_project() -> dict[str, Any]:
         return {
@@ -621,7 +745,15 @@ def create_app(
             caller_id=payload.caller_id,
             session_id=session.id,
         )
-        log.info("收到派活", task=task.id, session=session.id, caller=payload.caller_id)
+        # 带上「待发」的图（2026-11-01）。和 store.create 之间**没有 await**：执行器
+        # 跑在同一个事件循环里，领到这个任务、去读它的图之前，这里一定已经挂好了。
+        attached = (
+            store.attach_pending_images(session.id, task.id) if payload.attach_images else []
+        )
+        log.info("收到派活", task=task.id, session=session.id, caller=payload.caller_id,
+                 images=len(attached))
+        if attached:
+            _publish_pending(session.id)
         # 会话可能刚被自动起名，推的是更新后的那份
         executor.bus.publish(
             EVENT_SESSION, executor.session_payload(store.get_session(session.id))
@@ -631,6 +763,7 @@ def create_app(
             task_id=task.id,
             status=str(task.status),
             session_id=session.id,
+            images=[image.ref() for image in attached],
         )
 
     @app.get("/tasks", response_model=list[TaskView])

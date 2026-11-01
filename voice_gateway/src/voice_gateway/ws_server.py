@@ -34,6 +34,9 @@
   C→S        ``transcript {utterance_id, text, final, latency?}`` 本机识别出的字：``final=false`` 是中间结果（只记日志），``final=true`` 是这一句的定稿兼结束；``latency {first_partial_ms, endpoint_to_final_ms, voice_to_final_ms}`` 是手机量的延迟
   C→S        ``tts_mode {mode}``                     播报在哪合成（2026-10-21）：``client`` = 手机本机（网关不调火山 TTS、不推音频，改发 ``say``）、``server`` = 回到火山（手机合成坏了 / 设置改了时 App 切回来）。网关回一帧 ``tts_mode`` 确认
   C→S        ``say_ack {speech_id, event, provider?, first_audio_ms?, played_ms?, cloud_chars?, fallback?, reason?}`` 手机本机播报的回执：``started`` 第一块音频出去了 / ``done`` 硬件播完了（网关以此判「念完」，半双工、回声保护期从这一刻算）/ ``aborted`` 手机自己停了 / ``failed`` 合成不出来
+  C→S        ``image_upload {upload_id, session_id?, data, thumb, width, height}`` 发图片（2026-11-01）：挑完图立刻传，``data`` / ``thumb`` 是 base64 JPEG（原图长边 ≤1568、缩略图 ≤320），挂在会话上「待发」，下一句派活的话一起带走。网关回 ``image_ack``
+  C→S        ``image_discard {session_id?, image_id}`` 托盘上点 ✕：删一张待发的
+  C→S        ``image_fetch {session_id?, image_id, variant}`` 取一张图（``variant`` = ``thumb`` / ``full``），托盘、transcript 缩略图、点开看大图都走它
   C→S        ``bye``                                 主动结束会话
   S→C        ``asr_partial {text}`` / ``asr_final``  实时字幕（只在火山识别时有；本机识别时字幕手机自己就有）
   S→C        ``capabilities {capabilities}``         握手后一帧：这个网关认哪些能力（2026-10-20，见 :data:`GATEWAY_CAPABILITIES`）。老 App 不认这一帧，忽略
@@ -48,6 +51,9 @@
   S→C        ``session_op {op, session_id, ok, session?, message?}`` 答上面四个会话操作帧：``ok=false`` 带中文 ``message``，App 据此回滚乐观更新
   S→C        ``transcript {session_id, seq, event}`` 终端式逐条事件（只推当前会话）。文件改动是 ``kind=file_diff``（摘要 + 十几行预览）和 ``kind=change_summary``（一轮的净改动），完整 diff 按需走 ``diff_fetch``
   S→C        ``diff {diff_id, session_id, path, name, dir, change, added, removed, truncated, omitted_rows, notebook, rows}`` 答 ``diff_fetch``；``rows`` 每行 ``[kind, old_no, new_no, text]``。取不到时 ``diff {diff_id, error}``
+  S→C        ``image_ack {upload_id, session_id, ok, image?, message?}`` 答 ``image_upload``：``ok=true`` 带 ``image {id, width, height}``；``ok=false`` 带中文 ``message``（满 4 张、不是图、太大、任务服务太旧）
+  S→C        ``image_pending {session_id, images}``  这个会话此刻「待发」的图（``[{id, width, height}]``，整份）：绑定会话时一帧，之后每次变（传上来、✕、跟着话发出去，哪台设备干的都算）一帧。App 的托盘照它显示
+  S→C        ``image {session_id, image_id, variant, width, height, data}`` 答 ``image_fetch``；取不到时 ``image {session_id, image_id, variant, error}``
   S→C        ``permission_request {...}``            agent 卡在一次要授权的调用上（全量推）
   S→C        ``task_event {task}``                   任务状态变化
   S→C        ``report {session_id, task_id, text, kind}`` 有播报要念，响铃
@@ -130,6 +136,7 @@ import asyncio
 import contextlib
 import ipaddress
 import json
+import re
 import signal
 import sys
 import time
@@ -250,8 +257,22 @@ CONTROL_TYPES = frozenset(
         "session_unpin",
         "session_archive",
         "session_unarchive",
+        # 发图片（2026-11-01）。
+        "image_upload",
+        "image_discard",
+        "image_fetch",
     }
 )
+
+# 走后台任务处理的控制帧（2026-11-01）：一张图几百 KB，转给 task-server、再把
+# 原图回给 App 要几十毫秒，在读循环里 await 会让后面排着的音频帧等着。
+BACKGROUND_CONTROL_TYPES = frozenset({"image_upload", "image_fetch"})
+
+# WS 单帧上限（2026-11-01）。websockets 默认 1 MiB；发图片的那一帧是 base64 的
+# 原图（≤3 MiB → ≤4 MiB 的 base64）加缩略图。App 那边会把原图压到 2 MiB 以内再传，
+# 这里留到 6 MiB 的余量，超了库直接按 1009 关连接——所以 App 压不下来的图在本地
+# 就拒掉，不会发上来。
+WS_MAX_FRAME_BYTES = 6 * 1024 * 1024
 
 # 会话操作帧 → 结果帧里的 ``op``（去掉 ``session_`` 前缀）。
 SESSION_OPS = {
@@ -292,7 +313,11 @@ CLIENT_ASR = "client_asr"
 # ``say_ack``）。App 只在网关报了它、并且回了 ``tts_mode {mode: "client"}`` 之后才自己
 # 合成；之前（和老网关）照旧收下行音频。
 CLIENT_TTS = "client_tts"
-GATEWAY_CAPABILITIES: tuple[str, ...] = ("mute", CLIENT_ASR, CLIENT_TTS)
+# ``images``（2026-11-01）：认 ``image_upload`` / ``image_discard`` / ``image_fetch``，
+# 会推 ``image_pending``。App 只在网关报了它时才显示「图片」按钮——老网关收到这些帧
+# 只会记一行「未知的 WS 文本帧」，托盘永远等不到回音。
+IMAGES = "images"
+GATEWAY_CAPABILITIES: tuple[str, ...] = ("mute", CLIENT_ASR, CLIENT_TTS, IMAGES)
 
 # 鉴权失败那帧 error 的 code 字段。close code 在 URLSession 那边偶尔拿不到
 # （连接被系统先一步收掉），所以帧里也带一份，客户端任一个看到都算数。
@@ -357,6 +382,34 @@ def _say_ack(msg: dict) -> SayAck | None:
         fallback=_short_text(msg.get("fallback")),
         reason=_short_text(msg.get("reason")),
     )
+
+
+# 会话 id / 图片 id 会拼进 task-server 的 URL 路径，只收字母数字和 ``-_``（2026-11-01）。
+_SAFE_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+
+
+def _image_failure(exc: TaskServerError, fallback: str) -> str:
+    """task-server 的失败 → 给 App 的一句中文（2026-11-01）。
+
+    409 / 422 的 ``detail`` 本来就是中文（「一次最多带 4 张图」「图片太大了」），
+    原样给；FastAPI 自己的 404「Not Found」= 老 task-server 没有图片接口。
+    """
+    status = exc.status_code
+    text = str(exc)
+    if status in (409, 422):
+        try:
+            detail = json.loads(text.split("：", 1)[1]).get("detail")
+        except (IndexError, ValueError, AttributeError):
+            detail = None
+        if isinstance(detail, str) and detail:
+            return detail
+    if status == 404:
+        if '"Not Found"' in text:
+            return "Mac 上的任务服务版本旧，不认图片：在 Mac 控制台重启一下任务服务"
+        return "这张图（或这个会话）已经不在了"
+    if status is None:
+        return "Mac 上的任务服务没响应，稍后再试"
+    return fallback
 
 
 def _text_frame(type_: str, **fields: object) -> str:
@@ -487,6 +540,8 @@ class WsTransport:
         # 二进制帧可能不是 20ms 对齐的。攒着，只吐整帧给 session ——
         # VAD 和 AudioSocket 路径一样期望 320 字节一帧。
         self._pcm = bytearray()
+        # 后台跑着的图片控制帧（留个引用，免得任务被垃圾回收掉）。
+        self._background: set[asyncio.Task] = set()
 
     async def events(self) -> AsyncIterator[TransportEvent]:
         async for raw in self._conn.messages():
@@ -500,7 +555,8 @@ class WsTransport:
             try:
                 msg = json.loads(raw)
             except ValueError:
-                log.warning("WS 文本帧不是合法 JSON", raw=raw[:120])
+                # 大帧多半是图片（base64），一个字都不进日志（2026-11-01），只记长度。
+                log.warning("WS 文本帧不是合法 JSON", raw=raw[:120] if len(raw) <= 2000 else None, length=len(raw))
                 continue
             if not isinstance(msg, dict):
                 log.warning("WS 文本帧不是对象", raw=raw[:120])
@@ -584,6 +640,12 @@ class WsTransport:
                     log.warning("这条连接没接控制面，丢弃控制帧", type=kind)
                     continue
                 # 控制帧不产生 TransportEvent：它们和"通话里发生了什么"无关。
+                if kind in BACKGROUND_CONTROL_TYPES:
+                    # 图片帧（2026-11-01）放后台跑，读循环接着收音频。
+                    job = asyncio.create_task(self._on_control(msg), name=f"ws-{kind}")
+                    self._background.add(job)
+                    job.add_done_callback(self._background.discard)
+                    continue
                 await self._on_control(msg)
             elif kind == "bye":
                 log.info("App 主动结束会话")
@@ -801,6 +863,8 @@ class AppClient:
             "session_event", session=agent_session.as_dict(), bound=True
         )
         await self._catch_up()
+        # 托盘对一次（2026-11-01）：重连 / 换设备进同一个会话，挑好没发的图还在。
+        await self.send_pending_images()
 
     async def _catch_up(self) -> None:
         if not self.agent_session_id:
@@ -848,6 +912,14 @@ class AppClient:
         elif event.type == "task":
             await self._note_task_event(event.data)
             await self._conn.send_text("task_event", task=event.data)
+        elif event.type == "images":
+            # 「待发」图片变了（2026-11-01）：只推给绑着这个会话的连接。
+            if event.data.get("session_id") == self.agent_session_id:
+                await self._conn.send_text(
+                    "image_pending",
+                    session_id=self.agent_session_id,
+                    images=event.data.get("images") or [],
+                )
         elif event.type == "mode":
             # 自动批准 / plan 开关切了（谁切的都算，2026-09-30）：App 的「自动」
             # 切换按钮照这一帧显示。事件里就是切完之后的真实值，不用再问一次。
@@ -1192,6 +1264,12 @@ class AppClient:
                 await self.send_status()
             elif kind == "diff_fetch":
                 await self._diff_fetch(msg)
+            elif kind == "image_upload":
+                await self._image_upload(msg)
+            elif kind == "image_discard":
+                await self._image_discard(msg)
+            elif kind == "image_fetch":
+                await self._image_fetch(msg)
             elif kind == "viewing":
                 self._viewing(msg)
             elif kind == "reports_seen":
@@ -1323,6 +1401,117 @@ class AppClient:
         data["diff_id"] = diff_id
         data["session_id"] = agent_session_id
         await self._conn.send_text("diff", **data)
+
+    # ── 图片（2026-11-01，docs/2026-11-01-发图片.md）──────────
+    #
+    # 图片存在 task-server（挂在会话上「待发」，派活时整批领走），网关只转发——和
+    # diff 一样。**日志里永远没有图片字节 / base64**，只有 id、尺寸。
+
+    def _image_session(self, msg: dict) -> str | None:
+        raw = str(msg.get("session_id") or self.agent_session_id or "")
+        return raw if _SAFE_ID.match(raw) else None
+
+    async def _image_upload(self, msg: dict) -> None:
+        upload_id = _utterance_id(msg.get("upload_id")) or ""
+        agent_session_id = self._image_session(msg)
+
+        async def fail(message: str) -> None:
+            await self._conn.send_text(
+                "image_ack", upload_id=upload_id, session_id=agent_session_id or "",
+                ok=False, message=message,
+            )
+
+        data, thumb = msg.get("data"), msg.get("thumb")
+        width, height = msg.get("width"), msg.get("height")
+        if agent_session_id is None:
+            await fail("没有指明发到哪个会话")
+            return
+        if not isinstance(data, str) or not isinstance(thumb, str) or not data or not thumb:
+            await fail("图片是空的")
+            return
+        if isinstance(width, bool) or isinstance(height, bool) or not isinstance(width, int) or not isinstance(height, int):
+            await fail("图片尺寸不对")
+            return
+        try:
+            reply = await self._tasks.upload_image(
+                agent_session_id, data=data, thumb=thumb, width=width, height=height
+            )
+        except TaskServerError as exc:
+            log.warning("传图片失败", agent_session=agent_session_id, status=exc.status_code)
+            await fail(_image_failure(exc, "图片没传上去"))
+            return
+        image = reply.get("image") if isinstance(reply, dict) else None
+        if not isinstance(image, dict):
+            await fail("任务服务的回复不对")
+            return
+        log.info("图片已挂到会话上待发", agent_session=agent_session_id, image=image.get("id"),
+                 width=width, height=height, b64_chars=len(data))
+        await self._conn.send_text(
+            "image_ack", upload_id=upload_id, session_id=agent_session_id, ok=True, image=image
+        )
+        # 托盘的整份真相由 task-server 推的 images 事件带过来（所有设备一起变）；
+        # 这里不再单发一帧 image_pending，免得同一份列表到两次。
+
+    async def _image_discard(self, msg: dict) -> None:
+        agent_session_id = self._image_session(msg)
+        image_id = str(msg.get("image_id") or "")
+        if agent_session_id is None or not _SAFE_ID.match(image_id):
+            return
+        try:
+            pending = await self._tasks.discard_image(agent_session_id, image_id)
+        except TaskServerError as exc:
+            log.warning("删待发图片失败", agent_session=agent_session_id, image=image_id, status=exc.status_code)
+            # 删不掉（已经发出去了 / 服务不在）：把服务端此刻的托盘回给它，App 照这份显示。
+            await self.send_pending_images(agent_session_id)
+            return
+        log.info("删掉一张待发图片", agent_session=agent_session_id, image=image_id)
+        await self._conn.send_text("image_pending", session_id=agent_session_id, images=pending)
+
+    async def _image_fetch(self, msg: dict) -> None:
+        agent_session_id = self._image_session(msg) or ""
+        image_id = str(msg.get("image_id") or "")
+        variant = "full" if msg.get("variant") == "full" else "thumb"
+        if not agent_session_id or not _SAFE_ID.match(image_id):
+            await self._conn.send_text(
+                "image", session_id=agent_session_id, image_id=image_id, variant=variant,
+                error="没有指明要看哪张图",
+            )
+            return
+        try:
+            data = await self._tasks.fetch_image(agent_session_id, image_id, variant)
+        except TaskServerError as exc:
+            log.warning("取图片失败", agent_session=agent_session_id, image=image_id, status=exc.status_code)
+            await self._conn.send_text(
+                "image", session_id=agent_session_id, image_id=image_id, variant=variant,
+                error=_image_failure(exc, "取图片失败，稍后再试"),
+            )
+            return
+        await self._conn.send_text(
+            "image",
+            session_id=agent_session_id,
+            image_id=image_id,
+            variant=variant,
+            width=data.get("width"),
+            height=data.get("height"),
+            data=data.get("data") or "",
+        )
+
+    async def send_pending_images(self, agent_session_id: str | None = None) -> None:
+        """把这个会话此刻「待发」的图回给 App（绑定 / 重连 / 删失败时对一次托盘）。
+
+        老 task-server 没有这个接口（404）、测试里的假客户端没有这个方法：都当没有，
+        不发帧——App 的托盘只在收到过 ``image_pending`` 之后才显示服务端的那份。
+        """
+        target = agent_session_id or self.agent_session_id
+        fetch = getattr(self._tasks, "pending_images", None)
+        if not target or fetch is None:
+            return
+        try:
+            pending = await fetch(target)
+        except TaskServerError as exc:
+            log.info("拉待发图片失败（老任务服务？）", agent_session=target, status=exc.status_code)
+            return
+        await self._conn.send_text("image_pending", session_id=target, images=pending)
 
     async def _open(self, msg: dict) -> None:
         """``session_open{session_id | "new" | "latest", workdir?, after_seq?}``"""
@@ -2422,6 +2611,7 @@ async def serve_forever(host: str, port: int) -> None:
             port,
             ping_interval=WS_PING_INTERVAL,
             ping_timeout=WS_PING_TIMEOUT,
+            max_size=WS_MAX_FRAME_BYTES,
         ):
             log.info(
                 "WS 已监听",

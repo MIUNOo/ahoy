@@ -417,3 +417,23 @@ class TestModelWiring:
         _task(store, workdir)
         await executor.run_once()
         assert fake_agent.calls[0]["task_model"] == "opus"
+
+
+class TestExecutorPassesImages:
+    """跟着这句话发出去的图片交给 run_task（2026-11-01）；没图时不传这个参数。"""
+
+    async def test_task_images_reach_run_task(self, executor, store, workdir, fake_agent):
+        session = store.create_session(str(workdir))
+        store.add_pending_image(session.id, "img1", 4, 3, 10)
+        task = store.create("看图", str(workdir), "app", session_id=session.id)
+        store.attach_pending_images(session.id, task.id)
+        await executor.run_once()
+        await asyncio.sleep(0.05)
+        [images] = fake_agent.images
+        assert [i.id for i in images] == ["img1"]
+
+    async def test_no_images_no_parameter(self, executor, store, workdir, fake_agent):
+        store.create("不带图", str(workdir), "app")
+        await executor.run_once()
+        await asyncio.sleep(0.05)
+        assert fake_agent.images == [None]

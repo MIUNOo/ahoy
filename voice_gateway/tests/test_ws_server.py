@@ -603,7 +603,8 @@ class TestKeepalive:
         with pytest.raises(_Stop):
             await ws_server.serve_forever("127.0.0.1", 0)
 
-        assert seen == {"ping_interval": 20.0, "ping_timeout": 30.0}
+        # max_size（2026-11-01）：发图片那一帧是几 MiB 的 base64，库默认 1 MiB 会直接关连接。
+        assert seen == {"ping_interval": 20.0, "ping_timeout": 30.0, "max_size": 6 * 1024 * 1024}
         # 超时要比间隔长：DERP 中继下 pong 晚到几秒是常态，不能一次没赶上就判死。
         assert ws_server.WS_PING_TIMEOUT > ws_server.WS_PING_INTERVAL
 
@@ -2028,7 +2029,7 @@ class TestCallFrames:
         notify = ws_server._call_state_notifier(WsConnection(fake))
         await notify(True, "speaking")
         assert fake.text_frames == [
-            {"type": "call_state", "active": True, "phase": "speaking", "capabilities": ["mute", "client_asr", "client_tts"]}
+            {"type": "call_state", "active": True, "phase": "speaking", "capabilities": ["mute", "client_asr", "client_tts", "images"]}
         ]
 
     async def test_client_reports_in_call_through_the_probe(self):
@@ -2150,7 +2151,7 @@ class TestCallStateCarriesAutoApprove:
                 "type": "call_state",
                 "active": True,
                 "phase": "waiting",
-                "capabilities": ["mute", "client_asr", "client_tts"],
+                "capabilities": ["mute", "client_asr", "client_tts", "images"],
                 "auto_approve": True,
             }
         ]
@@ -2165,7 +2166,7 @@ class TestCallStateCarriesAutoApprove:
         await notify(True, "listening")
         await notify(False, "listening")
         assert fake.text_frames == [
-            {"type": "call_state", "active": True, "phase": "listening", "capabilities": ["mute", "client_asr", "client_tts"]},
+            {"type": "call_state", "active": True, "phase": "listening", "capabilities": ["mute", "client_asr", "client_tts", "images"]},
             {"type": "call_state", "active": False, "phase": "listening"},
         ]
 

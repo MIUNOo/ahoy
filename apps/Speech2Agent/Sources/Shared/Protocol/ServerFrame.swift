@@ -62,6 +62,12 @@ enum ServerFrame: Equatable {
     /// code 4003 关连接（2026-09-24）。单拆一个 case，因为客户端对它的反应和
     /// 别的 error 完全不同——**停止自动重试**（见 `ConnectionFailure`）。
     case unauthorized(message: String)
+    /// 答 `image_upload`（2026-11-01）：`ok` 时带服务端给的 id 和尺寸，否则带中文 `message`。
+    case imageAck(uploadID: String, sessionID: String, ok: Bool, image: ImageRef?, message: String?)
+    /// 这个会话此刻「待发」的图（整份）。绑定会话时一帧，之后每次变一帧。托盘照它显示。
+    case imagePending(sessionID: String, images: [ImageRef])
+    /// 答 `image_fetch`：一张图的字节（base64）或取不到的原因。
+    case image(ImageFetchResult)
     case unknown(type: String)
 
     /// 鉴权失败那帧 error 的 `code`。和服务端 `ws_server.ERROR_CODE_UNAUTHORIZED` 一字不差。
@@ -157,6 +163,19 @@ enum ServerFrame: Equatable {
             return .asrMode(client: str("mode") == "client")
         case "utterance_drop":
             return .utteranceDrop(id: str("utterance_id"), reason: str("reason"))
+        case "image_ack":
+            return .imageAck(
+                uploadID: str("upload_id"),
+                sessionID: str("session_id"),
+                ok: root["ok"]?.boolValue ?? false,
+                image: root["image"]?.objectValue.flatMap(ImageRef.init(json:)),
+                message: root["message"]?.stringValue
+            )
+        case "image_pending":
+            return .imagePending(sessionID: str("session_id"), images: ImageRef.list(root["images"]))
+        case "image":
+            // 平铺的（`send_text("image", ...)`），和 diff 一样。
+            return .image(ImageFetchResult(json: root))
         case "error":
             if str("code") == unauthorizedCode {
                 return .unauthorized(message: str("message"))
@@ -197,6 +216,9 @@ extension ServerFrame {
         case .asrMode: return "asr_mode"
         case .utteranceDrop: return "utterance_drop"
         case .unauthorized: return "unauthorized"
+        case .imageAck: return "image_ack"
+        case .imagePending: return "image_pending"
+        case .image: return "image"
         case .unknown(let type): return "unknown(\(type))"
         }
     }

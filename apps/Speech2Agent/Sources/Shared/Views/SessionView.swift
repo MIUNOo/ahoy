@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import SwiftUI
+#if os(macOS)
+import UniformTypeIdentifiers
+#endif
 
 /// 会话页 = 终端 + 通话。
 ///
@@ -10,6 +13,12 @@ struct SessionView: View {
     @EnvironmentObject private var model: AppModel
     /// 正在全屏看的那份 diff（2026-10-02）。
     @State private var openDiff: DiffTarget?
+    /// 正在看的那张大图（2026-11-01）。
+    @State private var openImage: ImageViewerTarget?
+    #if os(macOS)
+    /// 有图拖到窗口上方（画一圈提示）。
+    @State private var dropTargeted = false
+    #endif
     #if DEBUG
     @State private var autoOpenedDiff = false
     #endif
@@ -55,6 +64,24 @@ struct SessionView: View {
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
+        #if os(macOS)
+        // Mac 上加图（2026-11-01）：拖进窗口、⌘V 粘贴（截图到剪贴板再粘贴最常见）。
+        .onDrop(of: [.image, .fileURL], isTargeted: $dropTargeted) { providers in
+            loadDropped(providers)
+            return true
+        }
+        .overlay {
+            if dropTargeted {
+                RoundedRectangle(cornerRadius: 12)
+                    .strokeBorder(Color.accentColor, style: StrokeStyle(lineWidth: 3, dash: [8]))
+                    .overlay(Text("松手：图片跟下一句话一起发").font(.headline).padding(8)
+                        .background(.regularMaterial, in: Capsule()))
+                    .padding(6)
+                    .allowsHitTesting(false)
+            }
+        }
+        .modifier(PasteImageMonitor { model.addImages($0) })
+        #endif
         .onDisappear { model.leaveSession() }
     }
 
@@ -75,7 +102,8 @@ struct SessionView: View {
                             TranscriptRowView(
                                 line: line,
                                 sessionID: model.boundSession?.id,
-                                onOpenDiff: { openDiff = $0 }
+                                onOpenDiff: { openDiff = $0 },
+                                onOpenImage: { openImage = $0 }
                             )
                             .id(item.id)
                         case .permission(let request):
@@ -112,6 +140,60 @@ struct SessionView: View {
                 #endif
             }
         }
+        // 看大图（2026-11-01）。挂在 transcript 上而不是整页上：整页已经挂着 diff 的
+        // cover / sheet，两个挂在同一个视图上的 item 弹层老版本系统上会互相吃掉。
+        #if os(iOS)
+        .fullScreenCover(item: $openImage) { target in ImageViewer(target: target) }
+        #else
+        .sheet(item: $openImage) { target in ImageViewer(target: target) }
+        #endif
+    }
+
+    #if os(macOS)
+    /// 拖进来的东西：图片文件（Finder）或图片数据（从浏览器 / 预览拖出来的）。
+    private func loadDropped(_ providers: [NSItemProvider]) {
+        Task {
+            var datas: [Data] = []
+            for provider in providers {
+                if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier),
+                   let url = await loadFileURL(provider), let data = MacImageInput.imageFile(url) {
+                    datas.append(data)
+                } else if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier),
+                          let data = await loadImageData(provider) {
+                    datas.append(data)
+                }
+            }
+            await MainActor.run {
+                if datas.isEmpty {
+                    AppLog.info("拖进来的东西里没有图片")
+                } else {
+                    model.addImages(datas)
+                }
+            }
+        }
+    }
+
+    private func loadFileURL(_ provider: NSItemProvider) async -> URL? {
+        await withCheckedContinuation { continuation in
+            _ = provider.loadObject(ofClass: URL.self) { url, _ in continuation.resume(returning: url) }
+        }
+    }
+
+    private func loadImageData(_ provider: NSItemProvider) async -> Data? {
+        await withCheckedContinuation { continuation in
+            provider.loadDataRepresentation(forTypeIdentifier: UTType.image.identifier) { data, _ in
+                continuation.resume(returning: data)
+            }
+        }
+    }
+    #endif
+
+    /// 「待发」托盘（2026-11-01）：紧贴在按钮上面。会话绑上、网关认图片时才有。
+    @ViewBuilder
+    private var imageTray: some View {
+        if let sessionID = model.boundSession?.id, !model.tray.isEmpty || model.tray.notice != nil {
+            PendingTrayView(tray: model.tray, sessionID: sessionID) { model.removeTrayImage($0) }
+        }
     }
 
     #if DEBUG
@@ -145,24 +227,41 @@ struct SessionView: View {
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
+            imageTray
             #if os(iOS)
             // 2026-09-28：两个同级按钮左右并排、一样大——「通话派活」和「按住说话」。
             // 通话中上方多一条状态栏，左边变红色「挂断」。
             // 2026-10-15：静音球住进这一排、两个大按钮中间（`CallControlRow`）。
+            // 2026-11-01：最右边一个窄的「图片」按钮（网关认图片时才有），选的图进上面的托盘，
+            // 跟下一句话（按住说话或通话里说的都算）一起发出去。
             if model.inCall { callBar }
-            CallControlRow(
-                inCall: model.inCall,
-                mute: model.callMute,
-                onToggleMute: { model.toggleCallMute() },
-                left: { callButton },
-                right: { talkButton }
-            )
+            HStack(spacing: 8) {
+                CallControlRow(
+                    inCall: model.inCall,
+                    mute: model.callMute,
+                    onToggleMute: { model.toggleCallMute() },
+                    left: { callButton },
+                    right: { talkButton }
+                )
+                if model.imagesSupported {
+                    ImagePickerButton(
+                        remaining: model.tray.remaining,
+                        enabled: model.boundSession != nil && model.tray.remaining > 0
+                            && model.connection == .connected,
+                        onPicked: { model.addImages($0) }
+                    )
+                }
+            }
             // 把这一排一起从底部那条系统手势带里挪出来。padding 加在两个按钮
             // 的 `.gesture` **之后**，多出来的这块空白不属于任何一个按钮、也不参与
             // 手势——它就是一条缓冲带。数值和理由见 `PttSafety.bottomGuard`。
             .padding(.bottom, PttSafety.bottomGuard)
             #else
             talkButton
+            if model.imagesSupported, model.boundSession != nil, model.tray.isEmpty {
+                Text("要给 agent 看图：把图片拖进这个窗口，或者 ⌘V 粘贴截图")
+                    .font(.caption2).foregroundStyle(.secondary)
+            }
             #endif
         }
         .padding(12)

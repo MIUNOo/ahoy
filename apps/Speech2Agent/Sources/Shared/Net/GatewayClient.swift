@@ -272,6 +272,10 @@ final class GatewayClient: ObservableObject {
         // iroh 那条路的地址是本地口，日志里写清楚是经 iroh，别让人以为连的是手机自己。
         AppLog.info("WS 连接 \(target.absoluteString)\(route == .iroh ? "（经 iroh 到 \(url?.host ?? "?")）" : "")")
         let task = URLSession.shared.webSocketTask(with: target)
+        // 单帧上限（2026-11-01，发图片）：系统默认收 1 MiB，点开看大图那一帧（原图 base64）
+        // 能到 2–3 MiB，超了 URLSession 直接把连接掐断（错误是一句「Message too long」）。
+        // 放到 8 MiB，和网关那头的上限（6 MiB）留出余量。
+        task.maximumMessageSize = 8 * 1024 * 1024
         socket = task
         socketBox.set(task)
         task.resume()
@@ -455,7 +459,8 @@ final class GatewayClient: ObservableObject {
 
     private func handle(text: String) {
         guard let frame = ServerFrame.decode(text) else {
-            AppLog.warn("WS 文本帧解不出来：\(text.prefix(120))")
+            // 大帧多半是图片（base64），一个字都不进日志（2026-11-01），只记长度。
+            AppLog.warn("WS 文本帧解不出来：\(text.count > 2000 ? "（\(text.count) 字符，略）" : String(text.prefix(120)))")
             return
         }
         if case .unknown(let type) = frame {

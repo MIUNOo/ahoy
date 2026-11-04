@@ -207,3 +207,42 @@ struct PendingTray: Equatable {
         entries = kept
     }
 }
+
+/// 会话页底部那个小「+」（2026-11-01 下半篇，用户确认过的线框）：
+///
+///   iPhone：(+)  [ 通话派活 ]  [ 按住说话 ]      点 + 往上弹「相册 / 拍照」
+///   Mac：   (+)  [ 按住说话（空格）]              点 + 弹「选择图片…」；拖进来、⌘V 照旧
+///
+/// 什么时候出现、能不能点、菜单里有什么——纯逻辑，单测钉住。
+struct AttachMenuState: Equatable {
+    /// 网关不认图片（老网关）：整个 + 不出现，免得点了才告诉你「不支持」。
+    var visible: Bool
+    /// 没绑会话 / 没连上 / 托盘满了（4 张）：+ 还在，但是灰的、点不动。
+    var enabled: Bool
+    /// 相册选择器最多还能选几张（托盘剩几格）。
+    var remaining: Int
+    /// 菜单里有没有「拍照」（模拟器、没摄像头的设备上没有）。
+    var offersCamera: Bool
+
+    static func make(
+        imagesSupported: Bool,
+        sessionBound: Bool,
+        connected: Bool,
+        remaining: Int,
+        cameraAvailable: Bool
+    ) -> AttachMenuState {
+        let room = max(0, remaining)
+        return AttachMenuState(
+            visible: imagesSupported,
+            enabled: imagesSupported && sessionBound && connected && room > 0,
+            remaining: room,
+            offersCamera: cameraAvailable
+        )
+    }
+
+    /// 读屏念的那句：满了就说满了，不然说能干什么。
+    var accessibilityLabel: String {
+        if enabled { return "加图片，跟下一句话一起发" }
+        return remaining == 0 ? "图片已经带满 \(PendingTray.limit) 张了" : "加图片（现在不可用）"
+    }
+}

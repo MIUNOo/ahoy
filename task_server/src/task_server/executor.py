@@ -46,6 +46,7 @@ from .events import (
     EVENT_TRANSCRIPT,
     EventBus,
 )
+from .images import delete_image, is_safe_id, new_image_id, write_image
 from .policy import (
     ExecutionPolicy,
     PolicyViolation,
@@ -418,6 +419,10 @@ class TaskExecutor:
         images = self._store.task_images(task.id)
         if images:
             extra["images"] = images
+        # agent 发图给用户（2026-11-01 下半篇）：有会话、有图片目录才挂（内存库的测试没有）。
+        sink = self._agent_image_sink(task)
+        if sink is not None:
+            extra["agent_images"] = sink
         try:
             result = await run_task(
                 task.instruction,
@@ -449,6 +454,27 @@ class TaskExecutor:
             self._cancel_events.pop(task.id, None)
 
         await self._settle(task, result)
+
+    def _agent_image_sink(self, task: Task):
+        """agent 发来的一张图怎么存：起 id → 落盘（原图 + 缩略图）→ ``session_images``
+        记成 ``source='agent'``、挂在这个任务上。没有会话 / 没有图片目录时返回 None。"""
+        root = self._store.images_dir
+        session_id = task.session_id
+        if root is None or not session_id or not is_safe_id(session_id):
+            return None
+
+        def sink(full: bytes, thumb: bytes, width: int, height: int):
+            image_id = new_image_id()
+            write_image(root, session_id, image_id, full, thumb)
+            try:
+                return self._store.add_agent_image(
+                    session_id, task.id, image_id, width, height, len(full)
+                )
+            except Exception:
+                delete_image(root, session_id, image_id)
+                raise
+
+        return sink
 
     def _resume_id(self, task: Task) -> str | None:
         """这一轮该 resume 哪条 claude 对话。

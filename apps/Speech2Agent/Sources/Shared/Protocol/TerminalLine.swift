@@ -20,6 +20,9 @@ struct TerminalLine: Identifiable, Equatable {
         case fileDiff
         /// 一轮任务的「本次改动」汇总，挂在回合结束那行下面。
         case changeSummary
+        /// agent 发给你的图（2026-11-01 下半篇）：一排缩略图挂在 agent 的话下面，`text` 是它附的
+        /// 一句说明（可能是空的）。
+        case agentImages
     }
 
     /// seq 就是会话内唯一且递增的号，直接拿来当 id。
@@ -39,7 +42,8 @@ struct TerminalLine: Identifiable, Equatable {
     /// 一次 Edit 在终端里原本是「· Edit 路径」+「→ 已更新」两行；有了 diff，
     /// 这两行换成一个「✎ 文件名 +12 −3」，transcript 的节奏不变。
     var replaces: Int? = nil
-    /// `.userInstruction` 跟着这句话发出去的图（2026-11-01）：只有 id 和尺寸，缩略图按需取。
+    /// `.userInstruction` 跟着这句话发出去的图、`.agentImages` agent 发来的图（2026-11-01）：
+    /// 只有 id 和尺寸，缩略图按需取。
     var images: [ImageRef] = []
 
     var isExpandable: Bool { !detail.isEmpty && detail != text }
@@ -83,7 +87,7 @@ final class TerminalRenderer {
             guard !text.isEmpty else { return nil }
             return TerminalLine(id: event.seq, style: .assistantText, text: text, ts: event.ts)
         case "tool_use":
-            let name = p["name"]?.stringValue ?? "?"
+            let name = Self.displayToolName(p["name"]?.stringValue ?? "?")
             if let useID = p["tool_use_id"]?.stringValue {
                 toolNames[useID] = name
                 toolUseSeqs[useID] = event.seq
@@ -130,9 +134,22 @@ final class TerminalRenderer {
             guard !changes.isEmpty else { return nil }
             return TerminalLine(id: event.seq, style: .changeSummary, text: changes.headline,
                                 ts: event.ts, changes: changes)
+        case "agent_image":
+            // agent 发来的图（2026-11-01）。老 App 走 `default` 返回 nil，这一行直接不显示。
+            let images = ImageRef.list(p["images"])
+            guard !images.isEmpty else { return nil }
+            let caption = event.text("caption").trimmingCharacters(in: .whitespacesAndNewlines)
+            return TerminalLine(id: event.seq, style: .agentImages, text: caption,
+                                toolName: p["name"]?.stringValue ?? "", ts: event.ts, images: images)
         default:
             return nil
         }
+    }
+
+    /// 发图工具的全名（`mcp__speech2agent__send_image_to_user`）太长、也不是人话，终端里那一行
+    /// 换个说法。别的工具原样。
+    static func displayToolName(_ name: String) -> String {
+        name == "mcp__speech2agent__send_image_to_user" ? "发图" : name
     }
 
     /// 折成一行。工具结果动辄几千行，屏上要的是「它干了什么」。

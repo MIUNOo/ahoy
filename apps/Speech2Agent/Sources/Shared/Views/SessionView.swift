@@ -232,10 +232,14 @@ struct SessionView: View {
             // 2026-09-28：两个同级按钮左右并排、一样大——「通话派活」和「按住说话」。
             // 通话中上方多一条状态栏，左边变红色「挂断」。
             // 2026-10-15：静音球住进这一排、两个大按钮中间（`CallControlRow`）。
-            // 2026-11-01：最右边一个窄的「图片」按钮（网关认图片时才有），选的图进上面的托盘，
-            // 跟下一句话（按住说话或通话里说的都算）一起发出去。
+            // 2026-11-01：加图的入口是最左边一个小圆「+」（网关认图片时才有），点开往上弹
+            // 「相册 / 拍照」；选的图进上面的托盘，跟下一句话（按住说话或通话里说的都算）一起发出去。
+            // 原来最右边那个宽的「图片」按钮撤了（用户确认过的线框）。
             if model.inCall { callBar }
             HStack(spacing: 8) {
+                if attachMenu.visible {
+                    AttachMenuButton(state: attachMenu) { model.addImages($0) }
+                }
                 CallControlRow(
                     inCall: model.inCall,
                     mute: model.callMute,
@@ -243,23 +247,20 @@ struct SessionView: View {
                     left: { callButton },
                     right: { talkButton }
                 )
-                if model.imagesSupported {
-                    ImagePickerButton(
-                        remaining: model.tray.remaining,
-                        enabled: model.boundSession != nil && model.tray.remaining > 0
-                            && model.connection == .connected,
-                        onPicked: { model.addImages($0) }
-                    )
-                }
             }
             // 把这一排一起从底部那条系统手势带里挪出来。padding 加在两个按钮
             // 的 `.gesture` **之后**，多出来的这块空白不属于任何一个按钮、也不参与
             // 手势——它就是一条缓冲带。数值和理由见 `PttSafety.bottomGuard`。
             .padding(.bottom, PttSafety.bottomGuard)
             #else
-            talkButton
+            HStack(spacing: 8) {
+                if attachMenu.visible {
+                    AttachMenuButton(state: attachMenu) { model.addImages($0) }
+                }
+                talkButton
+            }
             if model.imagesSupported, model.boundSession != nil, model.tray.isEmpty {
-                Text("要给 agent 看图：把图片拖进这个窗口，或者 ⌘V 粘贴截图")
+                Text("要给 agent 看图：点 +、把图片拖进这个窗口，或者 ⌘V 粘贴截图")
                     .font(.caption2).foregroundStyle(.secondary)
             }
             #endif
@@ -275,6 +276,17 @@ struct SessionView: View {
             return .handled
         }
         #endif
+    }
+
+    /// 「+」该不该出现、能不能点（规则在 `AttachMenuState`）。
+    private var attachMenu: AttachMenuState {
+        AttachMenuState.make(
+            imagesSupported: model.imagesSupported,
+            sessionBound: model.boundSession != nil,
+            connected: model.connection == .connected,
+            remaining: model.tray.remaining,
+            cameraAvailable: AttachMenuButton.cameraAvailable
+        )
     }
 
     private var captions: some View {

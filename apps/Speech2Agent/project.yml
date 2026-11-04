@@ -103,6 +103,11 @@ targets:
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
         NSMicrophoneUsageDescription: 按住说话时录音，送到 voice-gateway 做识别。
+        # 2026-11-01（发图片下半篇）：会话页「+」里的「拍照」要相机；看大图页的「存到相册」
+        # 只要**添加**权限（PHPhotoLibrary addOnly，看不到相册里原有的照片）。从相册挑图走
+        # PhotosPicker，跑在系统进程里，不需要相册读取权限。
+        NSCameraUsageDescription: 拍一张照片，跟下一句话一起发给 Mac 上的 agent 看。
+        NSPhotoLibraryAddUsageDescription: 把 agent 发来的图片存到你的相册。
         # 之前这里只有 NSAllowsLocalNetworking: true——局域网 ws://192.168.x.x
         # 能连，换成 Tailscale 地址却整条哑掉，网关日志里连一条握手记录都没有，
         # 跟“网关没启动”“地址填错”长得一模一样，极难排查。根子在于

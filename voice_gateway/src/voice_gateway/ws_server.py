@@ -49,7 +49,7 @@
   S→C        ``session_list {sessions}``             握手后的会话列表快照（2026-10-05 起含已归档的，每行带 ``archived`` / ``pinned``，App 自己分开）
   S→C        ``session_event {session}``             单个会话的状态变化（全量推；置顶 / 归档 / 恢复也走它，所有设备一起变）
   S→C        ``session_op {op, session_id, ok, session?, message?}`` 答上面四个会话操作帧：``ok=false`` 带中文 ``message``，App 据此回滚乐观更新
-  S→C        ``transcript {session_id, seq, event}`` 终端式逐条事件（只推当前会话）。文件改动是 ``kind=file_diff``（摘要 + 十几行预览）和 ``kind=change_summary``（一轮的净改动），完整 diff 按需走 ``diff_fetch``
+  S→C        ``transcript {session_id, seq, event}`` 终端式逐条事件（只推当前会话）。文件改动是 ``kind=file_diff``（摘要 + 十几行预览）和 ``kind=change_summary``（一轮的净改动），完整 diff 按需走 ``diff_fetch``；agent 发给用户的图是 ``kind=agent_image``（``{images:[{id,width,height}], caption, name, origin}``，字节按需走 ``image_fetch``，通话里实时来一条念一句「发来一张图」）
   S→C        ``diff {diff_id, session_id, path, name, dir, change, added, removed, truncated, omitted_rows, notebook, rows}`` 答 ``diff_fetch``；``rows`` 每行 ``[kind, old_no, new_no, text]``。取不到时 ``diff {diff_id, error}``
   S→C        ``image_ack {upload_id, session_id, ok, image?, message?}`` 答 ``image_upload``：``ok=true`` 带 ``image {id, width, height}``；``ok=false`` 带中文 ``message``（满 4 张、不是图、太大、任务服务太旧）
   S→C        ``image_pending {session_id, images}``  这个会话此刻「待发」的图（``[{id, width, height}]``，整份）：绑定会话时一帧，之后每次变（传上来、✕、跟着话发出去，哪台设备干的都算）一帧。App 的托盘照它显示
@@ -754,6 +754,8 @@ class AppClient:
         self.recall: KeyDesk | None = None
         # 任务换了状态 (task_id, status)：按 3 念着的进度说的要是它，就撤回。
         self.on_task_status: Callable[[str, str], None] | None = None
+        # agent 发来了 N 张图、而且在通话里（2026-11-01）：run_session 接上「念一句提示」。
+        self.on_agent_image: Callable[[int], None] | None = None
 
     # ── 下行 ────────────────────────────────────────────
 
@@ -901,7 +903,10 @@ class AppClient:
         if event.type == "transcript":
             if event.data.get("session_id") != self.agent_session_id:
                 return
+            fresh = int(event.data.get("seq") or 0) > self.last_seq
             await self._send_transcript(event.data)
+            if fresh and event.data.get("kind") == "agent_image":
+                self._note_agent_image(event.data.get("payload") or {})
         elif event.type == "session":
             if event.data.get("id") == self.agent_session_id:
                 await self._note_agent_status(event.data.get("status"))
@@ -931,6 +936,22 @@ class AppClient:
             # 的后果是会话页永远停在一个不存在的状态上。
             log.warning("事件流要求重拉全量", 原因=event.data.get("reason"))
             await self.resync()
+
+    def _note_agent_image(self, payload: dict) -> None:
+        """agent 发来了图（2026-11-01 下半篇）：通话里念一句「发来一张图」。
+
+        只认**实时**来的那一条（``deliver`` 里 seq 是新的）：绑定会话时补齐的历史、
+        事件流 reset 之后重拉的，都不念——那是旧图，不是「刚发来」。不在通话里不念
+        （人在看屏幕，缩略图就在眼前）。
+        """
+        if self.on_agent_image is None or not self.in_call:
+            return
+        images = payload.get("images")
+        count = len(images) if isinstance(images, list) else 1
+        try:
+            self.on_agent_image(max(1, count))
+        except Exception:
+            log.exception("on_agent_image 钩子失败")
 
     async def _note_agent_status(self, status: object) -> None:
         value = str(status) if status else None
@@ -2371,6 +2392,22 @@ async def run_session(conn: WsConnection) -> None:
             client.on_decision = feedback.on_decision
             client.on_report_expected = session.expect_report
             client.on_task_status = session.retract_progress
+            # agent 发来图（2026-11-01）：通话里念一句「发来一张图」。排最低一档（和按 3 进度、
+            # 按 0 重听同档）：不打断正在念的任何一句，排在后面；汇报 / 请求来了它让位、丢掉
+            # （只是个提示，晚了就没意义了）。一条事件只念一次。
+            cue_tasks: set[asyncio.Task] = set()
+
+            def agent_image_arrived(count: int) -> None:
+                if not session.call_active:
+                    return
+                cue = asyncio.create_task(
+                    session.say(agent_image_cue(count), priority=SpeechPriority.RECALL),
+                    name="agent-image-cue",
+                )
+                cue_tasks.add(cue)
+                cue.add_done_callback(cue_tasks.discard)
+
+            client.on_agent_image = agent_image_arrived
             # 问候语的任务。留着引用有两个用处：不留的话 asyncio 只持弱引用，
             # 任务可能在念完前被回收；连接断了也要把它取消掉，否则 run_session
             # 已经返回了还有人在往一条死连接上推音频。
@@ -2475,6 +2512,8 @@ async def run_session(conn: WsConnection) -> None:
                     greeting_task.cancel()
                     with contextlib.suppress(asyncio.CancelledError):
                         await greeting_task
+                for cue in list(cue_tasks):
+                    cue.cancel()
                 await feedback.aclose()
     finally:
         hub.discard(client)
@@ -2484,6 +2523,14 @@ async def run_session(conn: WsConnection) -> None:
         await tasks.aclose()
         process_ledger().flush()
         clog.info("App 会话结束")
+
+
+_CUE_NUMBERS = {1: "一", 2: "两", 3: "三", 4: "四", 5: "五", 6: "六"}
+
+
+def agent_image_cue(count: int) -> str:
+    """agent 发来图时通话里念的那一句（2026-11-01）。"""
+    return f"发来{_CUE_NUMBERS.get(count, '几')}张图"
 
 
 def _close_fields(ws: ServerConnection) -> dict[str, object]:

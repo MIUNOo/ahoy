@@ -112,6 +112,23 @@ struct TranscriptRowView: View {
             if let changes = line.changes {
                 ChangeSummaryRowView(changes: changes, sessionID: sessionID, onOpen: onOpenDiff)
             }
+        case .agentImages:
+            // agent 发来的图（2026-11-01 下半篇）：和 agent 的话同一层缩进，一排缩略图，
+            // 附的那句说明在下面。点开和「你发的图」是同一个看大图的页面（能存到相册）。
+            if let sessionID {
+                VStack(alignment: .leading, spacing: 2) {
+                    UserImagesRow(sessionID: sessionID, refs: line.images, leading: 12,
+                                  accessibilityText: "agent 发来的图片，点开看大图",
+                                  onOpen: onOpenImage)
+                    if !line.text.isEmpty {
+                        Text(linkified(line.text))
+                            .font(.callout).foregroundStyle(.secondary)
+                            .textSelection(.enabled)
+                            .padding(.leading, 12)
+                    }
+                }
+                .padding(.vertical, 2)
+            }
         }
     }
 }

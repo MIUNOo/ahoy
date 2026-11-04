@@ -68,6 +68,109 @@ final class ImageAttachmentTests: XCTestCase {
         XCTAssertEqual(TerminalRenderer().line(for: old)?.images, [])
     }
 
+    // ── agent 发来的图（2026-11-01 下半篇）────────────────
+
+    func testAgentImageBecomesAThumbnailRow() {
+        let event = TranscriptEvent(sessionID: "s1", seq: 9, event: [
+            "kind": .string("agent_image"), "ts": .string("t"), "task_id": .string("t1"),
+            "payload": .object([
+                "images": .array([
+                    .object(["id": .string("g1"), "width": .number(1568), "height": .number(980)]),
+                    .object(["id": .string("g2"), "width": .number(640), "height": .number(480)]),
+                ]),
+                "caption": .string("  首页改完的样子 "),
+                "name": .string("home.png"),
+                "origin": .string("tool"),
+            ]),
+        ])
+        let line = TerminalRenderer().line(for: event)
+        XCTAssertEqual(line?.style, .agentImages)
+        XCTAssertEqual(line?.id, 9)
+        XCTAssertEqual(line?.images.map(\.id), ["g1", "g2"])
+        XCTAssertEqual(line?.text, "首页改完的样子")
+        XCTAssertEqual(line?.toolName, "home.png")
+    }
+
+    func testAgentImageWithoutImagesIsNotShown() {
+        let empty = TranscriptEvent(sessionID: "s1", seq: 10, event: [
+            "kind": .string("agent_image"), "payload": .object(["caption": .string("x")]),
+        ])
+        XCTAssertNil(TerminalRenderer().line(for: empty))
+        // 没附说明也照样一排图
+        let bare = TranscriptEvent(sessionID: "s1", seq: 11, event: [
+            "kind": .string("agent_image"),
+            "payload": .object(["images": .array([.object(["id": .string("g")])])]),
+        ])
+        XCTAssertEqual(TerminalRenderer().line(for: bare)?.text, "")
+    }
+
+    func testUnknownKindsStayInvisible() {
+        // 老 App 看到新 kind 就是这条路：不显示、不崩。新 App 看到更新的 kind 也一样。
+        let future = TranscriptEvent(sessionID: "s1", seq: 12, event: [
+            "kind": .string("agent_video"), "payload": .object([:]),
+        ])
+        XCTAssertNil(TerminalRenderer().line(for: future))
+    }
+
+    func testImageToolGetsAShortName() {
+        let event = TranscriptEvent(sessionID: "s1", seq: 13, event: [
+            "kind": .string("tool_use"),
+            "payload": .object([
+                "tool_use_id": .string("u1"), "name": .string("mcp__speech2agent__send_image_to_user"),
+                "input": .object(["path": .string("shot.png")]),
+            ]),
+        ])
+        let line = TerminalRenderer().line(for: event)
+        XCTAssertEqual(line?.toolName, "发图")
+        XCTAssertEqual(line?.text, "shot.png")
+        XCTAssertEqual(TerminalRenderer.displayToolName("Read"), "Read")
+    }
+
+    // ── 「+」菜单 ─────────────────────────────────────────
+
+    func testPlusIsHiddenWhenTheGatewayCannotDoImages() {
+        let state = AttachMenuState.make(imagesSupported: false, sessionBound: true, connected: true,
+                                         remaining: 4, cameraAvailable: true)
+        XCTAssertFalse(state.visible)
+        XCTAssertFalse(state.enabled)
+    }
+
+    func testPlusIsGreyWhenFullOffOrUnbound() {
+        let full = AttachMenuState.make(imagesSupported: true, sessionBound: true, connected: true,
+                                        remaining: 0, cameraAvailable: true)
+        XCTAssertTrue(full.visible)
+        XCTAssertFalse(full.enabled)
+        XCTAssertTrue(full.accessibilityLabel.contains("满"))
+        for (bound, connected) in [(false, true), (true, false)] {
+            let state = AttachMenuState.make(imagesSupported: true, sessionBound: bound, connected: connected,
+                                             remaining: 4, cameraAvailable: true)
+            XCTAssertTrue(state.visible)
+            XCTAssertFalse(state.enabled)
+        }
+    }
+
+    func testPlusOffersWhatFits() {
+        let state = AttachMenuState.make(imagesSupported: true, sessionBound: true, connected: true,
+                                         remaining: 3, cameraAvailable: false)
+        XCTAssertTrue(state.enabled)
+        XCTAssertEqual(state.remaining, 3)
+        XCTAssertFalse(state.offersCamera)  // 模拟器：菜单里只有「相册」
+        XCTAssertTrue(AttachMenuState.make(imagesSupported: true, sessionBound: true, connected: true,
+                                           remaining: 4, cameraAvailable: true).offersCamera)
+        XCTAssertEqual(AttachMenuState.make(imagesSupported: true, sessionBound: true, connected: true,
+                                            remaining: -1, cameraAvailable: true).remaining, 0)
+    }
+
+    func testPlusFollowsTheTray() {
+        var tray = tray()
+        for i in 0..<PendingTray.limit {
+            tray.beginUpload(uploadID: "u\(i)", width: 1, height: 1, thumb: nil, now: 0)
+        }
+        let state = AttachMenuState.make(imagesSupported: true, sessionBound: true, connected: true,
+                                         remaining: tray.remaining, cameraAvailable: true)
+        XCTAssertFalse(state.enabled)
+    }
+
     // ── 托盘 ──────────────────────────────────────────
 
     private func tray(_ session: String = "s1") -> PendingTray {

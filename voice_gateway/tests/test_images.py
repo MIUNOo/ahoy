@@ -248,3 +248,51 @@ class TestTaskClient:
         assert bodies[1]["attach_images"] is True
         assert "attach_images" not in bodies[2]
         assert reply.images == ({"id": "a", "width": 1, "height": 1},)
+
+
+class TestAgentImage:
+    """agent 发给用户的图（2026-11-01 下半篇）：transcript 原样转发，通话里实时来的念一句提示。"""
+
+    @staticmethod
+    def _event(seq: int, session_id: str = "s1", count: int = 1) -> ServerEvent:
+        images = [{"id": f"a{i}", "width": 4, "height": 3} for i in range(count)]
+        return ServerEvent(seq=seq, type="transcript", data={
+            "session_id": session_id, "task_id": "t1", "seq": seq, "ts": "now",
+            "kind": "agent_image", "payload": {"images": images, "caption": "看", "name": "x.png"},
+        })
+
+    def _wired(self, *, in_call: bool):
+        fake, app = _app(ImageTasks())
+        app.agent_session_id = "s1"
+        app.call_probe = lambda: in_call
+        cues: list[int] = []
+        app.on_agent_image = cues.append
+        return fake, app, cues
+
+    async def test_relayed_as_a_transcript_line(self):
+        fake, app, _ = self._wired(in_call=False)
+        await app.deliver(self._event(5))
+        [frame] = fake.text_frames
+        assert frame["type"] == "transcript" and frame["event"]["kind"] == "agent_image"
+        assert frame["event"]["payload"]["images"][0]["id"] == "a0"
+
+    async def test_cue_only_in_a_call_and_only_once(self):
+        _, app, cues = self._wired(in_call=True)
+        await app.deliver(self._event(5, count=2))
+        await app.deliver(self._event(5, count=2))  # 补齐和实时流重叠：同一条不再念
+        assert cues == [2]
+        _, idle, idle_cues = self._wired(in_call=False)
+        await idle.deliver(self._event(5))
+        assert idle_cues == []
+
+    async def test_other_sessions_and_history_are_silent(self):
+        _, app, cues = self._wired(in_call=True)
+        await app.deliver(self._event(6, session_id="s2"))
+        app.last_seq = 10
+        await app.deliver(self._event(7))  # 已经发过的旧行
+        assert cues == []
+
+    def test_cue_text(self):
+        assert ws_server.agent_image_cue(1) == "发来一张图"
+        assert ws_server.agent_image_cue(2) == "发来两张图"
+        assert ws_server.agent_image_cue(9) == "发来几张图"

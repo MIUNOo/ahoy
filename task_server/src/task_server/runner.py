@@ -56,6 +56,14 @@ from typing import Any
 
 import structlog
 
+from .agent_images import (
+    IMAGE_TOOL_PROMPT,
+    TOOL_FULL_NAME,
+    TOOL_SERVER_NAME,
+    AgentImageSender,
+    ImageSink,
+    build_image_tool,
+)
 from .diffs import (
     BASH_TOOLS,
     HIDDEN_TEXT,
@@ -324,6 +332,11 @@ class _PermissionBridge:
 
         if tool_name == ASK_TOOL:
             return await self._handle_questions(input_data, context)
+        if tool_name == TOOL_FULL_NAME:
+            # 发图给用户（2026-11-01）：它已经在 allowed_tools 里，正常到不了这里；万一
+            # CLI 换了 MCP 工具的命名规则、白名单没对上，也别每发一张图就问用户一次。
+            # 只认这一个全名，不放宽别的工具。
+            return PermissionResultAllow(updated_input=input_data)
 
         kind = KIND_PLAN if tool_name == PLAN_TOOL else KIND_CONFIRM
         plan_text = input_data.get("plan") if kind == KIND_PLAN else None
@@ -520,6 +533,7 @@ async def run_task(
     save_diff: DiffSink | None = None,
     sensitive: SensitiveRules | None = None,
     images: list[StoredImage] | None = None,
+    agent_images: ImageSink | None = None,
 ) -> RunResult:
     """跑一条任务，直到模型结束、超时，或用户 deny 掉整轮。
 
@@ -546,6 +560,11 @@ async def run_task(
     （``ClaudeSDKClient.query`` 收异步迭代器，0.2.152 起就有），模型直接「看见」图，
     不用再去 Read 文件。transcript 里的 ``user_instruction`` 只多一个
     ``images: [{id, width, height}]``——**不带字节**，App 按 id 另取。
+
+    ``agent_images``（2026-11-01 下半篇）：反过来，agent 发图给用户。给了它（存图的
+    回调）才挂进程内 MCP 工具 ``send_image_to_user``、系统提示里加一句、并且这一轮
+    agent ``Read`` 过的图 / 新生成的图自动发；每张推一条 ``agent_image`` 事件。见
+    :mod:`task_server.agent_images`。
     """
     from claude_agent_sdk import ClaudeAgentOptions, ClaudeSDKClient
     from claude_agent_sdk.types import (
@@ -568,10 +587,34 @@ async def run_task(
             await asyncio.to_thread(tracker.bash_refresh, tool_use_id)
 
     bridge.on_allow = refresh_bash_snapshot
+
+    # agent 发图给用户（2026-11-01）。只放行这一个 MCP 工具（全名），别的权限一点不放宽。
+    sender: AgentImageSender | None = None
+    allowed_tools = list(policy.allowed_tools)
+    mcp_servers: dict[str, Any] = {}
+    append_prompt = EXTRA_SYSTEM_PROMPT
+    if agent_images is not None:
+        roots: list[Path] = []
+        for root in policy.dir_whitelist:
+            try:
+                roots.append(root.expanduser().resolve())
+            except (OSError, RuntimeError):
+                continue
+        sender = AgentImageSender(
+            sink=agent_images,
+            on_event=on_event,
+            allowed_roots=tuple(roots),
+            workdir=policy.workdir,
+            is_sensitive=rules.matches,
+        )
+        mcp_servers[TOOL_SERVER_NAME] = build_image_tool(sender)
+        allowed_tools.append(TOOL_FULL_NAME)
+        append_prompt = EXTRA_SYSTEM_PROMPT + IMAGE_TOOL_PROMPT
+
     options = ClaudeAgentOptions(
         cwd=str(policy.workdir),
         add_dirs=[str(p) for p in policy.dir_whitelist],
-        allowed_tools=list(policy.allowed_tools),
+        allowed_tools=allowed_tools,
         disallowed_tools=list(policy.disallowed_tools),
         permission_mode="plan" if plan_mode else "default",
         can_use_tool=bridge,
@@ -597,8 +640,9 @@ async def run_task(
         system_prompt={
             "type": "preset",
             "preset": "claude_code",
-            "append": EXTRA_SYSTEM_PROMPT,
+            "append": append_prompt,
         },
+        mcp_servers=mcp_servers,
     )
 
     log.info(
@@ -620,6 +664,8 @@ async def run_task(
     # 碰过敏感文件的那几次工具调用：它们的结果正文也不能出去（Edit 的结果
     # 里带着 `cat -n` 片段，Read 的结果就是全文）。
     hidden_results: set[str] = set()
+    # tool_use_id → (工具名, 入参)：工具跑完之后看它碰过哪些图片（自动发图）。
+    tool_calls: dict[str, tuple[str, dict[str, Any]]] = {}
 
     def emit_diff(diff: FileDiff, kind: str = "file_diff") -> None:
         if diff.rows is not None and save_diff is not None:
@@ -660,6 +706,8 @@ async def run_task(
                             path = block.input.get("file_path")
                             if isinstance(path, str) and path not in state.changed_files:
                                 state.changed_files.append(path)
+                        if sender is not None and isinstance(block.input, dict):
+                            tool_calls[block.id] = (block.name, block.input)
                         shown = block.input
                         path = target_path(block.input)
                         if path is not None and rules.matches(path):
@@ -707,6 +755,16 @@ async def run_task(
                             bash_diffs = []
                         for bash_diff in bash_diffs:
                             emit_diff(bash_diff)
+                        # 自动发图（2026-11-01）：排在结果和 diff 后面。失败的调用、碰过
+                        # 敏感文件的调用不看。
+                        call = tool_calls.pop(block.tool_use_id, None)
+                        if (
+                            sender is not None
+                            and call is not None
+                            and not block.is_error
+                            and block.tool_use_id not in hidden_results
+                        ):
+                            await sender.after_tool(*call)
             elif isinstance(message, SystemMessage):
                 # 开场那条 init 就带着 session_id。打断时要是等不到收尾的
                 # ResultMessage，至少还有它，下一条指令照样能 resume。

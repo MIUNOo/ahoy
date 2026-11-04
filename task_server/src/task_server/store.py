@@ -369,7 +369,10 @@ CREATE TABLE IF NOT EXISTS session_images (
     height       INTEGER NOT NULL,
     bytes        INTEGER NOT NULL,
     created_at   TEXT NOT NULL,
-    attached_at  TEXT
+    attached_at  TEXT,
+    -- 谁发的（2026-11-01 下半篇）：'user' = 用户发给 agent 的，'agent' = agent 发给用户的
+    -- （见 agent_images.py）。agent 的图一落库就挂在任务上，永远不是「待发」。
+    source       TEXT NOT NULL DEFAULT 'user'
 );
 CREATE INDEX IF NOT EXISTS idx_session_images_session ON session_images(session_id, task_id);
 """
@@ -406,6 +409,8 @@ TRANSCRIPT_KINDS = frozenset(
         # 一轮任务结束时的「本次改动」汇总。
         "file_diff",
         "change_summary",
+        # 2026-11-01：agent 发给用户的图（只有 id 和尺寸，见 agent_images.py）。
+        "agent_image",
     }
 )
 
@@ -526,6 +531,13 @@ class TaskStore:
             if column not in existing_sessions:
                 self._conn.execute(f"ALTER TABLE sessions ADD COLUMN {ddl}")
                 log.info("已为会话表补列", column=column)
+
+        # session_images 是上一轮（2026-11-01 上半篇）才建的表，那时还没有 source 列。
+        if "source" not in columns("session_images"):
+            self._conn.execute(
+                "ALTER TABLE session_images ADD COLUMN source TEXT NOT NULL DEFAULT 'user'"
+            )
+            log.info("已为图片表补列", column="source")
 
         if "session_id" not in columns("transcript_events"):
             self._conn.execute("ALTER TABLE transcript_events ADD COLUMN session_id TEXT")
@@ -1068,7 +1080,8 @@ class TaskStore:
         ——数和插在同一把写锁里，两台设备同时传也不会挂上第五张。"""
         with self._write() as conn:
             (count,) = conn.execute(
-                "SELECT COUNT(*) FROM session_images WHERE session_id = ? AND task_id IS NULL",
+                "SELECT COUNT(*) FROM session_images WHERE session_id = ? AND task_id IS NULL"
+                " AND source = 'user'",
                 (session_id,),
             ).fetchone()
             if count >= MAX_PENDING_IMAGES:
@@ -1084,7 +1097,7 @@ class TaskStore:
         with self._lock:
             rows = self._conn.execute(
                 "SELECT * FROM session_images WHERE session_id = ? AND task_id IS NULL"
-                " ORDER BY created_at, rowid",
+                " AND source = 'user' ORDER BY created_at, rowid",
                 (session_id,),
             ).fetchall()
         return [self._row_to_image(r, root) for r in rows]
@@ -1093,7 +1106,8 @@ class TaskStore:
         """删掉一张「待发」的元数据。已经跟着某句话发出去的不删（返回 False）。"""
         with self._write() as conn:
             cur = conn.execute(
-                "DELETE FROM session_images WHERE id = ? AND session_id = ? AND task_id IS NULL",
+                "DELETE FROM session_images WHERE id = ? AND session_id = ? AND task_id IS NULL"
+                " AND source = 'user'",
                 (image_id, session_id),
             )
         return cur.rowcount > 0
@@ -1108,25 +1122,46 @@ class TaskStore:
         with self._write() as conn:
             rows = conn.execute(
                 "SELECT * FROM session_images WHERE session_id = ? AND task_id IS NULL"
-                " ORDER BY created_at, rowid",
+                " AND source = 'user' ORDER BY created_at, rowid",
                 (session_id,),
             ).fetchall()
             if rows:
                 conn.execute(
                     "UPDATE session_images SET task_id = ?, attached_at = ?"
-                    " WHERE session_id = ? AND task_id IS NULL",
+                    " WHERE session_id = ? AND task_id IS NULL AND source = 'user'",
                     (task_id, _now(), session_id),
                 )
         return [self._row_to_image(r, root) for r in rows]
 
     def task_images(self, task_id: str) -> list[StoredImage]:
+        """跟着这个任务的指令发给模型的图——**只有用户发的**。agent 这一轮发给用户的
+        图也挂在这个任务上（``source='agent'``），任务重跑时不能把它们当成用户的图再喂回去。"""
         root = self.images_dir or Path(".")
         with self._lock:
             rows = self._conn.execute(
-                "SELECT * FROM session_images WHERE task_id = ? ORDER BY created_at, rowid",
+                "SELECT * FROM session_images WHERE task_id = ? AND source = 'user'"
+                " ORDER BY created_at, rowid",
                 (task_id,),
             ).fetchall()
         return [self._row_to_image(r, root) for r in rows]
+
+    def add_agent_image(
+        self, session_id: str, task_id: str, image_id: str, width: int, height: int, size: int
+    ) -> StoredImage:
+        """登记一张 agent 发给用户的图（2026-11-01）。一落库就挂在任务上、``source='agent'``
+        ——「待发」的查询都只认 ``source='user' AND task_id IS NULL``，它永远进不了托盘。"""
+        now = _now()
+        with self._write() as conn:
+            conn.execute(
+                "INSERT INTO session_images (id, session_id, task_id, width, height, bytes,"
+                " created_at, attached_at, source) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'agent')",
+                (image_id, session_id, task_id, width, height, size, now, now),
+            )
+        root = self.images_dir or Path(".")
+        return StoredImage(
+            id=image_id, session_id=session_id, width=width, height=height,
+            path=root / session_id / f"{image_id}.jpg",
+        )
 
     def get_image(self, session_id: str, image_id: str) -> StoredImage | None:
         """按会话取一张（待发的、发出去的都算）。不是这个会话的当没有。"""

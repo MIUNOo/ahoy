@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import SwiftUI
 #if os(iOS)
+import Photos
 import PhotosUI
 import UIKit
 #else
@@ -14,7 +15,8 @@ import UniformTypeIdentifiers
 //     [缩略图][缩略图]          ← transcript 里，点开看大图（iPhone 全屏可缩放，Mac 弹一个窗）
 //   ……
 //   [小图 ✕][小图 ✕]  下一句话会带上这 2 张图    ← 托盘，紧贴在按钮上面
-//   [ 通话派活 ][ 按住说话 ][ 图片 ]             ← iPhone；Mac 是拖进窗口 / ⌘V 粘贴
+//   (+) [ 通话派活 ][ 按住说话 ]                ← iPhone：+ 弹「相册 / 拍照」（2026-11-01 下半篇）
+//   (+) [ 按住说话 ]                            ← Mac：+ 弹「选择图片…」，也能拖进窗口 / ⌘V 粘贴
 
 #if os(iOS)
 typealias PlatformImage = UIImage
@@ -97,23 +99,29 @@ struct ImageThumb: View {
     }
 }
 
-/// transcript 里「▶ 你：…」下面那一排缩略图。
+/// transcript 里「▶ 你：…」下面那一排缩略图；agent 发来的图（2026-11-01 下半篇）也用它，
+/// 只是缩进和读屏文字不同。
 struct UserImagesRow: View {
     let sessionID: String
     let refs: [ImageRef]
+    var leading: CGFloat = 18
+    var accessibilityText = "你发的图片，点开看大图"
     var onOpen: (ImageViewerTarget) -> Void
 
     var body: some View {
-        HStack(spacing: 6) {
-            ForEach(refs) { ref in
-                Button { onOpen(ImageViewerTarget(sessionID: sessionID, image: ref)) } label: {
-                    ImageThumb(key: ImageKey(sessionID: sessionID, imageID: ref.id, variant: .thumb), side: 72)
+        // agent 一轮最多发 6 张：窄屏上一行放不下，横着滑。
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                ForEach(refs) { ref in
+                    Button { onOpen(ImageViewerTarget(sessionID: sessionID, image: ref)) } label: {
+                        ImageThumb(key: ImageKey(sessionID: sessionID, imageID: ref.id, variant: .thumb), side: 72)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(accessibilityText)
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("你发的图片，点开看大图")
             }
+            .padding(.leading, leading)
         }
-        .padding(.leading, 18)
         .padding(.top, 2)
     }
 }
@@ -188,6 +196,9 @@ struct ImageViewer: View {
     @State private var lastScale: CGFloat = 1
     @State private var offset: CGSize = .zero
     @State private var lastOffset: CGSize = .zero
+    /// 「存到相册 / 存储…」之后的那一句（几秒后消失）。
+    @State private var saveNote: String?
+    @State private var saving = false
 
     private var fullKey: ImageKey { ImageKey(sessionID: target.sessionID, imageID: target.image.id, variant: .full) }
     private var thumbKey: ImageKey { ImageKey(sessionID: target.sessionID, imageID: target.image.id, variant: .thumb) }
@@ -198,6 +209,7 @@ struct ImageViewer: View {
             picture
             VStack {
                 HStack {
+                    saveButton
                     Spacer()
                     Button { dismiss() } label: {
                         Image(systemName: "xmark.circle.fill")
@@ -211,6 +223,14 @@ struct ImageViewer: View {
                     .padding()
                 }
                 Spacer()
+                if let saveNote {
+                    Text(saveNote)
+                        .font(.callout).foregroundStyle(.white)
+                        .padding(.horizontal, 14).padding(.vertical, 8)
+                        .background(.black.opacity(0.6), in: Capsule())
+                        .padding(.bottom, 12)
+                        .transition(.opacity)
+                }
                 if case .failed(let message) = images.load(fullKey) {
                     Button("原图没取到：\(message)（点一下重试）") { images.retry(fullKey) }
                         .buttonStyle(.bordered).tint(.white)
@@ -243,6 +263,46 @@ struct ImageViewer: View {
                 .accessibilityLabel("图片")
         } else {
             ProgressView().tint(.white)
+        }
+    }
+
+    /// 原图到了才能存（缩略图存下来没意义）。
+    private var fullData: Data? {
+        if case .loaded(let data) = images.load(fullKey) { return data }
+        return nil
+    }
+
+    /// 左上角：iPhone「存到相册」（只要「添加照片」权限，读不到相册里别的东西）；Mac「存储…」
+    /// 弹系统存储面板（2026-11-01 下半篇：agent 发来的图要能留下来，你自己发的也一样）。
+    @ViewBuilder
+    private var saveButton: some View {
+        if let data = fullData {
+            Button {
+                guard !saving else { return }
+                saving = true
+                Task {
+                    #if os(iOS)
+                    let note = await ImageSaving.saveToPhotos(data)
+                    #else
+                    let note = ImageSaving.saveWithPanel(data, suggestedName: ImageSaving.fileName(target.image.id))
+                    #endif
+                    saving = false
+                    guard let note else { return }
+                    withAnimation { saveNote = note }
+                    try? await Task.sleep(for: .seconds(2.5))
+                    withAnimation { if saveNote == note { saveNote = nil } }
+                }
+            } label: {
+                #if os(iOS)
+                Label("存到相册", systemImage: "square.and.arrow.down")
+                #else
+                Label("存储…", systemImage: "square.and.arrow.down")
+                #endif
+            }
+            .buttonStyle(.bordered)
+            .tint(.white)
+            .disabled(saving)
+            .padding()
         }
     }
 
@@ -283,35 +343,104 @@ struct ImageViewer: View {
     }
 }
 
-#if os(iOS)
-/// 「图片」按钮：系统相册选择器（PhotosPicker 跑在系统进程里，**不用申请相册权限**），
-/// 多选，最多选到托盘装满。选完把原始字节交给 `AppModel.addImages`（HEIC 也行，那边统一处理）。
-struct ImagePickerButton: View {
-    let remaining: Int
-    let enabled: Bool
+/// 把看大图页里那张原图存下来（2026-11-01 下半篇）。
+enum ImageSaving {
+    /// 存储面板里默认的文件名。
+    static func fileName(_ imageID: String) -> String { "speech2agent-\(imageID).jpg" }
+
+    #if os(iOS)
+    /// 存进相册。只申请**添加**权限（`addOnly`）：能往里存，看不到相册里原有的照片。
+    /// 返回给人看的一句话。
+    static func saveToPhotos(_ data: Data) async -> String? {
+        let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
+        guard status == .authorized || status == .limited else {
+            return "没有相册权限：到「设置 › Speech2Agent › 照片」里允许「仅添加照片」"
+        }
+        do {
+            try await PHPhotoLibrary.shared().performChanges {
+                PHAssetCreationRequest.forAsset().addResource(with: .photo, data: data, options: nil)
+            }
+            AppLog.info("看大图：存到相册了（\(data.count) 字节）")
+            return "已存到相册"
+        } catch {
+            AppLog.warn("看大图：存相册失败 \(error.localizedDescription)")
+            return "没存上：\(error.localizedDescription)"
+        }
+    }
+    #else
+    /// 弹系统存储面板。点了取消返回 nil（什么都不说）。
+    @MainActor
+    static func saveWithPanel(_ data: Data, suggestedName: String) -> String? {
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.jpeg]
+        panel.nameFieldStringValue = suggestedName
+        panel.canCreateDirectories = true
+        guard panel.runModal() == .OK, let url = panel.url else { return nil }
+        do {
+            try data.write(to: url, options: .atomic)
+            AppLog.info("看大图：存到 \(url.lastPathComponent)")
+            return "已存好"
+        } catch {
+            AppLog.warn("看大图：存储失败 \(error.localizedDescription)")
+            return "没存上：\(error.localizedDescription)"
+        }
+    }
+    #endif
+}
+
+/// 会话页底部左边那个小圆「+」（2026-11-01 下半篇，取代原来最右边那个宽的「图片」按钮）。
+///
+/// iPhone：点开是系统菜单，往上弹「相册」「拍照」。相册走 `PhotosPicker`（跑在系统进程里，
+/// **不用申请相册权限**），多选、最多选到托盘装满；拍照走系统相机（`UIImagePickerController`，
+/// 第一次会问相机权限），拍完那张走同一套 `ImagePrep` + 上传 + 托盘。没有摄像头（模拟器）就没有「拍照」。
+///
+/// Mac：点开是「选择图片…」（系统打开面板，可多选）。拖进窗口、⌘V 粘贴照旧。
+struct AttachMenuButton: View {
+    let state: AttachMenuState
     var onPicked: ([Data]) -> Void
+    @State private var showLibrary = false
+    @State private var showCamera = false
+    @State private var showImporter = false
+    #if os(iOS)
     @State private var selection: [PhotosPickerItem] = []
+    #endif
+
+    /// 圆的直径。iPhone SE（320pt 宽）上通话中两个大按钮也还剩 ~85pt，装得下「按住打断」。
+    static let side: CGFloat = 40
 
     var body: some View {
-        PhotosPicker(
+        Menu {
+            #if os(iOS)
+            Button { showLibrary = true } label: { Label("相册", systemImage: "photo.on.rectangle") }
+            if state.offersCamera {
+                Button { showCamera = true } label: { Label("拍照", systemImage: "camera") }
+            }
+            #else
+            Button("选择图片…") { showImporter = true }
+            #endif
+        } label: {
+            Image(systemName: "plus")
+                .font(.system(size: 18, weight: .semibold))
+                .frame(width: Self.side, height: Self.side)
+                .background(Circle().fill(Color.secondary.opacity(state.enabled ? 0.18 : 0.08)))
+                .foregroundStyle(state.enabled ? Color.primary : Color.secondary)
+                .contentShape(Circle())
+        }
+        .menuIndicator(.hidden)
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .fixedSize()
+        .disabled(!state.enabled)
+        .accessibilityLabel(state.accessibilityLabel)
+        #if os(iOS)
+        .photosPicker(
+            isPresented: $showLibrary,
             selection: $selection,
-            maxSelectionCount: max(1, remaining),
+            maxSelectionCount: max(1, state.remaining),
             selectionBehavior: .ordered,
             matching: .images,
             preferredItemEncoding: .current
-        ) {
-            VStack(spacing: 4) {
-                Image(systemName: "photo.on.rectangle.angled").font(.title2)
-                Text("图片").font(.headline).lineLimit(1).minimumScaleFactor(0.8)
-            }
-            .frame(width: 64)
-            .frame(minHeight: 64)
-            .background(enabled ? Color.indigo : Color.gray, in: RoundedRectangle(cornerRadius: 14))
-            .foregroundStyle(.white)
-            .opacity(enabled ? 1 : 0.6)
-        }
-        .disabled(!enabled)
-        .accessibilityLabel("选图片，跟下一句话一起发")
+        )
         .onChange(of: selection) { _, items in
             guard !items.isEmpty else { return }
             selection = []
@@ -325,6 +454,74 @@ struct ImagePickerButton: View {
                 }
                 await MainActor.run { onPicked(datas) }
             }
+        }
+        .fullScreenCover(isPresented: $showCamera) {
+            CameraPicker { data in
+                showCamera = false
+                if let data { onPicked([data]) }
+            }
+            .ignoresSafeArea()
+        }
+        #else
+        .fileImporter(isPresented: $showImporter, allowedContentTypes: [.image],
+                      allowsMultipleSelection: true) { result in
+            guard case .success(let urls) = result else { return }
+            let datas: [Data] = urls.prefix(state.remaining).compactMap { url in
+                let scoped = url.startAccessingSecurityScopedResource()
+                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                return MacImageInput.imageFile(url)
+            }
+            if datas.count < min(urls.count, state.remaining) {
+                AppLog.warn("选的图里有 \(min(urls.count, state.remaining) - datas.count) 张读不出来")
+            }
+            if !datas.isEmpty { onPicked(datas) }
+        }
+        #endif
+    }
+
+    /// 这台设备有没有能拍照的摄像头。
+    static var cameraAvailable: Bool {
+        #if os(iOS)
+        UIImagePickerController.isSourceTypeAvailable(.camera)
+        #else
+        false
+        #endif
+    }
+}
+
+#if os(iOS)
+/// 系统相机（`UIImagePickerController`）包一层给 SwiftUI。拍完回 JPEG 字节（之后照常走
+/// `ImagePrep`：缩到 1568、转正、去掉元数据），取消回 nil。
+struct CameraPicker: UIViewControllerRepresentable {
+    var onDone: (Data?) -> Void
+
+    func makeUIViewController(context: Context) -> UIImagePickerController {
+        let picker = UIImagePickerController()
+        picker.sourceType = .camera
+        picker.cameraCaptureMode = .photo
+        picker.delegate = context.coordinator
+        return picker
+    }
+
+    func updateUIViewController(_ controller: UIImagePickerController, context: Context) {}
+
+    func makeCoordinator() -> Coordinator { Coordinator(onDone: onDone) }
+
+    final class Coordinator: NSObject, UIImagePickerControllerDelegate, UINavigationControllerDelegate {
+        let onDone: (Data?) -> Void
+        init(onDone: @escaping (Data?) -> Void) { self.onDone = onDone }
+
+        func imagePickerController(_ picker: UIImagePickerController,
+                                   didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
+            // 高质量 JPEG 交给 ImagePrep 再压一遍：两次有损压缩，但第一次 0.95 几乎无损，
+            // 换来和相册那条路完全同一套处理（方向、尺寸、去元数据）。
+            let data = (info[.originalImage] as? UIImage)?.jpegData(compressionQuality: 0.95)
+            if data == nil { AppLog.warn("拍照：没拿到照片") }
+            onDone(data)
+        }
+
+        func imagePickerControllerDidCancel(_ picker: UIImagePickerController) {
+            onDone(nil)
         }
     }
 }

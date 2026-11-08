@@ -15,7 +15,8 @@
   C→S        ``hello {token, platform?, device_token?, asr?, tts?}`` 鉴权 + 报平台（ios/macos）+ APNs 令牌（M4 才用）；``asr="client"`` = 想用手机本机识别（2026-10-20），网关认就回 ``asr_mode {mode: "client"}``；``tts="client"`` = 想用手机本机播报（2026-10-21），网关认就回 ``tts_mode {mode: "client"}``
   C→S        ``talk_start`` / ``talk_end {reason?}`` 按住说话按钮按下 / 松开；``reason=forced`` = App 替用户松的手（切后台），这句丢弃不派活
   C→S        ``hotkey {key}``                        1/2/3/5/0 等热键，等价于电话按键
-  C→S        ``session_open {session_id, after_seq}`` 绑定这条连接的当前 agent 会话
+  C→S        ``session_open {session_id, after_seq, workdir?, provider?}`` 绑定这条连接的当前 agent 会话；``session_id="new"`` 时 ``provider`` 是新会话钉哪家 AI 接口（2026-11-05，不带 = 默认那家）
+  C→S        ``providers_fetch``                     问一句新建会话页能选哪几家 AI 接口（2026-11-05），网关回 ``providers``
   C→S        ``session_close``                       退出会话页，解绑（连接不断）
   C→S        ``permission {request_id, decision}``   权限按钮：allow / deny / allow_always
   C→S        ``answer {request_id, choice}``         回答 agent 的多选提问
@@ -46,7 +47,8 @@
   S→C        ``say_abort {reason, speech_id?}``      这句作废（说的事已经过去了）：已经缓冲的音频立刻清掉，紧接着 ``say_end``；手机本机播报时带 ``speech_id``，手机只停这一句（合成和播放一起停）
   S→C        ``tts_mode {mode}``                     确认这条连接的播报在哪合成（``client`` / ``server``），答 ``hello.tts`` 和 C→S ``tts_mode``
   S→C        ``say {speech_id, text, priority, kind, topic?, fixed}`` 手机本机播报（2026-10-21）：替掉这句的下行音频，夹在 ``say_start`` 和 ``say_end`` 之间。``priority`` / ``kind`` 是话筒那一档（5 confirm > 4 reply > 3 request > 2 report > 1 recall），``topic {task_id, status, kind}`` 是这句说的是哪件事，``fixed`` = 固定句（手机可以缓存云端合成的音频）
-  S→C        ``session_list {sessions}``             握手后的会话列表快照（2026-10-05 起含已归档的，每行带 ``archived`` / ``pinned``，App 自己分开）
+  S→C        ``session_list {sessions}``             握手后的会话列表快照（2026-10-05 起含已归档的，每行带 ``archived`` / ``pinned``，App 自己分开；2026-11-05 起每行带 ``provider`` / ``provider_name``，老 task-server 不带）
+  S→C        ``providers {default, providers}``      答 ``providers_fetch``：``[{id, name, vision}]``，只有填好了 Key 的（Claude 永远在）。**没有 Key**。老 task-server = 空列表
   S→C        ``session_event {session}``             单个会话的状态变化（全量推；置顶 / 归档 / 恢复也走它，所有设备一起变）
   S→C        ``session_op {op, session_id, ok, session?, message?}`` 答上面四个会话操作帧：``ok=false`` 带中文 ``message``，App 据此回滚乐观更新
   S→C        ``transcript {session_id, seq, event}`` 终端式逐条事件（只推当前会话）。文件改动是 ``kind=file_diff``（摘要 + 十几行预览）和 ``kind=change_summary``（一轮的净改动），完整 diff 按需走 ``diff_fetch``；agent 发给用户的图是 ``kind=agent_image``（``{images:[{id,width,height}], caption, name, origin}``，字节按需走 ``image_fetch``，通话里实时来一条念一句「发来一张图」）
@@ -410,6 +412,25 @@ def _image_failure(exc: TaskServerError, fallback: str) -> str:
     if status is None:
         return "Mac 上的任务服务没响应，稍后再试"
     return fallback
+
+
+def _task_server_detail(exc: TaskServerError) -> str | None:
+    """task-server 4xx 回的 ``detail``（中文）。拿不到就是 None。"""
+    try:
+        detail = json.loads(str(exc).split("：", 1)[1]).get("detail")
+    except (IndexError, ValueError, AttributeError):
+        return None
+    return detail if isinstance(detail, str) and detail else None
+
+
+_PROVIDER_ID = re.compile(r"^[a-z0-9_-]{1,32}$")
+
+
+def _provider_id(raw: object) -> str | None:
+    """``session_open.provider``：短小写 id，别的一律当没带（它会进日志、进 HTTP 请求体）。"""
+    if isinstance(raw, str) and _PROVIDER_ID.match(raw.strip()):
+        return raw.strip()
+    return None
 
 
 def _text_frame(type_: str, **fields: object) -> str:
@@ -1293,6 +1314,8 @@ class AppClient:
                 await self._image_fetch(msg)
             elif kind == "viewing":
                 self._viewing(msg)
+            elif kind == "providers_fetch":
+                await self._providers_fetch()
             elif kind == "reports_seen":
                 await self._reports_seen(msg)
             elif kind in SESSION_OPS:
@@ -1346,6 +1369,19 @@ class AppClient:
         await self._conn.send_text(
             "session_op", op=op, session_id=session_id, ok=True, session=session.as_dict()
         )
+
+    async def _providers_fetch(self) -> None:
+        """``providers_fetch`` → ``providers {default, providers}``（2026-11-05）。
+
+        App 打开「新会话」时问一次。task-server 连不上时回空列表：选择器不出来，
+        新会话照常建（用默认那家）——不该因为这一下挂一条红横幅。
+        """
+        try:
+            data = await self._tasks.available_providers()
+        except TaskServerError as exc:
+            log.warning("取 AI 接口列表失败", status=exc.status_code)
+            data = {"default": "claude", "providers": []}
+        await self._conn.send_text("providers", **data)
 
     def _viewing(self, msg: dict) -> None:
         """``viewing {session_id | null}``：这条连接此刻在前台看着哪个会话（2026-10-05）。
@@ -1539,9 +1575,21 @@ class AppClient:
         target = str(msg.get("session_id") or "latest")
         after_seq = int(msg.get("after_seq") or 0)
         if target == "new":
-            agent_session = await self._tasks.create_agent_session(
-                workdir=msg.get("workdir") or None
-            )
+            # 钉哪家 AI 接口（2026-11-05）。只在 App 带了时才传：老 App 不带 = 默认那家。
+            provider = _provider_id(msg.get("provider"))
+            extra = {"provider": provider} if provider else {}
+            try:
+                agent_session = await self._tasks.create_agent_session(
+                    workdir=msg.get("workdir") or None, **extra
+                )
+            except TaskServerError as exc:
+                if exc.status_code != 422:
+                    raise
+                # 那家没填好 Key / 已经不在了：task-server 的 detail 就是中文，原样给 App。
+                message = _task_server_detail(exc) or "这个 AI 接口现在用不了"
+                log.warning("新建会话失败：AI 接口用不了", provider=provider)
+                await self._conn.send_text("error", message=message)
+                return
         elif target == "latest":
             sessions = await self._tasks.list_agent_sessions()
             agent_session = (

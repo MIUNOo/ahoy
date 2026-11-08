@@ -1,0 +1,663 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+"""多接口（2026-11-05，docs/2026-11-05-多接口.md）：会话可以跑在别家的模型上。
+
+做法是**复用同一个 Claude Code agent**，只把它连的地址换掉：DeepSeek / Kimi /
+智谱 / 千问 / MiniMax / OpenRouter 都有 Anthropic 兼容的接口，给 CLI 设上
+``ANTHROPIC_BASE_URL`` + ``ANTHROPIC_AUTH_TOKEN`` + 模型名就行。权限按钮、diff、
+发图这些全在 agent 那一层，一点不用动。
+
+三条规矩：
+
+1. **接口建会话时选、钉在会话上**（用户定的）。中途不换：换了的话 resume 回来的
+   是另一家模型写的上下文，各家对工具调用格式的细节理解不一样，出事了也说不清是
+   谁的锅。要换就开新会话。
+2. **Key 只在这台 Mac 的登录钥匙串里**（``security`` 命令读，见 :class:`KeychainKeys`）。
+   不落 SQLite、不落 JSON、不进日志、不进 argv——只经环境变量交给 claude 子进程。
+   手机只知道「有哪几家可选」（id + 名字），永远拿不到 Key。
+3. **Claude（本机登录）这条路一个字节都不变**：不传 env、不改 model。老会话没有
+   provider 列 = Claude。
+
+非机密的配置（模型名、自定义地址、默认用哪家）存在 ``data/providers.json``，
+Mac 控制台经 HTTP 改它（和自动批准的状态文件一个路数）。
+
+``kind`` 现在只有 ``claude_code``；以后接 Codex（另一个 runner）时加 ``codex``，
+执行器按它分流——数据模型现在就留好这个口子。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import re
+import subprocess
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, field, replace
+from pathlib import Path
+from urllib.parse import urlparse
+
+import structlog
+
+log = structlog.get_logger(__name__)
+
+CLAUDE = "claude"
+CUSTOM = "custom"
+
+KIND_CLAUDE_CODE = "claude_code"
+# 第二期（Codex / GPT，另一个 runner）。现在没有预设用它，执行器见到它会拒跑。
+KIND_CODEX = "codex"
+
+# 钥匙串里的条目：service 固定，account = 接口 id。Mac App 写，task-server 读。
+KEYCHAIN_SERVICE = "speech2agent.provider"
+SECURITY_BIN = "/usr/bin/security"
+
+# 查「填没填 Key」要起一次 security 进程。新建会话页、会话列表都要问，缓存几秒。
+KEY_PRESENCE_TTL = 5.0
+
+
+@dataclass(frozen=True, slots=True)
+class Preset:
+    """一家接口的出厂设置。地址和模型名都对过官方文档（2026-11-05），见方案文档。
+
+    ``small_model``：CLI 里「小模型」那一档（起标题、子 agent、haiku 别名）用哪个。
+    不设的话 CLI 会去要 ``claude-haiku-*``，有的家会映射、有的家直接 400。
+    ``vision``：这家的默认模型看不看得了图。看不了的会话不收图（见 api.upload_image）。
+    """
+
+    id: str
+    name: str
+    base_url: str = ""
+    model: str = ""
+    small_model: str = ""
+    vision: bool = False
+    kind: str = KIND_CLAUDE_CODE
+    # 控制台上那一行的说明（哪里拿 Key）。
+    hint: str = ""
+
+    @property
+    def needs_key(self) -> bool:
+        return self.id != CLAUDE
+
+
+# 顺序就是控制台和新建会话页上的顺序。
+PRESETS: tuple[Preset, ...] = (
+    Preset(id=CLAUDE, name="Claude", vision=True, hint="用这台 Mac 上 claude 登录的账号"),
+    # api-docs.deepseek.com/quick_start/agent_integrations/claude_code：flash 收图，v4-pro 不收。
+    Preset(
+        id="deepseek",
+        name="DeepSeek",
+        base_url="https://api.deepseek.com/anthropic",
+        model="deepseek-flash[1m]",
+        small_model="deepseek-flash",
+        vision=True,
+        hint="platform.deepseek.com 申请",
+    ),
+    # platform.kimi.com/docs/guide/claude-code-kimi。官方把 haiku 档配成 kimi-k2.7-code，
+    # 但它要求必须开思考、否则 400——起标题那种小请求不开思考，所以小模型也用 k3。
+    Preset(
+        id="kimi",
+        name="Kimi",
+        base_url="https://api.moonshot.cn/anthropic",
+        model="kimi-k3[1m]",
+        small_model="kimi-k3",
+        vision=True,
+        hint="platform.kimi.com 申请",
+    ),
+    # docs.bigmodel.cn/cn/guide/develop/claude。看图要另装它家的视觉 MCP，这里当看不了。
+    Preset(
+        id="glm",
+        name="智谱 GLM",
+        base_url="https://open.bigmodel.cn/api/anthropic",
+        model="glm-5.2",
+        small_model="glm-4.7",
+        hint="open.bigmodel.cn 申请",
+    ),
+    # help.aliyun.com/zh/model-studio/claude-code（北京地域按量付费）。Coding Plan 的地址
+    # 不一样（coding.dashscope.aliyuncs.com），用那个就走「自定义」。文档没说收不收图，当看不了。
+    Preset(
+        id="qwen",
+        name="通义千问",
+        base_url="https://dashscope.aliyuncs.com/apps/anthropic",
+        model="qwen3.7-max",
+        small_model="qwen3.6-flash",
+        hint="百炼控制台申请（北京地域）",
+    ),
+    # platform.minimax.cn/docs/token-plan/claude-code（国内站，老域名 api.minimaxi.com 已迁到 .cn）。
+    Preset(
+        id="minimax",
+        name="MiniMax",
+        base_url="https://api.minimax.cn/anthropic",
+        model="MiniMax-M3.1-Flash[1m]",
+        small_model="MiniMax-M3.1-Flash",
+        hint="platform.minimax.cn 申请",
+    ),
+    # openrouter.ai/docs/guides/guides/claude-code-integration：地址是 /api，不带 /v1。
+    # 默认模型是它转发的 Claude；换成别家模型的话「看图」以那家为准。
+    Preset(
+        id="openrouter",
+        name="OpenRouter",
+        base_url="https://openrouter.ai/api",
+        model="~anthropic/claude-sonnet-latest",
+        small_model="~anthropic/claude-haiku-latest",
+        vision=True,
+        hint="openrouter.ai 申请",
+    ),
+    Preset(id=CUSTOM, name="自定义", hint="任何 Anthropic 兼容的地址"),
+)
+
+_PRESETS = {p.id: p for p in PRESETS}
+
+# 能进 env、能进 --model 的模型名：字母数字和 . - _ / : ~ [ ] @。别的一律不收——
+# 它会原样出现在子进程的 argv 里。
+_MODEL_RE = re.compile(r"^[A-Za-z0-9._\-/:~\[\]@]{1,128}$")
+NAME_MAX = 24
+
+
+class ProviderError(ValueError):
+    """接口配置不对 / 用不了。``str()`` 就是给人看的中文。"""
+
+
+@dataclass(frozen=True, slots=True)
+class Provider:
+    """一家接口此刻的样子：出厂设置盖上用户在控制台改过的。**不含 Key**。"""
+
+    id: str
+    name: str
+    kind: str
+    base_url: str
+    model: str
+    small_model: str
+    vision: bool
+    configured: bool
+    preset_model: str = ""
+    hint: str = ""
+
+    @property
+    def needs_key(self) -> bool:
+        return self.id != CLAUDE
+
+    def view(self) -> dict:
+        """给 Mac 控制台的那一行（``GET /providers``）。没有 Key，也没有 Key 的任何一截。"""
+        return {
+            "id": self.id,
+            "name": self.name,
+            "kind": self.kind,
+            "base_url": self.base_url,
+            "model": self.model,
+            "preset_model": self.preset_model,
+            "vision": self.vision,
+            "needs_key": self.needs_key,
+            "configured": self.configured,
+            "hint": self.hint,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class Launch:
+    """一个会话这一轮该怎么起 claude：``env`` 交给 ``ClaudeAgentOptions.env``，
+    ``model`` 交给 ``model=``。Claude 那条路不会走到这里（``None``）。
+
+    ``__repr__`` 不带 env：里面有 Key，谁顺手 ``log.info(launch=...)`` 都不该漏出去。
+    """
+
+    provider: Provider
+    env: dict[str, str] = field(repr=False)
+    model: str
+
+
+def is_known(provider_id: str | None) -> bool:
+    return (provider_id or CLAUDE) in _PRESETS
+
+
+def preset(provider_id: str | None) -> Preset | None:
+    return _PRESETS.get(provider_id or CLAUDE)
+
+
+def build_env(base_url: str, key: str, model: str, small_model: str) -> dict[str, str]:
+    """第三方接口的环境变量。名字对过 claude 2.1.318 的二进制和各家文档。
+
+    - ``ANTHROPIC_AUTH_TOKEN`` 走 ``Authorization: Bearer``，各家文档都用它；
+    - ``ANTHROPIC_API_KEY`` **置空**：用户自己环境里要是有一把真的 Anthropic Key，
+      不能让它跟着请求发到别人家去（OpenRouter 文档也要求显式置空）；
+    - 模型别名全指到这家的模型上：CLI 内部会按 opus / sonnet / haiku / fable 别名、
+      子 agent、「小快模型」去要模型，任何一个漏了都会去要一个这家没有的 claude-*；
+    - ``CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC``：别往 Anthropic 发遥测 / 更新检查
+      （智谱文档这么配；这条线上本来也用不到）；
+    - Bedrock / Vertex 的开关置空：用户环境里开着的话 base URL 会被无视。
+    """
+    small = small_model or model
+    return {
+        "ANTHROPIC_BASE_URL": base_url,
+        "ANTHROPIC_AUTH_TOKEN": key,
+        "ANTHROPIC_API_KEY": "",
+        "ANTHROPIC_MODEL": model,
+        "ANTHROPIC_DEFAULT_OPUS_MODEL": model,
+        "ANTHROPIC_DEFAULT_SONNET_MODEL": model,
+        "ANTHROPIC_DEFAULT_FABLE_MODEL": model,
+        "ANTHROPIC_DEFAULT_HAIKU_MODEL": small,
+        "ANTHROPIC_SMALL_FAST_MODEL": small,
+        "CLAUDE_CODE_SUBAGENT_MODEL": model,
+        "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+        "CLAUDE_CODE_USE_BEDROCK": "",
+        "CLAUDE_CODE_USE_VERTEX": "",
+    }
+
+
+def check_model(raw: str) -> str:
+    model = raw.strip()
+    if not _MODEL_RE.match(model):
+        raise ProviderError("模型名只能是字母、数字和 . - _ / : ~ [ ]，不超过 128 个字")
+    return model
+
+
+def check_base_url(raw: str) -> str:
+    url = raw.strip().rstrip("/")
+    parsed = urlparse(url)
+    if parsed.scheme not in ("https", "http") or not parsed.netloc:
+        raise ProviderError("地址要以 https:// 开头，比如 https://example.com/anthropic")
+    if parsed.scheme == "http" and parsed.hostname not in ("127.0.0.1", "localhost", "::1"):
+        # Key 会明文过网：只许本机的（自己起的转发代理）。
+        raise ProviderError("只有本机地址（127.0.0.1）可以用 http://，别的要 https://")
+    if parsed.username or parsed.password:
+        raise ProviderError("地址里不要带用户名密码，Key 单独填")
+    return url
+
+
+# ── Key ──────────────────────────────────────────────
+
+
+class KeyStore:
+    """Key 从哪读。线上是钥匙串（:class:`KeychainKeys`），测试塞一个字典。"""
+
+    def read(self, provider_id: str) -> str | None:  # pragma: no cover - 接口
+        raise NotImplementedError
+
+    def exists(self, provider_id: str) -> bool:
+        return bool(self.read(provider_id))
+
+
+class MemoryKeys(KeyStore):
+    def __init__(self, keys: dict[str, str] | None = None) -> None:
+        self.keys = dict(keys or {})
+        self.reads = 0
+
+    def read(self, provider_id: str) -> str | None:
+        self.reads += 1
+        return self.keys.get(provider_id) or None
+
+
+class KeychainKeys(KeyStore):
+    """登录钥匙串（``security find-generic-password``）。
+
+    Mac App 存的时候 ACL 写成「信任 /usr/bin/security」（``-T /usr/bin/security``），
+    所以这个常驻进程（launchd 起的 Python）读它不会弹授权框。Key 从 stdout 出来，
+    不经 argv；日志里只有「读到 / 没读到」。
+
+    ``exists`` 不带 ``-w``：只问条目在不在，不把 Key 读进内存。
+    """
+
+    def __init__(self, service: str = KEYCHAIN_SERVICE, binary: str = SECURITY_BIN) -> None:
+        self._service = service
+        self._binary = binary
+
+    def _run(self, provider_id: str, *, secret: bool) -> subprocess.CompletedProcess | None:
+        args = [self._binary, "find-generic-password", "-s", self._service, "-a", provider_id]
+        if secret:
+            args.append("-w")
+        try:
+            return subprocess.run(args, capture_output=True, timeout=5, check=False)
+        except (OSError, subprocess.SubprocessError) as exc:
+            log.warning("读钥匙串失败", provider=provider_id, error=exc.__class__.__name__)
+            return None
+
+    def read(self, provider_id: str) -> str | None:
+        done = self._run(provider_id, secret=True)
+        if done is None or done.returncode != 0:
+            return None
+        key = done.stdout.decode("utf-8", "replace").strip()
+        return key or None
+
+    def exists(self, provider_id: str) -> bool:
+        done = self._run(provider_id, secret=False)
+        return done is not None and done.returncode == 0
+
+
+# ── 配置 ─────────────────────────────────────────────
+
+
+class ProviderRegistry:
+    """所有接口的配置：出厂预设 + ``providers.json`` 里用户改过的 + 钥匙串里有没有 Key。
+
+    ``providers.json`` 的形状（只有非机密）::
+
+        {"default": "deepseek",
+         "providers": {"deepseek": {"model": "deepseek-v4-pro"},
+                       "custom": {"name": "公司网关", "base_url": "https://…", "model": "…", "vision": false}}}
+    """
+
+    def __init__(
+        self,
+        state_file: Path | None = None,
+        keys: KeyStore | None = None,
+        *,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._state_file = state_file
+        self._keys = keys or KeychainKeys()
+        self._clock = clock
+        self._default = CLAUDE
+        self._overrides: dict[str, dict] = {}
+        self._presence: dict[str, tuple[bool, float]] = {}
+        self._load()
+
+    # ── 读 ──
+
+    @property
+    def default_id(self) -> str:
+        """新会话默认用哪家。设的那家后来 Key 被删了，就退回 Claude。"""
+        if self._default != CLAUDE and not self.get(self._default).configured:
+            return CLAUDE
+        return self._default
+
+    def name_of(self, provider_id: str | None) -> str:
+        """会话列表上那个名字。不起进程、不碰钥匙串（每次推会话事件都要问）。"""
+        pid = provider_id or CLAUDE
+        p = _PRESETS.get(pid)
+        if p is None:
+            return pid
+        if pid == CUSTOM:
+            return self._overrides.get(CUSTOM, {}).get("name") or p.name
+        return p.name
+
+    def vision_of(self, provider_id: str | None) -> bool:
+        pid = provider_id or CLAUDE
+        p = _PRESETS.get(pid)
+        if p is None:
+            return False
+        override = self._overrides.get(pid, {}).get("vision")
+        return bool(override) if isinstance(override, bool) else p.vision
+
+    def get(self, provider_id: str | None) -> Provider:
+        pid = provider_id or CLAUDE
+        p = _PRESETS.get(pid)
+        if p is None:
+            raise ProviderError(f"没有叫 {pid} 的 AI 接口")
+        o = self._overrides.get(pid, {})
+        base_url = o.get("base_url") or p.base_url
+        model = o.get("model") or p.model
+        small = p.small_model if model == p.model else ""
+        if pid == CLAUDE:
+            configured = True
+        elif not base_url or not model:
+            configured = False
+        else:
+            configured = self._has_key(pid)
+        return Provider(
+            id=pid,
+            name=self.name_of(pid),
+            kind=p.kind,
+            base_url=base_url,
+            model=model,
+            # 用户改了模型名：小模型跟着用同一个（出厂那个小模型未必和新模型同一家族）。
+            small_model=small or model,
+            vision=self.vision_of(pid),
+            configured=configured,
+            preset_model=p.model,
+            hint=p.hint,
+        )
+
+    def all(self) -> list[Provider]:
+        return [self.get(p.id) for p in PRESETS]
+
+    def available(self) -> list[Provider]:
+        """新建会话页能选的：填好了的。Claude 永远在。"""
+        return [p for p in self.all() if p.configured]
+
+    def launch(self, provider_id: str | None) -> Launch | None:
+        """这个会话这一轮怎么起 claude。Claude（含老会话）→ ``None`` = 一切照旧。
+
+        Key 在这一刻才读（每轮读一次，不缓存）：用户在控制台换了 Key，下一轮就用新的。
+        """
+        pid = provider_id or CLAUDE
+        if pid == CLAUDE:
+            return None
+        provider = self.get(pid)
+        if provider.kind != KIND_CLAUDE_CODE:
+            raise ProviderError(f"{provider.name} 这种接口还不支持")
+        if not provider.base_url:
+            raise ProviderError(f"{provider.name} 还没填地址：在 Mac 控制台「…」›「AI 接口」里填")
+        key = self._keys.read(pid)
+        if not key:
+            self._presence.pop(pid, None)
+            raise ProviderError(f"{provider.name} 的 Key 没填：在 Mac 控制台「…」›「AI 接口」里填")
+        env = build_env(provider.base_url, key, provider.model, provider.small_model)
+        return Launch(provider=replace(provider, configured=True), env=env, model=provider.model)
+
+    # ── 写 ──
+
+    def update(
+        self,
+        provider_id: str,
+        *,
+        model: str | None = None,
+        base_url: str | None = None,
+        name: str | None = None,
+        vision: bool | None = None,
+    ) -> Provider:
+        p = _PRESETS.get(provider_id)
+        if p is None:
+            raise ProviderError(f"没有叫 {provider_id} 的 AI 接口")
+        if provider_id == CLAUDE and (model or base_url):
+            raise ProviderError("Claude 走本机登录，模型跟着任务服务的 TASK_MODEL")
+        o = dict(self._overrides.get(provider_id, {}))
+        if model is not None:
+            m = model.strip()
+            if not m or m == p.model:
+                o.pop("model", None)
+            else:
+                o["model"] = check_model(m)
+        if base_url is not None:
+            if provider_id != CUSTOM:
+                raise ProviderError("只有「自定义」能改地址")
+            o["base_url"] = check_base_url(base_url) if base_url.strip() else ""
+        if name is not None:
+            if provider_id != CUSTOM:
+                raise ProviderError("只有「自定义」能改名字")
+            o["name"] = name.strip()[:NAME_MAX]
+        if vision is not None:
+            if provider_id != CUSTOM:
+                raise ProviderError("只有「自定义」能改看不看图")
+            o["vision"] = bool(vision)
+        if o:
+            self._overrides[provider_id] = o
+        else:
+            self._overrides.pop(provider_id, None)
+        # 控制台存完 Key 会紧跟着来一发 PUT：顺手把「有没有 Key」的缓存清掉。
+        self._presence.pop(provider_id, None)
+        self._save()
+        log.info("改了 AI 接口的配置", provider=provider_id, fields=sorted(o))
+        return self.get(provider_id)
+
+    def set_default(self, provider_id: str) -> str:
+        provider = self.get(provider_id)
+        if not provider.configured:
+            raise ProviderError(f"{provider.name} 还没填好，不能设成默认")
+        self._default = provider_id
+        self._save()
+        log.info("新会话默认的 AI 接口", provider=provider_id)
+        return provider_id
+
+    def forget_key_cache(self, provider_id: str | None = None) -> None:
+        if provider_id is None:
+            self._presence.clear()
+        else:
+            self._presence.pop(provider_id, None)
+
+    def resolve_for_new_session(self, requested: str | None) -> str | None:
+        """新会话钉哪家。没指定 → 默认那家。返回 ``None`` = Claude（库里存 NULL，和老会话一样）。"""
+        pid = (requested or "").strip() or self.default_id
+        provider = self.get(pid)
+        if not provider.configured:
+            raise ProviderError(f"{provider.name} 还没填好 Key，先在 Mac 控制台「…」›「AI 接口」里填")
+        return None if pid == CLAUDE else pid
+
+    # ── 内部 ──
+
+    def _has_key(self, provider_id: str) -> bool:
+        now = self._clock()
+        cached = self._presence.get(provider_id)
+        if cached is not None and cached[1] > now:
+            return cached[0]
+        present = self._keys.exists(provider_id)
+        self._presence[provider_id] = (present, now + KEY_PRESENCE_TTL)
+        return present
+
+    def _load(self) -> None:
+        if self._state_file is None or not self._state_file.exists():
+            return
+        try:
+            data = json.loads(self._state_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            log.warning("读 AI 接口配置失败，按出厂设置", error=str(exc))
+            return
+        if not isinstance(data, dict):
+            return
+        default = data.get("default")
+        if isinstance(default, str) and default in _PRESETS:
+            self._default = default
+        raw = data.get("providers")
+        if isinstance(raw, dict):
+            for pid, fields in raw.items():
+                if pid in _PRESETS and isinstance(fields, dict):
+                    self._overrides[pid] = {
+                        k: v for k, v in fields.items()
+                        if k in ("model", "base_url", "name", "vision")
+                    }
+
+    def _save(self) -> None:
+        if self._state_file is None:
+            return
+        data = {"default": self._default, "providers": self._overrides}
+        try:
+            self._state_file.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self._state_file.with_suffix(".tmp")
+            tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+            tmp.replace(self._state_file)
+        except OSError as exc:
+            log.warning("保存 AI 接口配置失败，重启后会丢", error=str(exc))
+
+
+# ── 出错时说人话 ─────────────────────────────────────
+
+_FAILURE_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"401|unauthori[sz]ed|authentication|invalid[ _-]?(api[ _-]?)?key|incorrect api key", re.I),
+     "Key 不对或者已经失效"),
+    (re.compile(r"402|insufficient|balance|quota|余额|欠费|credit", re.I),
+     "余额不足或额度用完了"),
+    (re.compile(r"403|forbidden|permission denied", re.I), "这把 Key 没有权限用这个模型"),
+    (re.compile(r"model[^\n]{0,40}(not[ _]?found|not exist|does not exist|invalid|unknown|not supported)"
+                r"|(unknown|invalid|unsupported)[ _]model|404", re.I),
+     "它不认这个模型名"),
+    (re.compile(r"429|rate[ _-]?limit|too many requests|overloaded|529", re.I),
+     "请求太多被限流了，过一会儿再试"),
+    (re.compile(r"timed? ?out|timeout|超时", re.I), "请求超时了"),
+    (re.compile(r"connect|connection|ENOTFOUND|getaddrinfo|ECONNREFUSED|network|dns", re.I),
+     "连不上它的服务器"),
+    (re.compile(r"5\d\d|internal server error|bad gateway|service unavailable", re.I),
+     "它的服务器出错了"),
+)
+
+
+def explain_failure(raw: str) -> str | None:
+    """一段英文报错 → 一句中文原因。认不出来就是 None（调用方原样附上原文）。"""
+    for pattern, reason in _FAILURE_RULES:
+        if pattern.search(raw or ""):
+            return reason
+    return None
+
+
+def describe_failure(provider: Provider, raw: str) -> str:
+    """任务失败时给人看 / 念的那句：哪家、为什么。"""
+    reason = explain_failure(raw)
+    if reason == "它不认这个模型名":
+        reason = f"它不认模型名 {provider.model}"
+    if reason is None:
+        return f"{provider.name} 出错了：{(raw or '没有更多信息').strip()[:200]}"
+    return f"{provider.name} 出错了：{reason}"
+
+
+# ── 测试一下 ─────────────────────────────────────────
+
+TEST_TIMEOUT_SECONDS = 20.0
+
+
+async def probe(registry: ProviderRegistry, provider_id: str, *, transport=None) -> tuple[bool, str]:
+    """[测试] 按钮：真发一个最小的请求（``max_tokens=1``），回 (通没通, 一句中文)。
+
+    走 Anthropic 的 ``POST {base}/v1/messages``——和 claude CLI 用的是同一个口子，
+    这里通了 CLI 基本就通。Claude 本机登录那一行不测（它要的是 OAuth，不是 Key）。
+    """
+    import httpx
+
+    if provider_id == CLAUDE:
+        return True, "Claude 走本机登录，不用测"
+    try:
+        # 读钥匙串要起一个 security 进程，别卡事件循环。
+        launch = await asyncio.to_thread(registry.launch, provider_id)
+    except ProviderError as exc:
+        return False, str(exc)
+    assert launch is not None
+    provider = launch.provider
+    headers = {
+        "authorization": f"Bearer {launch.env['ANTHROPIC_AUTH_TOKEN']}",
+        # 有的家只认 x-api-key（Anthropic 自己的头）。两个都带，CLI 的 AUTH_TOKEN 走的是前者。
+        "x-api-key": launch.env["ANTHROPIC_AUTH_TOKEN"],
+        "anthropic-version": "2023-06-01",
+        "content-type": "application/json",
+    }
+    body = {
+        "model": provider.model.split("[", 1)[0],
+        "max_tokens": 1,
+        "messages": [{"role": "user", "content": "ping"}],
+    }
+    url = f"{provider.base_url.rstrip('/')}/v1/messages"
+    started = time.monotonic()
+    try:
+        async with httpx.AsyncClient(timeout=TEST_TIMEOUT_SECONDS, transport=transport) as http:
+            response = await http.post(url, headers=headers, json=body)
+    except httpx.TimeoutException:
+        return False, f"不通：{TEST_TIMEOUT_SECONDS:.0f} 秒没回应"
+    except httpx.HTTPError as exc:
+        log.info("测试 AI 接口：连不上", provider=provider_id, error=exc.__class__.__name__)
+        return False, f"不通：连不上 {urlparse(url).hostname}"
+    ms = int((time.monotonic() - started) * 1000)
+    if response.status_code < 400:
+        log.info("测试 AI 接口：通", provider=provider_id, ms=ms)
+        return True, f"通（{ms} 毫秒，模型 {provider.model}）"
+    text = response.text[:400]
+    reason = explain_failure(f"{response.status_code} {text}") or f"HTTP {response.status_code}"
+    if reason == "它不认这个模型名":
+        reason = f"它不认模型名 {provider.model}"
+    log.info("测试 AI 接口：不通", provider=provider_id, status=response.status_code)
+    return False, f"不通：{reason}"
+
+
+__all__ = [
+    "CLAUDE",
+    "CUSTOM",
+    "KEYCHAIN_SERVICE",
+    "KIND_CLAUDE_CODE",
+    "KIND_CODEX",
+    "KeyStore",
+    "KeychainKeys",
+    "Launch",
+    "MemoryKeys",
+    "PRESETS",
+    "Provider",
+    "ProviderError",
+    "ProviderRegistry",
+    "build_env",
+    "describe_failure",
+    "explain_failure",
+    "probe",
+]

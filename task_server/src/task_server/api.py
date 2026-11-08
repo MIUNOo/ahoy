@@ -49,6 +49,7 @@ from .images import (
     write_image,
 )
 from .progress import describe_session_progress
+from .providers import CLAUDE, ProviderError, probe
 from .summarize import PLAN_SPEECH_MAX_CHARS, to_speech
 
 log = structlog.get_logger(__name__)
@@ -84,6 +85,9 @@ CAPABILITIES: tuple[str, ...] = (
     # POST/DELETE /sessions/{id}/pin、POST /sessions/{id}/unarchive、
     # DELETE /sessions/{id}?stop=true；会话视图带 pinned（2026-10-05）。
     "session_pin",
+    # 多接口（2026-11-05）：GET/PUT /providers…、POST /sessions 带 provider、
+    # 会话视图带 provider / provider_name。网关据此决定要不要给 App 转接口列表。
+    "providers",
 )
 
 # 进程启动时刻（墙钟）。和 CAPABILITIES 一起回答「这个进程是什么时候的代码」。
@@ -177,6 +181,22 @@ class UploadImage(BaseModel):
 class CreateSession(BaseModel):
     workdir: str | None = None
     title: str = ""
+    # 钉哪家 AI 接口（2026-11-05）。不传 = 默认那家（控制台设的，没设就是 Claude）。
+    # 老网关不带这个字段，照旧。
+    provider: str | None = None
+
+
+class UpdateProvider(BaseModel):
+    """Mac 控制台改一家接口的非机密配置。**没有 key 字段**——Key 由 Mac App 直接写钥匙串。"""
+
+    model: str | None = Field(default=None, max_length=128)
+    base_url: str | None = Field(default=None, max_length=512)
+    name: str | None = Field(default=None, max_length=64)
+    vision: bool | None = None
+
+
+class SetDefaultProvider(BaseModel):
+    provider: str = Field(min_length=1, max_length=32)
 
 
 class RenameSession(BaseModel):
@@ -272,6 +292,9 @@ class SessionView(BaseModel):
     # 这里只声明形状，别在 SessionView 里自己去查。
     pending_permissions: int = 0
     unread_reports: int = 0
+    # 钉在哪家 AI 接口上（2026-11-05）。老会话 = claude。
+    provider: str = "claude"
+    provider_name: str = "Claude"
 
 
 class TaskView(BaseModel):
@@ -466,7 +489,12 @@ def create_app(
         latest = store.latest_active_session()
         if latest is not None:
             return latest
-        return store.create_session(workdir or default_workdir(active))
+        # 一个会话都没有时自动建的那个也用默认接口（2026-11-05）；默认那家用不了就退回 Claude。
+        try:
+            provider = executor.providers.resolve_for_new_session(None)
+        except ProviderError:
+            provider = None
+        return store.create_session(workdir or default_workdir(active), provider=provider)
 
     @app.get("/health")
     async def health() -> dict[str, Any]:
@@ -509,7 +537,14 @@ def create_app(
             workdir = resolve_workdir(requested, settings.allowed_dir_list)
         except PolicyViolation as exc:
             raise HTTPException(status_code=403, detail=str(exc))
-        session = store.create_session(str(workdir), payload.title)
+        # 接口在建的这一刻钉死（2026-11-05）。没填好 Key 的不让建：建出来第一句话就失败。
+        try:
+            provider = await asyncio.to_thread(
+                executor.providers.resolve_for_new_session, payload.provider
+            )
+        except ProviderError as exc:
+            raise HTTPException(status_code=422, detail=str(exc))
+        session = store.create_session(str(workdir), payload.title, provider=provider)
         executor.bus.publish(EVENT_SESSION, executor.session_payload(session))
         return SessionView(**executor.session_payload(session))
 
@@ -641,7 +676,14 @@ def create_app(
 
         超过 4 张 409，不是图 / 太大 422——``detail`` 是一句中文，网关原样给 App。
         """
-        _get_session(session_id)
+        session = _get_session(session_id)
+        # 看不了图的接口（2026-11-05）：传的时候就拒，别等发出去了才悄悄丢。
+        if session.provider and not executor.providers.vision_of(session.provider):
+            name = executor.providers.name_of(session.provider)
+            raise HTTPException(
+                status_code=422,
+                detail=f"这个会话用的是 {name}，它看不了图片。要发图请新开一个用 Claude（或 Kimi / DeepSeek）的会话。",
+            )
         root = _images_root()
         try:
             width, height = check_dimensions(payload.width, payload.height)
@@ -714,6 +756,68 @@ def create_app(
             "height": image.height,
             "data": base64.b64encode(raw).decode("ascii"),
         }
+
+    # ── AI 接口（2026-11-05，见 providers.py）──────────────
+    #
+    # 这几个接口**一个字节的 Key 都不收、不回**：Key 由 Mac App 直接写进登录钥匙串，
+    # 这里只读。task-server 只听 127.0.0.1（.env.example 的 TASK_SERVER_HOST）。
+
+    def _providers_view() -> dict[str, Any]:
+        registry = executor.providers
+        return {
+            "default": registry.default_id,
+            "providers": [p.view() for p in registry.all()],
+        }
+
+    @app.get("/providers")
+    async def list_providers(available: bool = False) -> dict[str, Any]:
+        """所有接口（Mac 控制台那一页），或 ``available=true`` 只要填好了的（新建会话页）。
+
+        后者网关转给手机：只有 id / 名字 / 看不看图，别的都不给。
+        """
+        registry = executor.providers
+        if available:
+            rows = await asyncio.to_thread(registry.available)
+            return {
+                "default": registry.default_id,
+                "providers": [{"id": p.id, "name": p.name, "vision": p.vision} for p in rows],
+            }
+        return await asyncio.to_thread(_providers_view)
+
+    @app.put("/providers/{provider_id}")
+    async def update_provider(provider_id: str, payload: UpdateProvider) -> dict[str, Any]:
+        """改模型名 / 自定义的地址和名字。Mac App 存完 Key 也会空调一次，让「填没填」立刻刷新。"""
+        try:
+            executor.providers.update(
+                provider_id,
+                model=payload.model,
+                base_url=payload.base_url,
+                name=payload.name,
+                vision=payload.vision,
+            )
+        except ProviderError as exc:
+            raise HTTPException(status_code=422, detail=str(exc))
+        return await asyncio.to_thread(_providers_view)
+
+    @app.post("/providers/default")
+    async def set_default_provider(payload: SetDefaultProvider) -> dict[str, Any]:
+        try:
+            await asyncio.to_thread(executor.providers.set_default, payload.provider)
+        except ProviderError as exc:
+            raise HTTPException(status_code=422, detail=str(exc))
+        return await asyncio.to_thread(_providers_view)
+
+    @app.post("/providers/{provider_id}/test")
+    async def test_provider(provider_id: str) -> dict[str, Any]:
+        """[测试]：真发一个 max_tokens=1 的请求，回 ``{ok, message}``（message 是中文）。"""
+        if provider_id != CLAUDE:
+            executor.providers.forget_key_cache(provider_id)
+        try:
+            executor.providers.get(provider_id)
+        except ProviderError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
+        ok, message = await probe(executor.providers, provider_id)
+        return {"provider": provider_id, "ok": ok, "message": message}
 
     @app.get("/project")
     async def get_project() -> dict[str, Any]:

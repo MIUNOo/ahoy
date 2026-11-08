@@ -114,6 +114,8 @@ class FakeAgent:
     images: list[list | None] = field(default_factory=list, init=False)
     # 每一轮拿到的「agent 发图」回调（2026-11-01 下半篇）：没会话 / 内存库时是 None。
     agent_image_sinks: list = field(default_factory=list, init=False)
+    # 每一轮收到的 env（2026-11-05 多接口）：Claude 那条路 executor 不传，记 None。
+    envs: list[dict | None] = field(default_factory=list, init=False)
 
     async def run(
         self,
@@ -133,8 +135,10 @@ class FakeAgent:
         sensitive=None,
         images=None,
         agent_images=None,
+        env=None,
     ) -> RunResult:
         self.runs += 1
+        self.envs.append(env)
         self.images.append(images)
         self.agent_image_sinks.append(agent_images)
         self.cancels.append(cancel)

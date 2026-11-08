@@ -47,6 +47,14 @@ from .events import (
     EventBus,
 )
 from .images import delete_image, is_safe_id, new_image_id, write_image
+from .providers import (
+    CLAUDE,
+    MemoryKeys,
+    Provider,
+    ProviderError,
+    ProviderRegistry,
+    describe_failure,
+)
 from .policy import (
     ExecutionPolicy,
     PolicyViolation,
@@ -167,6 +175,13 @@ _STOP_MODEL_MESSAGE = {
     STOP_TIMEOUT: DENY_TIMEOUT_MESSAGE,
 }
 
+# 会话钉在看不了图的接口上、这句话却带着图（2026-11-05）：图不发，这句话垫在前面
+# 告诉模型，它回话时会跟用户说清楚。正常情况下上传那一步就拦住了，这里是兜底。
+NO_VISION_PREFACE = (
+    "（系统提示：用户随这句话发了 {count} 张图片，但这个会话用的 {name} 看不了图片，"
+    "图片没有发给你。请在回答里先告诉用户「{name} 看不了图片，要看图请新开一个用 Claude 的会话」。）"
+)
+
 Announcer = Callable[[Task], Awaitable[None]]
 
 # 能经 approve()/deny() 处理的等待态：confirm 是放行一个灰区工具，
@@ -234,7 +249,14 @@ class TaskExecutor:
         bus: EventBus | None = None,
         max_sessions: int = MAX_CONCURRENT_SESSIONS,
         sensitive: SensitiveRules | None = None,
+        providers: ProviderRegistry | None = None,
     ) -> None:
+        # 多接口（2026-11-05）：会话钉在哪家、Key 从哪读。不给就是「只有 Claude」
+        # （没有状态文件、钥匙串换成空字典）——测试和老的调用方都走这条。
+        self._providers = providers or ProviderRegistry(None, MemoryKeys())
+        # 这一轮跑在哪家第三方接口上（Claude 的不记）。收场时据此把报错改成
+        # 「DeepSeek 出错了：Key 不对」这种人话。
+        self._task_providers: dict[str, Provider] = {}
         # 哪些文件的改动只报行数、不给看内容（见 diffs.SensitiveRules）。
         self._sensitive = sensitive or SensitiveRules()
         self._auto = auto_mode or AutoMode()
@@ -268,6 +290,10 @@ class TaskExecutor:
     @property
     def bus(self) -> EventBus:
         return self._bus
+
+    @property
+    def providers(self) -> ProviderRegistry:
+        return self._providers
 
     @property
     def active_tasks(self) -> list[Task]:
@@ -416,7 +442,34 @@ class TaskExecutor:
         # 跟着这句话发出去的图片（2026-11-01）。只在有图时才传这个参数：没图的任务
         # 和以前一模一样地调 run_task。
         extra: dict = {}
+        # 多接口（2026-11-05）：会话钉在第三方接口上时，这一轮的 env / 模型换成那家的。
+        # Claude（含老会话）什么都不加——和以前一模一样地调 run_task。
+        provider_id = self._session_provider(task)
+        model = self._task_model
+        provider: Provider | None = None
+        if provider_id != CLAUDE:
+            try:
+                launch = await asyncio.to_thread(self._providers.launch, provider_id)
+            except ProviderError as exc:
+                bound.warning("AI 接口用不了", provider=provider_id, error=str(exc))
+                self._stopping.pop(task.id, None)
+                self._cancel_events.pop(task.id, None)
+                await self._fail_and_announce(task, str(exc))
+                return
+            assert launch is not None
+            provider = launch.provider
+            model = launch.model
+            extra["env"] = launch.env
+            self._task_providers[task.id] = provider
+            bound.info("这一轮跑在第三方接口上", provider=provider.id, model=model)
         images = self._store.task_images(task.id)
+        if images and provider is not None and not provider.vision:
+            # 上传那一步已经拦过（api.upload_image），这里是兜底：图是在别处挂上的、
+            # 或者控制台后来把「看图」关了。图不发，但跟模型说一声，它会告诉用户。
+            bound.warning("这家接口看不了图，图片不发", provider=provider.id, images=len(images))
+            note = NO_VISION_PREFACE.format(count=len(images), name=provider.name)
+            preface = f"{preface}\n\n{note}" if preface else note
+            images = []
         if images:
             extra["images"] = images
         # agent 发图给用户（2026-11-01 下半篇）：有会话、有图片目录才挂（内存库的测试没有）。
@@ -437,7 +490,7 @@ class TaskExecutor:
                 resume_session=self._resume_id(task),
                 plan_mode=self._plan.enabled,
                 claude_bin=self._claude_bin,
-                task_model=self._task_model,
+                task_model=model,
                 on_event=lambda kind, payload: self._record(task, kind, payload),
                 save_diff=lambda diff_id, summary, rows: self._store.save_diff(
                     task.id, diff_id, summary, rows
@@ -448,6 +501,7 @@ class TaskExecutor:
         except ClaudeNotFound as exc:
             bound.error("找不到 claude 可执行文件", error=str(exc))
             self._stopping.pop(task.id, None)
+            self._task_providers.pop(task.id, None)
             await self._fail_and_announce(task, str(exc))
             return
         finally:
@@ -475,6 +529,15 @@ class TaskExecutor:
                 raise
 
         return sink
+
+    def _session_provider(self, task: Task) -> str:
+        """这个任务的会话钉在哪家接口上。没会话 / 老会话 = Claude。"""
+        if not task.session_id:
+            return CLAUDE
+        try:
+            return self._store.get_session(task.session_id).provider or CLAUDE
+        except SessionNotFound:
+            return CLAUDE
 
     def _resume_id(self, task: Task) -> str | None:
         """这一轮该 resume 哪条 claude 对话。
@@ -560,6 +623,7 @@ class TaskExecutor:
                 s,
                 pending_permissions=permissions.get(s.id, 0),
                 unread_reports=unread.get(s.id, 0),
+                provider_name=self._providers.name_of(s.provider),
             )
             for s in sessions
         ]
@@ -787,6 +851,7 @@ class TaskExecutor:
         # 状态机不允许从 needs_* 直接跳 done/failed。
         self._resume_running(task.id)
 
+        provider = self._task_providers.pop(task.id, None)
         reason = self._stopping.pop(task.id, None)
         if reason is not None:
             updated = self._settle_user_stop(task, result, reason)
@@ -807,7 +872,11 @@ class TaskExecutor:
             )
             log.info("任务被用户中止", task=task.id)
         elif not result.ok:
-            updated = self._finish_failed(task, result.error or "未知错误", result)
+            error = result.error or "未知错误"
+            if provider is not None and not result.timed_out:
+                # 第三方接口出的错（Key 不对、余额不足、模型名不认）：说清楚是哪家、为什么。
+                error = describe_failure(provider, error)
+            updated = self._finish_failed(task, error, result)
         else:
             announcement = build_announcement(
                 instruction=task.instruction,

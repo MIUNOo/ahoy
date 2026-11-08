@@ -514,6 +514,26 @@ class TestRunTaskModel:
         )
         assert captured["options"].model is None
 
+    async def test_claude_path_has_no_env(self, tmp_path, monkeypatch):
+        """多接口（2026-11-05）：Claude 本机登录那条路的 options 不多一个字段。"""
+        from task_server.runner import run_task
+
+        captured = self._capture_options(monkeypatch)
+        await run_task("测试指令", self._policy(tmp_path), decide=self._decide, task_model="opus")
+        assert captured["options"].env == {}
+
+    async def test_provider_env_reaches_the_options(self, tmp_path, monkeypatch):
+        from task_server.runner import run_task
+
+        captured = self._capture_options(monkeypatch)
+        env = {"ANTHROPIC_BASE_URL": "https://api.deepseek.com/anthropic", "ANTHROPIC_API_KEY": ""}
+        await run_task(
+            "测试指令", self._policy(tmp_path), decide=self._decide,
+            task_model="deepseek-flash[1m]", env=env,
+        )
+        assert captured["options"].env == env
+        assert captured["options"].model == "deepseek-flash[1m]"
+
     async def test_system_prompt_tells_the_agent_to_write_files_with_write_edit(
         self, tmp_path, monkeypatch
     ):

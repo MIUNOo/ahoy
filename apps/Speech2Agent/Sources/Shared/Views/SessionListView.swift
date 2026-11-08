@@ -11,6 +11,8 @@ struct SessionListView: View {
     @State private var showSettings = false
     @State private var showNewSession = false
     @State private var newWorkdir = ""
+    /// 新会话钉哪家 AI 接口（2026-11-05）。打开「新会话」时设成服务端的默认那家。
+    @State private var newProvider = ProviderMenu.claude
     @State private var openedSessionID: String?
     @State private var showPairingGuide = false
     /// 忙着 / 正在通话的会话归档前那个确认框（`ArchiveGuard`）。
@@ -70,6 +72,9 @@ struct SessionListView: View {
             ToolbarItem {
                 Button {
                     newWorkdir = ""
+                    newProvider = model.providerMenu?.initialSelection ?? ProviderMenu.claude
+                    // 再问一次：Mac 上可能刚填了一家的 Key。回来了选择器跟着变。
+                    model.requestProviders()
                     showNewSession = true
                 } label: {
                     Label("新会话", systemImage: "plus")
@@ -246,7 +251,9 @@ struct SessionListView: View {
             Spacer()
             VStack(alignment: .trailing, spacing: 3) {
                 Text(session.statusLabel).font(.caption).foregroundStyle(statusColor(session))
-                Text(shortTime(session.lastActiveAt)).font(.caption2).foregroundStyle(.secondary)
+                // 钉在哪家 AI 接口上（2026-11-05）：`DeepSeek · 11-05 14:20`。老网关不带就只有时间。
+                Text(session.providerLine(time: shortTime(session.lastActiveAt)))
+                    .font(.caption2).foregroundStyle(.secondary)
             }
         }
         .contentShape(Rectangle())
@@ -322,12 +329,31 @@ struct SessionListView: View {
                 #endif
             Text("会话固定一个目录，受 task-server 的 ALLOWED_DIRS 约束。")
                 .font(.caption2).foregroundStyle(.secondary)
+            // 选 AI 接口（2026-11-05）：只列 Mac 上填好了 Key 的。只有 Claude 一家时不出来。
+            if let menu = model.providerMenu, menu.showsPicker {
+                Text("AI").font(.caption).foregroundStyle(.secondary)
+                Picker("AI", selection: $newProvider) {
+                    ForEach(menu.choices) { choice in
+                        Text(choice.name).tag(choice.id)
+                    }
+                }
+                .labelsHidden()
+                .pickerStyle(.menu)
+                .onChange(of: menu) { _, menu in
+                    if !menu.choices.contains(where: { $0.id == newProvider }) {
+                        newProvider = menu.initialSelection
+                    }
+                }
+                Text("建好之后不能换；要换就再开一个会话。Key 在 Mac 控制台「…」›「AI 接口」里填。")
+                    .font(.caption2).foregroundStyle(.secondary)
+            }
             Spacer()
             HStack {
                 Button("取消") { showNewSession = false }
                 Spacer()
                 Button("创建") {
-                    model.openNew(workdir: newWorkdir)
+                    model.openNew(workdir: newWorkdir,
+                                  provider: model.providerMenu?.providerToSend(selected: newProvider))
                     showNewSession = false
                     // 服务端会回一帧 bound 的 session_event 带上真 id；
                     // 这里先用占位值把页面推出去，进去之后再对齐。
@@ -337,7 +363,7 @@ struct SessionListView: View {
             }
         }
         .padding(20)
-        .frame(minWidth: 420, minHeight: 240)
+        .frame(minWidth: 420, minHeight: model.providerMenu?.showsPicker == true ? 320 : 240)
     }
 }
 

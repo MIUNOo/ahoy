@@ -37,7 +37,10 @@ enum ClientFrame: Equatable {
     /// 1/2/3/5/0 热键，等价于电话按键。
     case hotkey(key: String)
     /// 绑定这条连接的当前 agent 会话。`sessionID` 可以是具体 id、`"new"`、`"latest"`。
-    case sessionOpen(sessionID: String, afterSeq: Int, workdir: String?)
+    /// `provider`（2026-11-05）：`"new"` 时新会话钉哪家 AI 接口；nil = 不带（服务端用默认那家）。
+    case sessionOpen(sessionID: String, afterSeq: Int, workdir: String?, provider: String? = nil)
+    /// 问一句新建会话页能选哪几家 AI 接口（2026-11-05）。网关回 `providers`；老网关不认，不回。
+    case providersFetch
     /// 退出会话页：解绑，服务端停推该会话的 transcript。**不断连接** ——
     /// 列表页还要靠这条连接收别的会话的状态变化。
     case sessionClose
@@ -144,14 +147,17 @@ enum ClientFrame: Equatable {
             return ["type": .string("talk_interrupt")]
         case .hotkey(let key):
             return ["type": .string("hotkey"), "key": .string(key)]
-        case .sessionOpen(let sessionID, let afterSeq, let workdir):
+        case .sessionOpen(let sessionID, let afterSeq, let workdir, let provider):
             var fields: [String: JSONValue] = [
                 "type": .string("session_open"),
                 "session_id": .string(sessionID),
                 "after_seq": .number(Double(afterSeq)),
             ]
             if let workdir, !workdir.isEmpty { fields["workdir"] = .string(workdir) }
+            if let provider, !provider.isEmpty { fields["provider"] = .string(provider) }
             return fields
+        case .providersFetch:
+            return ["type": .string("providers_fetch")]
         case .sessionClose:
             return ["type": .string("session_close")]
         case .permission(let requestID, let decision):

@@ -25,6 +25,8 @@ struct ConsoleView: View {
     @State private var restartTaskQuestion: String?
     /// 「…」▸ 远程连接 ▸「中转地址…」那一页开着没有（2026-10-30）。
     @State private var showRemote = false
+    /// 「…」▸「AI 接口…」那一页开着没有（2026-11-05，多接口）。
+    @State private var showProviders = false
 
     var body: some View {
         ScrollView {
@@ -70,6 +72,7 @@ struct ConsoleView: View {
             model.refreshIrohRemote()
         }
         .sheet(isPresented: $showRemote) { RemoteConnectionSheet() }
+        .sheet(isPresented: $showProviders) { AIProvidersSheet() }
         // ── 配对码什么时候收（规则在 `PairingCodeGuard`，单测钉着）──
         .onDisappear { hidePairing(.disappeared) }
         .onChange(of: navigation.section) { _, section in hidePairing(.sectionChanged(to: section)) }
@@ -148,6 +151,9 @@ struct ConsoleView: View {
                 }
             }
             .disabled(model.taskServerRestarting)
+            Divider()
+            // AI 接口（2026-11-05）：DeepSeek / Kimi / 智谱… 的 Key 和模型名。Key 只进这台 Mac 的钥匙串。
+            Button("AI 接口…") { showProviders = true }
             Divider()
             // 远程连接（2026-10-30）：状态两行 + 启停 + 改中转地址。细节只在这里，首页不放。
             Section("远程连接") {

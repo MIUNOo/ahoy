@@ -534,6 +534,7 @@ async def run_task(
     sensitive: SensitiveRules | None = None,
     images: list[StoredImage] | None = None,
     agent_images: ImageSink | None = None,
+    env: dict[str, str] | None = None,
 ) -> RunResult:
     """跑一条任务，直到模型结束、超时，或用户 deny 掉整轮。
 
@@ -565,6 +566,11 @@ async def run_task(
     回调）才挂进程内 MCP 工具 ``send_image_to_user``、系统提示里加一句、并且这一轮
     agent ``Read`` 过的图 / 新生成的图自动发；每张推一条 ``agent_image`` 事件。见
     :mod:`task_server.agent_images`。
+
+    ``env``（2026-11-05，多接口）：会话钉在第三方 Anthropic 兼容接口上时，给 claude
+    子进程的环境变量（地址、Key、模型别名，见 :func:`task_server.providers.build_env`）。
+    SDK 把它盖在继承来的环境上，经环境变量交给子进程——Key 不进 argv。不给（Claude
+    本机登录）就和以前一模一样，``ClaudeAgentOptions`` 一个字段都不多。
     """
     from claude_agent_sdk import ClaudeAgentOptions, ClaudeSDKClient
     from claude_agent_sdk.types import (
@@ -611,7 +617,10 @@ async def run_task(
         allowed_tools.append(TOOL_FULL_NAME)
         append_prompt = EXTRA_SYSTEM_PROMPT + IMAGE_TOOL_PROMPT
 
+    # 只在第三方接口时才带 env：Claude 那条路的 options 和以前逐字段相同。
+    provider_options: dict[str, Any] = {"env": dict(env)} if env else {}
     options = ClaudeAgentOptions(
+        **provider_options,
         cwd=str(policy.workdir),
         add_dirs=[str(p) for p in policy.dir_whitelist],
         allowed_tools=allowed_tools,
@@ -650,6 +659,8 @@ async def run_task(
         workdir=str(policy.workdir),
         resume=bool(resume_session),
         model=options.model,
+        # 只记「是不是第三方」和地址，env 里有 Key，整份绝不进日志。
+        base_url=(env or {}).get("ANTHROPIC_BASE_URL") or None,
         plan=plan_mode,
         instruction=instruction[:120],
     )

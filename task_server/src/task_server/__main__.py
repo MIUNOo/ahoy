@@ -17,6 +17,7 @@ from .api import ActiveProject, create_app
 from .config import settings
 from .diffs import SensitiveRules
 from .executor import TaskExecutor
+from .providers import KeychainKeys, ProviderRegistry
 from .runtime_state import build_switches
 from .store import TaskStore
 
@@ -81,6 +82,8 @@ def main() -> None:
         sensitive=SensitiveRules.from_config(
             settings.diff_sensitive_patterns, settings.diff_sensitive_extra
         ),
+        # 多接口（2026-11-05）：非机密配置在 data/providers.json，Key 在登录钥匙串。
+        providers=ProviderRegistry(settings.db_path.parent / "providers.json", KeychainKeys()),
     )
     active = ActiveProject(settings.db_path.parent / "active_project.txt")
     app = create_app(store, executor, active)

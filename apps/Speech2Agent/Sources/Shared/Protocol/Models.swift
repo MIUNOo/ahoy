@@ -19,6 +19,10 @@ struct AgentSessionInfo: Identifiable, Equatable, Sendable {
     /// 有结果、但用户既没听过也没看过的汇报数（做完了 / 出错了）。2026-10-05 起
     /// **不含「要你批准」**（那是 `pendingPermissions` 的事），会话页上看到文字就清零。
     var unreadReports: Int
+    /// 钉在哪家 AI 接口上（2026-11-05，多接口）。老网关 / 老 task-server 不带 = nil，列表那一行
+    /// 就不显示接口名。
+    var provider: String?
+    var providerName: String?
 
     init(json: [String: JSONValue]) {
         id = json["id"]?.stringValue ?? ""
@@ -30,6 +34,14 @@ struct AgentSessionInfo: Identifiable, Equatable, Sendable {
         pinned = json["pinned"]?.boolValue ?? false
         pendingPermissions = json["pending_permissions"]?.intValue ?? 0
         unreadReports = json["unread_reports"]?.intValue ?? 0
+        provider = json["provider"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 }
+        providerName = json["provider_name"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 } ?? provider
+    }
+
+    /// 列表那一行右下角：`DeepSeek · 11-05 14:20`。没有接口名就只有时间。
+    func providerLine(time: String) -> String {
+        guard let providerName else { return time }
+        return time.isEmpty ? providerName : "\(providerName) · \(time)"
     }
 
     var displayTitle: String { title.isEmpty ? "（未命名）" : title }

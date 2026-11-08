@@ -320,6 +320,11 @@ final class AppModel: ObservableObject {
     /// 想进的会话。`session_open` 发出去到 `bound` 回来之间用它顶着。
     private var desiredSessionID: String?
     private var desiredWorkdir: String?
+    /// 新会话钉哪家 AI 接口（2026-11-05）。只在 `desiredSessionID == "new"` 时有意义；
+    /// 绑上了就清（重连时不会再拿它建一个）。
+    private var desiredProvider: String?
+    /// 新建会话页能选哪几家 AI 接口（网关 `providers` 帧）。nil = 还没问到 / 老网关不回。
+    @Published private(set) var providerMenu: ProviderMenu?
     /// 记过「第一个下行音频帧」那一行没有。
     private var loggedFirstAudio = false
     /// 「接听 → 服务端念稿 → 出声 → 收线」这条路走到哪了（M7）。
@@ -970,6 +975,9 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// 控制台「AI 接口」那一页直连 task-server 用（2026-11-05）。
+    func taskServerBaseURL() -> String { taskServerURL() }
+
     private func taskServerURL() -> String {
         if let cache = taskServerURLCache, cache.repoRoot == settings.repoRoot { return cache.url }
         let env = PairingSource.readEnv(repoRoot: settings.repoRoot, keys: ["TASK_SERVER_URL"])
@@ -1110,13 +1118,23 @@ final class AppModel: ObservableObject {
         // 网关那头是一条新连接：「正在看哪个会话」要重新说一次。
         receipts.connectionReset()
         updateViewing()
+        // 老网关不认这一帧，不回——选择器就不出来，新会话照旧用默认那家。
+        client.send(.providersFetch)
         guard let sessionID = desiredSessionID else { return }
         // after_seq 头一次连是 0（整段拉下来），重连时是手上的最大 seq
         // （只补漏掉的那几条）。
         AppLog.info("绑定会话 \(sessionID)，after_seq=\(lastSeq)")
         // 重连、以及 `-autoOpenSession` 冷启动直达会话，都从这里进会话页。
         audio.startInput()
-        client.send(.sessionOpen(sessionID: sessionID, afterSeq: lastSeq, workdir: desiredWorkdir))
+        client.send(.sessionOpen(sessionID: sessionID, afterSeq: lastSeq, workdir: desiredWorkdir,
+                                 provider: sessionID == "new" ? desiredProvider : nil))
+    }
+
+    /// 问一次新建会话页能选哪几家 AI 接口（2026-11-05）。连上时问一次、打开「新会话」时再问一次
+    /// （Mac 上刚填了 Key 的话，手机这边立刻看得到）。没连上就不问，`providerMenu` 留着上一份。
+    func requestProviders() {
+        guard client.isOpen else { return }
+        client.send(.providersFetch)
     }
 
     // ── 进出会话 ────────────────────────────────────────
@@ -1126,13 +1144,14 @@ final class AppModel: ObservableObject {
     }
 
     /// 新建会话。`workdir` 留空 = 服务端自己选（它的当前项目目录）。
-    func openNew(workdir: String) {
+    /// `provider`（2026-11-05）：钉哪家 AI 接口；nil = 服务端的默认那家。
+    func openNew(workdir: String, provider: String? = nil) {
         let dir = workdir.trimmingCharacters(in: .whitespaces)
         enterSession(id: "new", workdir: dir.isEmpty ? nil : (dir as NSString).expandingTildeInPath,
-                     resetTranscript: true)
+                     resetTranscript: true, provider: provider)
     }
 
-    private func enterSession(id: String, workdir: String?, resetTranscript: Bool) {
+    private func enterSession(id: String, workdir: String?, resetTranscript: Bool, provider: String? = nil) {
         if resetTranscript {
             items.removeAll()
             renderer.reset()
@@ -1142,11 +1161,12 @@ final class AppModel: ObservableObject {
         }
         desiredSessionID = id
         desiredWorkdir = workdir
+        desiredProvider = id == "new" ? provider : nil
         // 装麦克风要停一次引擎，所以放在发 session_open **之前**：服务端要
         // 等绑定成功才开始合成「你好，我在」，几百毫秒的 TTS 首包足够让这次
         // 重启落定，问候语不会被拦腰截断。
         audio.startInput()
-        client.send(.sessionOpen(sessionID: id, afterSeq: lastSeq, workdir: workdir))
+        client.send(.sessionOpen(sessionID: id, afterSeq: lastSeq, workdir: workdir, provider: desiredProvider))
     }
 
     /// 退出会话页。**不断连接**：连接是 App 级的，断了就收不到别的会话的
@@ -1184,6 +1204,7 @@ final class AppModel: ObservableObject {
         boundSession = nil
         desiredSessionID = nil
         desiredWorkdir = nil
+        desiredProvider = nil
         // 托盘只在会话页上有意义；待发的图还在服务端挂着，回来时 `image_pending` 会再带回来。
         tray.bind(nil)
         uploadsInFlight.removeAll()
@@ -3058,6 +3079,9 @@ final class AppModel: ObservableObject {
             tray.reconcile(sessionID: sessionID, images: list)
         case .image(let result):
             images.receive(result)
+        case .providers(let menu):
+            providerMenu = menu
+            AppLog.info("可选的 AI 接口：\(menu.choices.map(\.id).joined(separator: ", "))（默认 \(menu.defaultID)）")
         case .unknown:
             break
         }
@@ -3084,6 +3108,7 @@ final class AppModel: ObservableObject {
         boundSession = session
         desiredSessionID = session.id
         desiredWorkdir = nil
+        desiredProvider = nil
         AppLog.info("已绑定会话 \(session.id) \(session.displayTitle) \(session.workdir)")
         claimPendingRequests()
         #if DEBUG

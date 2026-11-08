@@ -188,6 +188,10 @@ class Session:
     # 置顶时间（2026-10-05）。置顶的会话在 App 列表里固定在最上面。存时间而不是
     # 布尔：将来要「按置顶先后排」不用再迁一次库；归档时不清，恢复回来还是置顶的。
     pinned_at: str | None = None
+    # 这个会话钉在哪家 AI 接口上（2026-11-05，见 providers.py）。None = Claude（本机登录），
+    # 老会话没有这一列，补列后也是 NULL——和「一直用 Claude」是同一个意思。建的时候定，
+    # 之后不改：要换就开新会话。
+    provider: str | None = None
 
     @property
     def archived(self) -> bool:
@@ -203,6 +207,7 @@ def session_view(
     *,
     pending_permissions: int = 0,
     unread_reports: int = 0,
+    provider_name: str | None = None,
 ) -> dict:
     """会话的线上表示。
 
@@ -231,6 +236,10 @@ def session_view(
         "pending_permissions": pending_permissions,
         # 有结果但还没念给用户听的任务数
         "unread_reports": unread_reports,
+        # 钉在哪家 AI 接口上（2026-11-05）。老会话 = claude。名字由调用方查好传进来
+        # （自定义那家的名字是用户起的，住在 ProviderRegistry 里）；没传就用 id。
+        "provider": session.provider or "claude",
+        "provider_name": provider_name or ("Claude" if not session.provider else session.provider),
     }
 
 
@@ -307,7 +316,8 @@ CREATE TABLE IF NOT EXISTS sessions (
     created_at        TEXT NOT NULL,
     last_active_at    TEXT NOT NULL,
     archived_at       TEXT,
-    pinned_at         TEXT
+    pinned_at         TEXT,
+    provider          TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_sessions_active ON sessions(last_active_at);
 
@@ -434,6 +444,8 @@ _ADDED_COLUMNS = {
 _ADDED_SESSION_COLUMNS = {
     # 置顶（2026-10-05）
     "pinned_at": "pinned_at TEXT",
+    # 多接口（2026-11-05）：NULL = Claude，老会话补出来的就是 NULL。
+    "provider": "provider TEXT",
 }
 
 
@@ -448,6 +460,7 @@ def _row_to_session(row: sqlite3.Row) -> Session:
         last_active_at=row["last_active_at"],
         archived_at=row["archived_at"],
         pinned_at=row["pinned_at"],
+        provider=row["provider"],
     )
 
 
@@ -650,8 +663,8 @@ class TaskStore:
     def _insert_session(conn: sqlite3.Connection, session: Session) -> None:
         conn.execute(
             "INSERT INTO sessions (id, title, workdir, claude_session_id, status,"
-            " created_at, last_active_at, archived_at, pinned_at)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            " created_at, last_active_at, archived_at, pinned_at, provider)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 session.id,
                 session.title,
@@ -662,14 +675,22 @@ class TaskStore:
                 session.last_active_at,
                 session.archived_at,
                 session.pinned_at,
+                session.provider,
             ),
         )
 
-    def create_session(self, workdir: str, title: str = "") -> Session:
-        session = Session(id=uuid.uuid4().hex[:12], title=title, workdir=workdir)
+    def create_session(
+        self, workdir: str, title: str = "", *, provider: str | None = None
+    ) -> Session:
+        """``provider``（2026-11-05）：钉哪家 AI 接口，None = Claude。校验在调用方
+        （``ProviderRegistry.resolve_for_new_session``），这里只管存。"""
+        session = Session(
+            id=uuid.uuid4().hex[:12], title=title, workdir=workdir, provider=provider or None
+        )
         with self._write() as conn:
             self._insert_session(conn, session)
-        log.info("新建会话", session=session.id, workdir=workdir, title=title)
+        log.info("新建会话", session=session.id, workdir=workdir, title=title,
+                 provider=session.provider or "claude")
         return session
 
     def get_session(self, session_id: str) -> Session:

@@ -103,6 +103,10 @@ class AgentSession:
     # 少转一个，App 就得为每个会话再问一次服务端，而列表页是打开就要看的第一屏。
     pending_permissions: int = 0
     unread_reports: int = 0
+    # 钉在哪家 AI 接口上（2026-11-05，多接口）。老 task-server 不报 = None，转给 App 时
+    # 就不带这两个键，App 那一行不显示接口名。
+    provider: str | None = None
+    provider_name: str | None = None
 
     @classmethod
     def of(cls, row: dict) -> AgentSession:
@@ -117,10 +121,12 @@ class AgentSession:
             pinned=bool(row.get("pinned")),
             pending_permissions=int(row.get("pending_permissions") or 0),
             unread_reports=int(row.get("unread_reports") or 0),
+            provider=row.get("provider") or None,
+            provider_name=row.get("provider_name") or None,
         )
 
     def as_dict(self) -> dict:
-        return {
+        row = {
             "id": self.id,
             "title": self.title,
             "workdir": self.workdir,
@@ -131,6 +137,10 @@ class AgentSession:
             "pending_permissions": self.pending_permissions,
             "unread_reports": self.unread_reports,
         }
+        if self.provider:
+            row["provider"] = self.provider
+            row["provider_name"] = self.provider_name or self.provider
+        return row
 
 
 @dataclass(frozen=True, slots=True)
@@ -321,12 +331,37 @@ class TaskClient:
         return [AgentSession.of(row) for row in rows]  # type: ignore[union-attr]
 
     async def create_agent_session(
-        self, workdir: str | None = None, title: str = ""
+        self, workdir: str | None = None, title: str = "", provider: str | None = None
     ) -> AgentSession:
+        """``provider``（2026-11-05）：新会话钉哪家 AI 接口；不带 = task-server 的默认那家。
+        没填好 Key 的 task-server 回 422，``detail`` 是一句中文。"""
         payload: dict[str, Any] = {"title": title}
         if workdir:
             payload["workdir"] = workdir
+        if provider:
+            payload["provider"] = provider
         return AgentSession.of(await self._post("/sessions", json=payload))
+
+    async def available_providers(self) -> dict:
+        """新建会话页能选的 AI 接口（``GET /providers?available=true``，2026-11-05）。
+
+        只有 id / 名字 / 看不看图——Key 从来不经过网关。老 task-server 没有这个接口
+        （404）就当只有 Claude：回空列表，App 不显示选择器。
+        """
+        try:
+            data = await self._get("/providers?available=true")
+        except TaskServerError as exc:
+            if exc.status_code == 404:
+                return {"default": "claude", "providers": []}
+            raise
+        rows = data.get("providers") if isinstance(data, dict) else None
+        providers = [
+            {"id": str(r["id"]), "name": str(r.get("name") or r["id"]), "vision": bool(r.get("vision"))}
+            for r in (rows or [])
+            if isinstance(r, dict) and r.get("id")
+        ]
+        default = data.get("default") if isinstance(data, dict) else None
+        return {"default": str(default or "claude"), "providers": providers}
 
     async def get_agent_session(self, agent_session_id: str) -> AgentSession:
         return AgentSession.of(await self._get(f"/sessions/{agent_session_id}"))  # type: ignore[arg-type]

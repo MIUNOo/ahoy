@@ -40,11 +40,11 @@ struct TranscriptRowView: View {
             }
             .padding(.top, 8)
         case .assistantText:
+            // agent 的话按 Markdown 排（2026-11-08，`MarkdownView`）；小喇叭念去掉记号的纯文字，
+            // 不然会念出「星号星号」。
             HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text(linkified(line.text))
-                    .font(.body)
-                    .textSelection(.enabled)
-                SpeakButton(id: "line-\(line.id)", text: line.text)
+                MarkdownView(text: line.text)
+                SpeakButton(id: "line-\(line.id)", text: MarkdownBlocks.plainText(line.text))
             }
             .padding(.leading, 12)
         case .toolUse:

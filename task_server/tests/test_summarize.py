@@ -6,10 +6,47 @@ from __future__ import annotations
 import pytest
 
 from task_server.summarize import (
+    CODE_PLACEHOLDER,
+    DEFAULT_MAX_CHARS,
+    REPLY_CONTINUES,
+    REPLY_SPEECH_MAX_CHARS,
+    TABLE_PLACEHOLDER,
     build_announcement,
     describe_changes,
+    reply_to_speech,
     to_speech,
 )
+
+# Kimi 真机上那种回复（2026-11-08）：远超两三句，标题、加粗、列表、表格、代码块、表情全上。
+KIMI_REPLY = """## 修改总结
+
+我已经完成了 **登录超时** 的修复，主要改动如下：
+
+### 1. 后端
+- 在 `auth/session.py` 里把超时从 30 秒改成 120 秒
+- 新增了 [重试逻辑](https://example.com/docs/retry)，失败时最多重试三次
+- [x] 单元测试已经补上
+
+### 2. 前端
+1. 登录页加了加载提示
+2. 超时后会弹出友好的错误信息 ✅
+
+| 文件 | 改动 | 行数 |
+|------|------|------|
+| session.py | 超时 | +12 |
+| login.tsx | 提示 | +30 |
+
+```python
+TIMEOUT = 120
+RETRIES = 3
+```
+
+---
+
+> 注意：需要重启服务才能生效。
+
+如果还有其他问题，随时告诉我！"""
+
 
 
 class TestToSpeech:
@@ -190,7 +227,70 @@ class TestBuildAnnouncement:
 
     @pytest.mark.parametrize("max_chars", [50, 120, 300])
     def test_respects_length_budget(self, max_chars):
+        # 成功的回复按 reply_max_chars 限长，超了要补一句「后面还有」（2026-11-08）。
         spoken = build_announcement(
-            instruction="x", ok=True, result_text="很长的一句话。" * 50, max_chars=max_chars
+            instruction="x", ok=True, result_text="很长的一句话。" * 50,
+            reply_max_chars=max_chars,
         )
-        assert len(spoken) <= max_chars + 1
+        assert len(spoken) <= max_chars + 1 + len(REPLY_CONTINUES)
+        assert spoken.endswith(REPLY_CONTINUES)
+
+    def test_long_kimi_reply_is_spoken_in_full(self):
+        """复现（2026-11-08）：Kimi 的长回复以前被 180 字一刀切掉，紧接着就「汇报完毕」。"""
+        spoken = build_announcement(instruction="修登录超时", ok=True, result_text=KIMI_REPLY)
+        assert len(spoken) > DEFAULT_MAX_CHARS
+        # 最后一句也念到了，没有被截断。
+        assert "随时告诉我" in spoken
+        assert "需要重启服务才能生效" in spoken
+        assert REPLY_CONTINUES not in spoken
+        assert "…" not in spoken
+
+
+class TestReplyToSpeech:
+    def test_markdown_becomes_plain_words(self):
+        spoken = reply_to_speech(KIMI_REPLY)
+        for marker in ("#", "**", "`", "](", "http", "|", "---", ">", "[x]", "✅", "TIMEOUT"):
+            assert marker not in spoken, marker
+        assert "登录超时" in spoken
+        assert "一个链接" not in spoken  # 链接只念文字
+        assert "重试逻辑" in spoken
+        assert "session.py" in spoken
+
+    def test_code_and_tables_become_a_phrase(self):
+        spoken = reply_to_speech(KIMI_REPLY)
+        assert spoken.count(CODE_PLACEHOLDER) == 1
+        assert spoken.count(TABLE_PLACEHOLDER) == 1
+        assert "login.tsx" not in spoken  # 表格里的格子不念
+
+    def test_list_items_get_sentence_breaks(self):
+        spoken = reply_to_speech("结果如下\n- 第一项\n- 第二项")
+        assert spoken == "结果如下。 第一项。 第二项。"
+
+    def test_unclosed_code_fence_is_swallowed(self):
+        spoken = reply_to_speech("改好了。\n```python\nprint(1)\n")
+        assert "print" not in spoken
+        assert CODE_PLACEHOLDER in spoken
+
+    def test_table_without_outer_pipes(self):
+        spoken = reply_to_speech("看下表：\na | b\n---|---\n1 | 2\n完事。")
+        assert TABLE_PLACEHOLDER in spoken
+        assert "1 | 2" not in spoken
+        assert "完事" in spoken
+
+    def test_huge_reply_stops_at_a_sentence_and_says_so(self):
+        text = "".join(f"第{i}件事已经办好了。" for i in range(300))
+        spoken = reply_to_speech(text)
+        assert spoken.endswith(REPLY_CONTINUES)
+        body = spoken[: -len(REPLY_CONTINUES)].rstrip()
+        assert body.endswith("。")
+        assert len(body) <= REPLY_SPEECH_MAX_CHARS
+
+    def test_huge_reply_without_full_stops_falls_back_to_commas(self):
+        text = "，".join("这一段一直没有句号" for _ in range(200))
+        spoken = reply_to_speech(text, max_chars=100)
+        assert spoken.endswith(REPLY_CONTINUES)
+        assert spoken[: -len(REPLY_CONTINUES)].rstrip().endswith("，")
+
+    def test_short_claude_style_reply_unchanged(self):
+        text = "已在部署章节新增 Tailscale 说明，共 18 行。"
+        assert reply_to_speech(text) == text

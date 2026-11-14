@@ -172,3 +172,31 @@ class TestAppClient:
         fake = FakeServerConn()
         await _client(fake, Down()).handle_control({"type": "providers_fetch"})
         assert fake.text_frames == [{"type": "providers", "default": "claude", "providers": []}]
+
+
+class TestControlFrameRegistered:
+    """``providers_fetch`` 得登记在 ``CONTROL_TYPES`` 里（2026-11-08）。
+
+    当初只在 ``handle_control`` 写了分支，读循环不认，一路掉进「未知的 WS 文本帧」——
+    网关日志里一排 warning，手机上的新会话页永远没有「AI」选择器。上面那两条测试
+    直接调 ``handle_control``，绕过了读循环，所以没抓到。
+    """
+
+    def test_providers_fetch_is_a_control_frame(self):
+        from voice_gateway.ws_server import CONTROL_TYPES
+
+        assert "providers_fetch" in CONTROL_TYPES
+
+    def test_every_handle_control_branch_is_registered(self):
+        # 防同一个坑第三次（status、providers_fetch 都栽过）：handle_control 里
+        # 每一个 ``kind == "..."`` 分支，读循环都得放行。
+        import inspect
+        import re
+
+        from voice_gateway.ws_server import CONTROL_TYPES, SESSION_OPS
+
+        source = inspect.getsource(AppClient.handle_control)
+        kinds = set(re.findall(r'kind == "([a-z_]+)"', source))
+        assert "providers_fetch" in kinds
+        assert kinds - CONTROL_TYPES == set()
+        assert set(SESSION_OPS) <= CONTROL_TYPES

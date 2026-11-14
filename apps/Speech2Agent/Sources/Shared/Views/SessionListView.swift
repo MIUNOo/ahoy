@@ -363,7 +363,13 @@ struct SessionListView: View {
             }
         }
         .padding(20)
+        #if os(macOS)
         .frame(minWidth: 420, minHeight: model.providerMenu?.showsPicker == true ? 320 : 240)
+        #else
+        // iPhone 屏宽只有 390 上下：minWidth 420 会把整页撑出屏幕、左右各切掉一截
+        // （2026-11-08）。手机上铺满就行。
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        #endif
     }
 }
 

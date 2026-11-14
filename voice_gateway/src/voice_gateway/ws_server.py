@@ -263,6 +263,10 @@ CONTROL_TYPES = frozenset(
         "image_upload",
         "image_discard",
         "image_fetch",
+        # 新建会话页能选哪几家 AI 接口（2026-11-05）。当初和 status 一样只在
+        # `handle_control` 里写了分支、忘了登记在这里，手机和 Mac 发出去都掉进
+        # 「未知的 WS 文本帧」，选择器从来没出来过（2026-11-08 补上）。
+        "providers_fetch",
     }
 )
 

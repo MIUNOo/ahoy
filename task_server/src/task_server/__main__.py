@@ -20,6 +20,7 @@ from .executor import TaskExecutor
 from .providers import KeychainKeys, ProviderRegistry
 from .runtime_state import build_switches
 from .store import TaskStore
+from .titles import TitleSources
 
 log = structlog.get_logger(__name__)
 
@@ -84,6 +85,8 @@ def main() -> None:
         ),
         # 多接口（2026-11-05）：非机密配置在 data/providers.json，Key 在登录钥匙串。
         providers=ProviderRegistry(settings.db_path.parent / "providers.json", KeychainKeys()),
+        # 会话标题用概括出来的那个（2026-11-08，见 titles.py）。
+        titles=TitleSources(),
     )
     active = ActiveProject(settings.db_path.parent / "active_project.txt")
     app = create_app(store, executor, active)

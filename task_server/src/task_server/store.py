@@ -143,6 +143,11 @@ def _now_precise() -> str:
 # 自动起名取首条指令的前多少字。再长手机列表页一行也放不下。
 TITLE_MAX_CHARS = 30
 
+# 会话标题从哪来（2026-11-08，``Session.title_source``）。
+SOURCE_AUTO = "auto"
+SOURCE_AI = "ai"
+SOURCE_USER = "user"
+
 # 老库里那些不属于任何会话的任务的兜底会话标题。
 LEGACY_SESSION_TITLE = "历史"
 
@@ -192,6 +197,11 @@ class Session:
     # 老会话没有这一列，补列后也是 NULL——和「一直用 Claude」是同一个意思。建的时候定，
     # 之后不改：要换就开新会话。
     provider: str | None = None
+    # 标题是怎么来的（2026-11-08，见 titles.py）：``auto`` = 首条指令截的（占位），
+    # ``ai`` = 概括出来的（Claude Code 的 aiTitle / 第三方小模型起的），``user`` = 用户
+    # 自己起的（建会话时给了、或 PATCH 改过）。None = 还没标题 / 老库补出来的列——
+    # 和 ``auto`` 一样，都等着被概括的标题顶掉；``user`` 的永远不动。
+    title_source: str | None = None
 
     @property
     def archived(self) -> bool:
@@ -317,7 +327,8 @@ CREATE TABLE IF NOT EXISTS sessions (
     last_active_at    TEXT NOT NULL,
     archived_at       TEXT,
     pinned_at         TEXT,
-    provider          TEXT
+    provider          TEXT,
+    title_source      TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_sessions_active ON sessions(last_active_at);
 
@@ -446,6 +457,8 @@ _ADDED_SESSION_COLUMNS = {
     "pinned_at": "pinned_at TEXT",
     # 多接口（2026-11-05）：NULL = Claude，老会话补出来的就是 NULL。
     "provider": "provider TEXT",
+    # 标题来源（2026-11-08）：NULL = 老会话，当首条指令截的那种看。
+    "title_source": "title_source TEXT",
 }
 
 
@@ -461,6 +474,7 @@ def _row_to_session(row: sqlite3.Row) -> Session:
         archived_at=row["archived_at"],
         pinned_at=row["pinned_at"],
         provider=row["provider"],
+        title_source=row["title_source"],
     )
 
 
@@ -588,6 +602,8 @@ class TaskStore:
             title=LEGACY_SESSION_TITLE,
             workdir=workdir,
             status=SessionStatus.IDLE,
+            # 「历史」是个收纳桶，不是一段对话：别让概括的标题顶掉它。
+            title_source=SOURCE_USER,
         )
         self._insert_session(self._conn, session)
         self._conn.execute(
@@ -663,8 +679,8 @@ class TaskStore:
     def _insert_session(conn: sqlite3.Connection, session: Session) -> None:
         conn.execute(
             "INSERT INTO sessions (id, title, workdir, claude_session_id, status,"
-            " created_at, last_active_at, archived_at, pinned_at, provider)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            " created_at, last_active_at, archived_at, pinned_at, provider, title_source)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 session.id,
                 session.title,
@@ -676,6 +692,7 @@ class TaskStore:
                 session.archived_at,
                 session.pinned_at,
                 session.provider,
+                session.title_source,
             ),
         )
 
@@ -685,7 +702,12 @@ class TaskStore:
         """``provider``（2026-11-05）：钉哪家 AI 接口，None = Claude。校验在调用方
         （``ProviderRegistry.resolve_for_new_session``），这里只管存。"""
         session = Session(
-            id=uuid.uuid4().hex[:12], title=title, workdir=workdir, provider=provider or None
+            id=uuid.uuid4().hex[:12],
+            title=title,
+            workdir=workdir,
+            provider=provider or None,
+            # 建的时候就给了名字 = 用户起的，概括出来的标题不去顶它（2026-11-08）。
+            title_source=SOURCE_USER if title else None,
         )
         with self._write() as conn:
             self._insert_session(conn, session)
@@ -851,7 +873,10 @@ class TaskStore:
                 ),
             )
         if not session.title:
-            self.update_session(session.id, title=auto_title(instruction))
+            # 先拿首条指令占个位；这一轮跑完，概括出来的标题会顶掉它（2026-11-08，titles.py）。
+            self.update_session(
+                session.id, title=auto_title(instruction), title_source=SOURCE_AUTO
+            )
         self.touch_session(session.id)
         return task
 
@@ -1398,6 +1423,7 @@ _MUTABLE_SESSION_FIELDS = frozenset(
         "last_active_at",
         "archived_at",
         "pinned_at",
+        "title_source",
     }
 )
 

@@ -72,6 +72,8 @@ from .runner import (
 )
 from .runtime_state import AutoMode, PlanMode
 from .store import (
+    SOURCE_AI,
+    SOURCE_USER,
     InvalidTransition,
     Session,
     SessionNotFound,
@@ -84,6 +86,7 @@ from .store import (
     workdir_key,
 )
 from .summarize import build_announcement, to_speech
+from .titles import TitleSources
 
 log = structlog.get_logger(__name__)
 
@@ -93,6 +96,12 @@ POLL_INTERVAL_SECONDS = 1.0
 # 同时最多几个会话在跑。上限的理由是资源（每个会话一个 claude 进程），不是
 # 语义——语义上会话之间本来就互不相干。3 是方案文档定的数。
 MAX_CONCURRENT_SESSIONS = 3
+
+# 会话标题（2026-11-09，见 titles.py）。CLI 写 aiTitle 是异步的，一轮收场时可能还没
+# 落盘：这一轮读不到新的，就隔这么几秒再读一次（只读文件，几毫秒）。还没有就等下一轮。
+TITLE_RECHECK_SECONDS = 5.0
+# 启动补标题时，第三方会话最多替几个打模型起标题（读 CLI 文件不限）。
+TITLE_BACKFILL_GENERATE = 5
 
 # 一条权限请求最多挂多久。挂着的时候进程活着、模型停在那次工具调用上，
 # 什么都不消耗——所以可以等很久。30 分钟之后判定"人不在"，deny 并掐掉这一轮，
@@ -250,6 +259,7 @@ class TaskExecutor:
         max_sessions: int = MAX_CONCURRENT_SESSIONS,
         sensitive: SensitiveRules | None = None,
         providers: ProviderRegistry | None = None,
+        titles: TitleSources | None = None,
     ) -> None:
         # 多接口（2026-11-05）：会话钉在哪家、Key 从哪读。不给就是「只有 Claude」
         # （没有状态文件、钥匙串换成空字典）——测试和老的调用方都走这条。
@@ -286,6 +296,15 @@ class TaskExecutor:
         self._stopping: dict[str, str] = {}
         # 上一轮是被叫停的会话 → 下一条指令前面垫的那句话（_STOP_PREFACE）。
         self._stopped_sessions: dict[str, str] = {}
+        # 概括会话标题（2026-11-08，见 titles.py）。不给 = 不起（测试、老的调用方）：
+        # 标题就停在首条指令截的那一截，和以前一样。
+        self._titles = titles
+        # 正在问标题的会话（同一个会话不并发问两次）和那几个后台任务（留引用防被回收）。
+        self._titling: set[str] = set()
+        self._title_jobs: set[asyncio.Task] = set()
+        # 第三方会话（本进程里）已经打过模型起标题的：只起一次，别每一轮都多打一个请求。
+        # Claude 会话不自己起，只跟 CLI 的标题走，每轮都读（2026-11-09）。
+        self._title_generated: set[str] = set()
 
     @property
     def bus(self) -> EventBus:
@@ -320,6 +339,7 @@ class TaskExecutor:
         总数不超上限）和 workdir 锁把关。
         """
         log.info("任务执行器已启动", claude=self._claude_bin, 并发上限=self._max_sessions)
+        self.backfill_titles()
         while True:
             try:
                 started = False
@@ -529,6 +549,151 @@ class TaskExecutor:
                 raise
 
         return sink
+
+    # ── 会话标题（2026-11-08）────────────────────────────
+
+    def backfill_titles(self) -> None:
+        """启动时把老会话的标题补一遍。
+
+        一个后台任务挨个来（不并发，别把启动压垮），最近活跃的先补。Claude 会话（有
+        CLI 会话文件的）都读一遍 CLI 的标题——已经是 ``ai`` 的也读，CLI 可能改写过；
+        第三方会话还挂着首条指令的，最多替 TITLE_BACKFILL_GENERATE 个打模型起一个
+        （2026-11-09）。``user`` 的不动。
+        """
+        if self._titles is None:
+            return
+        pending = [
+            session.id
+            for session in self._store.list_sessions()
+            if session.title_source != SOURCE_USER
+            and (
+                (session.claude_session_id and not self._is_third_party(session))
+                or (self._is_third_party(session) and session.title_source != SOURCE_AI)
+            )
+        ]
+        if not pending:
+            return
+        job = asyncio.get_running_loop().create_task(self._backfill(pending))
+        self._title_jobs.add(job)
+        job.add_done_callback(self._title_jobs.discard)
+
+    async def _backfill(self, session_ids: list[str]) -> None:
+        generated = 0
+        for session_id in session_ids:
+            if session_id in self._titling:
+                continue
+            self._titling.add(session_id)
+            try:
+                _, did_generate = await self._refresh_title(
+                    session_id, allow_generate=generated < TITLE_BACKFILL_GENERATE
+                )
+                if did_generate:
+                    generated += 1
+            finally:
+                self._titling.discard(session_id)
+
+    @staticmethod
+    def _is_third_party(session: Session) -> bool:
+        return bool(session.provider) and session.provider != CLAUDE
+
+    def _schedule_title(self, session_id: str | None) -> None:
+        """一轮收场后在后台同步标题。同一个会话正在同步就不再起一个（那个会读到最新的）。"""
+        if self._titles is None or not session_id or session_id in self._titling:
+            return
+        self._titling.add(session_id)
+        job = asyncio.get_running_loop().create_task(self._title_after_turn(session_id))
+        self._title_jobs.add(job)
+
+        def done(finished: asyncio.Task) -> None:
+            self._title_jobs.discard(finished)
+            self._titling.discard(session_id)
+
+        job.add_done_callback(done)
+
+    async def _title_after_turn(self, session_id: str) -> None:
+        changed, _ = await self._refresh_title(session_id)
+        if changed:
+            return
+        # CLI 起标题是异步的：收场那一刻多半还没写进会话文件。Claude 会话隔几秒再读
+        # 一次；还没有就等下一轮收场再读（2026-11-09）。
+        try:
+            session = self._store.get_session(session_id)
+        except SessionNotFound:
+            return
+        if not session.claude_session_id or self._is_third_party(session):
+            return
+        await asyncio.sleep(TITLE_RECHECK_SECONDS)
+        await self._refresh_title(session_id, allow_generate=False)
+
+    async def drain_titles(self) -> None:
+        """等后台那几个同步标题的任务做完（测试用）。"""
+        while self._title_jobs:
+            await asyncio.gather(*list(self._title_jobs), return_exceptions=True)
+
+    async def _refresh_title(
+        self, session_id: str, *, allow_generate: bool = True
+    ) -> tuple[bool, bool]:
+        """取这个会话「概括出来的」标题，和库里的不一样就写回并推会话事件。
+
+        先看 Claude Code 自己起的（``aiTitle`` / 终端里 ``/rename`` 的）——有就跟着它，
+        哪怕之前已经是 ``ai``（CLI 改写过就跟着改）。Claude 会话就只有这一个来源，
+        不自己起（2026-11-09）。第三方会话 CLI 起不了（结构化输出那几家不认），拿那家
+        的小模型起一个，本进程里每个会话只起一次。用户自己起的名字（``user``）永远不动。
+        返回（标题换了没有, 这次是不是打了模型去起）。
+        """
+        assert self._titles is not None
+        changed = generated = False
+        try:
+            session = self._store.get_session(session_id)
+            if session.title_source == SOURCE_USER:
+                return changed, generated
+            title = None
+            if session.claude_session_id:
+                title = await asyncio.to_thread(
+                    self._titles.read_cli, session.claude_session_id, session.workdir
+                )
+            if title is None:
+                if (
+                    not self._is_third_party(session)
+                    or session.title_source == SOURCE_AI
+                    or not allow_generate
+                    or session_id in self._title_generated
+                ):
+                    return changed, generated
+                tasks = self._store.list_session_tasks(session_id)
+                if not tasks:
+                    return changed, generated
+                generated = True
+                self._title_generated.add(session_id)
+                title = await self._generate_title(session, tasks[0].instruction)
+            if title is None:
+                return changed, generated
+            # 后台这几秒里用户可能改过名 / 别的设备上已经更新过：以库里此刻的为准。
+            current = self._store.get_session(session_id)
+            if current.title_source == SOURCE_USER:
+                return changed, generated
+            if current.title == title and current.title_source == SOURCE_AI:
+                return changed, generated
+            self._store.update_session(session_id, title=title, title_source=SOURCE_AI)
+            changed = True
+            log.info("会话标题换成概括的", session=session_id, title=title, 原来=current.title)
+            self._publish_session(session_id)
+        except SessionNotFound:
+            pass
+        except Exception:  # 标题不是要紧事：出什么错都别影响任务
+            log.warning("取会话标题失败", session=session_id, exc_info=True)
+        return changed, generated
+
+    async def _generate_title(self, session: Session, instruction: str) -> str | None:
+        """第三方会话：拿那家的小模型起一个（titles.generate_title）。"""
+        assert self._titles is not None
+        try:
+            launch = await asyncio.to_thread(self._providers.launch, session.provider)
+        except ProviderError:
+            return None
+        if launch is None:
+            return None
+        return await self._titles.generate(launch, instruction)
 
     def _session_provider(self, task: Task) -> str:
         """这个任务的会话钉在哪家接口上。没会话 / 老会话 = Claude。"""
@@ -846,6 +1011,9 @@ class TaskExecutor:
                     self._store.update_session(
                         task.session_id, claude_session_id=result.session_id
                     )
+        # 这一轮跑完，CLI 多半已经把概括的标题写进它的会话文件了：后台去取，
+        # 不挡汇报（2026-11-08）。
+        self._schedule_title(task.session_id)
 
         # 停在等待态说明是被 deny(interrupt) 或超时掐掉的：先归位再落终态，
         # 状态机不允许从 needs_* 直接跳 done/failed。

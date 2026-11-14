@@ -3092,7 +3092,13 @@ final class AppModel: ObservableObject {
         refreshAttention()
         scheduleSeenCheck()
 
-        guard bound else { return }
+        guard bound else {
+            // 正看着的这个会话自己变了（2026-11-08）：最常见的是 task-server 把首条指令截的
+            // 那截标题换成了概括出来的。会话页顶上的标题读的是 `boundSession`，不跟上的话
+            // 要退出再进来才会变。只换快照，不碰 transcript。
+            if boundSession?.id == session.id { boundSession = session }
+            return
+        }
         // 服务端说「你现在绑在这个会话上」。可能是我们 session_open 的答复，
         // 也可能是没发 session_open 就派活、由服务端替我们选的那个 —— 后者
         // 的 id 和 desiredSessionID（"new" / "latest"）对不上，所以这里

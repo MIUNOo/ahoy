@@ -28,6 +28,7 @@ from .events import EVENT_IMAGES, EVENT_MODE, EVENT_SESSION, sse_frame
 from .executor import TaskExecutor
 from .policy import PolicyViolation, resolve_workdir
 from .store import (
+    SOURCE_USER,
     Session,
     SessionNotFound,
     SessionStatus,
@@ -555,7 +556,8 @@ def create_app(
     @app.patch("/sessions/{session_id}", response_model=SessionView)
     async def rename_session(session_id: str, payload: RenameSession) -> SessionView:
         _get_session(session_id)
-        session = store.update_session(session_id, title=payload.title)
+        # 用户起的名字：概括出来的标题以后不再顶掉它（2026-11-08）。
+        session = store.update_session(session_id, title=payload.title, title_source=SOURCE_USER)
         executor.bus.publish(EVENT_SESSION, executor.session_payload(session))
         return SessionView(**executor.session_payload(session))
 

@@ -1234,6 +1234,11 @@ class CallSession:
         result = None
         ok = True
         restarts = 0
+        # 这句的任务被取消了（2026-11-08）：最常见的是问候语念到一半用户退出了会话页
+        # （ws_server 的 unbound() 取消 ws-greeting）。以前取消只停住了网关这头，
+        # 手机本机播报那句没人叫停、App 缓冲里的服务端音频照样放完——「你好，我在」
+        # 退出去了还在念。现在和撤回一样：发 say_abort（带编号）、清掉播放估计。
+        cancelled = False
         try:
             while True:
                 result = await self._play_retractable(
@@ -1256,6 +1261,9 @@ class CallSession:
                     await self._notify_say_start(text)
                     continue
                 break
+        except asyncio.CancelledError:
+            cancelled = True
+            raise
         except TtsBudgetExceeded:
             # 今天的合成字数到上限了：文字已经随 say_start 到了 App，
             # 这句只是不出声。人话横幅由 CachedTts 那边送。
@@ -1314,6 +1322,12 @@ class CallSession:
                 # 挂断了：当场停、App 那边缓冲的也清掉（它已经在收线，这一帧是保险）。
                 self._log.info("挂断了，这句没念完就停", t=self._t, 稿子=text[:30])
                 await self._notify_say_abort("挂断了", speech_id=abort_id())
+                self.player.drop_playout()
+            elif cancelled and result is not PlaybackResult.COMPLETED:
+                # 这句不念了（任务被取消，见上面 cancelled 的注释）：手机那头当场停。
+                # 连接已经断了的话 send_text 是空操作。
+                self._log.info("这句被取消，没念完就停", t=self._t, 稿子=text[:30])
+                await self._notify_say_abort("不念了", speech_id=abort_id())
                 self.player.drop_playout()
             elif preempted:
                 # 更要紧的话来了（2026-10-06 B3）：当场停、App 那边缓冲的清掉，话筒让出去。

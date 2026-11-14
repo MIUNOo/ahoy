@@ -501,6 +501,24 @@ class TestInterrupt:
         conn.close()
         await run
 
+    async def test_cancelled_sentence_stops_on_the_phone(self):
+        """问候语念着用户退出了会话页（ws_server 取消问候任务，2026-11-08）：手机那句
+        也得停——带编号的 say_abort，手机只停这一句。"""
+        tl = Timeline()
+        s, conn, phone, _ = _phone_session(tl, phone_kw={"ms_per_char": 20})
+        run = asyncio.create_task(s.run())
+        greeting = asyncio.create_task(s.say(LONG))
+        await _until(lambda: phone.says)
+        await _settle(10)
+        greeting.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await greeting
+        sid = phone.says[0]["speech_id"]
+        assert ("不念了", sid) in phone.aborts
+        assert ("played", LONG) not in tl.items
+        conn.close()
+        await run
+
     async def test_hangup_mid_sentence_aborts_it(self):
         tl = Timeline()
         s, conn, phone, _ = _phone_session(tl, phone_kw={"ms_per_char": 20})

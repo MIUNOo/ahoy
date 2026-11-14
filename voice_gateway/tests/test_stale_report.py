@@ -18,6 +18,8 @@ from __future__ import annotations
 
 import asyncio
 
+import pytest
+
 from test_session import FakeTts, ScriptedAsr, ScriptedTransport, _session
 from test_session_call import FakeCallVad, _settle
 from test_ws_server import FakeServerConn, FakeTasks
@@ -699,3 +701,29 @@ class TestRouterRecordsTheDecision:
         router = DialogRouter(RouterTasks(auto_after=False), "app", voice_decisions=False)
         await router.handle_dtmf("5")
         assert router.take_decision() is None
+
+
+class TestCancelledSay:
+    """念到一半这句的任务被取消了（2026-11-08）：最常见的是「你好，我在」念着用户退出了
+    会话页，ws_server 的 unbound() 取消问候任务。以前只停住了网关这头，App 缓冲里已经
+    推过去的那几百毫秒照样放——退出去了还听得见。现在和撤回一个待遇：发 say_abort。"""
+
+    async def test_cancel_mid_sentence_aborts_the_buffered_audio(self):
+        tl = Timeline()
+        session = _plain_session(tl, LongTts())
+        greeting = asyncio.create_task(session.say("你好，我在。有什么要我做的？"))
+        await _until(lambda: tl.kinds().count("frame") >= 5)
+        greeting.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await greeting
+        kinds = tl.kinds()
+        assert "say_abort" in kinds, "取消了也得叫 App 清掉缓冲"
+        # 作废在 say_end 之前到：App 先清缓冲，再收尾这一句
+        assert kinds[kinds.index("say_abort") + 1] == "say_end"
+        assert _frames_of(tl, "你好，我在。有什么要我做的？") < 300
+
+    async def test_finished_sentence_is_not_aborted(self):
+        tl = Timeline()
+        session = _plain_session(tl, LongTts(long_frames=4))
+        await session.say("你好，我在。")
+        assert "say_abort" not in tl.kinds()

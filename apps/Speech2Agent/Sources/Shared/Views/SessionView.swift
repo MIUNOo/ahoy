@@ -15,6 +15,8 @@ struct SessionView: View {
     @State private var openDiff: DiffTarget?
     /// 正在看的那张大图（2026-11-01）。
     @State private var openImage: ImageViewerTarget?
+    /// 换模型那一页开着没有（2026-11-14）。带着打开那一刻的胶囊状态，那一页拿它当初值。
+    @State private var modelPickerFor: ModelChipState?
     #if os(macOS)
     /// 有图拖到窗口上方（画一圈提示）。
     @State private var dropTargeted = false
@@ -45,6 +47,16 @@ struct SessionView: View {
             // 按住说话的地方——这条挂在列表页的状态栏里等于没有，他正盯着
             // 的是这一屏。
             ServerErrorBanner(message: model.serverError)
+            // 换了模型 / 强度之后那一句（2026-11-14）：「下一句起用 …」或者没换成的原因。
+            if let notice = model.modelNotice {
+                Text(notice)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 4)
+                    .background(.bar)
+                    .transition(.opacity)
+            }
             transcript
             Divider()
             controls
@@ -64,6 +76,31 @@ struct SessionView: View {
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
+        // 会话页顶上的胶囊（2026-11-14）：`gpt-6.1-sol · 高 ▾`，点开换模型 / 强度，下一句起生效。
+        // 老网关不报模型 = 不出。
+        // 胶囊只是个按钮，点开是一页 sheet（2026-11-14）。原来是 `Menu`：通话时这一页一重画，
+        // 工具栏和打开着的菜单就跟着重建、一直闪（拖着列表时最明显）——`.equatable()` 也拦不住。
+        // sheet 的开关放在这一页的 @State 上（工具栏项被重建也不会把它关掉），里面那页自己管状态。
+        .toolbar {
+            if let session = model.boundSession, let chip = ModelChipState(session: session) {
+                #if os(iOS)
+                ToolbarItem(placement: .topBarTrailing) {
+                    ModelChip(text: chip.chipText) { modelPickerFor = chip }
+                }
+                #else
+                ToolbarItem(placement: .primaryAction) {
+                    ModelChip(text: chip.chipText) { modelPickerFor = chip }
+                }
+                #endif
+            }
+        }
+        .sheet(item: $modelPickerFor) { chip in
+            ModelPickerSheet(seed: chip, store: model.modelStore, model: model)
+                .equatable()
+                #if os(iOS)
+                .presentationDetents([.medium, .large])
+                #endif
+        }
         #if os(macOS)
         // Mac 上加图（2026-11-01）：拖进窗口、⌘V 粘贴（截图到剪贴板再粘贴最常见）。
         .onDrop(of: [.image, .fileURL], isTargeted: $dropTargeted) { providers in
@@ -221,12 +258,8 @@ struct SessionView: View {
             hotkeys
             // 麦克风上行的实时账（2026-09-28）：只在按住 / 通话时出现的一行灰色
             // 小字。「已送出 0 帧」或「峰值 全是 0」就是采集断了，不用翻日志。
-            if !model.uplinkMeter.isEmpty {
-                Text(model.uplinkMeter)
-                    .font(.caption2.monospacedDigit())
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
+            // 只有这一行盯着它（2026-11-14）：每 0.25 秒一变，别让整页跟着重画。
+            UplinkMeterLine(meter: model.uplinkMeter)
             imageTray
             #if os(iOS)
             // 2026-09-28：两个同级按钮左右并排、一样大——「通话派活」和「按住说话」。
@@ -754,3 +787,206 @@ struct CallRowDemoView: View {
 }
 #endif
 #endif
+
+/// 会话页那行麦克风小字（2026-09-28；2026-11-14 拆成单独的小视图）。只有它盯 `UplinkMeterText`，
+/// 通话时每 0.25 秒一变也只重画这一行。
+struct UplinkMeterLine: View {
+    @ObservedObject var meter: UplinkMeterText
+
+    var body: some View {
+        if !meter.value.isEmpty {
+            Text(meter.value)
+                .font(.caption2.monospacedDigit())
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+}
+
+/// 会话页顶上那颗胶囊（2026-11-14，选模型和强度）：`gpt-6.1-sol · 高 ▾`。只是个按钮，
+/// 点开 `ModelPickerSheet`。iPhone 上窄：字太长就截中间，最多 150pt。
+///
+/// 原来点开是 `Menu`：通话时会话页一重画，工具栏项和打开着的菜单就被重建，看着一直闪
+/// （拖着模型列表时最明显），胶囊套 `.equatable()` 也拦不住。改成 sheet：那一页不在工具栏里，
+/// 状态归它自己。
+struct ModelChip: View {
+    let text: String
+    let open: () -> Void
+
+    var body: some View {
+        Button(action: open) {
+            HStack(spacing: 3) {
+                Text(text)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Image(systemName: "chevron.down").font(.caption2)
+            }
+            .font(.caption.monospaced())
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .background(.quaternary, in: Capsule())
+            .frame(maxWidth: 150)
+        }
+        .buttonStyle(.plain)
+        .fixedSize(horizontal: false, vertical: true)
+        .help("换模型 / 强度，下一句起生效")
+    }
+}
+
+/// 换模型 / 强度那一页（2026-11-14）。外面这层只吃值、`==` 只认「哪个会话 + 哪两个对象」，
+/// 套 `.equatable()`：会话页怎么重画都不碰里面。里面那层（`ModelPickerForm`）自己管选中的东西，
+/// 模型列表只盯 `ModelMenuStore`，不盯 `AppModel`。
+struct ModelPickerSheet: View, Equatable {
+    let seed: ModelChipState
+    let store: ModelMenuStore
+    let model: AppModel
+
+    nonisolated static func == (lhs: ModelPickerSheet, rhs: ModelPickerSheet) -> Bool {
+        lhs.seed.sessionID == rhs.seed.sessionID && lhs.store === rhs.store && lhs.model === rhs.model
+    }
+
+    var body: some View {
+        ModelPickerForm(seed: seed, store: store, model: model)
+    }
+}
+
+/// 上半「模型」（列表 + 自定义…），下半「强度」（这个模型有的那几档，分段选）。
+/// 点「完成」才发 `session_model`（没改就不发），服务端确认了胶囊才变，下一句起生效。
+private struct ModelPickerForm: View {
+    let seed: ModelChipState
+    @ObservedObject var store: ModelMenuStore
+    let model: AppModel
+    @Environment(\.dismiss) private var dismiss
+    /// 选中的模型 id；`ModelMenu.customTag` = 自定义（名字在 `customName`）。
+    @State private var selection: String
+    @State private var customName: String
+    /// 选的档；nil = 默认。
+    @State private var effort: String?
+
+    init(seed: ModelChipState, store: ModelMenuStore, model: AppModel) {
+        self.seed = seed
+        self.store = store
+        self.model = model
+        _selection = State(initialValue: seed.model)
+        _customName = State(initialValue: seed.modelCustom ? seed.model : "")
+        _effort = State(initialValue: seed.effort)
+    }
+
+    private var menu: ModelMenu? { store.menus[seed.provider] }
+    private var modelID: String {
+        selection == ModelMenu.customTag ? customName.trimmingCharacters(in: .whitespacesAndNewlines) : selection
+    }
+    private var efforts: [EffortChoice] { menu?.efforts(for: modelID) ?? [] }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("模型") {
+                    if menu == nil {
+                        Text("正在取模型列表…").foregroundStyle(.secondary)
+                    }
+                    ForEach(menu?.models ?? []) { choice in
+                        row(choice.id == menu?.defaultModel ? "\(choice.name)（默认）" : choice.name,
+                            checked: selection == choice.id) { choose(choice.id) }
+                    }
+                    row("自定义…", checked: selection == ModelMenu.customTag) { choose(ModelMenu.customTag) }
+                    if selection == ModelMenu.customTag {
+                        TextField("\(seed.providerName ?? "这家") 的模型名", text: $customName)
+                            .font(.body.monospaced())
+                            #if os(iOS)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            #endif
+                    }
+                }
+                if seed.effortSupported, !efforts.isEmpty {
+                    Section("强度") {
+                        Picker("强度", selection: shownEffort) {
+                            if menu?.offersDefaultEffort(for: modelID) == true {
+                                Text("默认").tag(String?.none)
+                            }
+                            ForEach(efforts) { option in
+                                Text(option.label).tag(String?.some(option.id))
+                            }
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.segmented)
+                    }
+                }
+                if seed.modelCustom || seed.effort != nil {
+                    Section {
+                        Button("恢复默认") {
+                            model.changeModel(sessionID: seed.sessionID, model: nil, effort: nil)
+                            dismiss()
+                        }
+                    }
+                }
+            }
+            .formStyle(.grouped)
+            .navigationTitle("模型和强度")
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { commit() }.disabled(modelID.isEmpty)
+                }
+            }
+        }
+        #if os(macOS)
+        .frame(minWidth: 380, minHeight: 440)
+        #endif
+        // 每次打开问一次；问不问还要过 `AppModel` 里那道闸（10 分钟缓存、正在问的不重问）。
+        .task { model.requestModels(provider: seed.provider) }
+        .onAppear { settleCustom() }
+        .onChange(of: menu) { _, _ in settleCustom() }
+    }
+
+    private func row(_ title: String, checked: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack {
+                Text(title).foregroundStyle(.primary)
+                Spacer()
+                if checked { Image(systemName: "checkmark").foregroundStyle(.tint) }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    /// 当前用的模型不在列表里（会话里敲过自定义名）= 勾在「自定义…」上、名字填好。
+    private func settleCustom() {
+        guard let menu, selection != ModelMenu.customTag, menu.model(selection) == nil else { return }
+        customName = selection
+        selection = ModelMenu.customTag
+    }
+
+    /// 换模型：原来选的那档新模型也有就留着，没有就回默认。
+    private func choose(_ id: String) {
+        selection = id
+        if let effort, !efforts.contains(where: { $0.id == effort }) { self.effort = nil }
+    }
+
+    /// 分段上显示的那档：选的是「默认」、可这个模型没有「默认」这一项 → 显示它的默认档。
+    private var shownEffort: Binding<String?> {
+        Binding(get: { shown(effort, for: modelID) }, set: { effort = $0 })
+    }
+
+    private func shown(_ effort: String?, for id: String) -> String? {
+        if effort == nil, menu?.offersDefaultEffort(for: id) == false { return menu?.initialEffort(for: id) }
+        return effort
+    }
+
+    private func commit() {
+        let modelChanged = modelID != seed.model
+        let effortChanged = shown(effort, for: modelID) != shown(seed.effort, for: seed.model)
+        defer { dismiss() }
+        guard modelChanged || effortChanged else { return }
+        let chosen: String? = modelChanged
+            ? (modelID == menu?.defaultModel ? nil : modelID)
+            : (seed.modelCustom ? seed.model : nil)
+        let keepEffort = effort.flatMap { id in efforts.contains { $0.id == id } ? id : nil }
+        model.changeModel(sessionID: seed.sessionID, model: chosen, effort: keepEffort)
+    }
+}

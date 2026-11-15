@@ -23,6 +23,15 @@ struct AgentSessionInfo: Identifiable, Equatable, Sendable {
     /// 就不显示接口名。
     var provider: String?
     var providerName: String?
+    /// 模型和强度（2026-11-14，选模型和强度）。老网关 / 老 task-server 不带 = `model` 为 nil，
+    /// 会话页顶上不出那颗胶囊。`model` 是这一轮会用的（没选 = 那家的默认），`modelCustom` =
+    /// 会话里选过；`effort` 是选的档（nil = 默认），`effortLabel` 是胶囊上显示的那个字。
+    var model: String?
+    var modelLabel: String
+    var modelCustom: Bool
+    var effort: String?
+    var effortLabel: String
+    var effortSupported: Bool
 
     init(json: [String: JSONValue]) {
         id = json["id"]?.stringValue ?? ""
@@ -36,6 +45,19 @@ struct AgentSessionInfo: Identifiable, Equatable, Sendable {
         unreadReports = json["unread_reports"]?.intValue ?? 0
         provider = json["provider"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 }
         providerName = json["provider_name"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 } ?? provider
+        model = json["model"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 }
+        modelLabel = json["model_label"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 } ?? model ?? ""
+        modelCustom = json["model_custom"]?.boolValue ?? false
+        effort = json["effort"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 }
+        effortLabel = json["effort_label"]?.stringValue ?? effort.map(EffortNames.label) ?? ""
+        effortSupported = json["effort_supported"]?.boolValue ?? false
+    }
+
+    /// 会话页顶上那颗胶囊上的字：`gpt-6.1-sol · 高`。没有强度这回事 / 不知道默认档就只有模型名。
+    /// nil = 不显示胶囊（老服务端）。
+    var modelChipText: String? {
+        guard model != nil, !modelLabel.isEmpty else { return nil }
+        return effortLabel.isEmpty ? modelLabel : "\(modelLabel) · \(effortLabel)"
     }
 
     /// 列表那一行右下角：`DeepSeek · 11-05 14:20`。没有接口名就只有时间。

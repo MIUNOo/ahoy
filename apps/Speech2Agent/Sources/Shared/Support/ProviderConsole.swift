@@ -20,8 +20,12 @@ final class ProviderConsole: ObservableObject {
     @Published private(set) var busy: Set<String> = []
     /// 每一行最近一次操作的结果：(通没通, 一句中文)。
     @Published private(set) var notes: [String: (ok: Bool, text: String)] = [:]
+    /// 每家的模型列表（2026-11-14，`GET /providers/{id}/models`）：模型那一栏的下拉。
+    @Published private(set) var modelMenus: [String: ModelMenu] = [:]
 
     private var baseURL = TaskServerHealth.defaultURL
+    /// 「连接」进行中时隔一会儿拉一次列表（2026-11-15）。页面关掉就停。
+    private var poller: Task<Void, Never>?
 
     func load(baseURL: String) async {
         self.baseURL = baseURL
@@ -32,13 +36,101 @@ final class ProviderConsole: ObservableObject {
         switch await request("GET", "providers") {
         case .success(let data):
             if let board = ProviderBoard(body: data) {
-                self.board = board
+                apply(board)
                 loadError = nil
             } else {
                 loadError = "任务服务的回复看不懂"
             }
         case .failure(let problem):
             loadError = problem.message(oldServerHint: true)
+        }
+    }
+
+    /// 换上新的一份列表。哪一行的「连接」刚结束，就把结论写到那一行底下；还有在连的就接着轮询。
+    private func apply(_ next: ProviderBoard) {
+        let before = board
+        board = next
+        for row in next.rows {
+            guard let login = row.local?.login else { continue }
+            let was = before?.rows.first(where: { $0.id == row.id })?.local?.login
+            if was?.isRunning == true, !login.isRunning, let note = login.note {
+                notes[row.id] = note
+                AppLog.info("AI 接口 \(row.id)：连接结束（\(login.state)）")
+            }
+        }
+        if next.anyLoginRunning { startPolling() }
+    }
+
+    private func startPolling() {
+        guard poller == nil else { return }
+        poller = Task { [weak self] in
+            // 最多等 6 分钟（task-server 那边 5 分钟就会自己停掉登录）。
+            for _ in 0..<240 {
+                try? await Task.sleep(nanoseconds: 1_500_000_000)
+                guard let self, !Task.isCancelled else { return }
+                await self.reload()
+                if self.board?.anyLoginRunning != true { break }
+            }
+            self?.poller = nil
+        }
+    }
+
+    /// 页面关掉：不再轮询（task-server 那边的登录照常进行，下次打开接着看）。
+    func stop() {
+        poller?.cancel()
+        poller = nil
+    }
+
+    // ── 本机登录的两家：连接 / 取消 / 重新检测（2026-11-15）──
+
+    func noteCopied(_ id: String) {
+        notes[id] = (true, "已复制，粘到终端里运行")
+    }
+
+    /// 「连接」：task-server 起官方登录命令，它自己开浏览器。马上回来，进度靠轮询。
+    func connect(_ id: String) async {
+        notes[id] = nil
+        switch await request("POST", "providers/\(id)/login", timeout: 15) {
+        case .success(let data):
+            if let board = ProviderBoard(body: data) {
+                apply(board)
+                // 一下就失败了（没找到命令行之类）：没有「进行中 → 结束」那一下，直接写结论。
+                if let login = board.rows.first(where: { $0.id == id })?.local?.login,
+                   !login.isRunning, let note = login.note {
+                    notes[id] = note
+                }
+            }
+            AppLog.info("AI 接口 \(id)：开始连接")
+        case .failure(let problem):
+            notes[id] = (false, problem.message(oldServerHint: true))
+        }
+    }
+
+    func cancelLogin(_ id: String) async {
+        switch await request("DELETE", "providers/\(id)/login") {
+        case .success(let data):
+            if let board = ProviderBoard(body: data) { apply(board) }
+            notes[id] = (true, "已取消")
+        case .failure(let problem):
+            notes[id] = (false, problem.message(oldServerHint: false))
+        }
+    }
+
+    /// 「重新检测」：刚装好 claude / codex，让 task-server 现找一遍。
+    func redetect(_ id: String) async {
+        busy.insert(id)
+        defer { busy.remove(id) }
+        switch await request("POST", "providers/redetect", timeout: 20) {
+        case .success(let data):
+            if let board = ProviderBoard(body: data) { apply(board) }
+            let row = board?.rows.first { $0.id == id }
+            if row?.local?.state == .missing {
+                notes[id] = (false, "还是没找到")
+            } else {
+                notes[id] = (true, "找到了：\(row?.local?.whereText ?? "")")
+            }
+        case .failure(let problem):
+            notes[id] = (false, problem.message(oldServerHint: true))
         }
     }
 
@@ -70,7 +162,7 @@ final class ProviderConsole: ObservableObject {
         // 没改配置也 PUT 一次：让 task-server 把「有没有 Key」的缓存清掉，列表马上变「sk-••••」。
         switch await request("PUT", "providers/\(row.id)", body: body) {
         case .success(let data):
-            if let board = ProviderBoard(body: data) { self.board = board }
+            if let board = ProviderBoard(body: data) { apply(board) }
         case .failure(let problem):
             notes[row.id] = (false, problem.message(oldServerHint: true))
             return
@@ -80,6 +172,13 @@ final class ProviderConsole: ObservableObject {
         } else {
             notes[row.id] = (true, "已保存")
         }
+    }
+
+    /// 拉一家的模型列表（2026-11-14）。拉不到就不出下拉，照旧手敲。
+    func loadModels(_ id: String) async {
+        guard case .success(let data) = await request("GET", "providers/\(id)/models", timeout: 30),
+              let object = (try? JSONDecoder().decode(JSONValue.self, from: data))?.objectValue else { return }
+        modelMenus[id] = ModelMenu(json: object)
     }
 
     func test(_ id: String) async {
@@ -116,7 +215,7 @@ final class ProviderConsole: ObservableObject {
     func setDefault(_ id: String) async {
         switch await request("POST", "providers/default", body: ["provider": .string(id)]) {
         case .success(let data):
-            if let board = ProviderBoard(body: data) { self.board = board }
+            if let board = ProviderBoard(body: data) { apply(board) }
         case .failure(let problem):
             notes[id] = (false, problem.message(oldServerHint: false))
         }

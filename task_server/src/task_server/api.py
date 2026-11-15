@@ -50,7 +50,11 @@ from .images import (
     write_image,
 )
 from .progress import describe_session_progress
-from .providers import CLAUDE, ProviderError, probe
+from .models import check_choice
+from .providers import CLAUDE, CODEX, ProviderError, probe
+
+# 本机登录、有「连接」按钮的两家（2026-11-15）。
+LOCAL_IDS = (CLAUDE, CODEX)
 from .summarize import PLAN_SPEECH_MAX_CHARS, to_speech
 
 log = structlog.get_logger(__name__)
@@ -89,6 +93,12 @@ CAPABILITIES: tuple[str, ...] = (
     # 多接口（2026-11-05）：GET/PUT /providers…、POST /sessions 带 provider、
     # 会话视图带 provider / provider_name。网关据此决定要不要给 App 转接口列表。
     "providers",
+    # 选模型和强度（2026-11-14）：GET /providers/{id}/models、POST /sessions 带 model / effort、
+    # PUT /sessions/{id}/model、会话视图带 model / model_label / effort / effort_label。
+    "session_model",
+    # 本机登录的一键连接（2026-11-15，local_cli.py）：GET /providers 里 claude / codex 带 local
+    # （在哪、版本、登没登、连接进度），POST/DELETE /providers/{id}/login，POST /providers/redetect。
+    "local_login",
 )
 
 # 进程启动时刻（墙钟）。和 CAPABILITIES 一起回答「这个进程是什么时候的代码」。
@@ -185,6 +195,16 @@ class CreateSession(BaseModel):
     # 钉哪家 AI 接口（2026-11-05）。不传 = 默认那家（控制台设的，没设就是 Claude）。
     # 老网关不带这个字段，照旧。
     provider: str | None = None
+    # 选的模型 / 强度（2026-11-14）。不传 / 空 = 这家的默认。
+    model: str | None = Field(default=None, max_length=128)
+    effort: str | None = Field(default=None, max_length=16)
+
+
+class SessionModel(BaseModel):
+    """会话里换模型 / 强度（2026-11-14）。两个都是整份：空 / None = 回到默认。"""
+
+    model: str | None = Field(default=None, max_length=128)
+    effort: str | None = Field(default=None, max_length=16)
 
 
 class UpdateProvider(BaseModel):
@@ -296,6 +316,13 @@ class SessionView(BaseModel):
     # 钉在哪家 AI 接口上（2026-11-05）。老会话 = claude。
     provider: str = "claude"
     provider_name: str = "Claude"
+    # 模型和强度（2026-11-14，见 models.session_model_view）。
+    model: str | None = None
+    model_label: str = ""
+    model_custom: bool = False
+    effort: str | None = None
+    effort_label: str = ""
+    effort_supported: bool = False
 
 
 class TaskView(BaseModel):
@@ -458,6 +485,11 @@ def create_app(
             # 先把挂着的权限请求掐掉，否则 run_task 会一直悬在 await 上，
             # worker.cancel() 之后那次 SDK 调用也收不干净。
             await executor.shutdown()
+            # 还开着的「连接」登录进程一起关掉（2026-11-15）。
+            local = getattr(executor.providers, "local", None)
+            if local is not None:
+                with contextlib.suppress(Exception):
+                    await local.close()
             worker.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await worker
@@ -543,9 +575,14 @@ def create_app(
             provider = await asyncio.to_thread(
                 executor.providers.resolve_for_new_session, payload.provider
             )
+            model, effort = check_choice(
+                provider, executor.providers.name_of(provider), payload.model, payload.effort
+            )
         except ProviderError as exc:
             raise HTTPException(status_code=422, detail=str(exc))
-        session = store.create_session(str(workdir), payload.title, provider=provider)
+        session = store.create_session(
+            str(workdir), payload.title, provider=provider, model=model, effort=effort
+        )
         executor.bus.publish(EVENT_SESSION, executor.session_payload(session))
         return SessionView(**executor.session_payload(session))
 
@@ -560,6 +597,26 @@ def create_app(
         session = store.update_session(session_id, title=payload.title, title_source=SOURCE_USER)
         executor.bus.publish(EVENT_SESSION, executor.session_payload(session))
         return SessionView(**executor.session_payload(session))
+
+    @app.put("/sessions/{session_id}/model", response_model=SessionView)
+    async def set_session_model(session_id: str, payload: SessionModel) -> SessionView:
+        """会话里换模型 / 强度（2026-11-14）。**接口不能换**（钉死的），模型和强度能。
+
+        正在跑的那一轮不受影响：执行器每轮开跑时现读库，所以从下一句起生效。
+        """
+        session = _get_session(session_id)
+        try:
+            model, effort = check_choice(
+                session.provider,
+                executor.providers.name_of(session.provider),
+                payload.model,
+                payload.effort,
+            )
+        except ProviderError as exc:
+            raise HTTPException(status_code=422, detail=str(exc))
+        updated = store.update_session(session_id, model=model, effort=effort)
+        log.info("会话换模型 / 强度", session=session_id, model=model, effort=effort)
+        return _publish_session_view(updated)
 
     def _publish_session_view(session: Session) -> SessionView:
         """会话的某个标记变了：推一条会话事件（所有设备立刻跟上），再原样回给调用方。"""
@@ -766,10 +823,21 @@ def create_app(
 
     def _providers_view() -> dict[str, Any]:
         registry = executor.providers
-        return {
-            "default": registry.default_id,
-            "providers": [p.view() for p in registry.all()],
-        }
+        local = getattr(registry, "local", None)
+        rows = []
+        for p in registry.all():
+            row = p.view()
+            # 2026-11-15：Claude / Codex 这两行多带一个 local（命令行在哪、登没登、连接进度）。
+            if local is not None and p.id in LOCAL_IDS:
+                row["local"] = local.view(p.id)
+            rows.append(row)
+        return {"default": registry.default_id, "providers": rows}
+
+    def _local_or_404(provider_id: str):
+        local = getattr(executor.providers, "local", None)
+        if local is None or provider_id not in LOCAL_IDS:
+            raise HTTPException(status_code=404, detail="这一家不是本机登录的，没有「连接」")
+        return local
 
     @app.get("/providers")
     async def list_providers(available: bool = False) -> dict[str, Any]:
@@ -786,6 +854,19 @@ def create_app(
             }
         return await asyncio.to_thread(_providers_view)
 
+    @app.get("/providers/{provider_id}/models")
+    async def list_provider_models(provider_id: str, refresh: bool = False) -> dict[str, Any]:
+        """这家有哪些模型、每个模型有哪几档强度（2026-11-14，见 models.ModelCatalog）。
+
+        能在线拿就在线拿（缓存 10 分钟，``refresh=true`` 现拿），拿不到给内置的——
+        这个接口本身不因为那家连不上而失败。"""
+        if refresh:
+            executor.models.forget(provider_id)
+        try:
+            return await executor.models.list_models(provider_id)
+        except ProviderError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
+
     @app.put("/providers/{provider_id}")
     async def update_provider(provider_id: str, payload: UpdateProvider) -> dict[str, Any]:
         """改模型名 / 自定义的地址和名字。Mac App 存完 Key 也会空调一次，让「填没填」立刻刷新。"""
@@ -799,6 +880,28 @@ def create_app(
             )
         except ProviderError as exc:
             raise HTTPException(status_code=422, detail=str(exc))
+        return await asyncio.to_thread(_providers_view)
+
+    @app.post("/providers/redetect")
+    async def redetect_providers() -> dict[str, Any]:
+        """「重新检测」：claude / codex 在哪、什么版本、登没登，全部现查（2026-11-15）。"""
+        local = getattr(executor.providers, "local", None)
+        if local is not None:
+            local.redetect()
+        executor.providers.forget_key_cache()
+        return await asyncio.to_thread(_providers_view)
+
+    @app.post("/providers/{provider_id}/login")
+    async def start_provider_login(provider_id: str) -> dict[str, Any]:
+        """「连接」：起官方登录命令（它自己开浏览器）。马上返回，进度靠 ``GET /providers`` 轮询。"""
+        local = _local_or_404(provider_id)
+        await local.start_login(provider_id)
+        return await asyncio.to_thread(_providers_view)
+
+    @app.delete("/providers/{provider_id}/login")
+    async def cancel_provider_login(provider_id: str) -> dict[str, Any]:
+        local = _local_or_404(provider_id)
+        await local.cancel_login(provider_id)
         return await asyncio.to_thread(_providers_view)
 
     @app.post("/providers/default")

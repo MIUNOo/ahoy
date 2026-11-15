@@ -202,6 +202,11 @@ class Session:
     # 自己起的（建会话时给了、或 PATCH 改过）。None = 还没标题 / 老库补出来的列——
     # 和 ``auto`` 一样，都等着被概括的标题顶掉；``user`` 的永远不动。
     title_source: str | None = None
+    # 选的模型和强度（2026-11-14，docs/2026-11-14-选模型和强度.md）。None = 跟着这家接口的默认
+    # （Claude 是 TASK_MODEL，第三方是控制台「AI 接口」里配的那个）。和 provider 不同，这两个
+    # 会话里能改：改了从下一句起生效。
+    model: str | None = None
+    effort: str | None = None
 
     @property
     def archived(self) -> bool:
@@ -218,6 +223,7 @@ def session_view(
     pending_permissions: int = 0,
     unread_reports: int = 0,
     provider_name: str | None = None,
+    model_view: dict | None = None,
 ) -> dict:
     """会话的线上表示。
 
@@ -250,6 +256,11 @@ def session_view(
         # （自定义那家的名字是用户起的，住在 ProviderRegistry 里）；没传就用 id。
         "provider": session.provider or "claude",
         "provider_name": provider_name or ("Claude" if not session.provider else session.provider),
+        # 模型和强度（2026-11-14）。``model`` / ``effort`` 是这一轮实际会用的（库里没存就是
+        # 接口的默认），``model_label`` / ``effort_label`` 是会话页顶上那颗胶囊上的字；
+        # ``effort`` 为 None = 这个模型没有强度这回事 / 用默认。调用方（执行器）算好传进来，
+        # 没传就只给库里存的。
+        **(model_view or {"model": session.model, "effort": session.effort}),
     }
 
 
@@ -328,7 +339,9 @@ CREATE TABLE IF NOT EXISTS sessions (
     archived_at       TEXT,
     pinned_at         TEXT,
     provider          TEXT,
-    title_source      TEXT
+    title_source      TEXT,
+    model             TEXT,
+    effort            TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_sessions_active ON sessions(last_active_at);
 
@@ -459,6 +472,9 @@ _ADDED_SESSION_COLUMNS = {
     "provider": "provider TEXT",
     # 标题来源（2026-11-08）：NULL = 老会话，当首条指令截的那种看。
     "title_source": "title_source TEXT",
+    # 选模型和强度（2026-11-14）：NULL = 跟着接口的默认。
+    "model": "model TEXT",
+    "effort": "effort TEXT",
 }
 
 
@@ -475,6 +491,8 @@ def _row_to_session(row: sqlite3.Row) -> Session:
         pinned_at=row["pinned_at"],
         provider=row["provider"],
         title_source=row["title_source"],
+        model=row["model"],
+        effort=row["effort"],
     )
 
 
@@ -679,8 +697,9 @@ class TaskStore:
     def _insert_session(conn: sqlite3.Connection, session: Session) -> None:
         conn.execute(
             "INSERT INTO sessions (id, title, workdir, claude_session_id, status,"
-            " created_at, last_active_at, archived_at, pinned_at, provider, title_source)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            " created_at, last_active_at, archived_at, pinned_at, provider, title_source,"
+            " model, effort)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 session.id,
                 session.title,
@@ -693,11 +712,19 @@ class TaskStore:
                 session.pinned_at,
                 session.provider,
                 session.title_source,
+                session.model,
+                session.effort,
             ),
         )
 
     def create_session(
-        self, workdir: str, title: str = "", *, provider: str | None = None
+        self,
+        workdir: str,
+        title: str = "",
+        *,
+        provider: str | None = None,
+        model: str | None = None,
+        effort: str | None = None,
     ) -> Session:
         """``provider``（2026-11-05）：钉哪家 AI 接口，None = Claude。校验在调用方
         （``ProviderRegistry.resolve_for_new_session``），这里只管存。"""
@@ -706,13 +733,16 @@ class TaskStore:
             title=title,
             workdir=workdir,
             provider=provider or None,
+            # 选的模型 / 强度（2026-11-14），校验在调用方（models.check_choice）。
+            model=model or None,
+            effort=effort or None,
             # 建的时候就给了名字 = 用户起的，概括出来的标题不去顶它（2026-11-08）。
             title_source=SOURCE_USER if title else None,
         )
         with self._write() as conn:
             self._insert_session(conn, session)
         log.info("新建会话", session=session.id, workdir=workdir, title=title,
-                 provider=session.provider or "claude")
+                 provider=session.provider or "claude", model=session.model, effort=session.effort)
         return session
 
     def get_session(self, session_id: str) -> Session:
@@ -1424,6 +1454,9 @@ _MUTABLE_SESSION_FIELDS = frozenset(
         "archived_at",
         "pinned_at",
         "title_source",
+        # 会话里换模型 / 强度（2026-11-14）。provider 不在这里：钉死的。
+        "model",
+        "effort",
     }
 )
 

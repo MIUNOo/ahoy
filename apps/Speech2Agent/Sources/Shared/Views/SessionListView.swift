@@ -13,6 +13,10 @@ struct SessionListView: View {
     @State private var newWorkdir = ""
     /// 新会话钉哪家 AI 接口（2026-11-05）。打开「新会话」时设成服务端的默认那家。
     @State private var newProvider = ProviderMenu.claude
+    /// 新会话的模型 / 强度（2026-11-14）。空 = 还没拿到列表，等 `models` 帧来了再填默认的。
+    @State private var newModel = ""
+    @State private var newCustomModel = ""
+    @State private var newEffort: String?
     @State private var openedSessionID: String?
     @State private var showPairingGuide = false
     /// 忙着 / 正在通话的会话归档前那个确认框（`ArchiveGuard`）。
@@ -75,6 +79,8 @@ struct SessionListView: View {
                     newProvider = model.providerMenu?.initialSelection ?? ProviderMenu.claude
                     // 再问一次：Mac 上可能刚填了一家的 Key。回来了选择器跟着变。
                     model.requestProviders()
+                    resetModelPick()
+                    model.requestModels(provider: chosenProvider, force: true)
                     showNewSession = true
                 } label: {
                     Label("新会话", systemImage: "plus")
@@ -100,7 +106,15 @@ struct SessionListView: View {
             if configured { showPairingGuide = false }
         }
         #endif
-        .sheet(isPresented: $showNewSession) { newSessionSheet }
+        // 新会话页只吃值、套 `.equatable()`（2026-11-14）：通话还挂着时（离开会话页不挂断）
+        // 这一页每 0.25 秒重画，不隔开的话打开着的「AI」/「模型」/「强度」下拉会跟着闪。
+        .sheet(isPresented: $showNewSession) {
+            NewSessionSheet(model: model, store: model.modelStore, providerMenu: model.providerMenu,
+                            isPresented: $showNewSession, workdir: $newWorkdir, provider: $newProvider,
+                            modelPick: $newModel, customModel: $newCustomModel, effort: $newEffort,
+                            openedSessionID: $openedSessionID)
+                .equatable()
+        }
     }
 
     private var list: some View {
@@ -317,58 +331,157 @@ struct SessionListView: View {
         .background(.bar)
     }
 
-    private var newSessionSheet: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("新会话").font(.title3).bold()
-            Text("项目目录").font(.caption).foregroundStyle(.secondary)
-            TextField("留空 = 服务端的当前项目目录", text: $newWorkdir)
-                .textFieldStyle(.roundedBorder)
-                #if os(iOS)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                #endif
-            Text("会话固定一个目录，受 task-server 的 ALLOWED_DIRS 约束。")
-                .font(.caption2).foregroundStyle(.secondary)
-            // 选 AI 接口（2026-11-05）：只列 Mac 上填好了 Key 的。只有 Claude 一家时不出来。
-            if let menu = model.providerMenu, menu.showsPicker {
-                Text("AI").font(.caption).foregroundStyle(.secondary)
-                Picker("AI", selection: $newProvider) {
-                    ForEach(menu.choices) { choice in
-                        Text(choice.name).tag(choice.id)
+    /// 新会话会钉在哪家：选择器出来了就是选的那家，没出来就是服务端的默认那家。
+    private var chosenProvider: String {
+        if let menu = model.providerMenu, menu.showsPicker { return newProvider }
+        return model.providerMenu?.initialSelection ?? ProviderMenu.claude
+    }
+
+    private func resetModelPick() {
+        newModel = ""
+        newCustomModel = ""
+        newEffort = nil
+    }
+}
+
+/// 新会话页（2026-11-14 从 `SessionListView` 里拆出来）。外面这层只吃值、套 `.equatable()`：
+/// 通话还挂着时（离开会话页不挂断）列表页会跟着 `AppModel` 一直重画，不隔开的话这一页也跟着重建。
+/// 模型列表在里面那层盯 `ModelMenuStore`；`model` 只拿来发帧，不订阅。
+private struct NewSessionSheet: View, Equatable {
+    let model: AppModel
+    let store: ModelMenuStore
+    let providerMenu: ProviderMenu?
+    @Binding var isPresented: Bool
+    @Binding var workdir: String
+    @Binding var provider: String
+    @Binding var modelPick: String
+    @Binding var customModel: String
+    @Binding var effort: String?
+    @Binding var openedSessionID: String?
+
+    nonisolated static func == (lhs: NewSessionSheet, rhs: NewSessionSheet) -> Bool {
+        lhs.model === rhs.model && lhs.store === rhs.store && lhs.providerMenu == rhs.providerMenu
+            && lhs.isPresented == rhs.isPresented && lhs.workdir == rhs.workdir && lhs.provider == rhs.provider
+            && lhs.modelPick == rhs.modelPick && lhs.customModel == rhs.customModel && lhs.effort == rhs.effort
+            && lhs.openedSessionID == rhs.openedSessionID
+    }
+
+    var body: some View {
+        NewSessionForm(model: model, store: store, providerMenu: providerMenu, isPresented: $isPresented,
+                       workdir: $workdir, provider: $provider, modelPick: $modelPick, customModel: $customModel,
+                       effort: $effort, openedSessionID: $openedSessionID)
+    }
+}
+
+/// 新会话页的表单（2026-11-14 改成 Form）。「AI」「模型」在 iPhone 上是点进去的一页列表
+/// （`.navigationLink`），不是弹出菜单：弹出菜单在页面重画时会闪。
+private struct NewSessionForm: View {
+    let model: AppModel
+    @ObservedObject var store: ModelMenuStore
+    let providerMenu: ProviderMenu?
+    @Binding var isPresented: Bool
+    @Binding var workdir: String
+    @Binding var provider: String
+    @Binding var modelPick: String
+    @Binding var customModel: String
+    @Binding var effort: String?
+    @Binding var openedSessionID: String?
+
+    /// 新会话会钉在哪家：选择器出来了就是选的那家，没出来就是服务端的默认那家。
+    private var chosenProvider: String {
+        if let menu = providerMenu, menu.showsPicker { return provider }
+        return providerMenu?.initialSelection ?? ProviderMenu.claude
+    }
+
+    private func resetModelPick() {
+        modelPick = ""
+        customModel = ""
+        effort = nil
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextField("留空 = 服务端的当前项目目录", text: $workdir)
+                        #if os(iOS)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        #endif
+                } header: {
+                    Text("项目目录")
+                } footer: {
+                    Text("会话固定一个目录，受 task-server 的 ALLOWED_DIRS 约束。")
+                }
+                // 选 AI 接口（2026-11-05）：只列 Mac 上填好了 Key 的。只有 Claude 一家时不出来。
+                if let menu = providerMenu, menu.showsPicker {
+                    Section {
+                        Picker("AI", selection: $provider) {
+                            ForEach(menu.choices) { choice in
+                                Text(choice.name).tag(choice.id)
+                            }
+                        }
+                        .choicePickerStyle()
+                        .onChange(of: menu) { _, menu in
+                            if !menu.choices.contains(where: { $0.id == provider }) {
+                                provider = menu.initialSelection
+                            }
+                        }
+                        .onChange(of: provider) { _, provider in
+                            // 换了一家：模型 / 强度回到那家的默认，列表现问。
+                            resetModelPick()
+                            model.requestModels(provider: provider)
+                        }
+                    } footer: {
+                        Text("AI 建好之后不能换；模型和强度在会话里也能改。Key 在 Mac 控制台「…」›「AI 接口」里填。")
                     }
                 }
-                .labelsHidden()
-                .pickerStyle(.menu)
-                .onChange(of: menu) { _, menu in
-                    if !menu.choices.contains(where: { $0.id == newProvider }) {
-                        newProvider = menu.initialSelection
-                    }
+                // 选模型和强度（2026-11-14）。老网关不回 `models`：这两栏不出来，照旧用默认。
+                if let menu = store.menus[chosenProvider] {
+                    ModelEffortFields(menu: menu, model: $modelPick, customModel: $customModel, effort: $effort)
                 }
-                Text("建好之后不能换；要换就再开一个会话。Key 在 Mac 控制台「…」›「AI 接口」里填。")
-                    .font(.caption2).foregroundStyle(.secondary)
             }
-            Spacer()
-            HStack {
-                Button("取消") { showNewSession = false }
-                Spacer()
-                Button("创建") {
-                    model.openNew(workdir: newWorkdir,
-                                  provider: model.providerMenu?.providerToSend(selected: newProvider))
-                    showNewSession = false
-                    // 服务端会回一帧 bound 的 session_event 带上真 id；
-                    // 这里先用占位值把页面推出去，进去之后再对齐。
-                    openedSessionID = "new"
+            .formStyle(.grouped)
+            .navigationTitle("新会话")
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { isPresented = false }
                 }
-                .keyboardShortcut(.defaultAction)
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("创建") { create() }
+                        .keyboardShortcut(.defaultAction)
+                }
             }
         }
-        .padding(20)
         #if os(macOS)
-        .frame(minWidth: 420, minHeight: model.providerMenu?.showsPicker == true ? 320 : 240)
+        .frame(minWidth: 420, minHeight: providerMenu?.showsPicker == true ? 460 : 380)
+        #endif
+    }
+
+    private func create() {
+        let menu = store.menus[chosenProvider]
+        let modelID = modelPick == ModelMenu.customTag ? customModel : modelPick
+        model.openNew(workdir: workdir,
+                      provider: providerMenu?.providerToSend(selected: provider),
+                      model: ModelPick.modelToSend(menu: menu, selected: modelPick, custom: customModel),
+                      effort: ModelPick.effortToSend(menu: menu, modelID: modelID, selected: effort))
+        isPresented = false
+        // 服务端会回一帧 bound 的 session_event 带上真 id；
+        // 这里先用占位值把页面推出去，进去之后再对齐。
+        openedSessionID = "new"
+    }
+}
+
+private extension View {
+    /// 选项多的选择器：iPhone 上点进去一页列表，Mac 上照旧下拉（2026-11-14）。
+    @ViewBuilder func choicePickerStyle() -> some View {
+        #if os(iOS)
+        pickerStyle(.navigationLink)
         #else
-        // iPhone 屏宽只有 390 上下：minWidth 420 会把整页撑出屏幕、左右各切掉一截
-        // （2026-11-08）。手机上铺满就行。
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        pickerStyle(.menu)
         #endif
     }
 }
@@ -416,5 +529,70 @@ struct SessionOpBars: View {
         .padding(.bottom, (model.archiveUndo != nil || model.sessionOpNotice != nil) ? 8 : 0)
         .animation(.default, value: model.archiveUndo)
         .animation(.default, value: model.sessionOpNotice)
+    }
+}
+
+/// 「模型」「强度」两栏（2026-11-14，新建会话页用，放在 Form 里）。`model` 空 = 还没选过：取这家的
+/// 默认模型和它的默认档。列表最后是「自定义…」，选了下面出一个输入框。这个模型没有强度这回事就不出「强度」那一栏。
+struct ModelEffortFields: View {
+    let menu: ModelMenu
+    @Binding var model: String
+    @Binding var customModel: String
+    @Binding var effort: String?
+
+    private var modelID: String { model == ModelMenu.customTag ? customModel.trimmingCharacters(in: .whitespaces) : model }
+
+    var body: some View {
+        Group {
+            Section("模型") {
+                Picker("模型", selection: $model) {
+                    ForEach(menu.models) { choice in
+                        Text(choice.id == menu.defaultModel ? "\(choice.name)（默认）" : choice.name).tag(choice.id)
+                    }
+                    Text("自定义…").tag(ModelMenu.customTag)
+                }
+                .choicePickerStyle()
+                if model == ModelMenu.customTag {
+                    TextField("模型名，比如 \(menu.defaultModel.isEmpty ? "model-name" : menu.defaultModel)", text: $customModel)
+                        .font(.body.monospaced())
+                        #if os(iOS)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        #endif
+                }
+            }
+            let efforts = menu.efforts(for: modelID)
+            if !efforts.isEmpty {
+                Section {
+                    Picker("强度", selection: $effort) {
+                        if menu.offersDefaultEffort(for: modelID) {
+                            Text("默认").tag(String?.none)
+                        }
+                        ForEach(efforts) { option in
+                            Text(option.label).tag(String?.some(option.id))
+                        }
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                } header: {
+                    Text("强度")
+                } footer: {
+                    Text("越高想得越久、越贵；一般干活「中」或「高」就够。")
+                }
+            }
+        }
+        .onAppear { fillDefaults() }
+        .onChange(of: menu) { _, _ in fillDefaults() }
+        .onChange(of: model) { _, _ in
+            // 换了模型：强度回到它的默认档（新模型可能没有原来那档）。
+            effort = menu.initialEffort(for: modelID)
+        }
+    }
+
+    private func fillDefaults() {
+        if model.isEmpty || (model != ModelMenu.customTag && menu.model(model) == nil) {
+            model = menu.initialModel
+            effort = menu.initialEffort(for: model)
+        }
     }
 }

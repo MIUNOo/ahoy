@@ -38,9 +38,16 @@ enum ClientFrame: Equatable {
     case hotkey(key: String)
     /// 绑定这条连接的当前 agent 会话。`sessionID` 可以是具体 id、`"new"`、`"latest"`。
     /// `provider`（2026-11-05）：`"new"` 时新会话钉哪家 AI 接口；nil = 不带（服务端用默认那家）。
-    case sessionOpen(sessionID: String, afterSeq: Int, workdir: String?, provider: String? = nil)
+    /// `model` / `effort`（2026-11-14）：`"new"` 时选的模型和强度；nil = 那家的默认。
+    case sessionOpen(sessionID: String, afterSeq: Int, workdir: String?, provider: String? = nil,
+                     model: String? = nil, effort: String? = nil)
     /// 问一句新建会话页能选哪几家 AI 接口（2026-11-05）。网关回 `providers`；老网关不认，不回。
     case providersFetch
+    /// 问一句这家有哪些模型、每个有哪几档强度（2026-11-14）。网关回 `models`；老网关不认，不回。
+    case modelsFetch(provider: String)
+    /// 会话里换模型 / 强度（2026-11-14）。**整份**：nil = 回到默认。网关回 `session_op {op: "model"}`，
+    /// 成功时还有 `session_event`（所有设备的胶囊一起变）。从下一句起生效。
+    case sessionModel(sessionID: String, model: String?, effort: String?)
     /// 退出会话页：解绑，服务端停推该会话的 transcript。**不断连接** ——
     /// 列表页还要靠这条连接收别的会话的状态变化。
     case sessionClose
@@ -147,7 +154,7 @@ enum ClientFrame: Equatable {
             return ["type": .string("talk_interrupt")]
         case .hotkey(let key):
             return ["type": .string("hotkey"), "key": .string(key)]
-        case .sessionOpen(let sessionID, let afterSeq, let workdir, let provider):
+        case .sessionOpen(let sessionID, let afterSeq, let workdir, let provider, let model, let effort):
             var fields: [String: JSONValue] = [
                 "type": .string("session_open"),
                 "session_id": .string(sessionID),
@@ -155,9 +162,20 @@ enum ClientFrame: Equatable {
             ]
             if let workdir, !workdir.isEmpty { fields["workdir"] = .string(workdir) }
             if let provider, !provider.isEmpty { fields["provider"] = .string(provider) }
+            if let model, !model.isEmpty { fields["model"] = .string(model) }
+            if let effort, !effort.isEmpty { fields["effort"] = .string(effort) }
             return fields
         case .providersFetch:
             return ["type": .string("providers_fetch")]
+        case .modelsFetch(let provider):
+            return ["type": .string("models_fetch"), "provider": .string(provider)]
+        case .sessionModel(let sessionID, let model, let effort):
+            return [
+                "type": .string("session_model"),
+                "session_id": .string(sessionID),
+                "model": model.flatMap { $0.isEmpty ? nil : JSONValue.string($0) } ?? .null,
+                "effort": effort.flatMap { $0.isEmpty ? nil : JSONValue.string($0) } ?? .null,
+            ]
         case .sessionClose:
             return ["type": .string("session_close")]
         case .permission(let requestID, let decision):

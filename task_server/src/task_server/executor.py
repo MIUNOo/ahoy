@@ -56,6 +56,7 @@ from .providers import (
     ProviderError,
     ProviderRegistry,
     describe_failure,
+    explain_failure,
 )
 from .policy import (
     ExecutionPolicy,
@@ -72,6 +73,7 @@ from .runner import (
     ToolRequest,
     run_task,
 )
+from .models import ModelCatalog, session_model_view
 from .runtime_state import AutoMode, PlanMode
 from .store import (
     SOURCE_AI,
@@ -270,6 +272,9 @@ class TaskExecutor:
         # 这一轮跑在哪家第三方接口上（Claude 的不记）。收场时据此把报错改成
         # 「DeepSeek 出错了：Key 不对」这种人话。
         self._task_providers: dict[str, Provider] = {}
+        # Claude 会话这一轮用的是会话里选的模型（2026-11-14）：它不认时报「Claude 出错了：
+        # 它不认模型名 X」。task_id → 模型名。
+        self._task_claude_models: dict[str, str] = {}
         # 哪些文件的改动只报行数、不给看内容（见 diffs.SensitiveRules）。
         self._sensitive = sensitive or SensitiveRules()
         self._auto = auto_mode or AutoMode()
@@ -280,6 +285,8 @@ class TaskExecutor:
         # Codex（2026-11-14）：会话钉在 kind=codex 的接口上时，这一轮走 codex_runner。
         self._codex_bin = codex_bin
         self._task_model = task_model
+        # 选模型和强度（2026-11-14）：每家有哪些模型（在线 + 缓存 + 内置）。
+        self._models = ModelCatalog(self._providers, task_model=task_model)
         self._timeout = timeout_seconds
         self._permission_timeout = permission_timeout
         self._announce = announcer
@@ -318,6 +325,10 @@ class TaskExecutor:
     @property
     def providers(self) -> ProviderRegistry:
         return self._providers
+
+    @property
+    def models(self) -> ModelCatalog:
+        return self._models
 
     @property
     def active_tasks(self) -> list[Task]:
@@ -469,13 +480,18 @@ class TaskExecutor:
         extra: dict = {}
         # 多接口（2026-11-05）：会话钉在第三方接口上时，这一轮的 env / 模型换成那家的。
         # Claude（含老会话）什么都不加——和以前一模一样地调 run_task。
-        provider_id = self._session_provider(task)
-        model = self._task_model
+        provider_id, chosen_model, effort = self._session_choice(task)
+        model = chosen_model or self._task_model
         provider: Provider | None = None
         launch = None
+        if effort:
+            # 选模型和强度（2026-11-14）：只在选了时才带，没选和以前一模一样。
+            extra["effort"] = effort
+        if provider_id == CLAUDE and chosen_model:
+            self._task_claude_models[task.id] = chosen_model
         if provider_id != CLAUDE:
             try:
-                launch = await asyncio.to_thread(self._providers.launch, provider_id)
+                launch = await asyncio.to_thread(self._providers.launch, provider_id, chosen_model)
             except ProviderError as exc:
                 bound.warning("AI 接口用不了", provider=provider_id, error=str(exc))
                 self._stopping.pop(task.id, None)
@@ -488,7 +504,7 @@ class TaskExecutor:
             if provider.kind != KIND_CODEX:
                 extra["env"] = launch.env
             self._task_providers[task.id] = provider
-            bound.info("这一轮跑在第三方接口上", provider=provider.id, model=model)
+            bound.info("这一轮跑在第三方接口上", provider=provider.id, model=model, effort=effort)
         images = self._store.task_images(task.id)
         if images and provider is not None and not provider.vision:
             # 上传那一步已经拦过（api.upload_image），这里是兜底：图是在别处挂上的、
@@ -536,6 +552,7 @@ class TaskExecutor:
             bound.error("找不到 claude 可执行文件", error=str(exc))
             self._stopping.pop(task.id, None)
             self._task_providers.pop(task.id, None)
+            self._task_claude_models.pop(task.id, None)
             await self._fail_and_announce(task, str(exc))
             return
         finally:
@@ -715,6 +732,18 @@ class TaskExecutor:
             return None
         return await self._titles.generate(launch, instruction)
 
+    def _session_choice(self, task: Task) -> tuple[str, str | None, str | None]:
+        """这个任务的会话：钉在哪家、选了哪个模型、多大强度（后两个 None = 默认）。
+
+        每轮开跑时现读库：会话里改了模型 / 强度，下一句就用新的（2026-11-14）。"""
+        if not task.session_id:
+            return CLAUDE, None, None
+        try:
+            session = self._store.get_session(task.session_id)
+        except SessionNotFound:
+            return CLAUDE, None, None
+        return session.provider or CLAUDE, session.model, session.effort
+
     def _session_provider(self, task: Task) -> str:
         """这个任务的会话钉在哪家接口上。没会话 / 老会话 = Claude。"""
         if not task.session_id:
@@ -809,9 +838,19 @@ class TaskExecutor:
                 pending_permissions=permissions.get(s.id, 0),
                 unread_reports=unread.get(s.id, 0),
                 provider_name=self._providers.name_of(s.provider),
+                model_view=self.session_model_view(s),
             )
             for s in sessions
         ]
+
+    def session_model_view(self, session: Session) -> dict:
+        """会话页顶上那颗胶囊（2026-11-14）。不起进程、不碰钥匙串。"""
+        return session_model_view(
+            session.provider,
+            session.model,
+            session.effort,
+            default_model=self._models.default_model(session.provider),
+        )
 
     def session_payload(self, session: Session) -> dict:
         """单个会话的线上表示。SSE 推送和 HTTP 单条响应共用。"""
@@ -1040,6 +1079,7 @@ class TaskExecutor:
         self._resume_running(task.id)
 
         provider = self._task_providers.pop(task.id, None)
+        claude_model = self._task_claude_models.pop(task.id, None)
         reason = self._stopping.pop(task.id, None)
         if reason is not None:
             updated = self._settle_user_stop(task, result, reason)
@@ -1064,6 +1104,9 @@ class TaskExecutor:
             if provider is not None and not result.timed_out:
                 # 第三方接口出的错（Key 不对、余额不足、模型名不认）：说清楚是哪家、为什么。
                 error = describe_failure(provider, error)
+            elif claude_model and not result.timed_out and explain_failure(error) == "它不认这个模型名":
+                # Claude 会话里选的模型它不认（2026-11-14）：别只甩一句英文。
+                error = f"Claude 出错了：它不认模型名 {claude_model}，换一个试试"
             updated = self._finish_failed(task, error, result)
         else:
             announcement = build_announcement(

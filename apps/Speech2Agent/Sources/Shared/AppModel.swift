@@ -325,6 +325,17 @@ final class AppModel: ObservableObject {
     private var desiredProvider: String?
     /// 新建会话页能选哪几家 AI 接口（网关 `providers` 帧）。nil = 还没问到 / 老网关不回。
     @Published private(set) var providerMenu: ProviderMenu?
+    /// 新会话选的模型 / 强度（2026-11-14）。和 `desiredProvider` 一样，绑上了就清。
+    private var desiredModel: String?
+    private var desiredEffort: String?
+    /// 每家的模型列表（网关 `models` 帧，按 provider id 存）。没有 = 还没问到 / 老网关不回。
+    /// 装在自己的小盒子里（2026-11-14）：换模型那一页只盯它，不盯 `AppModel`。
+    let modelStore = ModelMenuStore()
+    var modelMenus: [String: ModelMenu] { modelStore.menus }
+    private var modelFetchGate = ModelFetchGate()
+    /// 会话页胶囊下面那一句（「下一句起用 …」/ 换失败的原因），几秒后自己消失。
+    @Published private(set) var modelNotice: String?
+    private var modelNoticeTimer: Task<Void, Never>?
     /// 记过「第一个下行音频帧」那一行没有。
     private var loggedFirstAudio = false
     /// 「接听 → 服务端念稿 → 出声 → 收线」这条路走到哪了（M7）。
@@ -365,7 +376,9 @@ final class AppModel: ObservableObject {
     }()
     /// 会话页上那行小字：按住说话时 / 通话中，麦克风此刻已经送出多少帧、峰值多少
     /// （2026-09-28）。空串 = 不显示。只在按住或通话时刷新，其余时间不占地方。
-    @Published private(set) var uplinkMeter = ""
+    /// 每 0.25 秒变一次，**不能**挂在 `AppModel` 的 `@Published` 上（2026-11-14）：那样整个会话页
+    /// 连同工具栏、打开着的菜单每秒重建 4 次（「通话时点开换模型一直闪」）。只有那一行小字盯它。
+    let uplinkMeter = UplinkMeterText()
     private var uplinkMeterTask: Task<Void, Never>?
     /// 这一次按住说话是什么时候按下的。松开时用它算出「按了多少毫秒」，
     /// 和 `audio.talkTally` 一起打成一行可核对的账（见 `stopTalking()`）。
@@ -1126,8 +1139,10 @@ final class AppModel: ObservableObject {
         AppLog.info("绑定会话 \(sessionID)，after_seq=\(lastSeq)")
         // 重连、以及 `-autoOpenSession` 冷启动直达会话，都从这里进会话页。
         audio.startInput()
+        let isNew = sessionID == "new"
         client.send(.sessionOpen(sessionID: sessionID, afterSeq: lastSeq, workdir: desiredWorkdir,
-                                 provider: sessionID == "new" ? desiredProvider : nil))
+                                 provider: isNew ? desiredProvider : nil,
+                                 model: isNew ? desiredModel : nil, effort: isNew ? desiredEffort : nil))
     }
 
     /// 问一次新建会话页能选哪几家 AI 接口（2026-11-05）。连上时问一次、打开「新会话」时再问一次
@@ -1135,6 +1150,35 @@ final class AppModel: ObservableObject {
     func requestProviders() {
         guard client.isOpen else { return }
         client.send(.providersFetch)
+    }
+
+    /// 问一次这家有哪些模型（2026-11-14）。新建会话页换了 AI、会话页胶囊出来时问。
+    /// 过 `modelFetchGate`：正在问的不重问，10 分钟内问到过的不再问（新建会话页点「+」时
+    /// `force`，Mac 上可能刚改了默认模型）。
+    func requestModels(provider: String, force: Bool = false) {
+        guard client.isOpen, !provider.isEmpty,
+              modelFetchGate.shouldSend(provider: provider, now: ProcessInfo.processInfo.systemUptime, force: force)
+        else { return }
+        client.send(.modelsFetch(provider: provider))
+    }
+
+    /// 会话里换模型 / 强度（2026-11-14）。**整份**：nil = 回到默认。正在跑的那一轮不受影响。
+    func changeModel(sessionID: String, model: String?, effort: String?) {
+        guard connection == .connected, client.send(.sessionModel(sessionID: sessionID, model: model, effort: effort)) else {
+            showModelNotice("没连上 Mac，换不了")
+            return
+        }
+        AppLog.info("会话 \(sessionID) 换模型 / 强度：\(model ?? "默认") / \(effort ?? "默认")")
+    }
+
+    private func showModelNotice(_ text: String) {
+        modelNotice = text
+        modelNoticeTimer?.cancel()
+        modelNoticeTimer = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(4))
+            guard !Task.isCancelled else { return }
+            self?.modelNotice = nil
+        }
     }
 
     // ── 进出会话 ────────────────────────────────────────
@@ -1145,13 +1189,15 @@ final class AppModel: ObservableObject {
 
     /// 新建会话。`workdir` 留空 = 服务端自己选（它的当前项目目录）。
     /// `provider`（2026-11-05）：钉哪家 AI 接口；nil = 服务端的默认那家。
-    func openNew(workdir: String, provider: String? = nil) {
+    /// `model` / `effort`（2026-11-14）：选的模型和强度；nil = 那家的默认。
+    func openNew(workdir: String, provider: String? = nil, model: String? = nil, effort: String? = nil) {
         let dir = workdir.trimmingCharacters(in: .whitespaces)
         enterSession(id: "new", workdir: dir.isEmpty ? nil : (dir as NSString).expandingTildeInPath,
-                     resetTranscript: true, provider: provider)
+                     resetTranscript: true, provider: provider, model: model, effort: effort)
     }
 
-    private func enterSession(id: String, workdir: String?, resetTranscript: Bool, provider: String? = nil) {
+    private func enterSession(id: String, workdir: String?, resetTranscript: Bool, provider: String? = nil,
+                              model: String? = nil, effort: String? = nil) {
         if resetTranscript {
             items.removeAll()
             renderer.reset()
@@ -1162,11 +1208,14 @@ final class AppModel: ObservableObject {
         desiredSessionID = id
         desiredWorkdir = workdir
         desiredProvider = id == "new" ? provider : nil
+        desiredModel = id == "new" ? model : nil
+        desiredEffort = id == "new" ? effort : nil
         // 装麦克风要停一次引擎，所以放在发 session_open **之前**：服务端要
         // 等绑定成功才开始合成「你好，我在」，几百毫秒的 TTS 首包足够让这次
         // 重启落定，问候语不会被拦腰截断。
         audio.startInput()
-        client.send(.sessionOpen(sessionID: id, afterSeq: lastSeq, workdir: workdir, provider: desiredProvider))
+        client.send(.sessionOpen(sessionID: id, afterSeq: lastSeq, workdir: workdir, provider: desiredProvider,
+                                 model: desiredModel, effort: desiredEffort))
     }
 
     /// 退出会话页。**不断连接**：连接是 App 级的，断了就收不到别的会话的
@@ -1205,6 +1254,9 @@ final class AppModel: ObservableObject {
         desiredSessionID = nil
         desiredWorkdir = nil
         desiredProvider = nil
+        desiredModel = nil
+        desiredEffort = nil
+        modelNotice = nil
         // 托盘只在会话页上有意义；待发的图还在服务端挂着，回来时 `image_pending` 会再带回来。
         tray.bind(nil)
         uploadsInFlight.removeAll()
@@ -1558,7 +1610,7 @@ final class AppModel: ObservableObject {
     /// 按住 / 通话期间每 0.25 秒把 `audio.talkTally` 的「此刻音量」抄到 `uplinkMeter` 上。
     private func startUplinkMeter() {
         uplinkMeterTask?.cancel()
-        uplinkMeter = audio.talkTally.liveMeterText(now: ProcessInfo.processInfo.systemUptime)
+        uplinkMeter.text = audio.talkTally.liveMeterText(now: ProcessInfo.processInfo.systemUptime)
         uplinkMeterTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(250))
@@ -1566,7 +1618,7 @@ final class AppModel: ObservableObject {
                 // 显示「此刻」的音量（最近 300ms 的峰值），不是整段最大值——
                 // 后者大声说过一句就卡住不动，见 `TalkTally.peak`。
                 // 静音时不显示 dB（2026-10-13）：那是麦克风还在采的音量，不是在送的。
-                self.uplinkMeter = self.callMute.meter(
+                self.uplinkMeter.text = self.callMute.meter(
                     live: self.audio.talkTally.liveMeterText(now: ProcessInfo.processInfo.systemUptime)
                 )
             }
@@ -1576,7 +1628,7 @@ final class AppModel: ObservableObject {
     private func stopUplinkMeter() {
         uplinkMeterTask?.cancel()
         uplinkMeterTask = nil
-        uplinkMeter = ""
+        uplinkMeter.text = ""
     }
 
     /// 手势之外的那条收尾路径：不是用户抬的手，是我们替他松的。
@@ -1881,7 +1933,7 @@ final class AppModel: ObservableObject {
             // 先关闸再告诉网关：之后的帧一帧都不发；在路上的那几帧网关按「静音前」算。
             audio.setUplinkMuted(true)
             sendMuteFrame(true)
-            uplinkMeter = CallMuteState.meterText
+            uplinkMeter.text = CallMuteState.meterText
             asrPartial = ""
             // 5 秒上行体检暂停（静音时没音频、系统还可能压成全 0，判出来都是误报）。
             if !callCaptureVerified {
@@ -3047,6 +3099,17 @@ final class AppModel: ObservableObject {
             guard !id.isEmpty else { break }
             diffLoads[id] = load
             if case .failed(let message) = load { AppLog.warn("取 diff \(id) 失败：\(message)") }
+        case .sessionOp("model", let sessionID, let ok, let session, let message):
+            // 换模型 / 强度（2026-11-14）：不走置顶那套乐观更新——胶囊等服务端确认了才变
+            // （session_event 也会来一份）。
+            if ok, let session {
+                if boundSession?.id == session.id { boundSession = session }
+                showModelNotice("下一句起用 \(session.modelChipText ?? "新的设置")")
+                AppLog.info("会话 \(sessionID) 换好了：\(session.modelChipText ?? "-")")
+            } else {
+                showModelNotice(message ?? "没换成")
+                AppLog.warn("会话 \(sessionID) 换模型没成：\(message ?? "-")")
+            }
         case .sessionOp(let op, let sessionID, let ok, let session, let message):
             if let notice = book.finish(op: op, sessionID: sessionID, ok: ok, session: session, message: message) {
                 AppLog.warn("会话操作 \(op) \(sessionID) 失败，已回滚：\(notice)")
@@ -3079,6 +3142,11 @@ final class AppModel: ObservableObject {
             tray.reconcile(sessionID: sessionID, images: list)
         case .image(let result):
             images.receive(result)
+        case .models(let menu):
+            modelFetchGate.received(provider: menu.provider, now: ProcessInfo.processInfo.systemUptime)
+            // 一样的就不写：写了 = `objectWillChange` 一次，整页（连同打开着的菜单）重画。
+            if modelStore.menus[menu.provider] != menu { modelStore.menus[menu.provider] = menu }
+            AppLog.info("\(menu.provider) 的模型：\(menu.models.count) 个（\(menu.source)），默认 \(menu.defaultModel)")
         case .providers(let menu):
             providerMenu = menu
             AppLog.info("可选的 AI 接口：\(menu.choices.map(\.id).joined(separator: ", "))（默认 \(menu.defaultID)）")
@@ -3115,6 +3183,8 @@ final class AppModel: ObservableObject {
         desiredSessionID = session.id
         desiredWorkdir = nil
         desiredProvider = nil
+        desiredModel = nil
+        desiredEffort = nil
         AppLog.info("已绑定会话 \(session.id) \(session.displayTitle) \(session.workdir)")
         claimPendingRequests()
         #if DEBUG
@@ -3259,3 +3329,22 @@ final class AppModel: ObservableObject {
         }
     }
 }
+
+/// 会话页那行麦克风小字的盒子（2026-11-14，从 `AppModel` 的 `@Published` 里搬出来，见 `uplinkMeter`）。
+/// 一样的字不写，省一次重画。
+@MainActor
+final class UplinkMeterText: ObservableObject {
+    @Published private(set) var value = ""
+    var text: String {
+        get { value }
+        set { if value != newValue { value = newValue } }
+    }
+}
+
+/// 每家的模型列表（2026-11-14，网关 `models` 帧）。从 `AppModel` 里单拎出来：换模型那一页 /
+/// 新建会话页只盯这个，通话时 `AppModel` 怎么变都碰不到它们。
+@MainActor
+final class ModelMenuStore: ObservableObject {
+    @Published var menus: [String: ModelMenu] = [:]
+}
+

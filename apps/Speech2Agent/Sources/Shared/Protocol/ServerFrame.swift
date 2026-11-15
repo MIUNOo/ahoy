@@ -70,6 +70,8 @@ enum ServerFrame: Equatable {
     case image(ImageFetchResult)
     /// 答 `providers_fetch`（2026-11-05）：新建会话页能选哪几家 AI 接口、默认哪家。没有 Key。
     case providers(ProviderMenu)
+    /// 答 `models_fetch`（2026-11-14）：这家有哪些模型、每个有哪几档强度。
+    case models(ModelMenu)
     case unknown(type: String)
 
     /// 鉴权失败那帧 error 的 `code`。和服务端 `ws_server.ERROR_CODE_UNAUTHORIZED` 一字不差。
@@ -181,6 +183,8 @@ enum ServerFrame: Equatable {
         case "providers":
             // 平铺的（`send_text("providers", **data)`）。
             return .providers(ProviderMenu(json: root))
+        case "models":
+            return .models(ModelMenu(json: root))
         case "error":
             if str("code") == unauthorizedCode {
                 return .unauthorized(message: str("message"))
@@ -225,6 +229,7 @@ extension ServerFrame {
         case .imagePending: return "image_pending"
         case .image: return "image"
         case .providers: return "providers"
+        case .models: return "models"
         case .unknown(let type): return "unknown(\(type))"
         }
     }

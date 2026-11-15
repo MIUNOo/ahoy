@@ -633,3 +633,31 @@ async def test_live_codex_says_hi(tmp_path):
     )
     assert result.ok, result.error
     assert result.session_id and result.result_text.strip()
+
+
+# ── 选模型和强度（2026-11-14）──────────────────────────
+
+
+class TestModelAndEffort:
+    async def test_effort_goes_into_turn_start(self, fake_codex, policy):
+        binary, script, received = fake_codex
+        script({"turns": [[message("好了")]]})
+        result = await go(binary, policy, Recorder(), task_model="gpt-6-sol", effort="ultra")
+        assert result.ok
+        turn = sent(received(), "turn/start")[0]
+        assert turn["model"] == "gpt-6-sol" and turn["effort"] == "ultra"
+
+    async def test_no_effort_no_field(self, fake_codex, policy):
+        binary, script, received = fake_codex
+        script({"turns": [[message("好了")]]})
+        await go(binary, policy, Recorder())
+        assert "effort" not in sent(received(), "turn/start")[0]
+
+    async def test_list_models_from_app_server(self, fake_codex):
+        binary, script, _ = fake_codex
+        script({"models": [{"id": "gpt-a", "model": "gpt-a", "isDefault": True, "hidden": False,
+                            "displayName": "A", "defaultReasoningEffort": "low",
+                            "supportedReasoningEfforts": [{"reasoningEffort": "low", "description": ""}]}]})
+        reg = ProviderRegistry(None, MemoryKeys(), codex_login=FixedLogin("chatgpt"))
+        rows = await codex_runner.list_codex_models(reg.launch(CODEX), codex_bin=binary)
+        assert [r["id"] for r in rows] == ["gpt-a"]

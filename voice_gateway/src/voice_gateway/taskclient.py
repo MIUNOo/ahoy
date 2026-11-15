@@ -107,6 +107,14 @@ class AgentSession:
     # 就不带这两个键，App 那一行不显示接口名。
     provider: str | None = None
     provider_name: str | None = None
+    # 模型和强度（2026-11-14，选模型和强度）。老 task-server 不报 = model 为 None，转给 App
+    # 时就不带这几个键，会话页顶上不出那颗胶囊。
+    model: str | None = None
+    model_label: str = ""
+    model_custom: bool = False
+    effort: str | None = None
+    effort_label: str = ""
+    effort_supported: bool = False
 
     @classmethod
     def of(cls, row: dict) -> AgentSession:
@@ -123,6 +131,12 @@ class AgentSession:
             unread_reports=int(row.get("unread_reports") or 0),
             provider=row.get("provider") or None,
             provider_name=row.get("provider_name") or None,
+            model=row.get("model") or None,
+            model_label=str(row.get("model_label") or ""),
+            model_custom=bool(row.get("model_custom")),
+            effort=row.get("effort") or None,
+            effort_label=str(row.get("effort_label") or ""),
+            effort_supported=bool(row.get("effort_supported")),
         )
 
     def as_dict(self) -> dict:
@@ -140,6 +154,13 @@ class AgentSession:
         if self.provider:
             row["provider"] = self.provider
             row["provider_name"] = self.provider_name or self.provider
+        if self.model:
+            row["model"] = self.model
+            row["model_label"] = self.model_label or self.model
+            row["model_custom"] = self.model_custom
+            row["effort"] = self.effort
+            row["effort_label"] = self.effort_label
+            row["effort_supported"] = self.effort_supported
         return row
 
 
@@ -276,6 +297,18 @@ class TaskClient:
             )
         return response.json()
 
+    async def _put(self, path: str, **kwargs) -> dict:
+        try:
+            response = await self._http.put(path, **kwargs)
+        except httpx.HTTPError as exc:
+            raise TaskServerError(f"PUT {path} 失败：{exc}") from exc
+        if response.status_code >= 400:
+            raise TaskServerError(
+                f"PUT {path} 返回 {response.status_code}：{response.text[:200]}",
+                status_code=response.status_code,
+            )
+        return response.json()
+
     async def _delete(self, path: str) -> dict:
         try:
             response = await self._http.delete(path)
@@ -331,15 +364,26 @@ class TaskClient:
         return [AgentSession.of(row) for row in rows]  # type: ignore[union-attr]
 
     async def create_agent_session(
-        self, workdir: str | None = None, title: str = "", provider: str | None = None
+        self,
+        workdir: str | None = None,
+        title: str = "",
+        provider: str | None = None,
+        model: str | None = None,
+        effort: str | None = None,
     ) -> AgentSession:
         """``provider``（2026-11-05）：新会话钉哪家 AI 接口；不带 = task-server 的默认那家。
-        没填好 Key 的 task-server 回 422，``detail`` 是一句中文。"""
+        没填好 Key 的 task-server 回 422，``detail`` 是一句中文。
+
+        ``model`` / ``effort``（2026-11-14）：选的模型和强度，不带 = 那家的默认。"""
         payload: dict[str, Any] = {"title": title}
         if workdir:
             payload["workdir"] = workdir
         if provider:
             payload["provider"] = provider
+        if model:
+            payload["model"] = model
+        if effort:
+            payload["effort"] = effort
         return AgentSession.of(await self._post("/sessions", json=payload))
 
     async def available_providers(self) -> dict:
@@ -362,6 +406,54 @@ class TaskClient:
         ]
         default = data.get("default") if isinstance(data, dict) else None
         return {"default": str(default or "claude"), "providers": providers}
+
+    async def provider_models(self, provider: str) -> dict:
+        """这家有哪些模型、每个有哪几档强度（``GET /providers/{id}/models``，2026-11-14）。
+
+        老 task-server 没有这个接口（404）→ 空列表：App 只给「自定义…」。"""
+        try:
+            data = await self._get(f"/providers/{provider}/models")
+        except TaskServerError as exc:
+            if exc.status_code == 404:
+                return {"provider": provider, "default_model": "", "source": "none", "effort": False, "models": []}
+            raise
+        if not isinstance(data, dict):
+            data = {}
+        models = []
+        for r in data.get("models") or []:
+            if not isinstance(r, dict) or not r.get("id"):
+                continue
+            efforts = [
+                {"id": str(e["id"]), "label": str(e.get("label") or e["id"])}
+                for e in r.get("efforts") or []
+                if isinstance(e, dict) and e.get("id")
+            ]
+            row: dict[str, Any] = {
+                "id": str(r["id"]),
+                "name": str(r.get("name") or r["id"]),
+                "efforts": efforts,
+                "default_effort": r.get("default_effort") or None,
+            }
+            if isinstance(r.get("vision"), bool):
+                row["vision"] = r["vision"]
+            models.append(row)
+        return {
+            "provider": str(data.get("provider") or provider),
+            "default_model": str(data.get("default_model") or ""),
+            "source": str(data.get("source") or "builtin"),
+            "effort": bool(data.get("effort")),
+            "models": models,
+        }
+
+    async def set_agent_session_model(
+        self, agent_session_id: str, model: str | None, effort: str | None
+    ) -> AgentSession:
+        """会话里换模型 / 强度（``PUT /sessions/{id}/model``，2026-11-14）。空 = 回到默认。"""
+        return AgentSession.of(
+            await self._put(
+                f"/sessions/{agent_session_id}/model", json={"model": model or None, "effort": effort or None}
+            )
+        )
 
     async def get_agent_session(self, agent_session_id: str) -> AgentSession:
         return AgentSession.of(await self._get(f"/sessions/{agent_session_id}"))  # type: ignore[arg-type]

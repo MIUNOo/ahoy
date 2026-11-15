@@ -136,6 +136,7 @@ class FakeAgent:
         images=None,
         agent_images=None,
         env=None,
+        effort=None,
     ) -> RunResult:
         self.runs += 1
         self.envs.append(env)
@@ -151,6 +152,8 @@ class FakeAgent:
                 "resume_session": resume_session,
                 "plan_mode": plan_mode,
                 "task_model": task_model,
+                # 选模型和强度（2026-11-14）：没选时 executor 不传，记 None。
+                "effort": effort,
             }
         )
 

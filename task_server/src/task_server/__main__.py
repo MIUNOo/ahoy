@@ -17,6 +17,7 @@ from .api import ActiveProject, create_app
 from .config import settings
 from .diffs import SensitiveRules
 from .executor import TaskExecutor
+from .local_cli import LocalAgents
 from .providers import CodexLogin, KeychainKeys, ProviderRegistry
 from .runtime_state import build_switches
 from .store import TaskStore
@@ -72,6 +73,7 @@ def main() -> None:
     # 用工厂而不是各自 new 一个：裸接线没法测，互斥就只在单测里成立，
     # 电话上完全不生效——这条坑 Task 1 就留下了，这里补上。
     auto, plan = build_switches(settings.db_path.parent)
+    codex_login = CodexLogin(settings.codex_bin)
     executor = TaskExecutor(
         store,
         allowed_dirs=allowed,
@@ -89,7 +91,14 @@ def main() -> None:
         providers=ProviderRegistry(
             settings.db_path.parent / "providers.json",
             KeychainKeys(),
-            codex_login=CodexLogin(settings.codex_bin),
+            codex_login=codex_login,
+            # 2026-11-15：Claude / Codex 的命令行自动找、登录状态、一键「连接」（local_cli.py）。
+            local=LocalAgents(
+                claude_bin=settings.claude_bin,
+                codex_bin=settings.codex_bin,
+                codex_state=codex_login.state,
+                codex_forget=codex_login.forget,
+            ),
         ),
         # 会话标题用概括出来的那个（2026-11-08，见 titles.py）。
         titles=TitleSources(),

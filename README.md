@@ -64,7 +64,7 @@
 | 免费 Apple ID | iPhone 真机安装（7 天过期，见下） |
 | [Tailscale](https://tailscale.com)，Mac 装 App 版（`/Applications/Tailscale.app`），手机也登进同一个 tailnet | 手机在外面也能连回 Mac；配对码靠它拿 Mac 的 MagicDNS 名。**可选**：不装的话，装上「远程服务」（`./scripts/install-launchagents.sh iroh`，见 `docs/2026-10-30-远程连接iroh.md`）也能在外面连 |
 | 火山引擎账号，开通**豆包流式语音识别 2.0（小时版）**和**豆包语音合成 2.0** | ASR / TTS |
-| Claude Code，已登录（订阅） | task-server 用 `CLAUDE_BIN` 指向的那个 `claude` 干活 |
+| Claude Code（订阅账号） | task-server 用本机的 `claude` 干活。装在哪都行（Homebrew、npm、官方安装脚本、Claude 桌面版自带的），task-server 自己找；没登录就在 Mac 控制台「…」›「AI 接口」里点「连接」 |
 
 ### 1. Python 环境
 
@@ -93,7 +93,7 @@ cp .env.example .env     # .env 不进仓库
 | `WS_HOST` / `WS_PORT` | 网关监听地址，端口 8092。手机要连就不能只绑回环：要么填 `tailscale ip -4` 的地址，要么不写（代码默认 `0.0.0.0`）——**绑非回环地址时必须设 `WS_AUTH_TOKEN`**，否则网关拒绝启动 |
 | `WS_AUTH_TOKEN` | App 握手用的令牌，配对码里会带上它。生成：`python3 -c 'import secrets; print(secrets.token_urlsafe(32))'` |
 | `ALLOWED_DIRS` | agent 只能在这些目录下干活，`;` 分隔。指向你的项目目录 |
-| `CLAUDE_BIN` | `which claude` 的完整结果。launchd 给的 PATH 极简，不写绝对路径就找不到；Agent SDK 自带的那份 CLI 没登录 |
+| `CLAUDE_BIN` / `CODEX_BIN` | **不用填**：task-server 会自己找 `claude` / `codex`（见 `.env.example` 的注释）。只有想钉死某一个时才写绝对路径 |
 | `TASK_MODEL` | 钉死模型（默认 `opus`），免得跟着终端里的临时默认漂移 |
 | `ASR_DAILY_SECONDS_CAP` / `TTS_DAILY_CHARS_CAP` | 每日花费上限，默认 3600 秒（≈ ¥4.5）/ 20000 字（≈ ¥10），0 = 不设 |
 | `BARK_URL` / `BARK_KEY` | 可选。App 不在线（被系统杀了）时用 Bark 推通知兜底；不配的话 App 离线期间的汇报只能等 App 下次连上 |

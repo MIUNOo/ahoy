@@ -25,7 +25,7 @@ struct AIProvidersSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("AI 接口").font(.title2.weight(.semibold))
-            Text("新建会话时选用哪家的模型，会话一旦建好就固定在那家。Claude 和各家兼容接口走 Claude Code，Codex (GPT) 走 OpenAI 的 Codex（用这台 Mac 上 codex login 的账号）；批准、改动、发图照旧。Key 只存在这台 Mac 的钥匙串里，不会到手机上。")
+            Text("新建会话时选用哪家的模型，会话一旦建好就固定在那家。Claude 和 Codex (GPT) 用这台 Mac 上登录的账号——没登录就点「连接」，在浏览器里登一下；各家兼容接口填 Key。批准、改动、发图照旧。Key 只存在这台 Mac 的钥匙串里，不会到手机上。")
                 .font(.callout).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
 
@@ -60,12 +60,122 @@ struct AIProvidersSheet: View {
         .padding(22)
         .frame(width: 540)
         .task { await console.load(baseURL: model.taskServerBaseURL()) }
+        .onDisappear { console.stop() }
     }
 
     // ── 一行 ──
 
     @ViewBuilder
     private func rowView(_ row: ProviderConfig) -> some View {
+        if let local = row.local {
+            localRowView(row, local)
+        } else {
+            keyRowView(row)
+        }
+    }
+
+    // ── 本机登录的两家（2026-11-15）：✓ 已连接 / 未登录 [连接] / 浏览器里登录中… [取消] / 未安装 ──
+
+    private func localRowView(_ row: ProviderConfig, _ local: LocalCLIStatus) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 10) {
+                Text(row.name).frame(width: 96, alignment: .leading)
+                Text(row.statusText)
+                    .foregroundStyle(local.state == .connected ? Color.green : Color.secondary)
+                    .fixedSize()
+                if !row.accountText.isEmpty {
+                    Text(row.accountText).font(.callout).foregroundStyle(.secondary).lineLimit(1)
+                        .help(local.email)
+                }
+                if local.login.isRunning {
+                    ProgressView().controlSize(.small)
+                }
+                Spacer()
+                if console.busy.contains(row.id) {
+                    ProgressView().controlSize(.small)
+                }
+                if row.isEditable && local.state != .missing {
+                    Button { toggleEditor(row) } label: { Image(systemName: "pencil") }
+                        .buttonStyle(.borderless)
+                        .help(row.keyOptional ? "改模型名 / 填一把 API Key（可选）" : "改模型名")
+                }
+                if let action = row.localAction {
+                    Button(action.label) { perform(action, row) }
+                        .disabled(console.busy.contains(row.id))
+                }
+            }
+            Group {
+                if local.login.isRunning {
+                    HStack(spacing: 6) {
+                        Text("在弹出的浏览器里登录，登完这里会自己变成「✓ 已连接」。")
+                        if let url = local.login.browserURL {
+                            Link("浏览器没打开？点这里", destination: url)
+                        }
+                    }
+                } else if local.state == .missing {
+                    installHelp(row, local)
+                } else if !local.whereText.isEmpty {
+                    Text(local.whereText).font(.caption2.monospaced()).textSelection(.enabled)
+                        .lineLimit(1).truncationMode(.middle)
+                }
+            }
+            .font(.caption).foregroundStyle(.secondary)
+            .padding(.leading, 106)
+            if let note = console.notes[row.id] {
+                noteView(note).padding(.leading, 106)
+            }
+            if editing == row.id {
+                editor(row)
+            }
+        }
+        .padding(.vertical, 8)
+    }
+
+    /// 没找到命令行：官方安装命令 + 复制，装好点「重新检测」。**不替人装。**
+    private func installHelp(_ row: ProviderConfig, _ local: LocalCLIStatus) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(local.problem.isEmpty ? "没找到 \(row.id == "codex" ? "Codex" : "Claude Code")，在终端里装一下（任选一条）：" : local.problem)
+                .fixedSize(horizontal: false, vertical: true)
+            ForEach(local.install, id: \.self) { command in
+                HStack(spacing: 6) {
+                    Text(command).font(.caption.monospaced()).textSelection(.enabled)
+                        .padding(.horizontal, 6).padding(.vertical, 2)
+                        .background(.quaternary, in: RoundedRectangle(cornerRadius: 4))
+                    Button {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(command, forType: .string)
+                        console.noteCopied(row.id)
+                    } label: { Image(systemName: "doc.on.doc") }
+                        .buttonStyle(.borderless)
+                        .help("复制")
+                }
+            }
+            Text("装好后点右边的「重新检测」。").font(.caption2)
+        }
+    }
+
+    private func perform(_ action: LocalAction, _ row: ProviderConfig) {
+        Task {
+            switch action {
+            case .test: await console.test(row.id)
+            case .connect: await console.connect(row.id)
+            case .cancel: await console.cancelLogin(row.id)
+            case .redetect: await console.redetect(row.id)
+            }
+        }
+    }
+
+    private func noteView(_ note: (ok: Bool, text: String)) -> some View {
+        Label(note.text, systemImage: note.ok ? "checkmark.circle.fill" : "xmark.octagon.fill")
+            .font(.caption).foregroundStyle(note.ok ? Color.green : Color.red)
+            .fixedSize(horizontal: false, vertical: true)
+            .textSelection(.enabled)
+    }
+
+    // ── 要 Key 的那几家（以及老 task-server 上的 Claude / Codex）──
+
+    @ViewBuilder
+    private func keyRowView(_ row: ProviderConfig) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 10) {
                 Text(row.name).frame(width: 96, alignment: .leading)
@@ -124,19 +234,35 @@ struct AIProvidersSheet: View {
                 }
             }
             field("Key") {
-                SecureField(row.keyOptional ? "可选：OpenAI API Key；留空 = 用本机 codex login"
+                SecureField(row.keyOptional ? "可选：OpenAI API Key；留空 = 用本机登录的账号"
                             : (row.configured ? "已存在钥匙串里；留空 = 不改" : "粘贴 API Key"), text: $keyDraft)
                     .textFieldStyle(.roundedBorder).font(.body.monospaced())
             }
             field("模型") {
                 TextField(row.presetModel.isEmpty ? "模型名" : row.presetModel, text: $modelDraft)
                     .textFieldStyle(.roundedBorder).font(.body.monospaced())
+                // 2026-11-14：和新建会话页同一份列表（能在线拿就在线拿）。选了填进左边，也可以接着手改。
+                if let menu = console.modelMenus[row.id], !menu.models.isEmpty {
+                    Menu("选…") {
+                        ForEach(menu.models) { choice in
+                            Button(choice.id == choice.name ? choice.id : "\(choice.name)  \(choice.id)") {
+                                modelDraft = choice.id == row.presetModel ? "" : choice.id
+                            }
+                        }
+                        Divider()
+                        Button("自定义（在左边输入）") { modelDraft = "" }
+                    }
+                    .fixedSize()
+                    .help(menu.source == "online" ? "列表是刚从 \(row.name) 拿的" : "内置列表；Key 填好后会去 \(row.name) 拿最新的")
+                }
             }
+            Text("会话里还能另选模型和强度；这里是新会话默认用的那个。")
+                .font(.caption2).foregroundStyle(.secondary)
             if row.isCustom {
                 Toggle("这个模型看得了图片", isOn: $visionDraft).font(.callout)
             }
             if row.isCodex {
-                Text("没登录的话在终端运行 codex login。模型名留空 = 用推荐的那个；Key 在 \(row.hint)。")
+                Text("没登录的话点这一行的「连接」。模型名留空 = 用推荐的那个；Key 在 \(row.hint)。")
                     .font(.caption2).foregroundStyle(.secondary)
             } else if !row.hint.isEmpty {
                 Text("Key 在 \(row.hint)。模型名留空 = 用推荐的那个。")
@@ -193,6 +319,7 @@ struct AIProvidersSheet: View {
             return
         }
         editing = row.id
+        Task { await console.loadModels(row.id) }
         keyDraft = ""
         modelDraft = row.model == row.presetModel ? "" : row.model
         urlDraft = row.baseURL

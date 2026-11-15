@@ -33,11 +33,11 @@ class Settings(BaseSettings):
     task_server_port: int = 8091
 
     task_db_path: str = "./data/tasks.db"
-    # Agent SDK 自带一份 CLI，留空就用它。这台机器上 /opt/homebrew/bin/claude
-    # 是已登录的那一个，所以默认还是指向系统里的 claude（见 runner.resolve_cli_path）。
+    # 用哪个 claude / codex 命令行。2026-11-15 起**不用配**：默认名字交给 local_cli.discover
+    # 自动找（PATH、Homebrew、~/.local/bin、npm 全局、nvm、volta、bun、桌面 App 自带的）。
+    # 只有想钉死某一个时才在 .env 里写绝对路径；写了但不存在会直接报错，不会悄悄换一个。
+    # （Agent SDK 自带的那份 CLI 没登录，所以 claude 这里不留空。）
     claude_bin: str = "claude"
-    # Codex（2026-11-14）：会话选了「Codex (GPT)」时起的 codex 命令行。launchd 的 PATH 极简，
-    # 裸名字找不到时会再看 /opt/homebrew/bin、/usr/local/bin（见 providers.resolve_codex_bin）。
     codex_bin: str = "codex"
     task_timeout_seconds: int = 900
     # 电话/App 这条线的模型不能跟着用户终端里的临时默认漂移：Agent SDK 每轮

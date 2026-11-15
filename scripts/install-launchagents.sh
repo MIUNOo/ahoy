@@ -119,8 +119,9 @@ fi
 mkdir -p "$AGENT_DIR" "$LOG_DIR"
 
 # launchd 给的 PATH 极简（只有 /usr/bin:/bin:/usr/sbin:/sbin），claude、
-# tailscale 这些都不在里面。显式补上 Homebrew。.env 里的 CLAUDE_BIN 另外
-# 还要写绝对路径——PATH 只兜 claude 自己 fork 出去的子进程。
+# tailscale 这些都不在里面。显式补上 Homebrew。claude / codex 本身不靠这条
+# PATH：task-server 会自己去常见位置找（local_cli.py，2026-11-15），.env 里不用写
+# CLAUDE_BIN / CODEX_BIN。这条 PATH 兜的是 agent 自己 fork 出去的子进程。
 BREW_BIN="$(brew --prefix 2>/dev/null || echo /opt/homebrew)/bin"
 
 # write_plist <label> <程序参数...>

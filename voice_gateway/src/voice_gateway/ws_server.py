@@ -15,8 +15,10 @@
   C→S        ``hello {token, platform?, device_token?, asr?, tts?}`` 鉴权 + 报平台（ios/macos）+ APNs 令牌（M4 才用）；``asr="client"`` = 想用手机本机识别（2026-10-20），网关认就回 ``asr_mode {mode: "client"}``；``tts="client"`` = 想用手机本机播报（2026-10-21），网关认就回 ``tts_mode {mode: "client"}``
   C→S        ``talk_start`` / ``talk_end {reason?}`` 按住说话按钮按下 / 松开；``reason=forced`` = App 替用户松的手（切后台），这句丢弃不派活
   C→S        ``hotkey {key}``                        1/2/3/5/0 等热键，等价于电话按键
-  C→S        ``session_open {session_id, after_seq, workdir?, provider?}`` 绑定这条连接的当前 agent 会话；``session_id="new"`` 时 ``provider`` 是新会话钉哪家 AI 接口（2026-11-05，不带 = 默认那家）
+  C→S        ``session_open {session_id, after_seq, workdir?, provider?, model?, effort?}`` 绑定这条连接的当前 agent 会话；``session_id="new"`` 时 ``provider`` 是新会话钉哪家 AI 接口（2026-11-05，不带 = 默认那家），``model`` / ``effort`` 是选的模型和强度（2026-11-14，不带 = 那家的默认）
   C→S        ``providers_fetch``                     问一句新建会话页能选哪几家 AI 接口（2026-11-05），网关回 ``providers``
+  C→S        ``models_fetch {provider}``             问一句这家有哪些模型、每个有哪几档强度（2026-11-14），网关回 ``models``
+  C→S        ``session_model {session_id, model?, effort?}`` 会话里换模型 / 强度（2026-11-14）：整份，空 = 回到默认；从下一句起生效。网关回 ``session_op {op: "model"}``
   C→S        ``session_close``                       退出会话页，解绑（连接不断）
   C→S        ``permission {request_id, decision}``   权限按钮：allow / deny / allow_always
   C→S        ``answer {request_id, choice}``         回答 agent 的多选提问
@@ -49,6 +51,7 @@
   S→C        ``say {speech_id, text, priority, kind, topic?, fixed}`` 手机本机播报（2026-10-21）：替掉这句的下行音频，夹在 ``say_start`` 和 ``say_end`` 之间。``priority`` / ``kind`` 是话筒那一档（5 confirm > 4 reply > 3 request > 2 report > 1 recall），``topic {task_id, status, kind}`` 是这句说的是哪件事，``fixed`` = 固定句（手机可以缓存云端合成的音频）
   S→C        ``session_list {sessions}``             握手后的会话列表快照（2026-10-05 起含已归档的，每行带 ``archived`` / ``pinned``，App 自己分开；2026-11-05 起每行带 ``provider`` / ``provider_name``，老 task-server 不带）
   S→C        ``providers {default, providers}``      答 ``providers_fetch``：``[{id, name, vision}]``，只有填好了 Key 的（Claude 永远在）。**没有 Key**。老 task-server = 空列表
+  S→C        ``models {provider, default_model, source, effort, models}`` 答 ``models_fetch``（2026-11-14）：``models`` 每行 ``{id, name, efforts: [{id, label}], default_effort, vision?}``，``efforts`` 空 = 这个模型没有强度；``source`` = ``online`` / ``builtin`` / ``none``（老 task-server，空列表）。会话行（``session_list`` / ``session_event``）从此带 ``model / model_label / model_custom / effort / effort_label / effort_supported``
   S→C        ``session_event {session}``             单个会话的状态变化（全量推；置顶 / 归档 / 恢复也走它，所有设备一起变）
   S→C        ``session_op {op, session_id, ok, session?, message?}`` 答上面四个会话操作帧：``ok=false`` 带中文 ``message``，App 据此回滚乐观更新
   S→C        ``transcript {session_id, seq, event}`` 终端式逐条事件（只推当前会话）。文件改动是 ``kind=file_diff``（摘要 + 十几行预览）和 ``kind=change_summary``（一轮的净改动），完整 diff 按需走 ``diff_fetch``；agent 发给用户的图是 ``kind=agent_image``（``{images:[{id,width,height}], caption, name, origin}``，字节按需走 ``image_fetch``，通话里实时来一条念一句「发来一张图」）
@@ -267,6 +270,10 @@ CONTROL_TYPES = frozenset(
         # `handle_control` 里写了分支、忘了登记在这里，手机和 Mac 发出去都掉进
         # 「未知的 WS 文本帧」，选择器从来没出来过（2026-11-08 补上）。
         "providers_fetch",
+        # 选模型和强度（2026-11-14）。吸取上面两次的教训：handle_control 的分支和这里
+        # 由 test_providers.py 的测试对账，漏一个就红。
+        "models_fetch",
+        "session_model",
     }
 )
 
@@ -434,6 +441,23 @@ def _provider_id(raw: object) -> str | None:
     """``session_open.provider``：短小写 id，别的一律当没带（它会进日志、进 HTTP 请求体）。"""
     if isinstance(raw, str) and _PROVIDER_ID.match(raw.strip()):
         return raw.strip()
+    return None
+
+
+# 模型名（2026-11-14）：和 task-server 的 providers._MODEL_RE 同一套字符。它进日志、进请求体。
+_MODEL_NAME = re.compile(r"^[A-Za-z0-9._\-/:~\[\]@]{1,128}$")
+_EFFORT_NAME = re.compile(r"^[a-z]{1,16}$")
+
+
+def _model_name(raw: object) -> str | None:
+    if isinstance(raw, str) and _MODEL_NAME.match(raw.strip()):
+        return raw.strip()
+    return None
+
+
+def _effort_name(raw: object) -> str | None:
+    if isinstance(raw, str) and _EFFORT_NAME.match(raw.strip().lower()):
+        return raw.strip().lower()
     return None
 
 
@@ -1320,6 +1344,10 @@ class AppClient:
                 self._viewing(msg)
             elif kind == "providers_fetch":
                 await self._providers_fetch()
+            elif kind == "models_fetch":
+                await self._models_fetch(msg)
+            elif kind == "session_model":
+                await self._session_model(msg)
             elif kind == "reports_seen":
                 await self._reports_seen(msg)
             elif kind in SESSION_OPS:
@@ -1386,6 +1414,55 @@ class AppClient:
             log.warning("取 AI 接口列表失败", status=exc.status_code)
             data = {"default": "claude", "providers": []}
         await self._conn.send_text("providers", **data)
+
+    async def _models_fetch(self, msg: dict) -> None:
+        """``models_fetch {provider}`` → ``models {...}``（2026-11-14）。
+
+        task-server 连不上 / 太老：回空列表，App 只给「自定义…」，不挂红横幅。
+        """
+        provider = _provider_id(msg.get("provider")) or "claude"
+        try:
+            data = await self._tasks.provider_models(provider)
+        except TaskServerError as exc:
+            log.warning("取模型列表失败", provider=provider, status=exc.status_code)
+            data = {"provider": provider, "default_model": "", "source": "none", "effort": False, "models": []}
+        await self._conn.send_text("models", **data)
+
+    async def _session_model(self, msg: dict) -> None:
+        """``session_model {session_id, model?, effort?}``：会话里换模型 / 强度（2026-11-14）。
+
+        和置顶那几个一样回 ``session_op``（``op="model"``）；成功时 task-server 还会推
+        会话事件，别的设备的胶囊一起变。失败带中文（task-server 的 detail 原样给）。
+        """
+        session_id = str(msg.get("session_id") or "")
+        model = _model_name(msg.get("model"))
+        effort = _effort_name(msg.get("effort"))
+        if not session_id:
+            await self._conn.send_text(
+                "session_op", op="model", session_id="", ok=False, message="没有指明是哪个会话"
+            )
+            return
+        try:
+            session = await self._tasks.set_agent_session_model(session_id, model, effort)
+        except TaskServerError as exc:
+            status = getattr(exc, "status_code", None)
+            if status == 422:
+                message = _task_server_detail(exc) or "这个模型 / 强度用不了"
+            elif status == 404:
+                message = "这个会话已经不在了"
+            elif status is None:
+                message = "Mac 上的任务服务没响应，稍后再试"
+            else:
+                message = "Mac 上的任务服务出错了，稍后再试"
+            log.warning("换模型失败", agent_session=session_id, status=status)
+            await self._conn.send_text(
+                "session_op", op="model", session_id=session_id, ok=False, message=message
+            )
+            return
+        log.info("会话换模型 / 强度", agent_session=session_id, model=model, effort=effort)
+        await self._conn.send_text(
+            "session_op", op="model", session_id=session_id, ok=True, session=session.as_dict()
+        )
 
     def _viewing(self, msg: dict) -> None:
         """``viewing {session_id | null}``：这条连接此刻在前台看着哪个会话（2026-10-05）。
@@ -1581,7 +1658,14 @@ class AppClient:
         if target == "new":
             # 钉哪家 AI 接口（2026-11-05）。只在 App 带了时才传：老 App 不带 = 默认那家。
             provider = _provider_id(msg.get("provider"))
-            extra = {"provider": provider} if provider else {}
+            extra: dict[str, str] = {"provider": provider} if provider else {}
+            # 选的模型和强度（2026-11-14）。同样只在带了时才传。
+            model = _model_name(msg.get("model"))
+            effort = _effort_name(msg.get("effort"))
+            if model:
+                extra["model"] = model
+            if effort:
+                extra["effort"] = effort
             try:
                 agent_session = await self._tasks.create_agent_session(
                     workdir=msg.get("workdir") or None, **extra

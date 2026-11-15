@@ -288,6 +288,10 @@ class CodexClient:
         merged = dict(os.environ)
         if env:
             merged.update(env)
+        # 2026-11-15：npm / nvm 装的 codex 是 node 脚本，launchd 的 PATH 里没有 node。
+        from .local_cli import cli_env
+
+        merged = cli_env(binary, merged)
         try:
             process = await asyncio.create_subprocess_exec(
                 binary, *args,
@@ -518,6 +522,7 @@ class _CodexTurnRunner:
         deadline: Callable[[], bool],
         on_timeout: Callable[[], None],
         model: str | None,
+        effort: str | None = None,
     ) -> _TurnOutcome:
         assert self.thread_id is not None
         params: dict[str, Any] = {
@@ -530,6 +535,10 @@ class _CodexTurnRunner:
         }
         if model:
             params["model"] = model
+        # 强度（2026-11-14）：turn/start 的 effort，「这一回合和之后的回合」都用它。
+        # 不选就不带 = 跟着 Codex 自己对这个模型的默认（model/list 的 defaultReasoningEffort）。
+        if effort:
+            params["effort"] = effort
         outcome = _TurnOutcome()
         response = await self.client.request("turn/start", params)
         turn = (response or {}).get("turn") or {}
@@ -1020,6 +1029,7 @@ async def run_task(
     sensitive: SensitiveRules | None = None,
     images: list[StoredImage] | None = None,
     agent_images: ImageSink | None = None,
+    effort: str | None = None,
     launch: Launch | None = None,
     client_factory: Callable[..., Any] | None = None,
 ) -> RunResult:
@@ -1027,6 +1037,9 @@ async def run_task(
 
     - ``launch``：providers 给的这一轮怎么起（有 Key 时 env 里是 ``S2A_OPENAI_API_KEY``）；
     - ``client_factory``：测试用，换成假的 app-server。
+
+    ``effort``（2026-11-14，选模型和强度）：这一轮的推理强度，原样放进 ``turn/start.effort``
+    （值是 ``model/list`` 里那个模型的 ``supportedReasoningEfforts``）。
 
     ``resume_session`` 是上一轮存下的 Codex thread id。续不上（thread 被删了、换了 Key
     导致 provider 对不上）就开一条新的，日志里记一笔——总比这一轮直接失败强。
@@ -1056,6 +1069,7 @@ async def run_task(
         workdir=str(policy.workdir),
         resume=bool(resume_session),
         model=task_model,
+        effort=effort,
         api_key=bool(launch and launch.env.get(CODEX_KEY_ENV)),
         plan=plan_mode,
         instruction=instruction[:120],
@@ -1149,7 +1163,8 @@ async def run_task(
                 log.warning("有图片文件读不到，这句话不带它", image=image.id)
 
         outcome = await runner.run_turn(
-            items, cancel=cancel, deadline=over_time, on_timeout=on_timeout, model=task_model
+            items, cancel=cancel, deadline=over_time, on_timeout=on_timeout, model=task_model,
+            effort=effort,
         )
         num_turns += 1
 
@@ -1185,6 +1200,7 @@ async def run_task(
                 outcome = await runner.run_turn(
                     [{"type": "text", "text": PLAN_APPROVED_PROMPT, "text_elements": []}],
                     cancel=cancel, deadline=over_time, on_timeout=on_timeout, model=task_model,
+                    effort=effort,
                 )
                 num_turns += 1
             elif not decision.allow:
@@ -1295,9 +1311,52 @@ async def probe_codex(
         await client.close()
 
 
+# ── 模型列表（2026-11-14，选模型和强度）──────────────────
+
+LIST_TIMEOUT_SECONDS = 25.0
+
+
+async def list_codex_models(
+    launch: Launch, *, codex_bin: str | None = "codex", client_factory: Callable[..., Any] | None = None
+) -> list[dict[str, Any]]:
+    """起一个 app-server，翻完 ``model/list``，回原样的 ``data``（每个模型带
+    ``supportedReasoningEfforts`` / ``defaultReasoningEffort``，0.160.0 实测）。
+    **不发对话请求、不花额度**。起不来 / 超时就抛（调用方退回内置列表）。"""
+    if client_factory is None:
+        binary = resolve_codex_bin(codex_bin)
+        if binary is None:
+            raise CodexNotFound(CODEX_MISSING)
+        env = dict(launch.env)
+
+        async def client_factory() -> CodexClient:
+            return await CodexClient.spawn(binary, launch_args(launch), cwd=Path.home(), env=env)
+
+    client = await client_factory()
+    try:
+        async def go() -> list[dict[str, Any]]:
+            await client.initialize()
+            models: list[dict[str, Any]] = []
+            cursor: str | None = None
+            for _ in range(10):  # 翻页兜个底：真有十页以上也够选了
+                params: dict[str, Any] = {"limit": 100}
+                if cursor:
+                    params["cursor"] = cursor
+                listing = await client.request("model/list", params)
+                models.extend(m for m in (listing or {}).get("data") or [] if isinstance(m, dict))
+                cursor = (listing or {}).get("nextCursor")
+                if not cursor:
+                    break
+            return models
+
+        return await asyncio.wait_for(go(), timeout=LIST_TIMEOUT_SECONDS)
+    finally:
+        await client.close()
+
+
 __all__ = [
     "CODEX_SYSTEM_PROMPT",
     "CodexClient",
+    "list_codex_models",
     "CodexNotFound",
     "error_text",
     "probe_codex",

@@ -97,6 +97,9 @@ TOOL_RESULT_MAX_CHARS = 4096
 # 这一步一般不到一秒；等不到也不能把执行器吊住。
 CANCEL_GRACE_SECONDS = 10.0
 
+# 选了强度时同时设的环境变量（2026-11-14）：CLI 里它比 --effort 优先，见 run_task 的 effort。
+EFFORT_ENV = "CLAUDE_CODE_EFFORT_LEVEL"
+
 KIND_CONFIRM = "confirm"
 KIND_CHOICE = "choice"
 KIND_PLAN = "plan"
@@ -174,23 +177,31 @@ class RunResult:
 def resolve_cli_path(claude_bin: str | None) -> str | None:
     """解析 ``CLAUDE_BIN`` 成一个能交给 ``ClaudeAgentOptions.cli_path`` 的路径。
 
-    SDK 自带一份 CLI（``claude_agent_sdk/_bundled/claude``），不指定就用它。
-    但这台机器上 ``/opt/homebrew/bin/claude`` 是**已登录**的那一个，鉴权状态
-    实测可用，所以 .env 里配了就优先用它。配了但找不到就抛——静默回落到 bundled
-    会让"我明明指定了另一个 CLI"变成一个查不出来的谜。
+    SDK 自带一份 CLI（``claude_agent_sdk/_bundled/claude``），但它**没登录**；要用的是用户
+    自己装、自己登录过的那个 ``claude``。传空 = 用 bundled（只有测试这么干）。
+
+    2026-11-15：``.env`` 里不用再写 ``CLAUDE_BIN`` 了——默认的 ``claude`` 交给
+    :func:`task_server.local_cli.discover` 自动找（PATH、Homebrew、~/.local/bin、npm 全局、
+    nvm、Claude 桌面版自带的…）。配了路径但找不到照样抛：静默换成别处的会让
+    "我明明指定了另一个 CLI"变成一个查不出来的谜。
     """
-    import shutil
+    from .local_cli import LOCATOR, CliNotFound
 
     if not claude_bin:
         return None
-    if Path(claude_bin).is_absolute() or "/" in claude_bin:
-        if Path(claude_bin).exists():
-            return claude_bin
-        raise ClaudeNotFound(f"指定的 claude 路径不存在：{claude_bin}")
-    resolved = shutil.which(claude_bin)
-    if not resolved:
-        raise ClaudeNotFound(f"PATH 中找不到 {claude_bin!r}，请在 .env 里设置 CLAUDE_BIN")
-    return resolved
+    try:
+        found = LOCATOR.find("claude", claude_bin)
+    except CliNotFound as exc:
+        raise ClaudeNotFound(str(exc)) from exc
+    if found is None:
+        raise ClaudeNotFound(CLAUDE_MISSING)
+    return found.path
+
+
+CLAUDE_MISSING = (
+    "这台 Mac 上找不到 claude 命令行：先装 Claude Code（curl -fsSL https://claude.ai/install.sh | bash），"
+    "装好后在 Mac 控制台「…」›「AI 接口」里点「重新检测」"
+)
 
 
 _URL_HOST = re.compile(r"https?://([^/\s'\"]+)", re.I)
@@ -535,6 +546,7 @@ async def run_task(
     images: list[StoredImage] | None = None,
     agent_images: ImageSink | None = None,
     env: dict[str, str] | None = None,
+    effort: str | None = None,
 ) -> RunResult:
     """跑一条任务，直到模型结束、超时，或用户 deny 掉整轮。
 
@@ -571,6 +583,12 @@ async def run_task(
     子进程的环境变量（地址、Key、模型别名，见 :func:`task_server.providers.build_env`）。
     SDK 把它盖在继承来的环境上，经环境变量交给子进程——Key 不进 argv。不给（Claude
     本机登录）就和以前一模一样，``ClaudeAgentOptions`` 一个字段都不多。
+
+    ``effort``（2026-11-14，选模型和强度）：low / medium / high / xhigh / max，交给
+    ``ClaudeAgentOptions.effort``（SDK 0.2.152 → CLI ``--effort``）。CLI 里环境变量
+    ``CLAUDE_CODE_EFFORT_LEVEL`` 比 ``--effort`` 优先（2.1.325 二进制里 ``_ce``：先看 env），
+    用户 / 某家文档让配在 ~/.claude/settings.json 里的那个会把选择盖掉——所以选了强度时
+    env 里也带上同一个值。不选就两样都不带，和以前一样。
     """
     from claude_agent_sdk import ClaudeAgentOptions, ClaudeSDKClient
     from claude_agent_sdk.types import (
@@ -619,6 +637,9 @@ async def run_task(
 
     # 只在第三方接口时才带 env：Claude 那条路的 options 和以前逐字段相同。
     provider_options: dict[str, Any] = {"env": dict(env)} if env else {}
+    if effort:
+        provider_options["effort"] = effort
+        provider_options["env"] = {**provider_options.get("env", {}), EFFORT_ENV: effort}
     options = ClaudeAgentOptions(
         **provider_options,
         cwd=str(policy.workdir),
@@ -659,6 +680,7 @@ async def run_task(
         workdir=str(policy.workdir),
         resume=bool(resume_session),
         model=options.model,
+        effort=effort,
         # 只记「是不是第三方」和地址，env 里有 Key，整份绝不进日志。
         base_url=(env or {}).get("ANTHROPIC_BASE_URL") or None,
         plan=plan_mode,

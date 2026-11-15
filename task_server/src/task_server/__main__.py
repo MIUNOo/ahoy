@@ -17,7 +17,7 @@ from .api import ActiveProject, create_app
 from .config import settings
 from .diffs import SensitiveRules
 from .executor import TaskExecutor
-from .providers import KeychainKeys, ProviderRegistry
+from .providers import CodexLogin, KeychainKeys, ProviderRegistry
 from .runtime_state import build_switches
 from .store import TaskStore
 from .titles import TitleSources
@@ -76,6 +76,7 @@ def main() -> None:
         store,
         allowed_dirs=allowed,
         claude_bin=settings.claude_bin,
+        codex_bin=settings.codex_bin,
         task_model=settings.task_model,
         timeout_seconds=settings.task_timeout_seconds,
         auto_mode=auto,
@@ -84,7 +85,12 @@ def main() -> None:
             settings.diff_sensitive_patterns, settings.diff_sensitive_extra
         ),
         # 多接口（2026-11-05）：非机密配置在 data/providers.json，Key 在登录钥匙串。
-        providers=ProviderRegistry(settings.db_path.parent / "providers.json", KeychainKeys()),
+        # Codex（2026-11-14）：本机 codex login 的状态只看 `codex login status`，不读凭据。
+        providers=ProviderRegistry(
+            settings.db_path.parent / "providers.json",
+            KeychainKeys(),
+            codex_login=CodexLogin(settings.codex_bin),
+        ),
         # 会话标题用概括出来的那个（2026-11-08，见 titles.py）。
         titles=TitleSources(),
     )

@@ -86,6 +86,24 @@ final class AIProvidersTests: XCTestCase {
         XCTAssertEqual(board.defaultChoices.map(\.id), ["claude", "deepseek"])
     }
 
+    /// Codex 那一行（2026-11-14）：本机登录 ✓ / 未登录 / 未安装 / 填了 Key；有编辑器（模型名可改）。
+    func testCodexRows() throws {
+        let body = #"{"default":"claude","providers":[{"id":"codex","name":"Codex (GPT)","kind":"codex","needs_key":false,"configured":true,"login":"chatgpt","key_optional":true,"model":"gpt-6.1-sol"},{"id":"codex","name":"Codex (GPT)","kind":"codex","needs_key":false,"configured":false,"login":"","key_optional":true},{"id":"codex","name":"Codex (GPT)","kind":"codex","needs_key":false,"configured":false,"login":"missing","key_optional":true},{"id":"codex","name":"Codex (GPT)","kind":"codex","needs_key":false,"configured":true,"login":"","key_optional":true}]}"#
+        let board = try XCTUnwrap(ProviderBoard(body: Data(body.utf8)))
+        XCTAssertEqual(board.rows.map(\.statusText), ["本机登录 ✓", "未登录", "未安装", "sk-••••"])
+        XCTAssertEqual(board.rows.map(\.actionLabel), ["测试", "填写", "填写", "测试"])
+        XCTAssertTrue(board.rows.allSatisfy { $0.isCodex && $0.isEditable && $0.keyOptional })
+    }
+
+    /// 老 task-server 不带 kind / login：照旧是 Claude Code 那一类。
+    func testOldRowsDefaultToClaudeCode() throws {
+        let body = #"{"providers":[{"id":"kimi","name":"Kimi","needs_key":true,"configured":true}]}"#
+        let row = try XCTUnwrap(ProviderBoard(body: Data(body.utf8))?.rows.first)
+        XCTAssertFalse(row.isCodex)
+        XCTAssertEqual(row.kind, "claude_code")
+        XCTAssertTrue(row.isEditable)
+    }
+
     // ── 钥匙串 ──
 
     func testKeyValidation() {

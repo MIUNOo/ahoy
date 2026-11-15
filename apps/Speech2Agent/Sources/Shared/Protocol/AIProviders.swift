@@ -80,6 +80,12 @@ struct ProviderConfig: Equatable, Identifiable, Sendable {
     var needsKey: Bool
     var configured: Bool
     var hint: String
+    /// `claude_code`（默认）或 `codex`（2026-11-14，接入 Codex）。老 task-server 不带 = claude_code。
+    var kind: String
+    /// Codex 那一行：本机 `codex login` 的状态（chatgpt / apikey / loggedin / missing / 空 = 没登录）。
+    var login: String
+    /// Key 可填可不填（Codex：不填就用本机登录）。
+    var keyOptional: Bool
 
     init(json: [String: JSONValue]) {
         id = json["id"]?.stringValue ?? ""
@@ -91,13 +97,25 @@ struct ProviderConfig: Equatable, Identifiable, Sendable {
         needsKey = json["needs_key"]?.boolValue ?? (id != ProviderMenu.claude)
         configured = json["configured"]?.boolValue ?? false
         hint = json["hint"]?.stringValue ?? ""
+        kind = json["kind"]?.stringValue ?? "claude_code"
+        login = json["login"]?.stringValue ?? ""
+        keyOptional = json["key_optional"]?.boolValue ?? false
     }
 
     var isCustom: Bool { id == "custom" }
+    var isCodex: Bool { kind == "codex" }
+    /// 有编辑器（Key / 模型名）的行：要 Key 的那几家，加上 Codex（模型名可改、Key 可选）。
+    var isEditable: Bool { needsKey || isCodex }
+    private var codexLoggedIn: Bool { ["chatgpt", "apikey", "loggedin"].contains(login) }
 
     /// 那一行中间那一格：Claude「本机登录」、填了「sk-••••」、没填「未填」。
     /// **不显示 Key 的任何一截**：这一页拿不到 Key（task-server 不回），也不该拿。
     var statusText: String {
+        if isCodex {
+            if codexLoggedIn { return "本机登录 ✓" }
+            if configured { return "sk-••••" }
+            return login == "missing" ? "未安装" : "未登录"
+        }
         if !needsKey { return "本机登录" }
         if isCustom && baseURL.isEmpty { return "地址+Key" }
         return configured ? "sk-••••" : "未填"
@@ -105,6 +123,7 @@ struct ProviderConfig: Equatable, Identifiable, Sendable {
 
     /// 右边那个按钮上的字。
     var actionLabel: String {
+        if isCodex { return configured ? "测试" : "填写" }
         if !needsKey { return "" }
         if isCustom && !configured { return "添加" }
         return configured ? "测试" : "填写"

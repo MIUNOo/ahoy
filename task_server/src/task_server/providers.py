@@ -20,8 +20,11 @@
 非机密的配置（模型名、自定义地址、默认用哪家）存在 ``data/providers.json``，
 Mac 控制台经 HTTP 改它（和自动批准的状态文件一个路数）。
 
-``kind`` 现在只有 ``claude_code``；以后接 Codex（另一个 runner）时加 ``codex``，
-执行器按它分流——数据模型现在就留好这个口子。
+``kind``：``claude_code``（上面这些）和 ``codex``（2026-11-14，第二期，
+docs/2026-11-14-接入Codex.md）。Codex 不是「换个地址的 Claude Code」，而是另一个
+agent（OpenAI 的 ``codex app-server``），执行器按 kind 分流到 :mod:`task_server.codex_runner`。
+它默认用这台 Mac 上 ``codex login`` 的账号（和 Claude 的本机登录一样），也可以在控制台
+填一把 OpenAI API Key（同样只进钥匙串）。
 """
 
 from __future__ import annotations
@@ -29,6 +32,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import shutil
 import subprocess
 import time
 from collections.abc import Callable
@@ -44,8 +48,16 @@ CLAUDE = "claude"
 CUSTOM = "custom"
 
 KIND_CLAUDE_CODE = "claude_code"
-# 第二期（Codex / GPT，另一个 runner）。现在没有预设用它，执行器见到它会拒跑。
+# 第二期（2026-11-14）：OpenAI Codex，另一个 runner（codex_runner.py）。
 KIND_CODEX = "codex"
+CODEX = "codex"
+# Codex 用 API Key 时交给 codex 子进程的环境变量名（codex_runner 用 -c 配一个自定义的
+# model_provider，env_key 指向它）。Key 不进 argv、不落 ~/.codex。
+CODEX_KEY_ENV = "S2A_OPENAI_API_KEY"
+# 查 ``codex login status`` 要起一个进程，缓存一会儿（新建会话页、列表都要问）。
+CODEX_LOGIN_TTL = 10.0
+# launchd 给的 PATH 极简：配的是裸名字又找不到时，按这几个常见位置找。
+CODEX_FALLBACK_PATHS = ("/opt/homebrew/bin/codex", "/usr/local/bin/codex")
 
 # 钥匙串里的条目：service 固定，account = 接口 id。Mac App 写，task-server 读。
 KEYCHAIN_SERVICE = "speech2agent.provider"
@@ -76,7 +88,7 @@ class Preset:
 
     @property
     def needs_key(self) -> bool:
-        return self.id != CLAUDE
+        return self.id not in (CLAUDE, CODEX)
 
 
 # 顺序就是控制台和新建会话页上的顺序。
@@ -143,6 +155,16 @@ PRESETS: tuple[Preset, ...] = (
         hint="openrouter.ai 申请",
     ),
     Preset(id=CUSTOM, name="自定义", hint="任何 Anthropic 兼容的地址"),
+    # Codex（2026-11-14）。默认模型对过 codex 0.160.0 app-server 的 model/list（isDefault，
+    # 收图）；不同账号能用的不一样，控制台可改。Key 可选：不填就用本机 codex login。
+    Preset(
+        id=CODEX,
+        name="Codex (GPT)",
+        model="gpt-6.1-sol",
+        vision=True,
+        kind=KIND_CODEX,
+        hint="platform.openai.com 申请（可选；不填就用本机 codex login 的 ChatGPT 账号）",
+    ),
 )
 
 _PRESETS = {p.id: p for p in PRESETS}
@@ -172,9 +194,12 @@ class Provider:
     preset_model: str = ""
     hint: str = ""
 
+    # Codex：本机 codex login 的状态（chatgpt / apikey / loggedin / missing / ""）。
+    login: str = ""
+
     @property
     def needs_key(self) -> bool:
-        return self.id != CLAUDE
+        return self.id not in (CLAUDE, CODEX)
 
     def view(self) -> dict:
         """给 Mac 控制台的那一行（``GET /providers``）。没有 Key，也没有 Key 的任何一截。"""
@@ -189,6 +214,9 @@ class Provider:
             "needs_key": self.needs_key,
             "configured": self.configured,
             "hint": self.hint,
+            # 2026-11-14：Codex 那一行要显示「本机登录 ✓ / 未登录」，Key 是可选的。
+            "login": self.login,
+            "key_optional": self.kind == KIND_CODEX,
         }
 
 
@@ -322,6 +350,92 @@ class KeychainKeys(KeyStore):
         return done is not None and done.returncode == 0
 
 
+# ── Codex 本机登录 ───────────────────────────────────
+
+def resolve_codex_bin(configured: str | None) -> str | None:
+    """``CODEX_BIN`` → 绝对路径。找不到就 None（调用方说「没装 codex」）。"""
+    name = (configured or "codex").strip() or "codex"
+    if "/" in name:
+        return name if Path(name).exists() else None
+    found = shutil.which(name)
+    if found:
+        return found
+    if name == "codex":
+        for candidate in CODEX_FALLBACK_PATHS:
+            if Path(candidate).exists():
+                return candidate
+    return None
+
+
+def parse_login_status(returncode: int, output: str) -> str | None:
+    """``codex login status`` 的结果 → chatgpt / apikey / loggedin，没登录 None。
+
+    0.160.0 实测：登录了退 0，打印 ``Logged in using ChatGPT``（API Key 登录的是
+    ``Logged in using an API key``）。只认「Logged in」开头，别的一律当没登录。
+    """
+    text = (output or "").strip().lower()
+    if returncode != 0 or "not logged in" in text or "logged in" not in text:
+        return None
+    if "chatgpt" in text:
+        return "chatgpt"
+    if "api key" in text or "api-key" in text:
+        return "apikey"
+    return "loggedin"
+
+
+class CodexLogin:
+    """这台 Mac 上 ``codex login`` 了没有。**只看状态，不读凭据文件**（~/.codex/auth.json 不碰）。
+
+    ``state()``：chatgpt / apikey / loggedin = 登录了；``missing`` = 没装 codex；None = 没登录。
+    """
+
+    def __init__(self, codex_bin: str | None = "codex", *, clock: Callable[[], float] = time.monotonic) -> None:
+        self._bin = codex_bin
+        self._clock = clock
+        self._cached: tuple[str | None, float] | None = None
+
+    def state(self) -> str | None:
+        now = self._clock()
+        if self._cached is not None and self._cached[1] > now:
+            return self._cached[0]
+        value = self._probe()
+        self._cached = (value, now + CODEX_LOGIN_TTL)
+        return value
+
+    @property
+    def binary(self) -> str | None:
+        return self._bin
+
+    def forget(self) -> None:
+        self._cached = None
+
+    def _probe(self) -> str | None:
+        binary = resolve_codex_bin(self._bin)
+        if binary is None:
+            return "missing"
+        try:
+            done = subprocess.run(
+                [binary, "login", "status"], capture_output=True, timeout=10, check=False
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            log.warning("查 codex 登录状态失败", error=exc.__class__.__name__)
+            return None
+        # 状态那句有的版本打在 stderr 上：两路都看。只取结论，原文不进日志。
+        output = (done.stdout + b"\n" + done.stderr).decode("utf-8", "replace")
+        return parse_login_status(done.returncode, output)
+
+
+def codex_logged_in(state: str | None) -> bool:
+    return state not in (None, "missing")
+
+
+CODEX_NOT_LOGGED_IN = (
+    "Codex 还没登录：在这台 Mac 的终端里运行 codex login（用 ChatGPT 账号），"
+    "或者在 Mac 控制台「…」›「AI 接口」里给 Codex 填一把 OpenAI API Key"
+)
+CODEX_MISSING = "这台 Mac 上找不到 codex 命令行：先装 Codex CLI（brew install codex），或者在 .env 里设 CODEX_BIN"
+
+
 # ── 配置 ─────────────────────────────────────────────
 
 
@@ -341,9 +455,12 @@ class ProviderRegistry:
         keys: KeyStore | None = None,
         *,
         clock: Callable[[], float] = time.monotonic,
+        codex_login: CodexLogin | None = None,
     ) -> None:
         self._state_file = state_file
         self._keys = keys or KeychainKeys()
+        # 不给 = 当 Codex 没登录（测试、老的接线）。线上 __main__ 给一个真的。
+        self._codex_login = codex_login
         self._clock = clock
         self._default = CLAUDE
         self._overrides: dict[str, dict] = {}
@@ -386,8 +503,13 @@ class ProviderRegistry:
         base_url = o.get("base_url") or p.base_url
         model = o.get("model") or p.model
         small = p.small_model if model == p.model else ""
+        login = ""
         if pid == CLAUDE:
             configured = True
+        elif p.kind == KIND_CODEX:
+            # 本机登录了、或者钥匙串里有 Key，都算能用。
+            login = self.codex_login_state() or ""
+            configured = bool(model) and (codex_logged_in(login or None) or self._has_key(pid))
         elif not base_url or not model:
             configured = False
         else:
@@ -404,7 +526,22 @@ class ProviderRegistry:
             configured=configured,
             preset_model=p.model,
             hint=p.hint,
+            login=login,
         )
+
+    @property
+    def codex_bin(self) -> str:
+        return (self._codex_login.binary if self._codex_login is not None else None) or "codex"
+
+    def codex_login_state(self) -> str | None:
+        if self._codex_login is None:
+            return None
+        return self._codex_login.state()
+
+    def kind_of(self, provider_id: str | None) -> str:
+        """这家接口是哪种 agent。不起进程、不碰钥匙串。"""
+        p = _PRESETS.get(provider_id or CLAUDE)
+        return p.kind if p is not None else KIND_CLAUDE_CODE
 
     def all(self) -> list[Provider]:
         return [self.get(p.id) for p in PRESETS]
@@ -422,6 +559,8 @@ class ProviderRegistry:
         if pid == CLAUDE:
             return None
         provider = self.get(pid)
+        if provider.kind == KIND_CODEX:
+            return self._codex_launch(provider)
         if provider.kind != KIND_CLAUDE_CODE:
             raise ProviderError(f"{provider.name} 这种接口还不支持")
         if not provider.base_url:
@@ -432,6 +571,27 @@ class ProviderRegistry:
             raise ProviderError(f"{provider.name} 的 Key 没填：在 Mac 控制台「…」›「AI 接口」里填")
         env = build_env(provider.base_url, key, provider.model, provider.small_model)
         return Launch(provider=replace(provider, configured=True), env=env, model=provider.model)
+
+    def _codex_launch(self, provider: Provider) -> Launch:
+        """Codex 这一轮怎么起：有 Key 就用 Key（经 env 交给 codex 子进程），没有就用本机登录。"""
+        if self._codex_login is not None:
+            self._codex_login.forget()  # 每轮现查一次：用户可能刚在终端里登录 / 登出
+        login = self.codex_login_state()
+        if login == "missing":
+            raise ProviderError(CODEX_MISSING)
+        key = self._keys.read(provider.id)
+        if key:
+            env = {CODEX_KEY_ENV: key}
+        elif codex_logged_in(login):
+            env = {}
+        else:
+            self._presence.pop(provider.id, None)
+            raise ProviderError(CODEX_NOT_LOGGED_IN)
+        return Launch(
+            provider=replace(provider, configured=True, login=login or ""),
+            env=env,
+            model=provider.model,
+        )
 
     # ── 写 ──
 
@@ -474,6 +634,8 @@ class ProviderRegistry:
             self._overrides.pop(provider_id, None)
         # 控制台存完 Key 会紧跟着来一发 PUT：顺手把「有没有 Key」的缓存清掉。
         self._presence.pop(provider_id, None)
+        if provider_id == CODEX and self._codex_login is not None:
+            self._codex_login.forget()
         self._save()
         log.info("改了 AI 接口的配置", provider=provider_id, fields=sorted(o))
         return self.get(provider_id)
@@ -492,12 +654,16 @@ class ProviderRegistry:
             self._presence.clear()
         else:
             self._presence.pop(provider_id, None)
+        if provider_id in (None, CODEX) and self._codex_login is not None:
+            self._codex_login.forget()
 
     def resolve_for_new_session(self, requested: str | None) -> str | None:
         """新会话钉哪家。没指定 → 默认那家。返回 ``None`` = Claude（库里存 NULL，和老会话一样）。"""
         pid = (requested or "").strip() or self.default_id
         provider = self.get(pid)
         if not provider.configured:
+            if provider.kind == KIND_CODEX:
+                raise ProviderError(CODEX_MISSING if provider.login == "missing" else CODEX_NOT_LOGGED_IN)
             raise ProviderError(f"{provider.name} 还没填好 Key，先在 Mac 控制台「…」›「AI 接口」里填")
         return None if pid == CLAUDE else pid
 
@@ -568,6 +734,34 @@ _FAILURE_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
 )
 
 
+# Codex 的报错（2026-11-14）：codex_runner 把 turn.error 拼成「原文（codexErrorInfo）」，
+# 这里先按 codexErrorInfo / OpenAI 的错误码认，认不出来再走上面那套通用的。
+_CODEX_FAILURE_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"unauthori[sz]ed|401|not logged in|login|token (has )?expired|refresh token", re.I),
+     "登录失效了：在这台 Mac 的终端里运行 codex login 重新登录"),
+    (re.compile(r"usageLimitExceeded|usage limit|sessionBudgetExceeded|insufficient_quota|quota", re.I),
+     "用量到上限了（ChatGPT 套餐的 Codex 额度用完了），等额度重置再试"),
+    (re.compile(r"rateLimitExceeded|rate[ _-]?limit|429|too many requests", re.I),
+     "请求太多被限流了，过一会儿再试"),
+    (re.compile(r"model_not_found|model[^\n]{0,60}(not supported|not found|does not exist)", re.I),
+     "它不认这个模型名"),
+    (re.compile(r"contextWindowExceeded|context window|context_length", re.I),
+     "这段对话太长，超出上下文了：开个新会话再说"),
+    (re.compile(r"serverOverloaded|overloaded|internalServerError|5\d\d", re.I),
+     "OpenAI 的服务器忙或出错了，过一会儿再试"),
+    (re.compile(r"httpConnectionFailed|responseStream|connection|network|dns", re.I),
+     "连不上 OpenAI 的服务器"),
+    (re.compile(r"sandboxError|sandbox", re.I), "Codex 的沙箱出错了"),
+)
+
+
+def explain_codex_failure(raw: str) -> str | None:
+    for pattern, reason in _CODEX_FAILURE_RULES:
+        if pattern.search(raw or ""):
+            return reason
+    return explain_failure(raw)
+
+
 def explain_failure(raw: str) -> str | None:
     """一段英文报错 → 一句中文原因。认不出来就是 None（调用方原样附上原文）。"""
     for pattern, reason in _FAILURE_RULES:
@@ -578,6 +772,17 @@ def explain_failure(raw: str) -> str | None:
 
 def describe_failure(provider: Provider, raw: str) -> str:
     """任务失败时给人看 / 念的那句：哪家、为什么。"""
+    if provider.kind == KIND_CODEX:
+        text = (raw or "").strip()
+        # codex_runner / launch 自己写好的中文（没登录、没装 CLI）不再套一层。
+        if text.startswith(("Codex ", "这台 Mac 上找不到 codex")):
+            return text
+        reason = explain_codex_failure(text)
+        if reason == "它不认这个模型名":
+            reason = f"它不认模型名 {provider.model}"
+        if reason is None:
+            return f"{provider.name} 出错了：{(text or '没有更多信息')[:200]}"
+        return f"{provider.name} 出错了：{reason}"
     reason = explain_failure(raw)
     if reason == "它不认这个模型名":
         reason = f"它不认模型名 {provider.model}"
@@ -601,6 +806,15 @@ async def probe(registry: ProviderRegistry, provider_id: str, *, transport=None)
 
     if provider_id == CLAUDE:
         return True, "Claude 走本机登录，不用测"
+    if registry.kind_of(provider_id) == KIND_CODEX:
+        from .codex_runner import probe_codex
+
+        try:
+            launch = await asyncio.to_thread(registry.launch, provider_id)
+        except ProviderError as exc:
+            return False, str(exc)
+        assert launch is not None
+        return await probe_codex(launch, codex_bin=registry.codex_bin)
     try:
         # 读钥匙串要起一个 security 进程，别卡事件循环。
         launch = await asyncio.to_thread(registry.launch, provider_id)
@@ -644,7 +858,10 @@ async def probe(registry: ProviderRegistry, provider_id: str, *, transport=None)
 
 __all__ = [
     "CLAUDE",
+    "CODEX",
+    "CODEX_KEY_ENV",
     "CUSTOM",
+    "CodexLogin",
     "KEYCHAIN_SERVICE",
     "KIND_CLAUDE_CODE",
     "KIND_CODEX",
@@ -658,6 +875,9 @@ __all__ = [
     "ProviderRegistry",
     "build_env",
     "describe_failure",
+    "explain_codex_failure",
     "explain_failure",
+    "parse_login_status",
+    "resolve_codex_bin",
     "probe",
 ]

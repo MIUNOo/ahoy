@@ -36,6 +36,9 @@ class Settings(BaseSettings):
     # Agent SDK 自带一份 CLI，留空就用它。这台机器上 /opt/homebrew/bin/claude
     # 是已登录的那一个，所以默认还是指向系统里的 claude（见 runner.resolve_cli_path）。
     claude_bin: str = "claude"
+    # Codex（2026-11-14）：会话选了「Codex (GPT)」时起的 codex 命令行。launchd 的 PATH 极简，
+    # 裸名字找不到时会再看 /opt/homebrew/bin、/usr/local/bin（见 providers.resolve_codex_bin）。
+    codex_bin: str = "codex"
     task_timeout_seconds: int = 900
     # 电话/App 这条线的模型不能跟着用户终端里的临时默认漂移：Agent SDK 每轮
     # 靠 resume= 续同一条会话，而恢复会话默认沿用它创建时的模型——用户在终端

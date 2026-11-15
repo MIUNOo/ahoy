@@ -47,8 +47,10 @@ from .events import (
     EventBus,
 )
 from .images import delete_image, is_safe_id, new_image_id, write_image
+from . import codex_runner
 from .providers import (
     CLAUDE,
+    KIND_CODEX,
     MemoryKeys,
     Provider,
     ProviderError,
@@ -249,6 +251,7 @@ class TaskExecutor:
         *,
         allowed_dirs: list[Path],
         claude_bin: str = "claude",
+        codex_bin: str = "codex",
         task_model: str = "opus",
         timeout_seconds: float = 900,
         announcer: Announcer | None = None,
@@ -274,6 +277,8 @@ class TaskExecutor:
         self._store = store
         self._allowed_dirs = allowed_dirs
         self._claude_bin = claude_bin
+        # Codex（2026-11-14）：会话钉在 kind=codex 的接口上时，这一轮走 codex_runner。
+        self._codex_bin = codex_bin
         self._task_model = task_model
         self._timeout = timeout_seconds
         self._permission_timeout = permission_timeout
@@ -467,6 +472,7 @@ class TaskExecutor:
         provider_id = self._session_provider(task)
         model = self._task_model
         provider: Provider | None = None
+        launch = None
         if provider_id != CLAUDE:
             try:
                 launch = await asyncio.to_thread(self._providers.launch, provider_id)
@@ -479,7 +485,8 @@ class TaskExecutor:
             assert launch is not None
             provider = launch.provider
             model = launch.model
-            extra["env"] = launch.env
+            if provider.kind != KIND_CODEX:
+                extra["env"] = launch.env
             self._task_providers[task.id] = provider
             bound.info("这一轮跑在第三方接口上", provider=provider.id, model=model)
         images = self._store.task_images(task.id)
@@ -496,8 +503,16 @@ class TaskExecutor:
         sink = self._agent_image_sink(task)
         if sink is not None:
             extra["agent_images"] = sink
+        # Codex（2026-11-14）：另一个 agent，同一个契约。claude_bin / env 换成 codex_bin / launch。
+        if provider is not None and provider.kind == KIND_CODEX:
+            runner = codex_runner.run_task
+            extra["codex_bin"] = self._codex_bin
+            extra["launch"] = launch
+        else:
+            runner = run_task
+            extra["claude_bin"] = self._claude_bin
         try:
-            result = await run_task(
+            result = await runner(
                 task.instruction,
                 policy,
                 decide=self._make_decider(task),
@@ -506,10 +521,9 @@ class TaskExecutor:
                 timeout=self._timeout,
                 # 会话级续跑：同一个会话的第二个活是这条 claude 对话的下一轮，
                 # 上一轮读过的文件、做过的判断都还在上下文里。"刚才那个文件"
-                # 这种指代能对上，靠的就是这一行。
+                # 这种指代能对上，靠的就是这一行。（Codex 会话里存的是 thread id。）
                 resume_session=self._resume_id(task),
                 plan_mode=self._plan.enabled,
-                claude_bin=self._claude_bin,
                 task_model=model,
                 on_event=lambda kind, payload: self._record(task, kind, payload),
                 save_diff=lambda diff_id, summary, rows: self._store.save_diff(
@@ -566,6 +580,7 @@ class TaskExecutor:
             session.id
             for session in self._store.list_sessions()
             if session.title_source != SOURCE_USER
+            and not self._is_codex(session)
             and (
                 (session.claude_session_id and not self._is_third_party(session))
                 or (self._is_third_party(session) and session.title_source != SOURCE_AI)
@@ -595,6 +610,11 @@ class TaskExecutor:
     @staticmethod
     def _is_third_party(session: Session) -> bool:
         return bool(session.provider) and session.provider != CLAUDE
+
+    def _is_codex(self, session: Session) -> bool:
+        """Codex 会话（2026-11-14）：没有 Claude CLI 的会话文件可读，它的接口也不收
+        ``/v1/messages``，起不了标题——标题停在首条指令截的那一截。"""
+        return self._is_third_party(session) and self._providers.kind_of(session.provider) == KIND_CODEX
 
     def _schedule_title(self, session_id: str | None) -> None:
         """一轮收场后在后台同步标题。同一个会话正在同步就不再起一个（那个会读到最新的）。"""
@@ -645,7 +665,7 @@ class TaskExecutor:
         changed = generated = False
         try:
             session = self._store.get_session(session_id)
-            if session.title_source == SOURCE_USER:
+            if session.title_source == SOURCE_USER or self._is_codex(session):
                 return changed, generated
             title = None
             if session.claude_session_id:

@@ -164,7 +164,7 @@ final class TerminalRenderer {
     /// 按工具挑最有信息量的那个入参：Bash 是命令，读写是路径，抓网页是 URL。
     /// 整个 input 打出来的话，一次 Edit 就能刷满半屏（它带着 old/new 全文）。
     static func toolSummary(_ input: [String: JSONValue]) -> String {
-        for key in ["command", "file_path", "pattern", "url", "path", "prompt"] {
+        for key in ["command", "file_path", "pattern", "url", "path", "prompt", "query"] {
             if let value = input[key]?.stringValue,
                !value.trimmingCharacters(in: .whitespaces).isEmpty {
                 return short(value)

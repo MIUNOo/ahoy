@@ -25,7 +25,7 @@ struct AIProvidersSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("AI 接口").font(.title2.weight(.semibold))
-            Text("新建会话时选用哪家的模型，会话一旦建好就固定在那家。都走 Claude Code 同一个 agent，批准、改动、发图照旧。Key 只存在这台 Mac 的钥匙串里，不会到手机上。")
+            Text("新建会话时选用哪家的模型，会话一旦建好就固定在那家。Claude 和各家兼容接口走 Claude Code，Codex (GPT) 走 OpenAI 的 Codex（用这台 Mac 上 codex login 的账号）；批准、改动、发图照旧。Key 只存在这台 Mac 的钥匙串里，不会到手机上。")
                 .font(.callout).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
 
@@ -73,7 +73,7 @@ struct AIProvidersSheet: View {
                     .foregroundStyle(row.configured ? Color.primary : Color.secondary)
                     .font(row.configured && row.needsKey ? .body.monospaced() : .body)
                     .frame(width: 96, alignment: .leading)
-                if row.needsKey && row.configured {
+                if row.isEditable && row.configured {
                     Text(row.model).font(.caption.monospaced()).foregroundStyle(.secondary)
                         .lineLimit(1).truncationMode(.middle)
                 }
@@ -81,7 +81,7 @@ struct AIProvidersSheet: View {
                 if console.busy.contains(row.id) {
                     ProgressView().controlSize(.small)
                 }
-                if !row.needsKey {
+                if !row.isEditable {
                     Image(systemName: "checkmark").foregroundStyle(.green)
                 } else {
                     if row.configured {
@@ -124,7 +124,8 @@ struct AIProvidersSheet: View {
                 }
             }
             field("Key") {
-                SecureField(row.configured ? "已存在钥匙串里；留空 = 不改" : "粘贴 API Key", text: $keyDraft)
+                SecureField(row.keyOptional ? "可选：OpenAI API Key；留空 = 用本机 codex login"
+                            : (row.configured ? "已存在钥匙串里；留空 = 不改" : "粘贴 API Key"), text: $keyDraft)
                     .textFieldStyle(.roundedBorder).font(.body.monospaced())
             }
             field("模型") {
@@ -134,7 +135,10 @@ struct AIProvidersSheet: View {
             if row.isCustom {
                 Toggle("这个模型看得了图片", isOn: $visionDraft).font(.callout)
             }
-            if !row.hint.isEmpty {
+            if row.isCodex {
+                Text("没登录的话在终端运行 codex login。模型名留空 = 用推荐的那个；Key 在 \(row.hint)。")
+                    .font(.caption2).foregroundStyle(.secondary)
+            } else if !row.hint.isEmpty {
                 Text("Key 在 \(row.hint)。模型名留空 = 用推荐的那个。")
                     .font(.caption2).foregroundStyle(.secondary)
             }
@@ -173,6 +177,7 @@ struct AIProvidersSheet: View {
     }
 
     private func canSave(_ row: ProviderConfig) -> Bool {
+        if row.keyOptional { return true }  // Codex：只改模型名也能存
         let hasKey = !keyDraft.trimmingCharacters(in: .whitespaces).isEmpty
         if row.isCustom {
             let hasURL = !urlDraft.trimmingCharacters(in: .whitespaces).isEmpty

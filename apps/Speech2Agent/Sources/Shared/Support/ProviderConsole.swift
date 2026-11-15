@@ -61,7 +61,7 @@ final class ProviderConsole: ObservableObject {
             AppLog.info("AI 接口 \(row.id)：Key 已存进登录钥匙串")
         }
         var body: [String: JSONValue] = [:]
-        if row.needsKey { body["model"] = .string(model.trimmingCharacters(in: .whitespaces)) }
+        if row.isEditable { body["model"] = .string(model.trimmingCharacters(in: .whitespaces)) }
         if row.isCustom {
             body["base_url"] = .string(baseURL.trimmingCharacters(in: .whitespaces))
             body["name"] = .string(name.trimmingCharacters(in: .whitespaces))

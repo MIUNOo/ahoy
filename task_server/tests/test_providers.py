@@ -57,7 +57,8 @@ class TestPresets:
 
     def test_every_third_party_preset_has_url_and_model(self):
         for p in PRESETS:
-            if p.id in (CLAUDE, "custom"):
+            # Codex（2026-11-14）不是 Anthropic 兼容接口，没有地址。
+            if p.id in (CLAUDE, "custom") or p.kind != "claude_code":
                 continue
             assert p.base_url.startswith("https://"), p.id
             assert p.model, p.id
@@ -185,8 +186,9 @@ class TestRegistry:
         keys = MemoryKeys({"deepseek": SECRET})
         reg = ProviderRegistry(None, keys, clock=lambda: now[0])
         reg.available()
-        first = keys.reads  # 每家要 Key 的问一次（自定义没地址，不问）
-        assert first == 6
+        # 每家要 Key 的问一次（自定义没地址，不问）；Codex 没本机登录时也问一次它的可选 Key。
+        first = keys.reads
+        assert first == 7
         reg.available()
         assert keys.reads == first
         now[0] = 10.0

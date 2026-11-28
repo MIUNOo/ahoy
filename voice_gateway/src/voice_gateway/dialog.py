@@ -19,6 +19,7 @@ from enum import Enum, auto
 
 import structlog
 
+from .i18n import LANG_ZH, is_en, localize, t
 from .taskclient import PendingAnnouncement, PendingDecision, TaskClient, TaskServerError
 
 log = structlog.get_logger(__name__)
@@ -35,6 +36,9 @@ class Intent(Enum):
     PLAN = auto()        # 开关 plan 模式
     CHOOSE = auto()      # 选中多选问题的一个选项
     READ_PLAN = auto()   # 念完整计划正文（读，不是决策）
+    # 没听清是哪个决定（2026-11-28，只有英文规则会给）：说了「好」又带着否定词、选项
+    # 报了两个数……这种时候**再问一遍**，不猜。
+    UNCLEAR = auto()
 
 
 # 挂断意图。放在最前面判断 —— 用户想结束时不该再被派活逻辑截住。
@@ -70,6 +74,9 @@ class Decision:
     instruction: str = ""
     # 只有 CHOOSE 用：按的哪个数字，从 1 起，和电话上按的键一致
     choice_index: int | None = None
+    # 只有英文口头的 AUTO / PLAN 用（2026-11-28）：说的是「打开」还是「关掉」。None = 切换
+    # （按键 5 / 4 的老语义）。
+    enable: bool | None = None
 
 
 # 按键快捷指令。
@@ -87,35 +94,33 @@ _BASE_HOTKEYS: dict[str, Intent] = {
     "*": Intent.HANGUP,
 }
 
-HOTKEY_HELP = (
-    "按 1 批准，2 否决，3 听进度，4 切换 plan 模式，5 开关自动批准，0 重听，星号挂断。"
-)
+HOTKEY_HELP = t("hotkey_help", LANG_ZH)
 
 # App（持续通话 / 会话页）上念「要你批准」时末尾的按键提示（2026-09-28 晚）。
 # App 这条路上批准**只认按键**（见 DialogRouter 的 voice_decisions），所以
 # 提示只说决定用的那三个键，不念 3/4/0/星号那一整张表。固定句，进 TTS 缓存。
-APP_DECISION_HELP = "按 1 批准，按 2 拒绝，按 5 以后都自动批准。"
+APP_DECISION_HELP = t("app_decision_help", LANG_ZH)
 
 # App 路径上任务在等你决定时说出口的话（2026-09-28 晚）：不派活、不当批准，
 # 告诉用户该怎么做。持续通话里门关着到不了这里；按住说话（老 App、或者打断
 # 没成功时）才会走到。固定句，进 TTS 缓存。
-WAITING_IGNORES_VOICE = "有个任务在等你批准，说话不算数：按 1 批准，按 2 拒绝；想换件事就按住打断再说。"
+WAITING_IGNORES_VOICE = t("waiting_ignores_voice", LANG_ZH)
 
 # 决定下来之后紧跟着念的那句确认（2026-09-29）。App 路径：不管决定是屏幕按钮、
 # 拨号键还是按 5 开自动，正在念的「要你批准」立刻停，接着念这一句，然后按会话的
 # 真实状态走（接着干活 / 念下一条汇报）。固定句，进 TTS 缓存。
-DECISION_CONFIRM_ALLOW = "好，批准了，继续干活。"
+DECISION_CONFIRM_ALLOW = t("confirm_allow", LANG_ZH)
 # 拒绝 = 这个任务终止、回到等新指令（2026-09-29，用户定的规则：拒绝即终止，
 # 换方法由用户开口）。念完门直接开（listening），不经过「在干活」。
-DECISION_CONFIRM_DENY = "好，不做了，等你的新指令。"
-DECISION_CONFIRM_AUTO = "好，自动批准已打开，继续干活。"
+DECISION_CONFIRM_DENY = t("confirm_deny", LANG_ZH)
+DECISION_CONFIRM_AUTO = t("confirm_auto", LANG_ZH)
 # 按 5 把自动批准关掉（2026-09-30）。关闭不是对挂着的请求做决定：它继续等你按
 # 1 / 2，所以这句不说「继续干活」。固定句，进 TTS 缓存。
-AUTO_OFF_CONFIRM = "好，自动批准已关闭。"
-DECISION_CONFIRM_CHOICE = "好，选好了，继续干活。"
+AUTO_OFF_CONFIRM = t("auto_off_confirm", LANG_ZH)
+DECISION_CONFIRM_CHOICE = t("confirm_choice", LANG_ZH)
 # 只知道「那条请求已经不在等了」、不知道是怎么决定的（老 task-server 只报会话
 # 状态、或者是别的设备上决定的）。
-DECISION_CONFIRM_GENERIC = "好，这个请求已经处理了。"
+DECISION_CONFIRM_GENERIC = t("confirm_generic", LANG_ZH)
 
 _DECISION_CONFIRMATIONS = {
     "allow": DECISION_CONFIRM_ALLOW,
@@ -126,11 +131,11 @@ _DECISION_CONFIRMATIONS = {
 }
 
 
-def decision_confirmation(kind: str | None) -> str | None:
+def decision_confirmation(kind: str | None, lang: str = LANG_ZH) -> str | None:
     """决定的种类 → 确认句。``cancel``（按住打断）不念：用户正拿着话筒说新指令。"""
     if kind == "cancel":
         return None
-    return _DECISION_CONFIRMATIONS.get(kind or "", DECISION_CONFIRM_GENERIC)
+    return localize(_DECISION_CONFIRMATIONS.get(kind or "", DECISION_CONFIRM_GENERIC), lang)
 
 
 @dataclass(frozen=True, slots=True)
@@ -148,17 +153,28 @@ class DecisionMade:
 
 # 汇报的结束语。电话里没有进度条，用户分不清"念完了"和"线路断了" ——
 # 反馈里那句"有的时候在汇报中途就结束"，有一部分其实是正常念完的短汇报。
-REPORT_DONE = "汇报完毕。"
+REPORT_DONE = t("report_done", LANG_ZH)
 
 
-def finish_report(text: str) -> str:
+def finish_report(text: str, lang: str = LANG_ZH) -> str:
     """给汇报稿加上结束语。已经有了就不再叠加。"""
+    done = t("report_done", lang)
     text = text.strip()
     if not text:
-        return REPORT_DONE
-    if text.endswith(REPORT_DONE):
+        return done
+    if text.endswith(done):
         return text
-    return f"{text} {REPORT_DONE}"
+    return f"{text} {done}"
+
+
+def _help(text: str | None, lang: str, default_key: str = "hotkey_help") -> str:
+    """按键提示：没给就是这门语言的通用按键表；给的是中文固定句就换成同一句的英文。"""
+    return t(default_key, lang) if text is None else localize(text, lang)
+
+
+def _choice_picks(options, lang: str) -> str:
+    sep = ", " if is_en(lang) else "，"
+    return sep.join(t("choice_key", lang, i=i, option=option) for i, option in enumerate(options, 1))
 
 
 # task-server 里三种"等用户拍板"的状态到 PendingDecision.kind 的映射，和
@@ -175,7 +191,9 @@ WAITING_KIND = {
 }
 
 
-def _decision_text(decision: PendingDecision, *, confirm_help: str = HOTKEY_HELP) -> str:
+def _decision_text(
+    decision: PendingDecision, *, confirm_help: str | None = None, lang: str = LANG_ZH
+) -> str:
     if decision.kind == "choice":
         if not decision.options:
             # 正常的 choice 决策服务端至少会给一个选项——options 为空说明
@@ -183,20 +201,22 @@ def _decision_text(decision: PendingDecision, *, confirm_help: str = HOTKEY_HELP
             # 任务在冷却重试），只好用摘要拼了个空壳。这时绝不能摆出"选一个"
             # 的架势却一个选项都报不出来，也不能引导按 0 重听——重听只会
             # 听到同样残缺的这句，是死胡同。明说发生了什么、该怎么办。
-            return f"{decision.prompt} 有其他任务排在前面，这个选项暂时报不全，稍后再打给我。"
-        keys = "，".join(
-            f"按 {i} 选{option}" for i, option in enumerate(decision.options, 1)
-        )
-        return f"{decision.prompt} {keys}，按 0 重听。"
+            return t("choice_incomplete", lang, prompt=decision.prompt)
+        keys = _choice_picks(decision.options, lang)
+        return t("choice_keys", lang, prompt=decision.prompt, keys=keys)
     if decision.kind == "plan":
-        return f"计划好了。{decision.prompt} 按 1 批准执行，按 7 听完整计划，按 2 否决。"
+        return t("plan_announce", lang, prompt=decision.prompt)
     # confirm：1/2 就是通用意义上的批准/否决，没有专属措辞，念通用按键表即可
     # （App 路径换成只说决定键的 APP_DECISION_HELP）。
-    return f"{decision.prompt} {confirm_help}"
+    return f"{decision.prompt} {_help(confirm_help, lang)}"
 
 
 def decision_announcement(
-    decision: PendingDecision, *, sign_off: bool = True, confirm_help: str = HOTKEY_HELP
+    decision: PendingDecision,
+    *,
+    sign_off: bool = True,
+    confirm_help: str | None = None,
+    lang: str = LANG_ZH,
 ) -> str:
     """把一个待决策拼成能念的播报稿。
 
@@ -212,8 +232,8 @@ def decision_announcement(
     ``sign_off=False`` 给呼入开场白用：那句话不是一段汇报（不封锁指令），
     后面还要接别的内容，中间插一句"汇报完毕"会让用户以为可以挂了。
     """
-    text = _decision_text(decision, confirm_help=confirm_help)
-    return finish_report(text) if sign_off else text
+    text = _decision_text(decision, confirm_help=confirm_help, lang=lang)
+    return finish_report(text, lang) if sign_off else text
 
 
 def resolve_decision(
@@ -245,9 +265,13 @@ def render_announcement(
     *,
     pending: PendingDecision | None = None,
     sign_off: bool = True,
-    confirm_help: str = HOTKEY_HELP,
+    confirm_help: str | None = None,
+    lang: str = LANG_ZH,
 ) -> str:
     """一条待播报项该念的完整稿子——电话回拨和 App 回拨共用这一份规则。
+
+    ``lang``（2026-11-28）：这条连接的语言——结束语、按键提示用它；稿子正文是
+    task-server 按任务的语言拼好的，原样念。
 
     ``confirm_help``：「要你批准」末尾念哪句按键提示。App 路径传
     :data:`APP_DECISION_HELP`（批准只认按键，只说 1 / 2 / 5）。
@@ -264,12 +288,14 @@ def render_announcement(
     """
     decision = resolve_decision(item, pending)
     if decision is None:
-        return finish_report(item.announcement) if sign_off else item.announcement
-    return decision_announcement(decision, sign_off=sign_off, confirm_help=confirm_help)
+        return finish_report(item.announcement, lang) if sign_off else item.announcement
+    return decision_announcement(
+        decision, sign_off=sign_off, confirm_help=confirm_help, lang=lang
+    )
 
 
 def waiting_notice(
-    decision: PendingDecision | None, waiting: int, *, lead: str = "有"
+    decision: PendingDecision | None, waiting: int, *, lead: str = "有", lang: str = LANG_ZH
 ) -> str:
     """开场白里"还有几个在等你"那句话，连同当下挂着的那个决策该怎么念。
 
@@ -280,12 +306,13 @@ def waiting_notice(
     if not waiting:
         return ""
     if decision is None:
-        return f"{lead} {waiting} 个任务在等你确认。{HOTKEY_HELP}"
+        head = t("waiting_notice", lang, lead=lead, count=waiting, noun=t("noun_confirm", lang))
+        return f"{head}{t('hotkey_help', lang)}"
     # plan/choice 不是"确认"，是"决定"——用户听到"确认"会以为按 1 就完事了。
-    noun = "确认" if decision.kind == "confirm" else "决定"
+    noun = t("noun_confirm" if decision.kind == "confirm" else "noun_decide", lang)
     return (
-        f"{lead} {waiting} 个任务在等你{noun}。"
-        f"{decision_announcement(decision, sign_off=False)}"
+        t("waiting_notice", lang, lead=lead, count=waiting, noun=noun)
+        + decision_announcement(decision, sign_off=False, lang=lang)
     )
 
 
@@ -306,7 +333,7 @@ def hotkeys_for(kind: str | None) -> dict[str, Intent]:
     return keys
 
 
-def hotkey_help_for(decision: PendingDecision | None) -> str:
+def hotkey_help_for(decision: PendingDecision | None, lang: str = LANG_ZH) -> str:
     """把当前按键表念成一句能听懂的话。
 
     按键含义随挂着的决策类型变 —— 用户记不住这张动态表，也不该去记，
@@ -314,17 +341,244 @@ def hotkey_help_for(decision: PendingDecision | None) -> str:
     一句放之四海而皆准的固定文案糊弄过去。
     """
     if decision is not None and decision.kind == "choice":
-        picks = "，".join(
-            f"按 {i} 选{option}" for i, option in enumerate(decision.options, 1)
-        )
-        return f"{picks}，0 重听，星号挂断。"
+        return t("help_choice", lang, picks=_choice_picks(decision.options, lang))
     if decision is not None and decision.kind == "plan":
-        return "按 1 批准执行，2 否决，7 听完整计划，0 重听，星号挂断。"
-    return HOTKEY_HELP
+        return t("help_plan", lang)
+    return t("hotkey_help", lang)
 
 
-def classify(text: str, *, awaiting_confirmation: bool = False) -> Decision:
-    """判断用户这句话想干什么。"""
+# ── 英文规则（2026-11-28，英文支持）─────────────────────────────
+#
+# 和中文那套同一个姿态，逐条对应：
+#
+# - **挂断最先判**；**否决先于批准**；批准 / 否决 / 选项只在有待决策时才参与匹配。
+# - **否定词一票否决批准**：句子里有 not / never / n't / no 之类，哪怕同时说了
+#   「okay」也绝不当批准——命中否决词就是否决，没命中就是 UNCLEAR（再问一遍），
+#   相当于中文那条「肯定词前面有否定字就不认」，只是英文的否定不一定紧挨着
+#   （「I do not think you should approve」），所以按整句判。
+# - **不做模糊匹配**：只认整词（``\b``），「approval」「yesterday」「cancelled」里
+#   的 approve / yes / cancel 都不算。
+#
+# 比中文多的一条：挂断、问进度、重听、开关这几类要**整句就是这个意思**（去掉首尾的
+# 客套和垫词之后整句匹配），不在句子里找关键词。英文的 bye / status / progress /
+# repeat 在编程指令里太常见了（「add a progress bar」「show the status code」「say
+# goodbye on exit」），那些一律当派活。
+#
+# 识别结果是小写 / 大小写混着、带标点的（手机本机识别会加标点），先归一化：
+# 小写、弯引号换直引号、除撇号外的标点换成空格。
+
+_EN_PUNCT = re.compile(r"[^\w\s]+")
+_EN_SPACES = re.compile(r"\s+")
+
+
+def normalize_en(text: str) -> str:
+    """英文识别结果 → 小写、去掉撇号（don't → dont）、别的标点换空格、单空格。
+
+    撇号直接去掉而不是保留：识别结果里 ``don't`` / ``dont`` / ``don’t`` 三种都见得到，
+    规则只写一种写法最不容易漏。
+    """
+    text = text.lower().replace("\u2019", "").replace("\u2018", "").replace("'", "")
+    text = _EN_PUNCT.sub(" ", text)
+    return _EN_SPACES.sub(" ", text).strip()
+
+
+# 挂断 / 问进度 / 重听 / 听计划：**整句**得就是这个意思（去掉首尾的客套和垫词之后
+# fullmatch），不在长句里找关键词——见上面「只认短句」那条的理由。
+_EN_HANGUP = re.compile(
+    r"(hang up|hangup|hang up (the|this) call|good ?bye|bye( bye)?|end (the |this )?call|"
+    r"thats all|that is all|thats it|nothing else|were done|im done|we are done|i am done)"
+)
+_EN_STATUS = re.compile(
+    r"((give me |get me |any |an? |the )*(status|progress)( update| report| check)?|"
+    r"any (updates?|news)( yet)?|"
+    r"(whats|what is) (the )?(status|progress)|(hows|how is) (the )?(status|progress|it going|it coming)|"
+    r"(whats|what is) (happening|going on)|what are you (doing|working on|up to)|"
+    r"(are you|is it) (done|finished)( yet)?|how far along are you|where are you at|how many tasks( are there)?)"
+)
+_EN_REPEAT = re.compile(
+    r"(say (that|it) again|repeat( that| it)?|come again|pardon( me)?|what did you say|one more time)"
+)
+_EN_READ_PLAN = re.compile(r"read (me )?(out )?the (full |whole |entire )?plan( to me)?")
+# 首尾可以去掉的客套 / 垫词（多词的放前面，先剥长的）。
+_EN_EDGE_PHRASES = (
+    "thank you", "thanks", "you can", "can you", "could you", "would you", "for now", "right now",
+    "then", "now", "please", "ok", "okay", "alright", "all right", "great", "cool", "so", "well",
+    "sorry", "hey", "um", "uh", "er", "erm", "just", "and",
+)
+
+
+def _en_core(norm: str) -> str:
+    """剥掉首尾的客套和垫词：「ok thanks bye」→「bye」，「so whats the status now」→「whats the status」。"""
+    core = f" {norm} "
+    changed = True
+    while changed:
+        changed = False
+        for phrase in _EN_EDGE_PHRASES:
+            if core.startswith(f" {phrase} "):
+                core = core[len(phrase) + 1:]
+                changed = True
+            if core.endswith(f" {phrase} "):
+                core = core[: -(len(phrase) + 1)]
+                changed = True
+    return core.strip()
+
+
+# 否定：出现在句子任何位置都让「批准」作废。
+_EN_NEGATION = re.compile(
+    r"\b(no|not|never|nope|nah|dont|doesnt|didnt|cant|cannot|wont|shouldnt|mustnt|isnt|"
+    r"arent|wasnt|without)\b"
+)
+_EN_DENY = re.compile(
+    r"\b(no|nope|nah|deny|denied|reject|rejected|refuse|decline|dont|do not|stop|cancel|"
+    r"abort|never ?mind|forget it|not yet|not now|negative|hold off|skip it|no way)\b"
+)
+_EN_APPROVE = re.compile(
+    r"\b(yes|yeah|yep|yup|sure|ok|okay|approve|approved|go ahead|allow|allowed|do it|continue|"
+    r"confirm|confirmed|proceed|sounds good|alright|all right|carry on|go for it|affirmative)\b"
+)
+# 「no problem」「no worries」嘴上是同意，字面上带着 no：不当批准也不当否决，再问一遍。
+_EN_YES_WITH_NO = re.compile(r"\bno (problem|worries)\b")
+# 开关：必须点名是哪个开关、说清开还是关，整句就是这个意思才认（不认「turn it on」，
+# 也不认「add a toggle to turn on auto approve」）。
+_EN_AUTO_NAME = r"(the )?auto ?(approve|approval|approving)( mode)?"
+_EN_PLAN_NAME = r"(the )?plan(ning)? mode"
+
+
+def _switch_patterns(name: str) -> tuple[re.Pattern[str], re.Pattern[str]]:
+    on = re.compile(
+        rf"((turn|switch) on {name}|(turn|switch) {name} on|(enable|activate|start) {name}|{name} on)"
+    )
+    off = re.compile(
+        rf"((turn|switch) off {name}|(turn|switch) {name} off|(disable|deactivate|stop) {name}|{name} off)"
+    )
+    return on, off
+
+
+_EN_AUTO_ON, _EN_AUTO_OFF = _switch_patterns(_EN_AUTO_NAME)
+_EN_PLAN_ON, _EN_PLAN_OFF = _switch_patterns(_EN_PLAN_NAME)
+
+_EN_CARDINALS = {
+    "one": 1, "two": 2, "three": 3, "four": 4, "five": 5,
+    "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10,
+}
+_EN_ORDINALS = {
+    "first": 1, "second": 2, "third": 3, "fourth": 4, "fifth": 5,
+    "sixth": 6, "seventh": 7, "eighth": 8, "ninth": 9, "tenth": 10,
+    "1st": 1, "2nd": 2, "3rd": 3, "4th": 4, "5th": 5,
+}
+_EN_NUMBER = r"(\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten)"
+_EN_CHOICE_LEAD = re.compile(
+    rf"\b(option|number|choice|choose|pick|select|press|go with) (number )?{_EN_NUMBER}\b"
+)
+_EN_FILLERS = frozenset({"um", "uh", "er", "erm", "umm", "uhh", "please", "ok", "okay", "just"})
+# 「the second one」「that one」里的 one 是代词，不是数字一。
+_EN_ONE_PRONOUN_BEFORE = frozenset({"the", "this", "that", "which", "last", "other", *_EN_ORDINALS})
+
+
+def _en_number(word: str) -> int | None:
+    if word.isdigit():
+        return int(word)
+    return _EN_CARDINALS.get(word)
+
+
+def parse_choice_en(norm: str) -> int | str | None:
+    """「option two」「the second one」「2」→ 2。没说到选项 → None；说了不止一个 → ``"ambiguous"``。
+
+    只认三种说法：序数词（first / second …）、「option / number / pick … + 数」、整句
+    （去掉 um / please 这类垫词之后）就是一个数。别处出现的数（「two files」）不算选项，
+    但只要句子里认出了选项、又出现了**别的**数（「option two or three」），就是没说清。
+    """
+    words = norm.split()
+    numbers: set[int] = set()
+    for i, word in enumerate(words):
+        if word in _EN_ORDINALS:
+            numbers.add(_EN_ORDINALS[word])
+        elif word == "one" and i > 0 and words[i - 1] in _EN_ONE_PRONOUN_BEFORE:
+            continue
+        else:
+            value = _en_number(word)
+            if value is not None:
+                numbers.add(value)
+
+    picked = any(word in _EN_ORDINALS for word in words) or bool(_EN_CHOICE_LEAD.search(norm))
+    core = [w for w in words if w not in _EN_FILLERS and w != "the"]
+    if len(core) == 1 and _en_number(core[0]) is not None:
+        picked = True
+    if not picked or not numbers:
+        return None
+    if len(numbers) > 1:
+        return "ambiguous"
+    return numbers.pop()
+
+
+def _classify_en(text: str, *, awaiting_confirmation: bool, choice_options: int) -> Decision:
+    cleaned = text.strip()
+    norm = normalize_en(cleaned)
+    if not norm:
+        return Decision(Intent.DISPATCH, "")
+    core = _en_core(norm)
+    negated = bool(_EN_NEGATION.search(norm))
+
+    if _EN_HANGUP.fullmatch(core):
+        return Decision(Intent.HANGUP)
+    if negated and _EN_HANGUP.fullmatch(_en_core(_EN_NEGATION.sub(" ", norm).strip())):
+        # 「don't hang up」：不挂，也不派活（把这句话交给 agent 没有意义），什么都不说。
+        return Decision(Intent.DISPATCH, "")
+
+    if awaiting_confirmation:
+        if choice_options and not negated and not _EN_DENY.search(norm):
+            picked = parse_choice_en(norm)
+            if picked == "ambiguous":
+                return Decision(Intent.UNCLEAR)
+            if isinstance(picked, int):
+                return Decision(Intent.CHOOSE, choice_index=picked)
+        if _EN_YES_WITH_NO.search(norm):
+            return Decision(Intent.UNCLEAR)
+        # 否决优先于批准，和中文同一个理由：「don't continue」里含 continue。
+        if _EN_DENY.search(norm):
+            return Decision(Intent.DENY)
+        if _EN_APPROVE.search(norm):
+            if negated:
+                # 肯定词 + 否定词、又没命中否决的说法（「I'm not sure, okay」）：不猜，再问。
+                return Decision(Intent.UNCLEAR)
+            return Decision(Intent.APPROVE)
+
+    if not negated:
+        for intent, on, off in (
+            (Intent.AUTO, _EN_AUTO_ON, _EN_AUTO_OFF),
+            (Intent.PLAN, _EN_PLAN_ON, _EN_PLAN_OFF),
+        ):
+            if on.fullmatch(core):
+                return Decision(intent, enable=True)
+            if off.fullmatch(core):
+                return Decision(intent, enable=False)
+
+    if _EN_READ_PLAN.fullmatch(core):
+        return Decision(Intent.READ_PLAN)
+    if _EN_REPEAT.fullmatch(core):
+        return Decision(Intent.REPEAT)
+    if _EN_STATUS.fullmatch(core):
+        return Decision(Intent.STATUS)
+
+    return Decision(Intent.DISPATCH, cleaned)
+
+
+def classify(
+    text: str,
+    *,
+    awaiting_confirmation: bool = False,
+    lang: str = LANG_ZH,
+    choice_options: int = 0,
+) -> Decision:
+    """判断用户这句话想干什么。
+
+    ``lang``（2026-11-28）：``en`` 走上面那套英文规则；``choice_options``：挂着的是
+    多选问题时有几个选项（只有英文规则认口头选项，中文那套照旧只认按键）。
+    """
+    if is_en(lang):
+        return _classify_en(
+            text, awaiting_confirmation=awaiting_confirmation, choice_options=choice_options
+        )
     cleaned = text.strip()
     if not cleaned:
         return Decision(Intent.DISPATCH, "")
@@ -405,6 +659,9 @@ class DialogRouter:
         # 决策处理期间再按键的挡板。电话上听不到反馈就会重复按，
         # 而重复的那几下曾经答"没有需要确认的任务"—— 明明刚批准成功。
         self._deciding = False
+        # 这条连接的语言（2026-11-28）：zh / en。ws_server 在 hello / set_language 时设。
+        # 决定用哪套意图规则、回话说哪种话；task-server 的回话由 TaskClient 的请求头管。
+        self.lang = LANG_ZH
 
     @property
     def pending_task_id(self) -> str | None:
@@ -461,14 +718,14 @@ class DialogRouter:
         intent = hotkeys_for(kind).get(digit)
         if intent is None:
             log.info("未绑定的按键", digit=digit, kind=kind)
-            return f"这个键还没绑定。{hotkey_help_for(self.pending)}"
+            return t("key_unbound", self.lang, help=hotkey_help_for(self.pending, self.lang))
 
         if intent in (Intent.APPROVE, Intent.DENY, Intent.CHOOSE):
             if self._deciding:
                 # 上一次按键还在处理。这里必须明确说"正在处理"，
                 # 而不是让它走下去答"没有需要确认的任务"——那会让用户
                 # 以为刚才那下没按上，其实已经批准了。
-                return "正在处理，稍等一下。"
+                return t("deciding", self.lang)
         if intent in (Intent.APPROVE, Intent.DENY) and self.pending is None:
             # 按键之前先问一次服务端：任务可能是刚刚才进入待确认的。
             # CHOOSE 不需要这一步——能拿到 CHOOSE 这个 intent 本身就
@@ -476,7 +733,7 @@ class DialogRouter:
             # 也就是 self.pending 当时已经不是 None 了。
             await self.arm()
             if self.pending is None:
-                return "现在没有需要确认的任务。"
+                return t("no_pending", self.lang)
 
         log.info("按键指令", digit=digit, intent=intent.name)
         choice_index = int(digit) if intent is Intent.CHOOSE else None
@@ -484,8 +741,19 @@ class DialogRouter:
 
     async def __call__(self, text: str) -> str | None:
         awaiting = self._voice_decisions and self.pending_task_id is not None
-        decision = classify(text, awaiting_confirmation=awaiting)
-        log.info("意图", intent=decision.intent.name, text=text[:60])
+        choices = (
+            len(self.pending.options)
+            if awaiting and self.pending is not None and self.pending.kind == "choice"
+            else 0
+        )
+        decision = classify(
+            text, awaiting_confirmation=awaiting, lang=self.lang, choice_options=choices
+        )
+        if decision.intent in (Intent.AUTO, Intent.PLAN) and not self._voice_decisions:
+            # 英文口头开关（2026-11-28）和批准同一道闸：App 这条路上说出口的话不碰开关
+            # （打开自动批准等于把挂着的全批了），照中文的老规矩当派活。
+            decision = Decision(Intent.DISPATCH, text.strip())
+        log.info("意图", intent=decision.intent.name, text=text[:60], lang=self.lang)
         return await self._dispatch(decision)
 
     async def _dispatch(self, decision: Decision) -> str | None:
@@ -493,7 +761,7 @@ class DialogRouter:
             reply = await self._act(decision)
         except TaskServerError as exc:
             log.warning("task-server 调用失败", error=str(exc))
-            return "抱歉，后台服务连不上，稍后再试。"
+            return t("task_server_down", self.lang)
         if reply:
             self._last_spoken = reply
         return reply
@@ -501,12 +769,31 @@ class DialogRouter:
     async def _act(self, decision: Decision) -> str | None:
         if decision.intent is Intent.HANGUP:
             self.should_hang_up = True
-            return "好的，有需要再打给我。"
+            return t("hangup", self.lang)
 
         if decision.intent is Intent.STATUS:
             if self.progress_text is not None:
                 return await self.progress_text()
             return (await self._client.status()).spoken
+
+        if decision.intent is Intent.UNCLEAR:
+            # 只有英文规则会给（2026-11-28）：没听清是哪个决定，pending 原样留着，再问一遍。
+            if self.pending is not None and self.pending.kind == "choice":
+                return t("unclear_choice", self.lang, help=hotkey_help_for(self.pending, self.lang))
+            return t("unclear_decision", self.lang)
+
+        if decision.intent in (Intent.AUTO, Intent.PLAN) and decision.enable is not None:
+            # 英文口头开关说了「打开 / 关掉」（2026-11-28）：服务端只有「切换」，先看现在
+            # 是什么。已经是那样就不切；查不到就不切（切了可能正好反着来），让用户按键。
+            current = (
+                await self._auto_state() if decision.intent is Intent.AUTO else await self._plan_state()
+            )
+            if current is None:
+                return t("mode_unknown", self.lang)
+            if current == decision.enable:
+                if decision.intent is Intent.PLAN:
+                    return t("plan_already", self.lang)
+                return t("auto_already_on" if current else "auto_already_off", self.lang)
 
         if decision.intent is Intent.AUTO:
             had_pending = self.pending is not None
@@ -521,7 +808,7 @@ class DialogRouter:
                 return reply.spoken
             if not now_on:
                 # 关掉了（2026-09-30）：挂着的请求原样留着等你决定，不算一次决定。
-                return AUTO_OFF_CONFIRM
+                return t("auto_off_confirm", self.lang)
             if had_pending:
                 # 挂着的那些被一并批掉了：这是一次决定。
                 self.last_decision = DecisionMade(None, "auto", remaining)
@@ -538,15 +825,15 @@ class DialogRouter:
             # 读不是决策：念完之后 pending 原样留着，用户还要按 1 批准或
             # 2 否决——这正是它和 APPROVE/DENY/CHOOSE 的区别，不能清空。
             if self.pending is None or self.pending.kind != "plan":
-                return "现在没有计划要听。"
+                return t("no_plan", self.lang)
             # 服务端给的是已经过 to_speech 清洗、也已经限过长度的那一份
             # （TaskView.plan_speech）——原始 plan_text 是 Markdown，标题、
             # 列表符号、反引号、完整路径直接丢给 TTS 就是灾难。这里只补上
             # 结束语：这也是一段汇报，用户得知道它念完了。
             text = await self._client.plan_text(self.pending.task_id)
             if not text:
-                return "计划内容是空的。"
-            return finish_report(text)
+                return t("plan_empty", self.lang)
+            return finish_report(text, self.lang)
 
         if decision.intent is Intent.REPEAT:
             # 优先重念"要你拍板的是什么"。用户按 0 通常是没听清这个，而不是
@@ -563,9 +850,12 @@ class DialogRouter:
             if self.pending is not None:
                 if self.pending.kind == "confirm":
                     # confirm 保持原有措辞
-                    return f"等你确认的是：{self.pending.prompt} {HOTKEY_HELP}"
-                return decision_announcement(self.pending)
-            return self._last_spoken or "刚才没说什么。"
+                    return t(
+                        "repeat_confirm", self.lang,
+                        prompt=self.pending.prompt, help=t("hotkey_help", self.lang),
+                    )
+                return decision_announcement(self.pending, lang=self.lang)
+            return self._last_spoken or t("nothing_said", self.lang)
 
         if decision.intent in (Intent.APPROVE, Intent.DENY):
             # choice 挂着时"可以/算了"不是批准也不是否决。
@@ -578,13 +868,13 @@ class DialogRouter:
             # 再来一次 409。所以在这里就地拦下，并且**保留** pending。
             if self.pending is not None and self.pending.kind == "choice":
                 if not self.pending.options:
-                    return "这个问题要按数字键选，但选项现在报不全，稍后再打给我。"
-                return f"这个问题要按数字键选。{hotkey_help_for(self.pending)}"
+                    return t("choice_needs_keys_incomplete", self.lang)
+                return t("choice_needs_keys", self.lang, help=hotkey_help_for(self.pending, self.lang))
 
             task_id = self.pending.task_id if self.pending else None
             self.pending = None
             if task_id is None:
-                return "现在没有需要确认的任务。"
+                return t("no_pending", self.lang)
 
             self._deciding = True
             try:
@@ -603,7 +893,10 @@ class DialogRouter:
             )
 
             if remaining:
-                return f"{reply.spoken} 还有 {remaining} 个等你处理。{hotkey_help_for(self.pending)}"
+                return t(
+                    "remaining", self.lang, reply=reply.spoken, count=remaining,
+                    help=hotkey_help_for(self.pending, self.lang),
+                )
             return reply.spoken
 
         if decision.intent is Intent.CHOOSE:
@@ -616,11 +909,11 @@ class DialogRouter:
             # 卡住了，只能提示范围让用户重按。
             pending = self.pending
             if pending is None or pending.kind != "choice":
-                return "现在没有可选的问题。"
+                return t("no_choice", self.lang)
             options = pending.options
             index = decision.choice_index
             if index is None or not (1 <= index <= len(options)):
-                return f"只有 {len(options)} 个选项，按 1 到 {len(options)}。"
+                return t("choice_range", self.lang, count=len(options))
 
             task_id = pending.task_id
             self._deciding = True
@@ -632,7 +925,10 @@ class DialogRouter:
             self.last_decision = DecisionMade(task_id, "choice", remaining)
 
             if remaining:
-                return f"{reply.spoken} 还有 {remaining} 个等你处理。{hotkey_help_for(self.pending)}"
+                return t(
+                    "remaining", self.lang, reply=reply.spoken, count=remaining,
+                    help=hotkey_help_for(self.pending, self.lang),
+                )
             return reply.spoken
 
         if not decision.instruction:
@@ -640,7 +936,7 @@ class DialogRouter:
         interrupted, self._interrupted = self._interrupted, False
         if not self._voice_decisions and not interrupted and self._is_awaiting_decision():
             log.info("任务在等你决定，这句话不派活", text=decision.instruction[:40])
-            return WAITING_IGNORES_VOICE
+            return t("waiting_ignores_voice", self.lang)
         reply = await self._client.dispatch(
             decision.instruction, self._caller_id, self.agent_session_id
         )
@@ -651,6 +947,16 @@ class DialogRouter:
             if self.on_agent_session is not None:
                 await self.on_agent_session(reply.agent_session_id)
         return reply.spoken
+
+    async def _plan_state(self) -> bool | None:
+        """plan 模式此刻开着没；问不到是 None。"""
+        probe = getattr(self._client, "plan_enabled", None)
+        if probe is None:
+            return None
+        try:
+            return bool(await probe())
+        except TaskServerError:
+            return None
 
     async def _auto_state(self) -> bool | None:
         """自动批准此刻开着没；问不到是 None（调用方别编一个结果出来）。"""

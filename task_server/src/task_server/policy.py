@@ -58,6 +58,29 @@ EXTRA_SYSTEM_PROMPT = """\
   所以不要念代码、完整路径或长列表，说人话。
 """
 
+# 英文那一份（2026-11-28，英文支持）：同样几条，最后一条改成「用两三句英文口语总结」。
+# 多一句「始终用英文回话」：系统里还有几处给模型看的中文附注（发图工具的说明等），
+# 不说清楚的话模型可能跟着那几句改说中文。
+EXTRA_SYSTEM_PROMPT_EN = """\
+You are being driven by a phone-style voice system. The user is away from the computer and cannot see the screen.
+
+- Work only inside the authorised directories; never touch any path outside them.
+- Make permission-requiring calls **as usual** — the system will ask the user for consent and then let you continue.
+  Don't look for a sneakier route around a permission, and don't stop to ask for permission in text.
+- If something is denied, say plainly that you can't do it, or use an approach that doesn't need that permission.
+- Create, modify or append to files only with the Write / Edit (or MultiEdit) tools — never with Bash touch, echo >,
+  printf >>, cat >/heredoc, sed -i, tee and the like. Use Bash only to run programs and inspect things.
+  Deleting or moving files still goes through Bash (the user will be asked to approve those as usual).
+- Always reply to the user in English, even if some system notes are written in Chinese.
+- When the task is done, summarise what you did in two or three short sentences of plain spoken English. It will be
+  read aloud to the user, so don't read out code, full paths or long lists — talk like a person.
+"""
+
+
+def system_prompt_for(lang: str) -> str:
+    """这一轮追加的系统提示：英文任务用英文那份，其余（含老任务）原样中文。"""
+    return EXTRA_SYSTEM_PROMPT_EN if lang == "en" else EXTRA_SYSTEM_PROMPT
+
 # 默认工具集：读写授权目录内的文件，以及一批只读的 shell 命令。
 # 注意 Bash 规则里 ` *` 前的空格不能省 —— 没有它 `Bash(git diff*)` 会连
 # `git diff-index` 一起放行。

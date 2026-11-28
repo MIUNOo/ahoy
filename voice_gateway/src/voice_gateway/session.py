@@ -61,6 +61,7 @@ from .transport import (
     TtsMode,
     UtteranceStart,
 )
+from .i18n import LANG_ZH, localize, t
 from .taskclient import interrupt_failure_message
 from .tts import TtsClient, TtsError, TtsFatalError
 from .tts_cache import TtsBudgetExceeded, is_fixed
@@ -78,7 +79,7 @@ from .vad import VadEvent, VoiceActivityDetector
 CALL_UPLINK_CHECK_SECONDS = 5.0
 # 通话里收到的全是数字静音时给 App 的那句话。原因多半是系统电话刚切换、
 # 手机麦克风还没接回来（App 会自己重起采集），不是「被别的程序占着」。
-CALL_UPLINK_SILENT_NOTICE = "手机送来的全是静音：系统电话刚切换，麦克风在恢复，稍等两秒再说；一直这样就挂断重拨。"
+CALL_UPLINK_SILENT_NOTICE = t("uplink_silent", LANG_ZH)
 
 # ── 持续通话吞字（2026-10-03）的诊断与修法 ─────────────────────
 # 上行连着这么多帧全 0 才在日志里记一段「全 0」（100ms）：零星一两帧不刷屏。
@@ -203,7 +204,7 @@ EXPECT_REPORT_SECONDS = 5.0
 
 # 疑似回声被丢掉时给 App 的一句话（横幅）。多半用户根本没说话，这句只是让「万一
 # 真是我说的」有个交代。
-ECHO_DROPPED_NOTICE = "刚才录到的像是 agent 自己念的话（回声），没当指令。是你说的就再说一遍。"
+ECHO_DROPPED_NOTICE = t("echo_dropped", LANG_ZH)
 
 # CallSession.report 的返回值之一：汇报念到一半挂断了（2026-09-30 问题 2）。没销账，
 # 也不是合成失败——ws_server 据此抛 ReportCutByHangup，分发器留着它等下一通电话。
@@ -244,7 +245,7 @@ RESTART_DEBOUNCE_SECONDS = 0.8
 # 进度 / 重听排着队时，有一条汇报已经认领了（或者 task 事件说马上要念）：先让它念，
 # 最多等这么久（比「等汇报被认领」的 5 秒兜底多一点）。
 LAZY_WAIT_FOR_REPORT_SECONDS = 6.0
-LAZY_KEY_FAILED = "抱歉，这个按键没处理成功。"
+LAZY_KEY_FAILED = t("lazy_key_failed", LANG_ZH)
 
 # 半双工「为什么此刻门关着」的几种理由（:meth:`CallSession._half_duplex_hold`）。
 # 前四种状态栏都写「agent 在说」，最后一种写「在想」。
@@ -426,7 +427,7 @@ class CallSession:
         tts: TtsClient,
         vad: VoiceActivityDetector | None,
         responder: Responder = echo_responder,
-        greeting: str = "你好，我在。有什么要我做的？",
+        greeting: str = t("greeting", LANG_ZH),
         answer_delay_seconds: float = 0.0,
         recordings_dir: Path | None = None,
         barge_in_enabled: bool = False,
@@ -557,6 +558,8 @@ class CallSession:
         self._call_vad_factory = call_vad_factory
         self._call_vad: VoiceActivityDetector | None = None
         self._call_greeting = call_greeting
+        # 这条连接的语言（2026-11-28）：zh / en。ws_server 在 hello / set_language 时设。
+        self.lang = LANG_ZH
         self._call_preroll_ms = call_preroll_ms
         self._call_hangover_ms = call_hangover_ms
         self._call_unmute_guard = call_unmute_guard_ms / 1000
@@ -1147,6 +1150,9 @@ class CallSession:
         按 0 从头重念（:meth:`request_restart`）——音频留在内存里从头再推一遍，
         合成不重来、不多花一个字。
         """
+        # 网关自己的中文固定句（问候、确认、按键回话……）按这条连接的语言换（2026-11-28）。
+        # 拼出来的稿子、task-server 给的稿子不在目录里，原样念。
+        text = localize(text, self.lang)
         self._last_say_cut = False
         self._last_say_preempted = False
         preempt = turn.preempted if turn is not None else None
@@ -1841,7 +1847,7 @@ class CallSession:
         except Exception as exc:
             self._log.exception("按住打断：停任务失败", t=self._t)
             # 横幅上说人话：404 = 任务服务还是没有取消接口的旧进程，要重启。
-            await self._notify(interrupt_failure_message(exc))
+            await self._notify(interrupt_failure_message(exc, self.lang))
 
     async def _drop_call_ptt(self, when: str, how: str) -> None:
         """持续通话里「按住打断」被 App 强制松开（切后台）：没松手 = 没说完，丢掉。"""
@@ -2255,7 +2261,7 @@ class CallSession:
             reply = await self._responder(text)
         except Exception:
             self._log.exception("responder 异常")
-            reply = "抱歉，我这边出了点问题。"
+            reply = t("internal_error", self.lang)
         finally:
             self._acting -= 1
         if not reply:
@@ -2547,7 +2553,7 @@ class CallSession:
         if self._on_notice is None:
             return
         try:
-            await self._on_notice(message)
+            await self._on_notice(localize(message, self.lang))
         except Exception:
             self._log.exception("on_notice 钩子失败")
 
@@ -3508,7 +3514,7 @@ class CallSession:
         fields = stats.log_fields()
         if stats.frames_in == 0:
             self._log.warning("持续通话上行体检：一帧音频都没收到", t=self._t, **fields)
-            await self._notify("通话里没收到手机的声音（麦克风一帧都没送上来）。挂断重拨试试。")
+            await self._notify(t("no_mic_audio", LANG_ZH))
         elif verdict.startswith("收到了音频但全是数字静音"):
             self._log.warning("持续通话上行体检：收到的全是静音", t=self._t, **fields)
             # 2026-09-28 真机：挂断后几秒再拨，手机的采集会话在跑、块照送，

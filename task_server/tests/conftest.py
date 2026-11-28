@@ -116,6 +116,8 @@ class FakeAgent:
     agent_image_sinks: list = field(default_factory=list, init=False)
     # 每一轮收到的 env（2026-11-05 多接口）：Claude 那条路 executor 不传，记 None。
     envs: list[dict | None] = field(default_factory=list, init=False)
+    # 每一轮收到的 lang（2026-11-28 英文支持）：中文任务 executor 不传，记 None。
+    langs: list[str | None] = field(default_factory=list, init=False)
 
     async def run(
         self,
@@ -137,9 +139,11 @@ class FakeAgent:
         agent_images=None,
         env=None,
         effort=None,
+        lang=None,
     ) -> RunResult:
         self.runs += 1
         self.envs.append(env)
+        self.langs.append(lang)
         self.images.append(images)
         self.agent_image_sinks.append(agent_images)
         self.cancels.append(cancel)

@@ -36,6 +36,7 @@ from typing import Protocol
 import structlog
 
 from .constants import SAMPLE_RATE
+from .i18n import LANG_ZH, t
 from .tts import TtsFatalError
 from .usage import TTS_CAP_MESSAGE, UsageLedger
 
@@ -46,7 +47,7 @@ log = structlog.get_logger(__name__)
 CHUNK_BYTES = 3200
 
 # 持续通话里一接通就念的那句。短、确定、每次一样——正适合缓存。
-CALL_GREETING = "在呢，你说。"
+CALL_GREETING = t("call_greeting", LANG_ZH)
 
 
 def _fixed_phrases() -> frozenset[str]:

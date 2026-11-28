@@ -298,6 +298,9 @@ class Task:
     # 而且那个文件是 Claude Code 的内部实现，不该成为我们的数据源。
     plan_text: str | None = None
     choice_options: list[str] = field(default_factory=list)
+    # 派活时用户的语言（2026-11-28，英文支持）：``zh`` / ``en``。播报稿、权限描述、给
+    # 模型的「最后用几句话总结」都照它来。老库补出来的列是 NULL，读出来当 zh。
+    lang: str = "zh"
 
     @property
     def is_terminal(self) -> bool:
@@ -461,6 +464,8 @@ _ADDED_COLUMNS = {
     # 我们自己的会话 ID。改名与补列的顺序在 _migrate() 里，不能颠倒。
     "session_id": "session_id TEXT REFERENCES sessions(id)",
     "claude_session_id": "claude_session_id TEXT",
+    # 英文支持（2026-11-28）：NULL = 中文（老任务、老网关派的活）。
+    "lang": "lang TEXT",
 }
 
 
@@ -517,6 +522,7 @@ def _row_to_task(row: sqlite3.Row) -> Task:
         changed_files=json.loads(row["changed_files"] or "[]"),
         plan_text=row["plan_text"],
         choice_options=json.loads(row["choice_options"] or "[]"),
+        lang=row["lang"] or "zh",
     )
 
 
@@ -866,8 +872,11 @@ class TaskStore:
         workdir: str,
         caller_id: str,
         session_id: str | None = None,
+        lang: str | None = None,
     ) -> Task:
         """派一个活。
+
+        ``lang``（2026-11-28）：用户的语言，只有 ``en`` 才落库，别的都是 NULL（= 中文）。
 
         ``session_id`` 不传就按 workdir 找一个会话（没有则新建）——**每个任务
         必属一个会话**，这条不变式在这里兜底，而不是指望每个调用方都记得传。
@@ -887,11 +896,13 @@ class TaskStore:
             workdir=session.workdir,
             caller_id=caller_id,
             session_id=session.id,
+            lang="en" if lang == "en" else "zh",
         )
         with self._write() as conn:
             conn.execute(
                 "INSERT INTO tasks (id, instruction, workdir, caller_id, status, created_at,"
-                " session_id, announced, changed_files) VALUES (?, ?, ?, ?, ?, ?, ?, 0, '[]')",
+                " session_id, announced, changed_files, lang)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, 0, '[]', ?)",
                 (
                     task.id,
                     task.instruction,
@@ -900,6 +911,7 @@ class TaskStore:
                     str(task.status),
                     task.created_at,
                     task.session_id,
+                    "en" if task.lang == "en" else None,
                 ),
             )
         if not session.title:

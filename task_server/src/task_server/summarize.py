@@ -14,6 +14,8 @@ from __future__ import annotations
 
 import re
 
+from .i18n import LANG_ZH, is_en, t
+
 # 电话里念稿的舒适上限。超过就在句子边界截断。
 DEFAULT_MAX_CHARS = 180
 
@@ -27,11 +29,31 @@ PLAN_SPEECH_MAX_CHARS = 1000
 # 上限和「按 7 听完整计划」取同一个数：中文一秒四五个字，1000 字是三四分钟——
 # 已经是能耐着性子听完的极限，再长就该看屏幕了。
 REPLY_SPEECH_MAX_CHARS = PLAN_SPEECH_MAX_CHARS
+
+# 英文的上限（2026-11-28）。**仍然按字符数算**，不按词：截断本来就是在字符窗口里找
+# 句子边界，按词数还得另写一套切分，换不来什么。换算按「念多久」对齐：中文一秒四五个
+# 字；英文 TTS 大约 150 词 / 分钟 ≈ 2.5 词 / 秒，一个词连空格平均 6 个字符 ≈ 15 字符 / 秒。
+# 于是 1 个汉字 ≈ 3.3 个英文字符：180 字（约 40 秒）→ 600，1000 字（三四分钟）→ 3300。
+DEFAULT_MAX_CHARS_EN = 600
+PLAN_SPEECH_MAX_CHARS_EN = 3300
+REPLY_SPEECH_MAX_CHARS_EN = PLAN_SPEECH_MAX_CHARS_EN
 # 超过上限时在句子边界停下、补这一句，别让用户以为念完了（2026-11-08）。
-REPLY_CONTINUES = "后面还有，看屏幕吧。"
+REPLY_CONTINUES = t("reply_continues", LANG_ZH)
 # 代码块、表格念出来就是一串符号，换成一句话（2026-11-08）。
-CODE_PLACEHOLDER = "（代码略，看屏幕）"
-TABLE_PLACEHOLDER = "（表格略，看屏幕）"
+CODE_PLACEHOLDER = t("code_placeholder", LANG_ZH)
+TABLE_PLACEHOLDER = t("table_placeholder", LANG_ZH)
+
+
+def default_max_chars(lang: str = LANG_ZH) -> int:
+    return DEFAULT_MAX_CHARS_EN if is_en(lang) else DEFAULT_MAX_CHARS
+
+
+def plan_max_chars(lang: str = LANG_ZH) -> int:
+    return PLAN_SPEECH_MAX_CHARS_EN if is_en(lang) else PLAN_SPEECH_MAX_CHARS
+
+
+def reply_limit(lang: str = LANG_ZH) -> int:
+    return REPLY_SPEECH_MAX_CHARS_EN if is_en(lang) else REPLY_SPEECH_MAX_CHARS
 
 # 没闭合的代码块（回复被截断、或者模型漏写了结尾的 ```）一直吞到末尾。
 _CODE_BLOCK = re.compile(r"```.*?(?:```|\Z)", re.DOTALL)
@@ -65,6 +87,10 @@ _WHITESPACE = re.compile(r"\s+")
 
 # 中英文的句子结束标记，用于在自然停顿处截断
 _SENTENCE_END = "。！？；.!?;"
+# 英文的句子边界（2026-11-28）：标点后面得跟空白或到了结尾——``api.py``、``1.5``、
+# ``e.g.x`` 里的点不算，否则一刀切在文件名中间。
+_EN_SENTENCE_END = re.compile(r"[.!?;](?=\s|$)")
+_EN_SOFT_END = re.compile(r"[,:](?=\s|$)")
 
 
 def _shorten_path(match: re.Match[str]) -> str:
@@ -74,7 +100,7 @@ def _shorten_path(match: re.Match[str]) -> str:
     return tail or raw
 
 
-def _replace_tables(text: str) -> str:
+def _replace_tables(text: str, lang: str = LANG_ZH) -> str:
     """Markdown 表格整块换成一句「表格略」（2026-11-08）。
 
     以分隔行（``|---|---|``）认表：它上面那行是表头，下面连着的带竖线的行是表身。
@@ -92,41 +118,44 @@ def _replace_tables(text: str) -> str:
             i += 1
             while i < len(lines) and "|" in lines[i] and lines[i].strip():
                 i += 1
-            out.append(TABLE_PLACEHOLDER)
+            out.append(t("table_placeholder", lang))
             continue
         out.append(line)
         i += 1
     return "\n".join(out)
 
 
-def _end_lines(text: str) -> str:
+def _end_lines(text: str, lang: str = LANG_ZH) -> str:
     """多行文本里没标点结尾的行补个句号（2026-11-08）。
 
     列表项、标题通常不带句号，空白一合并就成了「第一项 第二项 第三项」一口气念完，
     截断时也找不到句子边界。补上之后念着有停顿，截断也能停在一项的末尾。
+
+    英文（2026-11-28）一律补「.」：英文稿里夹一个中文文件名也不该冒出个「。」。
     """
+    en = is_en(lang)
     out: list[str] = []
     for line in text.split("\n"):
         stripped = line.rstrip()
         if stripped.strip() and stripped[-1] not in _LINE_END_PUNCT:
-            stripped += "。" if _CJK.search(stripped) else "."
+            stripped += "." if en or not _CJK.search(stripped) else "。"
         out.append(stripped)
     return "\n".join(out)
 
 
-def clean_for_speech(text: str) -> str:
+def clean_for_speech(text: str, *, lang: str = LANG_ZH) -> str:
     """只清洗不限长：Markdown 换成念得出来的人话。"""
     if not text or not text.strip():
         return ""
 
-    cleaned = _CODE_BLOCK.sub(f"\n{CODE_PLACEHOLDER}\n", text)
+    cleaned = _CODE_BLOCK.sub(f"\n{t('code_placeholder', lang)}\n", text)
     cleaned = _HTML_BREAK.sub("\n", cleaned)
-    cleaned = _replace_tables(cleaned)
+    cleaned = _replace_tables(cleaned, lang)
     cleaned = "\n".join(l for l in cleaned.split("\n") if not _HRULE.match(l))
     cleaned = _BLOCKQUOTE.sub("", cleaned)
     cleaned = _CHECKBOX.sub(r"\1", cleaned)
     cleaned = _MD_LINK.sub(r"\1", cleaned)
-    cleaned = _URL.sub("一个链接", cleaned)
+    cleaned = _URL.sub(t("a_link", lang), cleaned)
     cleaned = _INLINE_CODE.sub(r"\1", cleaned)
     cleaned = _MD_HEADING.sub("", cleaned)
     cleaned = _MD_LIST.sub("", cleaned)
@@ -135,57 +164,88 @@ def clean_for_speech(text: str) -> str:
     cleaned = _PATH.sub(_shorten_path, cleaned)
     cleaned = _EMOJI.sub("", cleaned)
     if "\n" in cleaned.strip():
-        cleaned = _end_lines(cleaned)
+        cleaned = _end_lines(cleaned, lang)
     return _WHITESPACE.sub(" ", cleaned).strip()
 
 
-def to_speech(text: str, *, max_chars: int = DEFAULT_MAX_CHARS) -> str:
-    """把任意结果文本整理成可朗读的一段话。"""
-    return _truncate_at_sentence(clean_for_speech(text), max_chars)
+def to_speech(text: str, *, max_chars: int | None = None, lang: str = LANG_ZH) -> str:
+    """把任意结果文本整理成可朗读的一段话。``max_chars`` 不给 = 按语言的默认上限。"""
+    limit = default_max_chars(lang) if max_chars is None else max_chars
+    return _truncate_at_sentence(clean_for_speech(text, lang=lang), limit, lang)
 
 
-def reply_to_speech(text: str, *, max_chars: int = REPLY_SPEECH_MAX_CHARS) -> str:
+def _last_cut(window: str, full: str, lang: str, *, soft: bool = False) -> int:
+    """窗口里最后一个句子边界的下标，没有是 -1。
+
+    英文只认「标点 + 空白 / 结尾」，结尾看的是**原文**：窗口刚好切在 ``api.py`` 的点
+    后面时，那个点在窗口末尾、看着像句尾，其实后面紧跟着 ``py``。
+    """
+    if not is_en(lang):
+        marks = "，,、：:" if soft else _SENTENCE_END
+        return max(window.rfind(ch) for ch in marks)
+    pattern = _EN_SOFT_END if soft else _EN_SENTENCE_END
+    best = -1
+    for match in pattern.finditer(full, 0, len(window)):
+        i = match.start()
+        if i + 1 < len(full) and not full[i + 1].isspace():
+            continue
+        best = i
+    return best
+
+
+def reply_to_speech(
+    text: str, *, max_chars: int | None = None, lang: str = LANG_ZH
+) -> str:
     """任务做完时念 agent 的完整回复（2026-11-08）。
 
     和 :func:`to_speech` 的区别：上限宽得多，而且真超了不会悄悄截掉——停在句子
     边界，再补一句 :data:`REPLY_CONTINUES`，否则后面紧跟的「汇报完毕」会让人以为
     已经念完了。
     """
-    cleaned = clean_for_speech(text)
+    max_chars = reply_limit(lang) if max_chars is None else max_chars
+    cleaned = clean_for_speech(text, lang=lang)
     if len(cleaned) <= max_chars:
         return cleaned
     window = cleaned[:max_chars]
-    cut = max(window.rfind(ch) for ch in _SENTENCE_END)
+    cut = _last_cut(window, cleaned, lang)
     if cut <= max_chars // 3:
         # 没有像样的句号，退一步停在逗号、顿号上——也比切在半个词中间强。
-        cut = max(window.rfind(ch) for ch in "，,、：:")
+        cut = _last_cut(window, cleaned, lang, soft=True)
     head = window[: cut + 1] if cut > max_chars // 3 else window.rstrip() + "…"
-    return f"{head.rstrip()} {REPLY_CONTINUES}"
+    return f"{head.rstrip()} {t('reply_continues', lang)}"
 
 
-def _truncate_at_sentence(text: str, max_chars: int) -> str:
+def _truncate_at_sentence(text: str, max_chars: int, lang: str = LANG_ZH) -> str:
     """超长时在最后一个完整句子处截断，宁可少说也不要说半句。"""
     if len(text) <= max_chars:
         return text
 
     window = text[:max_chars]
-    cut = max(window.rfind(ch) for ch in _SENTENCE_END)
+    cut = _last_cut(window, text, lang)
     if cut > max_chars // 3:
         return window[: cut + 1]
     return window.rstrip() + "…"
 
 
-def describe_changes(changed_files: list[str], *, max_named: int = 3) -> str:
+def describe_changes(
+    changed_files: list[str], *, max_named: int = 3, lang: str = LANG_ZH
+) -> str:
     """把改动的文件列成一句人话，不念完整路径。"""
     if not changed_files:
         return ""
     names = [re.split(r"[/\\]", p)[-1] for p in changed_files]
     if len(names) == 1:
-        return f"改了 {names[0]}"
+        return t("changed_one", lang, name=names[0])
+    if is_en(lang):
+        if len(names) <= max_named:
+            return t("changed_few", lang, names=", ".join(names[:-1]) + " and " + names[-1])
+        return t(
+            "changed_many", lang, names=", ".join(names[:max_named]), more=len(names) - max_named
+        )
     if len(names) <= max_named:
-        return "改了 " + "、".join(names)
+        return t("changed_few", lang, names="、".join(names))
     head = "、".join(names[:max_named])
-    return f"改了 {head} 等 {len(names)} 个文件"
+    return t("changed_many", lang, names=head, count=len(names))
 
 
 def build_announcement(
@@ -196,32 +256,40 @@ def build_announcement(
     error: str = "",
     changed_files: list[str] | None = None,
     pending_action: str = "",
-    max_chars: int = DEFAULT_MAX_CHARS,
-    reply_max_chars: int = REPLY_SPEECH_MAX_CHARS,
+    max_chars: int | None = None,
+    reply_max_chars: int | None = None,
+    lang: str = LANG_ZH,
 ) -> str:
     """生成最终要念给用户听的那段话。
 
     四种情形各有话术：需要授权、成功、失败、以及模型没给出总结时的兜底。
     成功时念 agent 的完整回复，上限是 ``reply_max_chars``（2026-11-08）。
+    ``lang``（2026-11-28）：任务派下来时的语言；两个上限不给就按它取默认值。
     """
     changed_files = changed_files or []
+    max_chars = default_max_chars(lang) if max_chars is None else max_chars
+    reply_max_chars = reply_limit(lang) if reply_max_chars is None else reply_max_chars
 
     if pending_action:
+        # 英文：描述本身是小写开头的半句（「run the command …」），首字母大写一下。
+        action = pending_action[:1].upper() + pending_action[1:] if is_en(lang) else pending_action
         return to_speech(
-            f"任务需要你确认才能继续。{pending_action}。要我继续吗？",
+            t("needs_confirm", lang, action=action.rstrip(".")) if is_en(lang)
+            else t("needs_confirm", lang, action=action),
             max_chars=max_chars,
+            lang=lang,
         )
 
     if not ok:
-        reason = to_speech(error or "没有更多信息", max_chars=max_chars // 2)
-        return to_speech(f"任务没能完成。{reason}", max_chars=max_chars)
+        reason = to_speech(error or t("no_more_info", lang), max_chars=max_chars // 2, lang=lang)
+        return to_speech(t("task_failed", lang, reason=reason), max_chars=max_chars, lang=lang)
 
-    body = reply_to_speech(result_text, max_chars=reply_max_chars)
+    body = reply_to_speech(result_text, max_chars=reply_max_chars, lang=lang)
     if body:
         return body
 
     # 模型没给总结时，用改动清单兜底，总比沉默强
-    changes = describe_changes(changed_files)
+    changes = describe_changes(changed_files, lang=lang)
     if changes:
-        return to_speech(f"任务完成，{changes}。", max_chars=max_chars)
-    return to_speech(f"任务完成：{instruction}", max_chars=max_chars)
+        return to_speech(t("task_done_changes", lang, changes=changes), max_chars=max_chars, lang=lang)
+    return to_speech(t("task_done_instruction", lang, instruction=instruction), max_chars=max_chars, lang=lang)

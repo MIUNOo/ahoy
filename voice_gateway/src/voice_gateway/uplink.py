@@ -23,9 +23,10 @@ from array import array
 from dataclasses import dataclass
 
 from .constants import BYTES_PER_FRAME, SAMPLE_RATE, SAMPLE_WIDTH
+from .i18n import LANG_ZH, t
 
 # 一句话一帧音频都没收到时，送给 App 的那句人话（走 error 帧，横幅上显示）。
-NO_AUDIO_MESSAGE = "这一句没收到手机的声音（麦克风一帧都没送上来），没去识别。再按一次试试，不行就重开 App。"
+NO_AUDIO_MESSAGE = t("no_ptt_audio", LANG_ZH)
 
 # 峰值低于这个数（16bit 满幅 32767）就当「数字静音」：真实麦克风哪怕在安静
 # 房间里也有几十个 LSB 的底噪，全 0 或只差一两个 LSB 说明采集那头送的是

@@ -21,11 +21,12 @@ import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
+from .i18n import LANG_ZH, is_en, t
 from .store import Task, TaskStatus, TranscriptEvent, WAITING_STATUSES
 from .summarize import to_speech
 
 # 什么都没在做。固定句——网关把它放进 TTS 缓存，不花钱。
-PROGRESS_IDLE = "现在没有在做的事。"
+PROGRESS_IDLE = t("progress_idle", LANG_ZH)
 
 # 进度里「这条指令」最多念多长。整条指令念出来太长，截到一句话能说完。
 INSTRUCTION_MAX_CHARS = 30
@@ -69,19 +70,28 @@ def _parse_ts(value: str | None) -> datetime | None:
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
 
 
-def spoken_duration(seconds: float) -> str:
+def spoken_duration(seconds: float, lang: str = LANG_ZH) -> str:
     """干了多久，按分钟说。"""
     if seconds < 60:
-        return "不到一分钟"
+        return t("duration_lt_minute", lang)
     minutes = int(seconds // 60)
     if minutes < 60:
-        return f"{minutes} 分钟"
+        return t("duration_minutes", lang, minutes=minutes)
     hours, rest = divmod(minutes, 60)
-    return f"{hours} 小时" if rest == 0 else f"{hours} 小时 {rest} 分钟"
+    if rest == 0:
+        return t("duration_hours", lang, hours=hours)
+    return t("duration_hours_minutes", lang, hours=hours, minutes=rest)
 
 
-def _short(text: str, limit: int) -> str:
-    text = to_speech(text or "", max_chars=10_000).strip().rstrip("。.!！?？")
+# 英文的截断上限放宽到中文的这么多倍（2026-11-28）：同样一句话英文的字符数是中文的
+# 三倍上下（见 summarize.DEFAULT_MAX_CHARS_EN 的换算）。
+_EN_STRETCH = 3
+
+
+def _short(text: str, limit: int, lang: str = LANG_ZH) -> str:
+    if is_en(lang):
+        limit *= _EN_STRETCH
+    text = to_speech(text or "", max_chars=10_000, lang=lang).strip().rstrip("。.!！?？")
     if len(text) <= limit:
         return text
     return text[:limit].rstrip() + "…"
@@ -93,35 +103,38 @@ def _basename(path: object) -> str:
     return re.split(r"[/\\]", path.rstrip("/\\"))[-1]
 
 
-def describe_step(event: TranscriptEvent | None) -> str:
+def describe_step(event: TranscriptEvent | None, lang: str = LANG_ZH) -> str:
     """最近一次工具调用 → 「在改文件 api.py」这种半句话。没有就返回空串。"""
     if event is None or event.kind != "tool_use":
         return ""
     name = str(event.payload.get("name") or "")
     raw = event.payload.get("input")
     args: dict = raw if isinstance(raw, dict) else {}
+
+    def with_name(key: str, value: str) -> str:
+        return t(key, lang, name=value) if value else t(f"{key}_bare", lang)
+
     if name == "Bash":
         command = str(args.get("command") or "").strip().splitlines()
         first = command[0] if command else ""
-        return f"在执行命令 {_short(first, STEP_DETAIL_MAX_CHARS)}" if first else "在执行命令"
+        if not first:
+            return t("step_bash_bare", lang)
+        return t("step_bash", lang, detail=_short(first, STEP_DETAIL_MAX_CHARS, lang))
     if name == "Read":
-        base = _basename(args.get("file_path"))
-        return f"在读文件 {base}" if base else "在读文件"
+        return with_name("step_read", _basename(args.get("file_path")))
     if name in ("Edit", "MultiEdit", "NotebookEdit"):
-        base = _basename(args.get("file_path") or args.get("notebook_path"))
-        return f"在改文件 {base}" if base else "在改文件"
+        return with_name("step_edit", _basename(args.get("file_path") or args.get("notebook_path")))
     if name == "Write":
-        base = _basename(args.get("file_path"))
-        return f"在写文件 {base}" if base else "在写文件"
+        return with_name("step_write", _basename(args.get("file_path")))
     if name in ("Grep", "Glob", "LS"):
-        return "在搜代码"
+        return t("step_search", lang)
     if name in ("WebFetch", "WebSearch"):
-        return "在网上查资料"
+        return t("step_web", lang)
     if name in ("Task", "Agent"):
-        return "在派一个子任务"
+        return t("step_agent", lang)
     if name == "TodoWrite":
-        return "在排计划"
-    return f"在用工具 {name}" if name else ""
+        return t("step_todo", lang)
+    return t("step_tool", lang, name=name) if name else ""
 
 
 def describe_session_progress(
@@ -130,11 +143,14 @@ def describe_session_progress(
     last_step: TranscriptEvent | None = None,
     others_waiting: int = 0,
     now: datetime | None = None,
+    lang: str = LANG_ZH,
 ) -> Progress:
     """一个会话的任务（按创建先后）→ 进度。
 
     优先级：在等你 > 在跑 > 排队 > 刚做完没汇报 > 空闲。等你排第一：那是唯一
     需要用户动手的状态，而且任务停在那里不会再往前走，「在做什么」就是「在等你」。
+
+    ``lang``（2026-11-28）：问的人用什么语言（网关请求头），不是任务派下来时的语言。
     """
     now = now or datetime.now(timezone.utc)
     waiting = [t for t in tasks if t.status in WAITING_STATUSES]
@@ -150,7 +166,7 @@ def describe_session_progress(
 
     tail: list[str] = []
     if others_waiting:
-        tail.append(f"另外还有 {others_waiting} 个别的会话在等你。")
+        tail.append(t("progress_others", lang, count=others_waiting))
 
     def done(spoken: str, state: str, task: Task | None = None, kind: str | None = None) -> Progress:
         text = " ".join([spoken, *tail]).strip()
@@ -166,44 +182,47 @@ def describe_session_progress(
     if waiting:
         task = waiting[0]
         kind = _WAITING_KIND[task.status]
-        what = _short(task.pending_action or task.announcement or task.instruction, 40)
+        what = _short(task.pending_action or task.announcement or task.instruction, 40, lang)
         if kind == "plan":
-            spoken = "计划写好了，在等你批准。"
+            spoken = t("progress_plan", lang)
         elif kind == "choice":
-            spoken = f"有个问题在等你选：{what}。" if what else "有个问题在等你选。"
+            spoken = t("progress_choice", lang, what=what) if what else t("progress_choice_bare", lang)
         else:
-            spoken = f"在等你批准：{what}。" if what else "有个操作在等你批准。"
+            spoken = t("progress_confirm", lang, what=what) if what else t("progress_confirm_bare", lang)
         if len(waiting) > 1:
-            spoken += f"这个会话一共有 {len(waiting)} 个在等你。"
+            spoken += t("progress_waiting_many", lang, count=len(waiting))
         return done(spoken, STATE_WAITING, task, kind)
 
     if running:
         task = running[0]
         started = _parse_ts(task.started_at) or _parse_ts(task.created_at)
-        parts = [f"正在做：{_short(task.instruction, INSTRUCTION_MAX_CHARS)}。"]
+        parts = [t("progress_running", lang, what=_short(task.instruction, INSTRUCTION_MAX_CHARS, lang))]
         if started is not None:
-            parts.append(f"做了{spoken_duration(max(0.0, (now - started).total_seconds()))}。")
-        step = describe_step(last_step if last_step is not None and last_step.task_id == task.id else None)
+            duration = spoken_duration(max(0.0, (now - started).total_seconds()), lang)
+            parts.append(t("progress_for", lang, duration=duration))
+        step = describe_step(
+            last_step if last_step is not None and last_step.task_id == task.id else None, lang
+        )
         if step:
-            parts.append(f"刚才{step}。")
+            parts.append(t("progress_step", lang, step=step))
         if queued:
-            parts.append(f"后面还有 {len(queued)} 个排队。")
+            parts.append(t("progress_queued_after", lang, count=len(queued)))
         return done("".join(parts), STATE_RUNNING, task)
 
     if queued:
         task = queued[0]
-        spoken = f"你的活在排队，还没开始：{_short(task.instruction, INSTRUCTION_MAX_CHARS)}。"
+        spoken = t("progress_queued", lang, what=_short(task.instruction, INSTRUCTION_MAX_CHARS, lang))
         if len(queued) > 1:
-            spoken += f"一共 {len(queued)} 个在排队。"
+            spoken += t("progress_queued_many", lang, count=len(queued))
         return done(spoken, STATE_QUEUED, task)
 
     if unheard:
         task = unheard[-1]
-        what = _short(task.instruction, INSTRUCTION_MAX_CHARS)
+        what = _short(task.instruction, INSTRUCTION_MAX_CHARS, lang)
         if task.status is TaskStatus.FAILED:
-            spoken = f"刚才那件事出错了：{what}。汇报还没听。"
+            spoken = t("progress_failed", lang, what=what)
         else:
-            spoken = f"刚做完：{what}。汇报还没听。"
+            spoken = t("progress_done", lang, what=what)
         return done(spoken, STATE_UNHEARD, task)
 
-    return done(PROGRESS_IDLE, STATE_IDLE)
+    return done(t("progress_idle", lang), STATE_IDLE)

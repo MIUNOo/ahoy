@@ -34,20 +34,23 @@ from dataclasses import dataclass, field
 import structlog
 
 from .dialog import APP_DECISION_HELP, render_announcement
+from .i18n import LANG_ZH, localize, t
 from .session import DECISION_STATUSES, LazySpeech, ReportTopic, SpeechItem
 from .taskclient import PendingAnnouncement, TaskClient, TaskServerError
 
 log = structlog.get_logger(__name__)
 
 # 固定句（全进 TTS 缓存，见 tts_cache.FIXED_PHRASES）。
-NOTHING_TO_REPEAT = "还没有可以重听的内容。"
-PROGRESS_UNREACHABLE = "抱歉，后台服务连不上，稍后再试。"
-REPEAT_ALLOWED = "那条请求已经批准了。"
-REPEAT_DENIED = "那条请求已经拒绝了。"
-REPEAT_CHOSEN = "那个问题已经选好了。"
-REPEAT_AUTO = "那条请求已经自动批准了。"
-REPEAT_CANCELLED = "那件事已经取消了。"
-REPEAT_HANDLED = "那条请求已经处理了。"
+# 英文（2026-11-28）不在这里换：这些句子最后都经 CallSession._say_locked 念出去，那里
+# 按连接的语言换成同一条目的英文（i18n.localize）。
+NOTHING_TO_REPEAT = t("nothing_to_repeat", LANG_ZH)
+PROGRESS_UNREACHABLE = t("task_server_down", LANG_ZH)
+REPEAT_ALLOWED = t("repeat_allowed", LANG_ZH)
+REPEAT_DENIED = t("repeat_denied", LANG_ZH)
+REPEAT_CHOSEN = t("repeat_chosen", LANG_ZH)
+REPEAT_AUTO = t("repeat_auto", LANG_ZH)
+REPEAT_CANCELLED = t("repeat_cancelled", LANG_ZH)
+REPEAT_HANDLED = t("repeat_handled", LANG_ZH)
 
 _HANDLED_PHRASES = {
     "allow": REPEAT_ALLOWED,
@@ -61,8 +64,8 @@ _HANDLED_PHRASES = {
 # 进度里「在等你」时末尾接哪句按键提示（尾巴是固定句的走缓存）。
 _WAITING_HELP = {
     "confirm": APP_DECISION_HELP,
-    "plan": "按 1 批准执行，按 2 否决。",
-    "choice": "按 0 重听选项。",
+    "plan": t("help_plan_short", LANG_ZH),
+    "choice": t("help_choice_short", LANG_ZH),
 }
 
 WAITING_HELP_TAILS: tuple[str, ...] = tuple(dict.fromkeys(_WAITING_HELP.values()))
@@ -190,6 +193,8 @@ class KeyDesk:
         self._tasks = tasks
         self._bound = bound
         self.book = book if book is not None else recall_book()
+        # 这条连接的语言（2026-11-28）：进度末尾的按键提示、现拼的请求稿跟着它。
+        self.lang = LANG_ZH
 
     # ── 入口 ────────────────────────────────────────────
 
@@ -240,7 +245,7 @@ class KeyDesk:
         text = progress.spoken.strip()
         help_tail = _WAITING_HELP.get(progress.waiting_kind or "") if progress.state == "waiting" else None
         if help_tail:
-            text = f"{text} {help_tail}"
+            text = f"{text} {localize(help_tail, self.lang)}"
         if progress.state in ("idle", ""):
             # 「现在没有在做的事。」是固定句（走缓存），不算「有内容的播报」，不进重听。
             return SpeechItem(text, restartable=False)
@@ -340,7 +345,7 @@ class KeyDesk:
                 except TaskServerError:
                     item = None
                 if item is not None and (item.announcement or "").strip():
-                    script = render_announcement(item, confirm_help=APP_DECISION_HELP)
+                    script = render_announcement(item, confirm_help=APP_DECISION_HELP, lang=self.lang)
                     memo = self.remember_report(item, script, session_id)
                     topic = ReportTopic(task_id=item.task_id, status=item.status, session_id=session_id)
                     return SpeechItem(

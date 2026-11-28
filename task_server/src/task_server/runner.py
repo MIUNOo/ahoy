@@ -74,13 +74,14 @@ from .diffs import (
     target_path,
 )
 from .images import StoredImage, content_blocks
+from .i18n import LANG_ZH, is_en, t
 from .policy import (
-    EXTRA_SYSTEM_PROMPT,
     PATH_TOOLS,
     WRITING_TOOLS,
     ExecutionPolicy,
     find_red_lines,
     path_allowed,
+    system_prompt_for,
 )
 
 log = structlog.get_logger(__name__)
@@ -212,7 +213,9 @@ def _hosts_in(text: str) -> list[str]:
     return list(dict.fromkeys(m.group(1) for m in _URL_HOST.finditer(text)))
 
 
-def describe_request(tool_name: str, input_data: dict[str, Any], fallback: str = "") -> str:
+def describe_request(
+    tool_name: str, input_data: dict[str, Any], fallback: str = "", *, lang: str = LANG_ZH
+) -> str:
     """把一次工具调用说成一句能念的中文。
 
     这句话会被念给电话那头的人听，他要靠它决定按 1 还是按 2，所以必须具体：
@@ -227,6 +230,8 @@ def describe_request(tool_name: str, input_data: dict[str, Any], fallback: str =
 
     ``fallback`` 是 SDK 给的 ``context.description``（模型自己写的说明，
     通常是英文），只在我们拼不出更好的时候用。
+
+    ``lang``（2026-11-28）：en 说英文（「run the command …」），别的照旧中文。
     """
     def _s(key: str) -> str:
         value = input_data.get(key)
@@ -237,23 +242,24 @@ def describe_request(tool_name: str, input_data: dict[str, Any], fallback: str =
         if command:
             hosts = _hosts_in(command)
             if hosts:
-                return f"执行命令 {command}，访问的是 {'、'.join(hosts)}"
-            return f"执行命令 {command}"
+                joiner = ", " if is_en(lang) else "、"
+                return t("req_bash_hosts", lang, command=command, hosts=joiner.join(hosts))
+            return t("req_bash", lang, command=command)
     elif tool_name == "WebFetch":
         url = _s("url")
         if url:
             hosts = _hosts_in(url)
-            return f"访问网页 {hosts[0]}" if hosts else f"访问网页 {url}"
+            return t("req_web", lang, host=hosts[0] if hosts else url)
     elif tool_name in WRITING_TOOLS:
         path = _s("file_path")
         if path:
-            return f"修改文件 {path}"
+            return t("req_write", lang, path=path)
     elif tool_name == PLAN_TOOL:
-        return "执行刚才那份计划"
+        return t("req_plan", lang)
 
     if fallback:
-        return f"使用 {tool_name}：{fallback}"
-    return f"使用 {tool_name}"
+        return t("req_tool_fallback", lang, tool=tool_name, fallback=fallback)
+    return t("req_tool", lang, tool=tool_name)
 
 
 def _truncate(text: str) -> tuple[str, bool]:
@@ -289,8 +295,11 @@ class _PermissionBridge:
         decide: Decider,
         on_event: EventSink | None,
         rules: SensitiveRules | None = None,
+        lang: str = LANG_ZH,
     ) -> None:
         self._decide = decide
+        # 权限描述说哪种话（2026-11-28）。
+        self.lang = lang
         self._on_event = on_event
         # 敏感文件的入参（old/new_string、content）不进权限请求——那一帧会推到 App。
         self._rules = rules or SensitiveRules()
@@ -356,7 +365,7 @@ class _PermissionBridge:
             tool_name=tool_name,
             tool_use_id=getattr(context, "tool_use_id", None),
             description=describe_request(
-                tool_name, input_data, getattr(context, "description", None) or ""
+                tool_name, input_data, getattr(context, "description", None) or "", lang=self.lang
             ),
             # 只给人看的那一份；放行时回给 SDK 的仍是原始 input_data。
             input=redact_input(input_data, self._rules),
@@ -547,6 +556,7 @@ async def run_task(
     agent_images: ImageSink | None = None,
     env: dict[str, str] | None = None,
     effort: str | None = None,
+    lang: str = LANG_ZH,
 ) -> RunResult:
     """跑一条任务，直到模型结束、超时，或用户 deny 掉整轮。
 
@@ -589,6 +599,9 @@ async def run_task(
     ``CLAUDE_CODE_EFFORT_LEVEL`` 比 ``--effort`` 优先（2.1.325 二进制里 ``_ce``：先看 env），
     用户 / 某家文档让配在 ~/.claude/settings.json 里的那个会把选择盖掉——所以选了强度时
     env 里也带上同一个值。不选就两样都不带，和以前一样。
+
+    ``lang``（2026-11-28，英文支持）：``en`` 时系统提示换成英文那份（要模型用英文口语
+    总结）、权限描述说英文。默认中文，和以前逐字相同。
     """
     from claude_agent_sdk import ClaudeAgentOptions, ClaudeSDKClient
     from claude_agent_sdk.types import (
@@ -603,7 +616,7 @@ async def run_task(
     )
 
     rules = sensitive or SensitiveRules()
-    bridge = _PermissionBridge(decide, on_event, rules)
+    bridge = _PermissionBridge(decide, on_event, rules, lang)
     tracker = DiffTracker(policy.workdir, rules)
 
     async def refresh_bash_snapshot(tool_name: str, tool_use_id: str | None) -> None:
@@ -616,7 +629,7 @@ async def run_task(
     sender: AgentImageSender | None = None
     allowed_tools = list(policy.allowed_tools)
     mcp_servers: dict[str, Any] = {}
-    append_prompt = EXTRA_SYSTEM_PROMPT
+    append_prompt = system_prompt_for(lang)
     if agent_images is not None:
         roots: list[Path] = []
         for root in policy.dir_whitelist:
@@ -633,7 +646,7 @@ async def run_task(
         )
         mcp_servers[TOOL_SERVER_NAME] = build_image_tool(sender)
         allowed_tools.append(TOOL_FULL_NAME)
-        append_prompt = EXTRA_SYSTEM_PROMPT + IMAGE_TOOL_PROMPT
+        append_prompt = system_prompt_for(lang) + IMAGE_TOOL_PROMPT
 
     # 只在第三方接口时才带 env：Claude 那条路的 options 和以前逐字段相同。
     provider_options: dict[str, Any] = {"env": dict(env)} if env else {}

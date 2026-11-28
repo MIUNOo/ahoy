@@ -40,9 +40,11 @@
   C→S        ``image_upload {upload_id, session_id?, data, thumb, width, height}`` 发图片（2026-11-01）：挑完图立刻传，``data`` / ``thumb`` 是 base64 JPEG（原图长边 ≤1568、缩略图 ≤320），挂在会话上「待发」，下一句派活的话一起带走。网关回 ``image_ack``
   C→S        ``image_discard {session_id?, image_id}`` 托盘上点 ✕：删一张待发的
   C→S        ``image_fetch {session_id?, image_id, variant}`` 取一张图（``variant`` = ``thumb`` / ``full``），托盘、transcript 缩略图、点开看大图都走它
+  C→S        ``set_language {lang}``                 换这条连接的语言（2026-11-28，``zh`` / ``en``）：之后网关说的话、意图规则、给 task-server 的请求头都跟着换。网关回 ``language``。``hello.lang`` 是同一个意思，连上时就定
   C→S        ``bye``                                 主动结束会话
   S→C        ``asr_partial {text}`` / ``asr_final``  实时字幕（只在火山识别时有；本机识别时字幕手机自己就有）
   S→C        ``capabilities {capabilities}``         握手后一帧：这个网关认哪些能力（2026-10-20，见 :data:`GATEWAY_CAPABILITIES`）。老 App 不认这一帧，忽略
+  S→C        ``language {lang, client_speech_required}`` 确认这条连接的语言（答 ``hello.lang`` 和 ``set_language``；老 App 没报过语言就不发）。``client_speech_required=true`` = 这门语言网关这边的火山识别 / 合成说不好，要用手机本机的（英文就是），没开的话紧跟一帧 ``error {code: "lang_needs_client_speech"}``
   S→C        ``asr_mode {mode}``                     确认这条连接的识别在哪做（``client`` / ``server``），答 ``hello.asr`` 和 C→S ``asr_mode``
   S→C        ``utterance_drop {utterance_id, reason}`` 本机识别：这一句网关不认 / 作废了（不在听、静音、挂断、切换识别方式），App 撤掉字幕、别再送它的字
   S→C        ``say_start {text}`` / ``say_end``      agent 回复的文字版，随 TTS 音频同步
@@ -168,6 +170,7 @@ from .usage import process_ledger
 from .vad import VoiceActivityDetector
 from .dialog import APP_DECISION_HELP, DialogRouter, decision_confirmation, render_announcement
 from .gate import AGENT_WAITING
+from .i18n import LANG_EN, LANG_ZH, is_en, localize, normalize_lang, t
 from .notifier import (
     BarkNotifier,
     ReportBroker,
@@ -274,6 +277,8 @@ CONTROL_TYPES = frozenset(
         # 由 test_providers.py 的测试对账，漏一个就红。
         "models_fetch",
         "session_model",
+        # 换语言（2026-11-28，英文支持）。
+        "set_language",
     }
 )
 
@@ -330,7 +335,15 @@ CLIENT_TTS = "client_tts"
 # 会推 ``image_pending``。App 只在网关报了它时才显示「图片」按钮——老网关收到这些帧
 # 只会记一行「未知的 WS 文本帧」，托盘永远等不到回音。
 IMAGES = "images"
-GATEWAY_CAPABILITIES: tuple[str, ...] = ("mute", CLIENT_ASR, CLIENT_TTS, IMAGES)
+# ``lang_en``（2026-11-28）：认 ``hello.lang`` / ``set_language``，会回 ``language``；说英文、
+# 认英文意图。App 只在网关报了它时才让用户选英文（老网关收到也不会坏，只是照旧说中文）。
+LANG_EN_CAPABILITY = "lang_en"
+GATEWAY_CAPABILITIES: tuple[str, ...] = ("mute", CLIENT_ASR, CLIENT_TTS, IMAGES, LANG_EN_CAPABILITY)
+
+# 英文需要手机本机语音时那帧 error 的 code（2026-11-28）。App 据此提示去开本机识别 / 播报。
+ERROR_CODE_LANG_SPEECH = "lang_needs_client_speech"
+# 哪些语言网关这边的火山识别 / 合成说不好，要手机本机的（见 docs/2026-11-28-英文支持.md）。
+CLIENT_SPEECH_LANGS = frozenset({LANG_EN})
 
 # 鉴权失败那帧 error 的 code 字段。close code 在 URLSession 那边偶尔拿不到
 # （连接被系统先一步收掉），所以帧里也带一份，客户端任一个看到都算数。
@@ -503,6 +516,10 @@ class WsConnection:
         self.client_asr = False
         # hello.tts == "client"：App 想用手机本机播报（2026-10-21）。
         self.client_tts = False
+        # 这条连接的语言（2026-11-28）：hello.lang / set_language。没报 = 中文。
+        self.lang = LANG_ZH
+        # hello 里有没有 lang 这个字段：有才回 ``language`` 帧（老 App 一帧都不多收）。
+        self.lang_declared = False
 
     @property
     def peer(self) -> str:
@@ -542,6 +559,9 @@ class WsConnection:
         self.platform = _platform(msg.get("platform"))
         self.client_asr = msg.get("asr") == "client"
         self.client_tts = msg.get("tts") == "client"
+        if "lang" in msg:
+            self.lang = normalize_lang(msg.get("lang"))
+            self.lang_declared = True
 
     async def messages(self) -> AsyncIterator[str | bytes]:
         """迭代握手之后的所有帧，直到对端关闭连接。"""
@@ -564,6 +584,11 @@ class WsConnection:
     async def send_text(self, type_: str, **fields: object) -> None:
         if self._closed:
             return
+        message = fields.get("message")
+        if isinstance(message, str) and is_en(self.lang):
+            # 横幅 / 会话操作 / 图片回执里网关自己的中文固定句按连接的语言换（2026-11-28）。
+            # 中文连接不碰，帧和以前逐字节一样。
+            fields["message"] = localize(message, self.lang)
         try:
             await self._ws.send(_text_frame(type_, **fields))
         except websockets.ConnectionClosed:
@@ -805,6 +830,8 @@ class AppClient:
         self.on_task_status: Callable[[str, str], None] | None = None
         # agent 发来了 N 张图、而且在通话里（2026-11-01）：run_session 接上「念一句提示」。
         self.on_agent_image: Callable[[int], None] | None = None
+        # 换语言（2026-11-28）：run_session 接上，把路由、会话、TaskClient 一起换、再回帧。
+        self.on_language: Callable[[str], Awaitable[None]] | None = None
 
     # ── 下行 ────────────────────────────────────────────
 
@@ -816,7 +843,7 @@ class AppClient:
             sessions = await self._tasks.list_agent_sessions(include_archived=True)
         except TaskServerError as exc:
             log.warning("拉会话列表失败", error=str(exc))
-            await self._conn.send_text("error", message=f"取会话列表失败：{exc}")
+            await self._conn.send_text("error", message=t("session_list_failed", self.lang, error=exc))
             return
         await self._conn.send_text(
             "session_list", sessions=[s.as_dict() for s in sessions]
@@ -1179,7 +1206,7 @@ class AppClient:
         # 提示——App 的热键排是同一套数字，念法不必分家。这里没有
         # DialogRouter.pending 可传，退化成只用 item.announcement 当 prompt
         # 的空壳（同一份退化规则，见 dialog.resolve_decision）。
-        script = render_announcement(item, confirm_help=APP_DECISION_HELP)
+        script = render_announcement(item, confirm_help=APP_DECISION_HELP, lang=self.lang)
         if not (item.announcement or "").strip() or not script.strip():
             # **这条以前是静默的**：稿子被上游清洗成空串时，用户那头的表现是
             # 「接了电话一声不吭」（或者只听见一句「汇报完毕」）——和「TTS 挂了」
@@ -1350,6 +1377,8 @@ class AppClient:
                 await self._session_model(msg)
             elif kind == "reports_seen":
                 await self._reports_seen(msg)
+            elif kind == "set_language":
+                await self.set_language(msg.get("lang"))
             elif kind in SESSION_OPS:
                 await self._session_op(kind, msg)
         except TaskServerError as exc:
@@ -1357,6 +1386,39 @@ class AppClient:
             # 不关连接：这不是握手失败，是一次操作没成功。关掉的话用户会
             # 以为整条链路断了，而其实再按一次就好。
             await self._conn.send_text("error", message=str(exc))
+
+    @property
+    def lang(self) -> str:
+        """这条连接的语言（2026-11-28）。单测里的假连接没有这个属性，当中文。"""
+        return getattr(self._conn, "lang", LANG_ZH)
+
+    async def set_language(self, raw: object) -> None:
+        """``set_language {lang}``：换语言，回 ``language``（2026-11-28）。
+
+        真正换的是 run_session 接上的 ``on_language``（DialogRouter / CallSession /
+        TaskClient 一起换）；没接（单测）就只换连接上记的那个。
+        """
+        lang = normalize_lang(raw)
+        self._conn.lang = lang
+        self._conn.lang_declared = True
+        log.info("换语言", lang=lang)
+        if self.on_language is not None:
+            await self.on_language(lang)
+        else:
+            await self.send_language()
+
+    async def send_language(self, *, client_speech: bool | None = None) -> None:
+        """回一帧 ``language``；要手机本机语音而这条连接没开的话，再补一帧 error。
+
+        ``client_speech``：这条连接此刻识别和播报是不是都在手机上（None = 不知道，按没开算）。
+        """
+        lang = self.lang
+        required = lang in CLIENT_SPEECH_LANGS
+        await self._conn.send_text("language", lang=lang, client_speech_required=required)
+        if required and not client_speech:
+            await self._conn.send_text(
+                "error", message=t("lang_needs_client_speech", lang), code=ERROR_CODE_LANG_SPEECH
+            )
 
     async def _session_op(self, kind: str, msg: dict) -> None:
         """置顶 / 取消置顶 / 归档 / 恢复（2026-10-05）。
@@ -1957,24 +2019,24 @@ def app_dispatcher(hub: EventHub, tasks: TaskClient) -> AnnouncementDispatcher:
 REPORT_UNSPOKEN_CODE = "report_unspoken"
 
 
-def report_unspoken_message(item: PendingAnnouncement) -> str:
-    title = _report_title(item)
-    return f"有一条汇报没念出来：{title}。文字在 App 的会话记录里能看到。"
+def report_unspoken_message(item: PendingAnnouncement, lang: str = LANG_ZH) -> str:
+    title = _report_title(item, lang)
+    return t("report_unspoken", lang, what=title)
 
 
-def _report_title(item: PendingAnnouncement) -> str:
+def _report_title(item: PendingAnnouncement, lang: str = LANG_ZH) -> str:
     """横幅里怎么称呼这条汇报：优先用任务的指令原文，没有就用稿子开头。"""
     for raw in (item.instruction, item.announcement):
         text = " ".join(str(raw or "").split()).rstrip("。.！!？?，,；;：: ")
         if text:
             return text if len(text) <= 24 else text[:24] + "…"
-    return "一个任务"
+    return t("a_task", lang)
 
 
 async def speech_give_up_banner(clients, item: PendingAnnouncement) -> None:
     """放弃重念：给每条在线的连接发一条横幅（``error`` 帧，App 照常显示、不念）。"""
-    message = report_unspoken_message(item)
     for client in list(clients):
+        message = report_unspoken_message(item, getattr(client, "lang", LANG_ZH))
         try:
             await client.send_notice(message, code=REPORT_UNSPOKEN_CODE)
         except Exception:
@@ -2200,8 +2262,10 @@ class DecisionFeedback:
             )
         confirmation = self.local_confirmation(decided.task_id, decided.kind)
         if decided.remaining:
-            tail = f"还有 {decided.remaining} 个等你处理。{APP_DECISION_HELP}"
-            return f"{confirmation} {tail}" if confirmation else tail
+            lang = getattr(self._session(), "lang", LANG_ZH)
+            sep = " " if is_en(lang) else ""
+            tail = t("remaining_short", lang, count=decided.remaining) + sep + localize(APP_DECISION_HELP, lang)
+            return f"{localize(confirmation, lang)} {tail}" if confirmation else tail
         return confirmation
 
     async def aclose(self) -> None:
@@ -2367,6 +2431,8 @@ async def run_session(conn: WsConnection) -> None:
     clog.info("App 会话开始")
 
     tasks = TaskClient(settings.task_server_url)
+    # 这条连接的语言（2026-11-28）：hello.lang 报了英文就从第一个请求起带请求头。
+    tasks.lang = conn.lang
     hub = event_hub()
     client = AppClient(conn, tasks, hub=hub)
     hub.add(client)
@@ -2537,13 +2603,34 @@ async def run_session(conn: WsConnection) -> None:
                 if not session.call_active:
                     return
                 cue = asyncio.create_task(
-                    session.say(agent_image_cue(count), priority=SpeechPriority.RECALL),
+                    session.say(agent_image_cue(count, session.lang), priority=SpeechPriority.RECALL),
                     name="agent-image-cue",
                 )
                 cue_tasks.add(cue)
                 cue.add_done_callback(cue_tasks.discard)
 
             client.on_agent_image = agent_image_arrived
+
+            async def apply_language(lang: str) -> None:
+                """hello.lang / set_language（2026-11-28）：这条连接上说话的、听话的、
+                问 task-server 的，一起换成这门语言，再回一帧 ``language``。"""
+                conn.lang = lang
+                tasks.lang = lang
+                router.lang = lang
+                desk.lang = lang
+                session.lang = lang
+                both_on_phone = bool(
+                    getattr(session, "client_asr", False) and getattr(session, "client_tts", False)
+                )
+                if lang in CLIENT_SPEECH_LANGS and not both_on_phone:
+                    clog.warning("这门语言要手机本机语音，这条连接还在用火山", lang=lang,
+                                 client_asr=getattr(session, "client_asr", False),
+                                 client_tts=getattr(session, "client_tts", False))
+                await client.send_language(client_speech=both_on_phone)
+
+            client.on_language = apply_language
+            if conn.lang_declared:
+                await apply_language(conn.lang)
             # 问候语的任务。留着引用有两个用处：不留的话 asyncio 只持弱引用，
             # 任务可能在念完前被回收；连接断了也要把它取消掉，否则 run_session
             # 已经返回了还有人在往一条死连接上推音频。
@@ -2664,8 +2751,13 @@ async def run_session(conn: WsConnection) -> None:
 _CUE_NUMBERS = {1: "一", 2: "两", 3: "三", 4: "四", 5: "五", 6: "六"}
 
 
-def agent_image_cue(count: int) -> str:
+def agent_image_cue(count: int, lang: str = LANG_ZH) -> str:
     """agent 发来图时通话里念的那一句（2026-11-01）。"""
+    if is_en(lang):
+        # 英文不用把数念成字（2026-11-28）：TTS 自己会念数字。
+        if count == 1:
+            return t("agent_image_one", lang)
+        return t("agent_image_many", lang, count=count) if count > 1 else t("agent_image_some", lang)
     return f"发来{_CUE_NUMBERS.get(count, '几')}张图"
 
 

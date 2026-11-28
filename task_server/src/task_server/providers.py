@@ -42,6 +42,8 @@ from urllib.parse import urlparse
 
 import structlog
 
+from .i18n import LANG_ZH, is_en, t
+
 if TYPE_CHECKING:
     from .local_cli import LocalAgents
 
@@ -798,25 +800,78 @@ def explain_failure(raw: str) -> str | None:
     return None
 
 
-def describe_failure(provider: Provider, raw: str) -> str:
-    """任务失败时给人看 / 念的那句：哪家、为什么。"""
+# 上面两张表里那些原因的英文（2026-11-28，英文支持）。键就是中文原文：两张表加一条
+# 原因时这里漏了，``test_every_failure_reason_has_english`` 就红。
+_REASON_EN: dict[str, str] = {
+    "Key 不对或者已经失效": "the key is wrong or has expired",
+    "余额不足或额度用完了": "the balance or quota has run out",
+    "这把 Key 没有权限用这个模型": "this key isn't allowed to use that model",
+    "它不认这个模型名": "it doesn't recognise that model name",
+    "请求太多被限流了，过一会儿再试": "it's rate-limiting us; try again in a bit",
+    "请求超时了": "the request timed out",
+    "连不上它的服务器": "can't reach its servers",
+    "它的服务器出错了": "its servers returned an error",
+    "登录失效了：在 Mac 控制台「…」›「AI 接口」里点 Codex 的「连接」重新登录（或在终端运行 codex login）":
+        "the login has expired: click Connect for Codex under … › AI providers in the Mac console (or run codex login in a terminal)",
+    "用量到上限了（ChatGPT 套餐的 Codex 额度用完了），等额度重置再试":
+        "the usage limit is reached (the ChatGPT plan's Codex quota is used up); try again after it resets",
+    "这段对话太长，超出上下文了：开个新会话再说": "this conversation is too long for the context window; start a new session",
+    "OpenAI 的服务器忙或出错了，过一会儿再试": "OpenAI's servers are busy or failing; try again in a bit",
+    "连不上 OpenAI 的服务器": "can't reach OpenAI's servers",
+    "Codex 的沙箱出错了": "Codex's sandbox failed",
+}
+
+
+# 起不来的那几句（``ProviderRegistry.launch``）的英文（2026-11-28）。它们会进播报稿
+# （「任务没能完成。DeepSeek 的 Key 没填……」），所以英文任务得换。Mac 控制台上「AI 接口」
+# 那一页的配置报错不在这里：那一页只在 Mac App 里，照旧中文。
+_LAUNCH_EN: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"^没有叫 (?P<x>.+) 的 AI 接口$"), "There's no AI provider called {x}"),
+    (re.compile(r"^(?P<x>.+) 这种接口还不支持$"), "{x} isn't supported yet"),
+    (re.compile(r"^(?P<x>.+) 还没填地址："), "{x} has no address yet: fill it in under … › AI providers in the Mac console"),
+    (re.compile(r"^(?P<x>.+) 的 Key 没填："), "{x} has no key yet: fill it in under … › AI providers in the Mac console"),
+    (re.compile(r"^Codex 还没登录"), "Codex isn't signed in: click Connect on the Codex row under … › AI providers in the Mac console "
+     "(same as running codex login with a ChatGPT account), or give Codex an OpenAI API key"),
+    (re.compile(r"^这台 Mac 上找不到 codex 命令行"), "Can't find the codex command line on this Mac. Install the Codex CLI "
+     "(npm install -g @openai/codex), then click Re-detect under … › AI providers in the Mac console"),
+)
+
+
+def localize_provider_error(message: str, lang: str = LANG_ZH) -> str:
+    """``ProviderError`` 的中文 → 这个任务的语言。中文任务、认不出来的原样给。"""
+    if not is_en(lang):
+        return message
+    for pattern, english in _LAUNCH_EN:
+        match = pattern.search(message)
+        if match:
+            return english.format(**match.groupdict())
+    return message
+
+
+def failure_reason_en(reason: str) -> str:
+    """中文原因 → 英文。没收录的（不该有）原样给。"""
+    return _REASON_EN.get(reason, reason)
+
+
+def describe_failure(provider: Provider, raw: str, lang: str = LANG_ZH) -> str:
+    """任务失败时给人看 / 念的那句：哪家、为什么。``lang``（2026-11-28）：en 说英文。"""
     if provider.kind == KIND_CODEX:
         text = (raw or "").strip()
         # codex_runner / launch 自己写好的中文（没登录、没装 CLI）不再套一层。
         if text.startswith(("Codex ", "这台 Mac 上找不到 codex")):
             return text
         reason = explain_codex_failure(text)
-        if reason == "它不认这个模型名":
-            reason = f"它不认模型名 {provider.model}"
-        if reason is None:
-            return f"{provider.name} 出错了：{(text or '没有更多信息')[:200]}"
-        return f"{provider.name} 出错了：{reason}"
-    reason = explain_failure(raw)
-    if reason == "它不认这个模型名":
-        reason = f"它不认模型名 {provider.model}"
+        shown = (text or t("no_more_info", lang))[:200]
+    else:
+        reason = explain_failure(raw)
+        shown = (raw or t("no_more_info", lang)).strip()[:200]
     if reason is None:
-        return f"{provider.name} 出错了：{(raw or '没有更多信息').strip()[:200]}"
-    return f"{provider.name} 出错了：{reason}"
+        return t("provider_failed", lang, name=provider.name, reason=shown)
+    if reason == "它不认这个模型名":
+        reason = t("provider_bad_model", lang, model=provider.model)
+    elif is_en(lang):
+        reason = failure_reason_en(reason)
+    return t("provider_failed", lang, name=provider.name, reason=reason)
 
 
 # ── 测试一下 ─────────────────────────────────────────

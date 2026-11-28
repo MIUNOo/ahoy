@@ -48,6 +48,7 @@ import structlog
 
 from .agent_images import AgentImageSender, ImageSink
 from .diffs import DiffTracker, FileDiff, SensitiveRules
+from .i18n import LANG_ZH, is_en, t
 from .images import StoredImage
 from .policy import ExecutionPolicy, find_red_lines, path_allowed
 from .providers import CODEX_KEY_ENV, CODEX_MISSING, CODEX_NOT_LOGGED_IN, Launch, resolve_codex_bin
@@ -96,6 +97,21 @@ CODEX_SYSTEM_PROMPT = """\
   cat >/heredoc、sed -i、tee 等写文件；shell 只用来运行程序和查看信息。
 - 任务完成后，用两三句中文总结你做了什么。这段话会被念给用户听，
   所以不要念代码、完整路径或长列表，说人话。
+"""
+
+# 英文那一份（2026-11-28，英文支持）：和 policy.EXTRA_SYSTEM_PROMPT_EN 同一个意思。
+CODEX_SYSTEM_PROMPT_EN = """\
+You are being driven by a phone-style voice system. The user is away from the computer and cannot see the screen.
+
+- Work only inside the authorised directories; never touch any path outside them.
+- Run permission-requiring commands **as usual** — the system will ask the user for consent and then let you continue.
+  Don't look for a sneakier route around a permission, and don't stop to ask for permission in text.
+- If something is denied, say plainly that you can't do it, or use an approach that doesn't need that permission.
+- Create or modify files only with apply_patch — never with shell touch, echo >, printf >>, cat >/heredoc, sed -i,
+  tee and the like. Use the shell only to run programs and inspect things.
+- Always reply to the user in English, even if some system notes are written in Chinese.
+- When the task is done, summarise what you did in two or three short sentences of plain spoken English. It will be
+  read aloud to the user, so don't read out code, full paths or long lists — talk like a person.
 """
 
 # plan 模式（Claude 那边是 permission_mode="plan" + ExitPlanMode）：Codex 的 plan
@@ -865,12 +881,16 @@ class _CodexTurnRunner:
 
         if network is not None:
             host = str(network.get("host") or "")
-            description = f"访问网络 {host}，命令是 {command}" if host else describe_request("Bash", {"command": command})
+            lang = self.bridge.lang
+            description = (
+                t("req_network", lang, host=host, command=command) if host
+                else describe_request("Bash", {"command": command}, lang=lang)
+            )
         elif kind == "writeStdin":
-            description = f"往正在运行的命令里输入内容：{command}"
+            description = t("req_stdin", self.bridge.lang, command=command)
         else:
             reason = params.get("reason") if isinstance(params.get("reason"), str) else ""
-            description = describe_request("Bash", {"command": command}, reason or "")
+            description = describe_request("Bash", {"command": command}, reason or "", lang=self.bridge.lang)
         request = ToolRequest(
             kind=KIND_CONFIRM,
             tool_name="Bash",
@@ -1032,6 +1052,7 @@ async def run_task(
     effort: str | None = None,
     launch: Launch | None = None,
     client_factory: Callable[..., Any] | None = None,
+    lang: str = LANG_ZH,
 ) -> RunResult:
     """跑一条任务（Codex 版）。参数和 :func:`task_server.runner.run_task` 一一对应，多两个：
 
@@ -1043,9 +1064,11 @@ async def run_task(
 
     ``resume_session`` 是上一轮存下的 Codex thread id。续不上（thread 被删了、换了 Key
     导致 provider 对不上）就开一条新的，日志里记一笔——总比这一轮直接失败强。
+
+    ``lang``（2026-11-28）：``en`` 时开发者指令、批完计划那句、权限描述都换英文。
     """
     rules = sensitive or SensitiveRules()
-    bridge = _PermissionBridge(decide, on_event, rules)
+    bridge = _PermissionBridge(decide, on_event, rules, lang)
     tracker = DiffTracker(policy.workdir, rules)
     state = RunResult(ok=False)
     started = time.monotonic()
@@ -1129,7 +1152,7 @@ async def run_task(
             "approvalPolicy": "untrusted",
             "approvalsReviewer": "user",
             "sandbox": "read-only" if plan_mode else "workspace-write",
-            "developerInstructions": CODEX_SYSTEM_PROMPT,
+            "developerInstructions": CODEX_SYSTEM_PROMPT_EN if is_en(lang) else CODEX_SYSTEM_PROMPT,
         }
         if task_model:
             thread_params["model"] = task_model
@@ -1184,7 +1207,7 @@ async def run_task(
                     kind=KIND_PLAN,
                     tool_name=PLAN_TOOL,
                     tool_use_id=plan_id,
-                    description=describe_request(PLAN_TOOL, {}),
+                    description=describe_request(PLAN_TOOL, {}, lang=lang),
                     input={"plan": plan_text},
                     plan_text=plan_text,
                 )
@@ -1198,7 +1221,7 @@ async def run_task(
             if decision.allow and not (cancel is not None and cancel.is_set()):
                 runner.read_only = False
                 outcome = await runner.run_turn(
-                    [{"type": "text", "text": PLAN_APPROVED_PROMPT, "text_elements": []}],
+                    [{"type": "text", "text": PLAN_APPROVED_PROMPT if not is_en(lang) else t("codex_plan_approved", lang), "text_elements": []}],
                     cancel=cancel, deadline=over_time, on_timeout=on_timeout, model=task_model,
                     effort=effort,
                 )

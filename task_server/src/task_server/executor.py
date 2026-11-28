@@ -57,6 +57,7 @@ from .providers import (
     ProviderRegistry,
     describe_failure,
     explain_failure,
+    localize_provider_error,
 )
 from .policy import (
     ExecutionPolicy,
@@ -89,6 +90,7 @@ from .store import (
     session_view,
     workdir_key,
 )
+from .i18n import is_en, t
 from .summarize import build_announcement, to_speech
 from .titles import TitleSources
 
@@ -194,6 +196,30 @@ NO_VISION_PREFACE = (
     "（系统提示：用户随这句话发了 {count} 张图片，但这个会话用的 {name} 看不了图片，"
     "图片没有发给你。请在回答里先告诉用户「{name} 看不了图片，要看图请新开一个用 Claude 的会话」。）"
 )
+
+# 上面这些固定句的英文（2026-11-28，英文支持）。常量本身照旧是中文（老测试、老调用方
+# 认的就是它们），用到的那一刻按任务的语言换：``_local(DENY_ANNOUNCEMENT, task.lang)``。
+_EN_KEYS: dict[str, str] = {
+    AUTO_CHOICE_MESSAGE: "auto_choice",
+    DENY_CONFIRM_MESSAGE: "deny_confirm_model",
+    DENY_PLAN_MESSAGE: "deny_plan_model",
+    DENY_TIMEOUT_MESSAGE: "deny_timeout_model",
+    DENY_ANNOUNCEMENT: "deny_announcement",
+    TIMEOUT_ANNOUNCEMENT: "timeout_announcement",
+    CANCEL_MESSAGE: "cancel_model",
+    INTERRUPTED_PREFACE: "interrupted_preface",
+    CANCEL_ANNOUNCEMENT: "cancel_announcement",
+    DENIED_PREFACE: "denied_preface",
+    TIMEOUT_PREFACE: "timeout_preface",
+}
+
+
+def _local(text: str, lang: str) -> str:
+    """中文固定句 → 这个任务该说的那一句。中文任务原样返回（逐字和以前一样）。"""
+    if is_en(lang) and text in _EN_KEYS:
+        return t(_EN_KEYS[text], lang)
+    return text
+
 
 Announcer = Callable[[Task], Awaitable[None]]
 
@@ -455,7 +481,7 @@ class TaskExecutor:
             workdir = resolve_workdir(task.workdir, self._allowed_dirs)
         except PolicyViolation as exc:
             bound.warning("拒绝执行：越过安全边界", error=str(exc))
-            await self._fail_and_announce(task, f"工作目录不被允许：{exc}")
+            await self._fail_and_announce(task, t("workdir_rejected", task.lang, reason=exc))
             return
 
         policy = ExecutionPolicy(
@@ -475,6 +501,9 @@ class TaskExecutor:
         preface = None
         if task.session_id:
             preface = self._stopped_sessions.pop(task.session_id, None)
+        if preface is not None:
+            # 上一轮停在那儿的那句话，按**这一轮**的语言说（2026-11-28）。
+            preface = _local(preface, task.lang)
         # 跟着这句话发出去的图片（2026-11-01）。只在有图时才传这个参数：没图的任务
         # 和以前一模一样地调 run_task。
         extra: dict = {}
@@ -496,7 +525,7 @@ class TaskExecutor:
                 bound.warning("AI 接口用不了", provider=provider_id, error=str(exc))
                 self._stopping.pop(task.id, None)
                 self._cancel_events.pop(task.id, None)
-                await self._fail_and_announce(task, str(exc))
+                await self._fail_and_announce(task, localize_provider_error(str(exc), task.lang))
                 return
             assert launch is not None
             provider = launch.provider
@@ -510,11 +539,19 @@ class TaskExecutor:
             # 上传那一步已经拦过（api.upload_image），这里是兜底：图是在别处挂上的、
             # 或者控制台后来把「看图」关了。图不发，但跟模型说一声，它会告诉用户。
             bound.warning("这家接口看不了图，图片不发", provider=provider.id, images=len(images))
-            note = NO_VISION_PREFACE.format(count=len(images), name=provider.name)
+            note = (
+                t("no_vision_preface", task.lang, count=len(images), name=provider.name)
+                if is_en(task.lang)
+                else NO_VISION_PREFACE.format(count=len(images), name=provider.name)
+            )
             preface = f"{preface}\n\n{note}" if preface else note
             images = []
         if images:
             extra["images"] = images
+        if is_en(task.lang):
+            # 英文任务（2026-11-28）：系统提示和权限描述换英文。中文任务不带这个参数，
+            # 和以前一模一样地调 runner。
+            extra["lang"] = task.lang
         # agent 发图给用户（2026-11-01 下半篇）：有会话、有图片目录才挂（内存库的测试没有）。
         sink = self._agent_image_sink(task)
         if sink is not None:
@@ -553,7 +590,9 @@ class TaskExecutor:
             self._stopping.pop(task.id, None)
             self._task_providers.pop(task.id, None)
             self._task_claude_models.pop(task.id, None)
-            await self._fail_and_announce(task, str(exc))
+            await self._fail_and_announce(
+                task, t("claude_missing", task.lang) if is_en(task.lang) else str(exc)
+            )
             return
         finally:
             self._cancel_events.pop(task.id, None)
@@ -908,15 +947,15 @@ class TaskExecutor:
                     tool=request.tool_name,
                 )
                 return Decision(
-                    allow=False, message=_STOP_MODEL_MESSAGE[reason], interrupt=True
+                    allow=False, message=_local(_STOP_MODEL_MESSAGE[reason], task.lang), interrupt=True
                 )
             if self._auto.enabled:
-                return self._auto_decide(request)
+                return self._auto_decide(request, task.lang)
             return await self._ask_user(task, request)
 
         return decide
 
-    def _auto_decide(self, request: ToolRequest) -> Decision:
+    def _auto_decide(self, request: ToolRequest, lang: str = "zh") -> Decision:
         """auto 模式：灰区直接放行，岔路口让模型自己拍板。
 
         红线根本到不了这里——它在 ``disallowed_tools`` 和 PreToolUse hook 那两层
@@ -924,7 +963,7 @@ class TaskExecutor:
         """
         if request.kind == KIND_CHOICE:
             log.info("自动模式：岔路口交给模型自决", question=request.question[:80])
-            return Decision(allow=False, message=AUTO_CHOICE_MESSAGE)
+            return Decision(allow=False, message=_local(AUTO_CHOICE_MESSAGE, lang))
         log.info("自动模式：直接放行", tool=request.tool_name, action=request.description[:80])
         return Decision(allow=True)
 
@@ -969,7 +1008,9 @@ class TaskExecutor:
             )
         except asyncio.TimeoutError:
             log.warning("等授权超时，判定人不在", task=task.id, kind=request.kind)
-            decision = Decision(allow=False, message=DENY_TIMEOUT_MESSAGE, interrupt=True)
+            decision = Decision(
+                allow=False, message=_local(DENY_TIMEOUT_MESSAGE, task.lang), interrupt=True
+            )
             self._forget(pending)
             # 和用户拒绝同一个收场：当场落终态、不回拨、会话回空闲。
             self._stop_now(task.id, STOP_TIMEOUT)
@@ -1024,6 +1065,7 @@ class TaskExecutor:
                     instruction=task.instruction,
                     ok=False,
                     pending_action=request.description,
+                    lang=task.lang,
                 ),
             }
         if request.kind == KIND_PLAN:
@@ -1032,13 +1074,13 @@ class TaskExecutor:
                 "plan_text": plan_text,
                 # 计划全文可能几百行，播报稿只念压缩版；按 7 听全文走
                 # /tasks/{id} 的 plan_speech。
-                "announcement": to_speech(plan_text) or "计划出好了，要我执行吗？",
+                "announcement": to_speech(plan_text, lang=task.lang) or t("plan_ready", task.lang),
             }
         # choice
         prompt = request.question
         if request.dropped:
             # 静默丢弃选项会让用户以为系统没听懂他的问题，必须念出来。
-            prompt = f"{prompt}另外还有 {request.dropped} 个选项超过了按键上限，没能报出来。"
+            prompt = t("choice_dropped", task.lang, prompt=prompt, count=request.dropped)
         return {
             "choice_options": list(request.options),
             "announcement": prompt,
@@ -1094,19 +1136,19 @@ class TaskExecutor:
             updated = self._store.transition(
                 task.id,
                 TaskStatus.CANCELLED,
-                announcement="好的，那件事就不做了。",
+                announcement=t("interrupted_announcement", task.lang),
                 result_text=result.result_text,
                 changed_files=result.changed_files,
             )
             log.info("任务被用户中止", task=task.id)
         elif not result.ok:
-            error = result.error or "未知错误"
+            error = result.error or t("unknown_error", task.lang)
             if provider is not None and not result.timed_out:
                 # 第三方接口出的错（Key 不对、余额不足、模型名不认）：说清楚是哪家、为什么。
-                error = describe_failure(provider, error)
+                error = describe_failure(provider, error, task.lang)
             elif claude_model and not result.timed_out and explain_failure(error) == "它不认这个模型名":
                 # Claude 会话里选的模型它不认（2026-11-14）：别只甩一句英文。
-                error = f"Claude 出错了：它不认模型名 {claude_model}，换一个试试"
+                error = t("claude_bad_model", task.lang, model=claude_model)
             updated = self._finish_failed(task, error, result)
         else:
             announcement = build_announcement(
@@ -1114,6 +1156,7 @@ class TaskExecutor:
                 ok=True,
                 result_text=result.result_text,
                 changed_files=result.changed_files,
+                lang=task.lang,
             )
             updated = self._store.transition(
                 task.id,
@@ -1164,7 +1207,7 @@ class TaskExecutor:
                 task.id,
                 TaskStatus.DONE,
                 result_text=result.result_text,
-                announcement=CANCEL_ANNOUNCEMENT,
+                announcement=_local(CANCEL_ANNOUNCEMENT, task.lang),
                 changed_files=result.changed_files,
             )
             log.info("用户打断时任务刚好做完，照实记完成、不回拨", task=task.id)
@@ -1172,7 +1215,7 @@ class TaskExecutor:
             updated = self._store.transition(
                 task.id,
                 TaskStatus.CANCELLED,
-                announcement=CANCEL_ANNOUNCEMENT,
+                announcement=_local(CANCEL_ANNOUNCEMENT, task.lang),
                 result_text=result.result_text,
                 changed_files=result.changed_files,
             )
@@ -1197,7 +1240,7 @@ class TaskExecutor:
         task = self._store.get(task_id)
         if task.status is TaskStatus.QUEUED:
             updated = self._store.transition(
-                task_id, TaskStatus.CANCELLED, announcement=CANCEL_ANNOUNCEMENT
+                task_id, TaskStatus.CANCELLED, announcement=_local(CANCEL_ANNOUNCEMENT, task.lang)
             )
             updated = self._store.mark_announced(task_id)
             log.info("排队中的任务被用户打断，直接取消", task=task_id)
@@ -1212,7 +1255,8 @@ class TaskExecutor:
         pending = self._pending.get(task_id)
         if pending is not None and not pending.future.done():
             self._resolve(
-                task_id, Decision(allow=False, message=CANCEL_MESSAGE, interrupt=True)
+                task_id,
+                Decision(allow=False, message=_local(CANCEL_MESSAGE, task.lang), interrupt=True),
             )
             log.info("打断：挂着的权限请求判为拒绝并清掉", task=task_id, request=pending.request_id)
             # 正在念的那条「要你批准」作废，但不念确认（用户正拿着话筒说新指令）。
@@ -1251,7 +1295,9 @@ class TaskExecutor:
         self._stopping[task_id] = reason
         self._signal_stop(task_id)
         self._note_stopped_session(task.session_id, reason)
-        announcement = TIMEOUT_ANNOUNCEMENT if reason == STOP_TIMEOUT else DENY_ANNOUNCEMENT
+        announcement = _local(
+            TIMEOUT_ANNOUNCEMENT if reason == STOP_TIMEOUT else DENY_ANNOUNCEMENT, task.lang
+        )
         self._store.transition(task_id, TaskStatus.CANCELLED, announcement=announcement)
         stopped = self._store.mark_announced(task_id)
         log.info("任务终止，等用户的新指令", task=task_id, reason=reason)
@@ -1286,6 +1332,7 @@ class TaskExecutor:
             ok=False,
             error=error,
             changed_files=result.changed_files if result else [],
+            lang=task.lang,
         )
         log.warning("任务失败", task=task.id, error=error[:200])
         return self._store.transition(
@@ -1412,7 +1459,7 @@ class TaskExecutor:
             task_id,
             Decision(
                 allow=False,
-                message=DENY_PLAN_MESSAGE if is_plan else DENY_CONFIRM_MESSAGE,
+                message=_local(DENY_PLAN_MESSAGE if is_plan else DENY_CONFIRM_MESSAGE, task.lang),
                 interrupt=True,
             ),
         )
@@ -1445,7 +1492,10 @@ class TaskExecutor:
             try:
                 pending = self._pending[task_id]
                 if pending.request.kind == KIND_CHOICE:
-                    self._resolve(task_id, Decision(allow=False, message=AUTO_CHOICE_MESSAGE))
+                    lang = self._store.get(task_id).lang
+                    self._resolve(
+                        task_id, Decision(allow=False, message=_local(AUTO_CHOICE_MESSAGE, lang))
+                    )
                 else:
                     self._resolve(task_id, Decision(allow=True))
                 resumed = self._resume_running(task_id)

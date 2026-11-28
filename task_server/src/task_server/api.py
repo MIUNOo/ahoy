@@ -19,13 +19,14 @@ from pathlib import Path
 from typing import Any
 
 import structlog
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from .config import settings
 from .events import EVENT_IMAGES, EVENT_MODE, EVENT_SESSION, sse_frame
 from .executor import TaskExecutor
+from .i18n import LANG_HEADER, LANG_ZH, is_en, localize_detail, normalize_lang, t
 from .policy import PolicyViolation, resolve_workdir
 from .store import (
     SOURCE_USER,
@@ -55,7 +56,7 @@ from .providers import CLAUDE, CODEX, ProviderError, probe
 
 # 本机登录、有「连接」按钮的两家（2026-11-15）。
 LOCAL_IDS = (CLAUDE, CODEX)
-from .summarize import PLAN_SPEECH_MAX_CHARS, to_speech
+from .summarize import plan_max_chars, to_speech
 
 log = structlog.get_logger(__name__)
 
@@ -99,6 +100,9 @@ CAPABILITIES: tuple[str, ...] = (
     # 本机登录的一键连接（2026-11-15，local_cli.py）：GET /providers 里 claude / codex 带 local
     # （在哪、版本、登没登、连接进度），POST/DELETE /providers/{id}/login，POST /providers/redetect。
     "local_login",
+    # 英文支持（2026-11-28，docs/2026-11-28-英文支持.md）：认请求头 X-Speech-Lang: en（回话、
+    # 进度说英文）和 POST /tasks 的 lang（播报稿、权限描述、模型的总结要求都按任务的语言）。
+    "lang_en",
 )
 
 # 进程启动时刻（墙钟）。和 CAPABILITIES 一起回答「这个进程是什么时候的代码」。
@@ -178,6 +182,9 @@ class CreateTask(BaseModel):
     # session_id）上传 true；老网关不带这个字段 = 不带图，图片留着等下一句。
     # 老 task-server 不认这个字段——pydantic 默认忽略多余字段，派活照常。
     attach_images: bool = False
+    # 用户的语言（2026-11-28，英文支持）：``en`` 时播报稿、权限描述、给模型的总结要求都换
+    # 英文，存在任务上。不传 = 看请求头 ``X-Speech-Lang``，再没有就是中文（老网关）。
+    lang: str | None = Field(default=None, max_length=16)
 
 
 class UploadImage(BaseModel):
@@ -348,6 +355,8 @@ class TaskView(BaseModel):
     # 要么就在这里算好——而"播报文案在 task-server 拼好、网关只负责把字变成
     # 声音"本来就是这个接口既定的分工。plan_text 原文照旧返回，不动。
     plan_speech: str | None = None
+    # 派这个活时用户的语言（2026-11-28）：网关推 Bark 通知时按它说话。
+    lang: str = LANG_ZH
 
     @classmethod
     def of(cls, task: Task) -> TaskView:
@@ -362,8 +371,9 @@ class TaskView(BaseModel):
             announce_attempts=task.announce_attempts,
             changed_files=task.changed_files,
             plan_text=task.plan_text,
+            lang=task.lang,
             plan_speech=(
-                to_speech(task.plan_text, max_chars=PLAN_SPEECH_MAX_CHARS)
+                to_speech(task.plan_text, max_chars=plan_max_chars(task.lang), lang=task.lang)
                 if task.plan_text
                 else None
             ),
@@ -394,23 +404,32 @@ def default_workdir(active: ActiveProject | None = None) -> str:
     return str(dirs[0])
 
 
-def describe_active(tasks: list[Task]) -> str:
+def describe_active(tasks: list[Task], lang: str = LANG_ZH) -> str:
     """把当前任务状况说成一句人话。"""
     if not tasks:
-        return "现在没有在跑的任务。"
+        return t("no_running", lang)
 
-    running = [t for t in tasks if t.status is TaskStatus.RUNNING]
-    queued = [t for t in tasks if t.status is TaskStatus.QUEUED]
-    waiting = [t for t in tasks if t.status is TaskStatus.NEEDS_CONFIRM]
+    running = [x for x in tasks if x.status is TaskStatus.RUNNING]
+    queued = [x for x in tasks if x.status is TaskStatus.QUEUED]
+    waiting = [x for x in tasks if x.status is TaskStatus.NEEDS_CONFIRM]
 
     parts: list[str] = []
     if running:
-        parts.append(f"正在做：{running[0].instruction}")
+        parts.append(t("status_running", lang, instruction=running[0].instruction))
     if queued:
-        parts.append(f"还有 {len(queued)} 个排队")
+        parts.append(t("status_queued", lang, count=len(queued)))
     if waiting:
-        parts.append(f"{len(waiting)} 个等你确认")
+        parts.append(t("status_waiting", lang, count=len(waiting)))
+    if is_en(lang):
+        return ". ".join(parts) + "."
     return "。".join(parts) + "。"
+
+
+def request_lang(
+    x_speech_lang: str | None = Header(default=None, alias=LANG_HEADER),
+) -> str:
+    """这次请求的人用什么语言（2026-11-28）。网关只在英文时带这个头；没带 = 中文。"""
+    return normalize_lang(x_speech_lang)
 
 
 class SetProject(BaseModel):
@@ -497,17 +516,19 @@ def create_app(
 
     app = FastAPI(title="Speech2agent task-server", lifespan=lifespan)
 
-    def _get(task_id: str) -> Task:
+    def _get(task_id: str, lang: str = LANG_ZH) -> Task:
         try:
             return store.get(task_id)
         except TaskNotFound:
-            raise HTTPException(status_code=404, detail=f"没有编号为 {task_id} 的任务")
+            raise HTTPException(status_code=404, detail=t("task_not_found", lang, task_id=task_id))
 
-    def _get_session(session_id: str) -> Session:
+    def _get_session(session_id: str, lang: str = LANG_ZH) -> Session:
         try:
             return store.get_session(session_id)
         except SessionNotFound:
-            raise HTTPException(status_code=404, detail=f"没有编号为 {session_id} 的会话")
+            raise HTTPException(
+                status_code=404, detail=t("session_not_found", lang, session_id=session_id)
+            )
 
     def resolve_session(session_id: str | None, workdir: str | None) -> Session:
         """派活时决定这个活归哪个会话。
@@ -682,7 +703,9 @@ def create_app(
         }
 
     @app.get("/sessions/{session_id}/diffs/{diff_id}")
-    async def session_diff(session_id: str, diff_id: str) -> dict[str, Any]:
+    async def session_diff(
+        session_id: str, diff_id: str, lang: str = Depends(request_lang)
+    ) -> dict[str, Any]:
         """一次文件改动的完整 diff（2026-10-02）。
 
         transcript 里的 ``file_diff`` / ``change_summary`` 只带摘要和十几行预览，
@@ -694,7 +717,7 @@ def create_app(
         _get_session(session_id)
         found = store.get_diff(session_id, diff_id)
         if found is None:
-            raise HTTPException(status_code=404, detail="没有这份 diff")
+            raise HTTPException(status_code=404, detail=t("diff_gone", lang))
         summary = found["summary"]
         return {
             "session_id": session_id,
@@ -730,7 +753,9 @@ def create_app(
         return pending
 
     @app.post("/sessions/{session_id}/images")
-    async def upload_image(session_id: str, payload: UploadImage) -> dict[str, Any]:
+    async def upload_image(
+        session_id: str, payload: UploadImage, lang: str = Depends(request_lang)
+    ) -> dict[str, Any]:
         """传一张图挂到会话上「待发」。回 ``{image: {id, width, height}, pending: [...]}``。
 
         超过 4 张 409，不是图 / 太大 422——``detail`` 是一句中文，网关原样给 App。
@@ -741,7 +766,7 @@ def create_app(
             name = executor.providers.name_of(session.provider)
             raise HTTPException(
                 status_code=422,
-                detail=f"这个会话用的是 {name}，它看不了图片。要发图请新开一个用 Claude（或 Kimi / DeepSeek）的会话。",
+                detail=t("no_vision_upload", lang, name=name),
             )
         root = _images_root()
         try:
@@ -749,13 +774,13 @@ def create_app(
             full = decode_jpeg(payload.data, limit=MAX_IMAGE_BYTES, what="图片")
             thumb = decode_jpeg(payload.thumb, limit=MAX_THUMB_BYTES, what="缩略图")
         except ImageRejected as exc:
-            raise HTTPException(status_code=422, detail=str(exc))
+            raise HTTPException(status_code=422, detail=localize_detail(str(exc), lang))
         image_id = new_image_id()
         # 先占位再写文件：满了的话一个字节都不落盘。
         try:
             store.add_pending_image(session_id, image_id, width, height, len(full))
         except ImageRejected as exc:
-            raise HTTPException(status_code=409, detail=str(exc))
+            raise HTTPException(status_code=409, detail=localize_detail(str(exc), lang))
         try:
             await asyncio.to_thread(write_image, root, session_id, image_id, full, thumb)
         except OSError as exc:
@@ -776,13 +801,15 @@ def create_app(
         return {"session_id": session_id, "pending": _pending_view(session_id)}
 
     @app.delete("/sessions/{session_id}/images/{image_id}")
-    async def discard_image(session_id: str, image_id: str) -> dict[str, Any]:
+    async def discard_image(
+        session_id: str, image_id: str, lang: str = Depends(request_lang)
+    ) -> dict[str, Any]:
         """托盘上点 ✕：删掉一张待发的（文件一起删）。已经发出去的不让删（409）。"""
         _get_session(session_id)
         root = _images_root()
         if not store.discard_pending_image(session_id, image_id):
             if store.get_image(session_id, image_id) is not None:
-                raise HTTPException(status_code=409, detail="这张图已经跟着话发出去了")
+                raise HTTPException(status_code=409, detail=t("image_sent_already", lang))
             # 已经不在了也算删成功（两台设备同时点 ✕）：回当前的托盘。
             return {"session_id": session_id, "pending": _pending_view(session_id)}
         await asyncio.to_thread(delete_image, root, session_id, image_id)
@@ -790,7 +817,9 @@ def create_app(
         return {"session_id": session_id, "pending": _publish_pending(session_id)}
 
     @app.get("/sessions/{session_id}/images/{image_id}")
-    async def get_image(session_id: str, image_id: str, variant: str = "thumb") -> dict[str, Any]:
+    async def get_image(
+        session_id: str, image_id: str, variant: str = "thumb", lang: str = Depends(request_lang)
+    ) -> dict[str, Any]:
         """取一张图（缩略图 / 原图），base64。transcript 和托盘里的缩略图、点开看大图都走它。
 
         走 JSON + base64 而不是直接回 image/jpeg：网关拿到就原样塞进 WS 文本帧，
@@ -806,7 +835,7 @@ def create_app(
             else None
         )
         if image is None or raw is None:
-            raise HTTPException(status_code=404, detail="这张图已经不在了")
+            raise HTTPException(status_code=404, detail=t("image_gone", lang))
         return {
             "session_id": session_id,
             "image_id": image_id,
@@ -933,7 +962,7 @@ def create_app(
         }
 
     @app.post("/project", response_model=SpokenReply)
-    async def set_project(payload: SetProject) -> SpokenReply:
+    async def set_project(payload: SetProject, lang: str = Depends(request_lang)) -> SpokenReply:
         """把后续派活的默认目录切到指定项目。
 
         走的是和执行时同一套目录校验 —— 换项目不等于放宽安全边界。
@@ -942,17 +971,20 @@ def create_app(
             path = active.set(payload.path)
         except PolicyViolation as exc:
             raise HTTPException(status_code=403, detail=str(exc))
-        return SpokenReply(spoken=f"好的，现在在 {path.name} 上工作。")
+        return SpokenReply(spoken=t("project_switched", lang, name=path.name))
 
     @app.post("/tasks", response_model=SpokenReply)
-    async def create_task(payload: CreateTask) -> SpokenReply:
+    async def create_task(payload: CreateTask, lang: str = Depends(request_lang)) -> SpokenReply:
         session = resolve_session(payload.session_id, payload.workdir)
+        # 请求体里的 lang 优先（它跟着这一单存进任务），没有再看请求头（2026-11-28）。
+        lang = normalize_lang(payload.lang) if payload.lang else lang
         task = store.create(
             instruction=payload.instruction,
             # 会话固定 workdir，派活时传来的那个只在"这一单要新建会话"时用得上
             workdir=session.workdir,
             caller_id=payload.caller_id,
             session_id=session.id,
+            lang=lang,
         )
         # 带上「待发」的图（2026-11-01）。和 store.create 之间**没有 await**：执行器
         # 跑在同一个事件循环里，领到这个任务、去读它的图之前，这里一定已经挂好了。
@@ -968,7 +1000,7 @@ def create_app(
             EVENT_SESSION, executor.session_payload(store.get_session(session.id))
         )
         return SpokenReply(
-            spoken="收到，我这就去办，完成之后回拨给你。",
+            spoken=t("dispatched", lang),
             task_id=task.id,
             status=str(task.status),
             session_id=session.id,
@@ -984,14 +1016,14 @@ def create_app(
         return TaskView.of(_get(task_id))
 
     @app.get("/sessions/{session_id}/progress")
-    async def session_progress(session_id: str) -> dict[str, Any]:
+    async def session_progress(session_id: str, lang: str = Depends(request_lang)) -> dict[str, Any]:
         """按 3 听进度（2026-10-01 第九轮）：**只看这一个会话**。
 
         ``/status`` 是全局的，多会话时「正在做」可能是别的会话的活。这里回答
         这个会话在干什么、干了多久、刚才那一步、有没有等你的事；别的会话在等
         你的只报个数。话术见 :mod:`task_server.progress`。
         """
-        _get_session(session_id)
+        _get_session(session_id, lang)
         tasks = store.list_session_tasks(session_id)
         running = next((t for t in tasks if t.status is TaskStatus.RUNNING), None)
         last_step = store.last_event(running.id, "tool_use") if running else None
@@ -1000,7 +1032,9 @@ def create_app(
             for t in store.list_by_status(*WAITING_STATUSES)
             if t.session_id != session_id
         )
-        progress = describe_session_progress(tasks, last_step=last_step, others_waiting=others)
+        progress = describe_session_progress(
+            tasks, last_step=last_step, others_waiting=others, lang=lang
+        )
         return {
             "spoken": progress.spoken,
             "state": progress.state,
@@ -1012,9 +1046,9 @@ def create_app(
         }
 
     @app.get("/status", response_model=SpokenReply)
-    async def spoken_status() -> SpokenReply:
+    async def spoken_status(lang: str = Depends(request_lang)) -> SpokenReply:
         """电话里问「现在在忙什么」时用。"""
-        return SpokenReply(spoken=describe_active(store.list_active()))
+        return SpokenReply(spoken=describe_active(store.list_active(), lang))
 
     def publish_modes() -> None:
         """两个开关切完之后的真实值推一条 ``mode`` 事件（2026-09-30）。
@@ -1033,7 +1067,7 @@ def create_app(
         return {"enabled": executor.auto_mode.enabled}
 
     @app.post("/auto", response_model=SpokenReply)
-    async def set_auto(payload: SetAuto) -> SpokenReply:
+    async def set_auto(payload: SetAuto, lang: str = Depends(request_lang)) -> SpokenReply:
         """开关自动批准。
 
         打开时把已经堆在队列里的待确认一并放行 —— 用户正是被堆积卡住的，
@@ -1054,28 +1088,25 @@ def create_app(
         # 那串事件之前就变成按下的样子。
         publish_modes()
         if not enabled:
-            return SpokenReply(spoken="自动批准已关闭，之后需要授权时我会先问你。")
+            return SpokenReply(spoken=t("auto_off", lang))
 
         mutex_note = (
-            "plan 模式已关。" if plan_was_on and not executor.plan_mode.enabled else ""
+            t("auto_on_plan_off", lang) if plan_was_on and not executor.plan_mode.enabled else ""
         )
 
         started = await executor.approve_all()
         if started:
             return SpokenReply(
-                spoken=f"自动批准已打开，{mutex_note}顺便把等着的 {len(started)} 个任务都放行了，"
-                "完成之后回拨给你。"
+                spoken=t("auto_on_released", lang, note=mutex_note, count=len(started))
             )
-        return SpokenReply(
-            spoken=f"自动批准已打开，{mutex_note}之后需要授权我就直接执行，不再问你。"
-        )
+        return SpokenReply(spoken=t("auto_on", lang, note=mutex_note))
 
     @app.get("/plan")
     async def get_plan() -> dict[str, Any]:
         return {"enabled": executor.plan_mode.enabled}
 
     @app.post("/plan", response_model=SpokenReply)
-    async def set_plan(payload: SetPlan) -> SpokenReply:
+    async def set_plan(payload: SetPlan, lang: str = Depends(request_lang)) -> SpokenReply:
         """开关 plan 模式：打开后派活先出一份计划回拨念给你听，按 1 批准了
         才真正执行；关闭后派活直接动手。
 
@@ -1090,18 +1121,15 @@ def create_app(
         )
         publish_modes()
         if not enabled:
-            return SpokenReply(spoken="plan 模式已关闭，之后派活会直接动手。")
+            return SpokenReply(spoken=t("plan_off", lang))
 
         mutex_note = (
-            "自动批准已关。" if auto_was_on and not executor.auto_mode.enabled else ""
+            t("plan_on_auto_off", lang) if auto_was_on and not executor.auto_mode.enabled else ""
         )
-        return SpokenReply(
-            spoken=f"plan 模式已开，{mutex_note}之后派活会先出计划念给你听，"
-            "按 1 批准才会执行。"
-        )
+        return SpokenReply(spoken=t("plan_on", lang, note=mutex_note))
 
     @app.get("/pending-confirmation")
-    async def pending_confirmation() -> dict[str, Any]:
+    async def pending_confirmation(lang: str = Depends(request_lang)) -> dict[str, Any]:
         """最早那个在等口头放行的任务。
 
         待确认状态必须放在服务端。放在通话里的话，用户挂断后重新打进来就是
@@ -1117,11 +1145,11 @@ def create_app(
             "count": len(waiting),
             "instruction": first.instruction,
             "pending_action": first.pending_action,
-            "spoken": first.announcement or "有个任务在等你确认。",
+            "spoken": first.announcement or t("waiting_confirm", lang),
         }
 
     @app.get("/pending-decision")
-    async def pending_decision() -> dict[str, Any]:
+    async def pending_decision(lang: str = Depends(request_lang)) -> dict[str, Any]:
         """最早那个在等任何一种决定的任务：口头放行、批计划、还是选一个选项。
 
         统一入口是刻意的——网关不用先猜是哪种停顿，问一次就够，接口内部
@@ -1139,7 +1167,7 @@ def create_app(
         # 拼进 announcement 了——那时才是唯一知道它的地方。M2 之前这里要拿
         # extract_choice 把 result_text 重新解析一遍才能算出来，那套文本协议
         # 连同解析函数一起退役了。
-        prompt = first.announcement or "有个任务在等你决定。"
+        prompt = first.announcement or t("waiting_decision", lang)
 
         return {
             "kind": kind,
@@ -1150,12 +1178,14 @@ def create_app(
         }
 
     @app.post("/tasks/{task_id}/approve", response_model=SpokenReply)
-    async def approve(task_id: str, payload: ApproveScope | None = None) -> SpokenReply:
+    async def approve(
+        task_id: str, payload: ApproveScope | None = None, lang: str = Depends(request_lang)
+    ) -> SpokenReply:
         """放行阻塞着的那一次工具调用。
 
         body 可选：网关（电话按 1）不带 body，等价于 ``{"scope": "once"}``。
         """
-        _get(task_id)
+        _get(task_id, lang)
         try:
             task = await executor.approve(
                 task_id, remember=(payload is not None and payload.scope == "session")
@@ -1164,20 +1194,20 @@ def create_app(
             raise HTTPException(status_code=409, detail=str(exc))
         # 续跑是后台进行的，这里不能报"完成"，只能报"已经开始"
         return SpokenReply(
-            spoken="好的，我继续做，完成之后回拨给你。",
+            spoken=t("continuing", lang),
             task_id=task.id,
             status=str(task.status),
         )
 
     @app.post("/tasks/{task_id}/deny", response_model=SpokenReply)
-    async def deny(task_id: str) -> SpokenReply:
-        _get(task_id)
+    async def deny(task_id: str, lang: str = Depends(request_lang)) -> SpokenReply:
+        _get(task_id, lang)
         try:
             task = await executor.deny(task_id)
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=str(exc))
         return SpokenReply(
-            spoken=task.announcement or "好，不做了，等你的新指令。",
+            spoken=task.announcement or t("deny_announcement", lang),
             task_id=task.id,
             status=str(task.status),
         )
@@ -1185,7 +1215,7 @@ def create_app(
     # ── 打断（2026-09-28）──────────────────────────────
 
     @app.post("/tasks/{task_id}/cancel", response_model=SpokenReply)
-    async def cancel_task(task_id: str) -> SpokenReply:
+    async def cancel_task(task_id: str, lang: str = Depends(request_lang)) -> SpokenReply:
         """用户按住说话打断：停下这个任务。
 
         在跑的用 Agent SDK 的 ``interrupt()`` 让模型停在当前这一步（不硬杀
@@ -1193,48 +1223,52 @@ def create_app(
         落 cancelled、**不回拨**，会话保持可继续（下一条指令 resume 同一段
         对话）。返回时在跑的那种可能还没收场——收场是异步的，几百毫秒内。
         """
-        _get(task_id)
+        _get(task_id, lang)
         try:
             task = await executor.cancel(task_id)
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=str(exc))
-        return SpokenReply(spoken="好的，停下了。", task_id=task.id, status=str(task.status))
+        return SpokenReply(
+            spoken=t("cancel_announcement", lang), task_id=task.id, status=str(task.status)
+        )
 
     @app.post("/sessions/{session_id}/cancel", response_model=SpokenReply)
-    async def cancel_session(session_id: str) -> SpokenReply:
+    async def cancel_session(session_id: str, lang: str = Depends(request_lang)) -> SpokenReply:
         """按会话打断：网关只知道这条连接绑着哪个会话，不知道此刻是哪个任务。
 
         没有在做的事也回 200（``task_id`` 为空）：按下打断和任务恰好做完撞在
         一起是常事，那不是错误。
         """
-        _get_session(session_id)
+        _get_session(session_id, lang)
         stopped = await executor.cancel_session(session_id)
         if not stopped:
-            return SpokenReply(spoken="现在没有在做的事。", session_id=session_id)
+            return SpokenReply(spoken=t("nothing_to_stop", lang), session_id=session_id)
         first = stopped[0]
         return SpokenReply(
-            spoken="好的，停下了。",
+            spoken=t("cancel_announcement", lang),
             task_id=first.id,
             status=str(first.status),
             session_id=session_id,
         )
 
     @app.post("/tasks/{task_id}/choose", response_model=SpokenReply)
-    async def choose(task_id: str, payload: ChooseOption) -> SpokenReply:
+    async def choose(
+        task_id: str, payload: ChooseOption, lang: str = Depends(request_lang)
+    ) -> SpokenReply:
         """用户在电话上按数字键选了一个选项。
 
         ``executor.choose`` 对越界或状态不对抛 ``ValueError``——这里转成
         400 而不是走 approve/deny 那套 409：越界是用户按错了键，是客户端
         输入的问题，不是"服务器当下状态不允许这个操作"那种冲突。
         """
-        _get(task_id)
+        _get(task_id, lang)
         try:
             task = await executor.choose(task_id, payload.index)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
         # 和 approve 一样，续跑是后台进行的，这里只能报"已经开始"
         return SpokenReply(
-            spoken="好的，我继续做，完成之后回拨给你。",
+            spoken=t("continuing", lang),
             task_id=task.id,
             status=str(task.status),
         )
@@ -1248,7 +1282,7 @@ def create_app(
 
     @app.post("/permissions/{request_id}", response_model=SpokenReply)
     async def decide_permission(
-        request_id: str, payload: PermissionDecision
+        request_id: str, payload: PermissionDecision, lang: str = Depends(request_lang)
     ) -> SpokenReply:
         """按 ``request_id`` 答一条权限请求。
 
@@ -1264,9 +1298,9 @@ def create_app(
         return SpokenReply(
             # 拒绝 = 任务终止（2026-09-29），不能再说「我继续做」。
             spoken=(
-                task.announcement or "好，不做了，等你的新指令。"
+                task.announcement or t("deny_announcement", lang)
                 if payload.decision == "deny"
-                else "好的，我继续做，完成之后回拨给你。"
+                else t("continuing", lang)
             ),
             task_id=task.id,
             status=str(task.status),
@@ -1275,7 +1309,7 @@ def create_app(
 
     @app.post("/permissions/{request_id}/answer", response_model=SpokenReply)
     async def answer_permission(
-        request_id: str, payload: PermissionAnswer
+        request_id: str, payload: PermissionAnswer, lang: str = Depends(request_lang)
     ) -> SpokenReply:
         """回答 agent 的多选提问（AskUserQuestion）。
 
@@ -1291,7 +1325,7 @@ def create_app(
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
         return SpokenReply(
-            spoken="好的，我继续做，完成之后回拨给你。",
+            spoken=t("continuing", lang),
             task_id=task.id,
             status=str(task.status),
             session_id=task.session_id,

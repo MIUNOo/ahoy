@@ -39,6 +39,7 @@ import httpx
 import structlog
 
 from .ari import AriClient, AriError
+from .i18n import LANG_ZH, t
 from .taskclient import PendingAnnouncement, TaskClient, TaskServerError
 
 log = structlog.get_logger(__name__)
@@ -382,10 +383,12 @@ class BarkNotifier:
         """通知的正文。单独拆出来是为了能直接断言——发错了的表现是手机上
         弹出一条点不开的通知，而那时人不在电脑前，查不了。"""
         waiting = item.status in ("needs_confirm", "needs_plan", "needs_choice")
-        body = item.announcement.strip() or "有个任务有结果了。"
+        # Bark 推的时候没有连接可看：按任务派下来时的语言说（2026-11-28）。
+        lang = getattr(item, "lang", LANG_ZH)
+        body = item.announcement.strip() or t("bark_body_fallback", lang)
         fields = {
-            "title": "需要你批准" if waiting else "任务完成",
-            "body": f"{body[:120]}\n点开听播报",
+            "title": t("bark_title_waiting" if waiting else "bark_title_done", lang),
+            "body": f"{body[:120]}\n{t('bark_tap', lang)}",
             # 点通知跳回 App，并直达这一条播报。session 也带上：Bark 唤起的
             # 是冷启动，App 那时还不知道该打开哪一页。
             "url": self._deep_link(item),

@@ -31,6 +31,7 @@ from .audiosocket import (
     start_server,
 )
 from .config import settings
+from .i18n import LANG_ZH, t
 from .dialog import (
     REPORT_DONE,
     WAITING_KIND,
@@ -61,7 +62,7 @@ __all__ = [
     "main",
 ]
 
-DEFAULT_GREETING = "你好，我在。有什么要我做的？"
+DEFAULT_GREETING = t("greeting", LANG_ZH)
 
 # 补报积压时最多一口气念几条。念太多用户根本记不住，剩下的让他问进度。
 MAX_SPOKEN_BACKLOG = 2

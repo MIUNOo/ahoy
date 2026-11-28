@@ -19,6 +19,8 @@ from typing import Any
 import httpx
 import structlog
 
+from .i18n import LANG_EN, LANG_HEADER, LANG_ZH, is_en, normalize_lang, t
+
 log = structlog.get_logger(__name__)
 
 
@@ -35,19 +37,19 @@ class TaskServerError(Exception):
 # 404 单独说：那几乎一定是常驻的 task-server 还是没有取消接口的旧代码（真机上
 # 就是这样——进程三天前起的，接口是今天才加的），重启一下就好，而用户自己
 # 能在 Mac 控制台上点。
-INTERRUPT_NEEDS_RESTART = "打断没成功：任务服务需要重启（在 Mac 控制台的 … 菜单里）。"
-INTERRUPT_UNREACHABLE = "打断没成功：连不上任务服务，看看 Mac 上它还在不在跑。"
-INTERRUPT_FAILED = "打断没成功：任务服务没能停下正在做的事，稍后再按一次。"
+INTERRUPT_NEEDS_RESTART = t("interrupt_needs_restart", LANG_ZH)
+INTERRUPT_UNREACHABLE = t("interrupt_unreachable", LANG_ZH)
+INTERRUPT_FAILED = t("interrupt_failed", LANG_ZH)
 
 
-def interrupt_failure_message(exc: BaseException) -> str:
-    """「按住打断：停任务失败」→ 一句中文人话。不把英文原文交给用户。"""
+def interrupt_failure_message(exc: BaseException, lang: str = LANG_ZH) -> str:
+    """「按住打断：停任务失败」→ 一句人话（中文 / 英文）。不把 HTTP 原文交给用户。"""
     if isinstance(exc, TaskServerError):
         if exc.status_code == 404:
-            return INTERRUPT_NEEDS_RESTART
+            return t("interrupt_needs_restart", lang)
         if exc.status_code is None:
-            return INTERRUPT_UNREACHABLE
-    return INTERRUPT_FAILED
+            return t("interrupt_unreachable", lang)
+    return t("interrupt_failed", lang)
 
 
 def _json(text: str) -> dict:
@@ -246,11 +248,24 @@ class PendingAnnouncement:
     agent_session_id: str | None = None
     # 已经尝试回拨过几次。超过上限就不再打，改在用户主动打进来时告知。
     attempts: int = 0
+    # 派这个活时用户的语言（2026-11-28）。老 task-server 不报，当 zh。Bark 通知（没有
+    # 连接可看）按它说话；连着的 App 按那条连接的语言念结束语和按键提示。
+    lang: str = "zh"
 
 
 class TaskClient:
     def __init__(self, base_url: str, *, timeout: float = 30.0) -> None:
         self._http = httpx.AsyncClient(base_url=base_url.rstrip("/"), timeout=timeout)
+        # 这条连接的语言（2026-11-28）。``en`` 时每个请求带 ``X-Speech-Lang: en``，
+        # task-server 的回话 / 进度 / 报错说英文；中文什么都不加，请求和以前逐字节一样。
+        self.lang = LANG_ZH
+
+    def _lang_kwargs(self, kwargs: dict) -> dict:
+        if not is_en(self.lang):
+            return kwargs
+        headers = dict(kwargs.get("headers") or {})
+        headers[LANG_HEADER] = LANG_EN
+        return {**kwargs, "headers": headers}
 
     async def aclose(self) -> None:
         await self._http.aclose()
@@ -263,7 +278,7 @@ class TaskClient:
 
     async def _post(self, path: str, **kwargs) -> dict:
         try:
-            response = await self._http.post(path, **kwargs)
+            response = await self._http.post(path, **self._lang_kwargs(kwargs))
         except httpx.HTTPError as exc:
             raise TaskServerError(f"POST {path} 失败：{exc}") from exc
         if response.status_code >= 400:
@@ -275,7 +290,7 @@ class TaskClient:
 
     async def _get(self, path: str) -> object:
         try:
-            response = await self._http.get(path)
+            response = await self._http.get(path, **self._lang_kwargs({}))
         except httpx.HTTPError as exc:
             raise TaskServerError(f"GET {path} 失败：{exc}") from exc
         if response.status_code >= 400:
@@ -287,7 +302,7 @@ class TaskClient:
 
     async def _patch(self, path: str, **kwargs) -> dict:
         try:
-            response = await self._http.patch(path, **kwargs)
+            response = await self._http.patch(path, **self._lang_kwargs(kwargs))
         except httpx.HTTPError as exc:
             raise TaskServerError(f"PATCH {path} 失败：{exc}") from exc
         if response.status_code >= 400:
@@ -299,7 +314,7 @@ class TaskClient:
 
     async def _put(self, path: str, **kwargs) -> dict:
         try:
-            response = await self._http.put(path, **kwargs)
+            response = await self._http.put(path, **self._lang_kwargs(kwargs))
         except httpx.HTTPError as exc:
             raise TaskServerError(f"PUT {path} 失败：{exc}") from exc
         if response.status_code >= 400:
@@ -311,7 +326,7 @@ class TaskClient:
 
     async def _delete(self, path: str) -> dict:
         try:
-            response = await self._http.delete(path)
+            response = await self._http.delete(path, **self._lang_kwargs({}))
         except httpx.HTTPError as exc:
             raise TaskServerError(f"DELETE {path} 失败：{exc}") from exc
         if response.status_code >= 400:
@@ -337,6 +352,9 @@ class TaskClient:
             # 会话时带：电话入口不带会话，落到「最近活跃」的那个，不该顺手捎走
             # 别人在 App 上挑好、还没说话的图。老 task-server 忽略这个字段。
             payload["attach_images"] = True
+        if is_en(self.lang):
+            # 英文（2026-11-28）：存进任务，播报稿和给模型的总结要求跟着走。中文不带。
+            payload["lang"] = LANG_EN
         return SpokenReply.of(await self._post("/tasks", json=payload))
 
     async def status(self) -> SpokenReply:
@@ -614,6 +632,7 @@ class TaskClient:
             instruction=row.get("instruction") or "",
             attempts=row.get("announce_attempts") or 0,
             agent_session_id=row.get("session_id"),
+            lang=normalize_lang(row.get("lang")),
         )
 
     async def get_task(self, task_id: str) -> PendingAnnouncement:
@@ -625,6 +644,11 @@ class TaskClient:
 
     async def auto_enabled(self) -> bool:
         data = await self._get("/auto")
+        return bool(isinstance(data, dict) and data.get("enabled"))
+
+    async def plan_enabled(self) -> bool:
+        """plan 模式此刻开着没（2026-11-28，英文口头「turn on plan mode」先看一眼再切）。"""
+        data = await self._get("/plan")
         return bool(isinstance(data, dict) and data.get("enabled"))
 
     async def toggle_auto(self) -> SpokenReply:

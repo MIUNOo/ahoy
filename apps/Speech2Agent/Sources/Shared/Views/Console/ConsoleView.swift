@@ -30,14 +30,14 @@ struct ConsoleView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 28) {
+            VStack(alignment: .leading, spacing: Theme.Space.xxl) {
                 gatewaySection
                 phoneSection
                 servicesSection
             }
-            .padding(.horizontal, 32)
-            .padding(.vertical, 28)
-            .frame(maxWidth: 560, alignment: .leading)
+            .padding(.horizontal, Theme.Space.page)
+            .padding(.vertical, Theme.Space.page)
+            .frame(maxWidth: 600, alignment: .leading)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .navigationTitle("控制台")
@@ -88,18 +88,20 @@ struct ConsoleView: View {
     // ── 1. 网关 ──────────────────────────────────────────
 
     private var gatewaySection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .center, spacing: 16) {
+        VStack(alignment: .leading, spacing: Theme.Space.m) {
+            HStack(alignment: .center, spacing: Theme.Space.xl) {
                 Text("网关").font(.title2.weight(.semibold))
+                    .accessibilityAddTraits(.isHeader)
                 Spacer()
                 switchControl
                 moreMenu
             }
-            HStack(spacing: 8) {
-                Circle().fill(dotColor).frame(width: 9, height: 9)
+            HStack(spacing: Theme.Space.m) {
+                StatusDot(tone: gatewayTone, size: 9)
                 Text(ConsoleText.gatewayLine(model.console.switchState, uptimeSeconds: uptime))
                     .font(.body)
             }
+            .accessibilityElement(children: .combine)
             if let cost = ConsoleText.gatewayCost(model.console.switchState) {
                 Text(cost).font(.callout).foregroundStyle(.secondary)
             }
@@ -109,8 +111,9 @@ struct ConsoleView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .padding(18)
-        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 12))
+        .padding(Theme.Space.xl)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .cardBackground()
     }
 
     /// 网关跑了多久。只在开着、且拿到了这一帧时有。
@@ -183,18 +186,19 @@ struct ConsoleView: View {
             }
         } label: {
             Image(systemName: "ellipsis.circle")
+                .accessibilityLabel("更多")
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
         .fixedSize()
-        .help("更多")
+        .help("更多：重启、AI 接口、远程连接、连接明细")
     }
 
-    private var dotColor: Color {
+    private var gatewayTone: StatusTone {
         switch model.console.switchState {
-        case .on: return .green
-        case .off: return .secondary
-        case .unknown, .busy: return .orange
+        case .on: return .ok
+        case .off: return .idle
+        case .unknown, .busy: return .waiting
         }
     }
 
@@ -207,32 +211,40 @@ struct ConsoleView: View {
             phoneEverSeen: model.phoneEverSeen,
             link: ConsoleLink.from(model.connection)
         )
-        return VStack(alignment: .leading, spacing: 10) {
+        return VStack(alignment: .leading, spacing: Theme.Space.m) {
             sectionTitle("手机")
             Label {
                 Text(phone.headline)
             } icon: {
                 Image(systemName: phone.tone == .connected ? "iphone" : "iphone.slash")
-                    .foregroundStyle(phone.tone == .connected ? Color.green : Color.secondary)
+                    .foregroundStyle(phone.tone == .connected ? StatusTone.ok.color : Color.secondary)
             }
             .font(.body)
             if let hint = phone.hint {
                 Text(hint).font(.callout).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             addressRow
             if let pairing {
                 PairingCard(phase: pairing, qrSide: 240, onDismiss: { hidePairing(.dismissed) })
-                    .padding(16)
-                    .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 12))
+                    .padding(Theme.Space.xl)
+                    .background(.background, in: RoundedRectangle(cornerRadius: Theme.Radius.medium, style: .continuous))
             } else {
-                Button("显示配对码") { showPairing() }
-                    .controlSize(.large)
+                Button { showPairing() } label: {
+                    Label("显示配对码", systemImage: "qrcode")
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+                .padding(.top, Theme.Space.xs)
             }
         }
+        .padding(Theme.Space.xl)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .cardBackground()
     }
 
     private var addressRow: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
+        HStack(alignment: .firstTextBaseline, spacing: Theme.Space.m) {
             Text("地址").foregroundStyle(.secondary).frame(width: 64, alignment: .leading)
             switch address {
             case nil:
@@ -242,7 +254,7 @@ struct ConsoleView: View {
             case .lan(let text)?:
                 // Tailscale 不在时的局域网地址（2026-10-25，D9）：标明出了这个 Wi-Fi 就连不上。
                 Text(text).textSelection(.enabled).font(.body.monospaced())
-                Text("仅同一 Wi-Fi").foregroundStyle(.orange)
+                Label("仅同一 Wi-Fi", systemImage: "wifi").foregroundStyle(StatusTone.waiting.color)
             case .unavailable(let why)?:
                 Text("未知 · \(why)").foregroundStyle(.secondary)
             }
@@ -253,7 +265,7 @@ struct ConsoleView: View {
     // ── 3. 服务状态 ──────────────────────────────────────
 
     private var servicesSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: Theme.Space.m) {
             sectionTitle("服务状态")
             serviceRow("任务服务", taskServerHealth)
             serviceRow(
@@ -269,6 +281,9 @@ struct ConsoleView: View {
                 ServiceHealth.spend(model.gatewayStatus?.usage, gateway: model.console.switchState)
             )
         }
+        .padding(Theme.Space.xl)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .cardBackground()
     }
 
     /// 任务服务那一行：旧版直接写「需要重启才能用打断」；正在重启 / 刚重启完
@@ -285,12 +300,12 @@ struct ConsoleView: View {
     }
 
     private func serviceRow(_ name: String, _ health: ServiceHealth) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
+        HStack(alignment: .firstTextBaseline, spacing: Theme.Space.m) {
             Text(name).foregroundStyle(.secondary).frame(width: 64, alignment: .leading)
-            Circle().fill(color(health.tone)).frame(width: 8, height: 8)
+            StatusDot(tone: tone(health.tone))
                 .alignmentGuide(.firstTextBaseline) { $0[.bottom] - 1 }
-            VStack(alignment: .leading, spacing: 2) {
-                Text(health.label).foregroundStyle(health.tone == .bad ? Color.red : Color.primary)
+            VStack(alignment: .leading, spacing: Theme.Space.xxs) {
+                Text(health.label).foregroundStyle(health.tone == .bad ? StatusTone.error.color : Color.primary)
                 if let detail = health.detail {
                     Text(detail).font(.caption).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -299,21 +314,22 @@ struct ConsoleView: View {
             }
         }
         .font(.callout)
+        .accessibilityElement(children: .combine)
     }
 
-    private func color(_ tone: ServiceHealth.Tone) -> Color {
+    private func tone(_ tone: ServiceHealth.Tone) -> StatusTone {
         switch tone {
-        case .ok: return .green
-        case .bad: return .red
-        case .unknown: return .secondary.opacity(0.6)
+        case .ok: return .ok
+        case .bad: return .error
+        case .unknown: return .unknown
         }
     }
 
+    /// 卡片里的小节标题。和「网关」那张卡片的大标题同一个位置、小一档。
     private func sectionTitle(_ text: String) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(text).font(.headline).foregroundStyle(.secondary)
-            Divider()
-        }
+        Text(text).font(.headline)
+            .padding(.bottom, Theme.Space.xxs)
+            .accessibilityAddTraits(.isHeader)
     }
 
     private func platformLabel(_ row: GatewayPeer) -> String {

@@ -98,7 +98,7 @@ final class CallProvider: NSObject, ObservableObject {
 
         let update = CXCallUpdate()
         update.remoteHandle = CXHandle(type: .generic, value: report.taskID)
-        update.localizedCallerName = "Speech2Agent · \(title)"
+        update.localizedCallerName = "Ahoy · \(title)"
         update.hasVideo = false
         update.supportsGrouping = false
         update.supportsUngrouping = false
@@ -151,7 +151,7 @@ final class CallProvider: NSObject, ObservableObject {
     func startOutgoing(title: String) {
         let uuid = UUID()
         continuousCall = uuid
-        let handle = CXHandle(type: .generic, value: "Speech2Agent · \(title)")
+        let handle = CXHandle(type: .generic, value: "Ahoy · \(title)")
         let action = CXStartCallAction(call: uuid, handle: handle)
         action.isVideo = false
         controller.request(CXTransaction(action: action)) { error in

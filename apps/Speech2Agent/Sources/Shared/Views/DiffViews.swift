@@ -369,8 +369,8 @@ struct FileDiffRowView: View {
         }
         .padding(8)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .clipShape(RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(.quaternary))
+        .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.medium, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: Theme.Radius.medium, style: .continuous).strokeBorder(.quaternary))
     }
 
     private var preview: some View {
@@ -415,8 +415,8 @@ struct FileDiffRowView: View {
                 .padding(.vertical, 6)
             }
         }
-        .clipShape(RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(.quaternary))
+        .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.medium, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: Theme.Radius.medium, style: .continuous).strokeBorder(.quaternary))
     }
 }
 
@@ -475,7 +475,7 @@ struct ChangeSummaryRowView: View {
                     }
                 }
                 .padding(.vertical, 2)
-                .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 8))
+                .background(Theme.Fill.card, in: RoundedRectangle(cornerRadius: Theme.Radius.medium, style: .continuous))
             }
         }
         .padding(.leading, 12)
@@ -559,8 +559,9 @@ struct DiffScreen: View {
             #endif
             .navigationTitle(target.name)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
+                ToolbarItem(placement: .confirmationAction) {
                     Button("完成") { dismiss() }
+                        .keyboardShortcut(.cancelAction)
                 }
                 ToolbarItem(placement: .principal) {
                     VStack(spacing: 1) {
@@ -615,13 +616,14 @@ struct DiffScreen: View {
         case .loaded(let detail):
             DiffCodeView(detail: detail, wrap: softWrap, codeSize: codeSize)
         case .failed(let message):
-            VStack(spacing: 12) {
-                Image(systemName: "exclamationmark.triangle").font(.title2).foregroundStyle(.secondary)
-                Text(message).font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
+            ContentUnavailableView {
+                Label("改动没取到", systemImage: "exclamationmark.triangle")
+            } description: {
+                Text(message)
+            } actions: {
                 Button("重试") { model.loadDiff(target.diffID, sessionID: target.sessionID) }
                     .buttonStyle(.bordered)
             }
-            .padding()
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         case .loading, .none:
             ProgressView("正在取改动…")

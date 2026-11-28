@@ -17,19 +17,17 @@ struct RemoteConnectionSheet: View {
     @State private var result: (ok: Bool, message: String)?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("远程连接").font(.title2.weight(.semibold))
-            Text("手机不在同一个 Wi-Fi 时，经这台 Mac 上的远程服务（iroh）连进来：能打洞就直连，打不通走中转。")
-                .font(.callout).foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+        VStack(alignment: .leading, spacing: Theme.Space.l) {
+            SheetHeader(title: "远程连接",
+                        detail: "手机不在同一个 Wi-Fi 时，经这台 Mac 上的远程服务（iroh）连进来：能打洞就直连，打不通走中转。")
 
             let remote = model.irohRemote ?? .absent
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: Theme.Space.xs) {
                 Text(remote.statusLine)
                 Text(remote.relayLine(configured: model.irohRelayConfigured))
                     .foregroundStyle(.secondary)
                 if case .down(_, let why?) = remote {
-                    Text(why).font(.caption).foregroundStyle(.orange)
+                    Text(why).font(.caption).foregroundStyle(StatusTone.waiting.color)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 if remote == .absent {
@@ -43,8 +41,11 @@ struct RemoteConnectionSheet: View {
                 }
             }
             .font(.callout)
+            .padding(Theme.Space.l)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .cardBackground()
 
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: Theme.Space.s) {
                 Text("中转地址").font(.caption).foregroundStyle(.secondary)
                 TextField("留空 = n0 公共中继", text: $relay)
                     .textFieldStyle(.roundedBorder)
@@ -52,8 +53,8 @@ struct RemoteConnectionSheet: View {
                 Text("留空用 n0 的公共中继：海外快、国内慢（实测 400–600 ms）。自己搭了 iroh-relay 就填 https://你的中继地址。")
                     .font(.caption2).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
-                Text("改完要用手机重新扫一次配对码。")
-                    .font(.caption2.weight(.semibold)).foregroundStyle(.orange)
+                Label("改完要用手机重新扫一次配对码。", systemImage: "qrcode.viewfinder")
+                    .font(.caption2.weight(.semibold)).foregroundStyle(StatusTone.waiting.color)
             }
 
             if let result {
@@ -66,6 +67,7 @@ struct RemoteConnectionSheet: View {
                 if saving || model.irohBusy { ProgressView().controlSize(.small) }
                 Spacer()
                 Button("关闭") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
                 Button("保存") {
                     saving = true
                     Task { @MainActor in
@@ -77,8 +79,8 @@ struct RemoteConnectionSheet: View {
                 .disabled(saving || model.irohBusy || relay.trimmingCharacters(in: .whitespaces) == model.irohRelayConfigured)
             }
         }
-        .padding(22)
-        .frame(width: 460)
+        .padding(Theme.Space.xxl)
+        .frame(width: 480)
         .onAppear {
             model.refreshIrohRemote()
             relay = model.irohRelayConfigured

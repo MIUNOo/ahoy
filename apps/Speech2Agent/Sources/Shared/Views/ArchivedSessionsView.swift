@@ -11,21 +11,27 @@ struct ArchivedSessionsView: View {
     var body: some View {
         List {
             if model.archivedSessions.isEmpty {
-                Text("没有已归档的会话").foregroundStyle(.secondary)
+                ContentUnavailableView("没有已归档的会话", systemImage: "archivebox",
+                                       description: Text("在会话列表里左滑一行（Mac 上右键）就能归档。"))
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
             }
             ForEach(model.archivedSessions) { session in
-                HStack(alignment: .center, spacing: 10) {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(session.displayTitle).font(.body)
-                        Text(session.workdir).font(.caption).foregroundStyle(.secondary)
-                            .lineLimit(1).truncationMode(.head)
+                HStack(alignment: .center, spacing: Theme.Space.m) {
+                    VStack(alignment: .leading, spacing: Theme.Space.xxs) {
+                        Text(session.displayTitle).font(.body).lineLimit(2)
+                        if !session.workdir.isEmpty {
+                            Text(session.workdir).font(.caption).foregroundStyle(.secondary)
+                                .lineLimit(1).truncationMode(.head)
+                        }
                     }
+                    .accessibilityElement(children: .combine)
                     Spacer()
                     Button("恢复") { model.unarchive(session) }
                         .buttonStyle(.bordered)
-                        .controlSize(.small)
+                        .accessibilityLabel("恢复「\(session.displayTitle)」")
                 }
-                .padding(.vertical, 2)
+                .padding(.vertical, Theme.Space.xs)
                 .swipeActions(edge: .trailing, allowsFullSwipe: true) {
                     Button { model.unarchive(session) } label: {
                         Label("恢复", systemImage: "arrow.uturn.backward")

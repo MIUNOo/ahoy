@@ -16,7 +16,7 @@
             <BuildableReference
                BuildableIdentifier = "primary"
                BlueprintIdentifier = "8499F56B94639D510CA2D8A8"
-               BuildableName = "Speech2Agent.app"
+               BuildableName = "Ahoy.app"
                BlueprintName = "Speech2Agent"
                ReferencedContainer = "container:Speech2Agent.xcodeproj">
             </BuildableReference>
@@ -33,7 +33,7 @@
          <BuildableReference
             BuildableIdentifier = "primary"
             BlueprintIdentifier = "8499F56B94639D510CA2D8A8"
-            BuildableName = "Speech2Agent.app"
+            BuildableName = "Ahoy.app"
             BlueprintName = "Speech2Agent"
             ReferencedContainer = "container:Speech2Agent.xcodeproj">
          </BuildableReference>
@@ -69,7 +69,7 @@
          <BuildableReference
             BuildableIdentifier = "primary"
             BlueprintIdentifier = "8499F56B94639D510CA2D8A8"
-            BuildableName = "Speech2Agent.app"
+            BuildableName = "Ahoy.app"
             BlueprintName = "Speech2Agent"
             ReferencedContainer = "container:Speech2Agent.xcodeproj">
          </BuildableReference>
@@ -86,7 +86,7 @@
          <BuildableReference
             BuildableIdentifier = "primary"
             BlueprintIdentifier = "8499F56B94639D510CA2D8A8"
-            BuildableName = "Speech2Agent.app"
+            BuildableName = "Ahoy.app"
             BlueprintName = "Speech2Agent"
             ReferencedContainer = "container:Speech2Agent.xcodeproj">
          </BuildableReference>

@@ -1,24 +1,26 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import SwiftUI
 
-/// 终端里的一行。样式照方案文档「可视化 = 终端」那段示意：
+/// 终端里的一行。样式照方案文档「可视化 = 终端」那段示意，2026-11-28 统一成四个层级：
 ///
-/// ```
-/// ▶ 你：把 README 里的安装步骤改成 macOS 的
-///   · Read  README.md
-///     → Read  # speech2agent …
-///   ⚠ 需要授权：Bash  pytest voice_gateway   [允许][总是][拒绝]
-///   ✔ 回合结束  47s · $0.31
-/// ```
+/// - **你说的话**：强调色浅底的卡片、半粗体——一屏里最先找得到的东西；
+/// - **agent 的回复**：灰底卡片，按 Markdown 排；
+/// - **工具调用 / 结果**：不带底、等宽小字、灰色，折叠着，点开看全文；
+/// - **权限请求**：橙色卡片，按钮大、点得中（≥44pt）。
+///
+/// 图标全是 SF Symbols（不用 ▶ ✖ ⚠ 这类字符当图标），读屏念的是字不是符号。
 struct TranscriptRowView: View {
     let line: TerminalLine
     /// 绑着的会话：全屏 diff 页按它去取完整 diff。
     var sessionID: String? = nil
     /// 「全屏查看」/ 汇总里点了某个文件。
     var onOpenDiff: (DiffTarget) -> Void = { _ in }
-    /// 点了「▶ 你：…」下面那排缩略图里的一张（2026-11-01）。
+    /// 点了「你说的话」下面那排缩略图里的一张（2026-11-01）。
     var onOpenImage: (ImageViewerTarget) -> Void = { _ in }
     @State private var expanded = false
+
+    /// 工具那几行比正文缩进一档（「这是 agent 在干的事，不是它说的话」）。
+    private static let toolIndent: CGFloat = Theme.Space.l
 
     var body: some View {
         switch line.style {
@@ -26,84 +28,109 @@ struct TranscriptRowView: View {
             // 文字类的行右边挂一个小喇叭：点一下把这句读出来（M7，用户明确
             // 要的）。只给文字类——工具调用那几行是给眼睛看的摘要，读出来是
             // 一串路径和参数，没有人想听。
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text(linkified("▶ 你：" + line.text))
-                        .font(.body.weight(.semibold))
-                        .textSelection(.enabled)
+            VStack(alignment: .leading, spacing: Theme.Space.s) {
+                HStack(alignment: .firstTextBaseline, spacing: Theme.Space.s) {
+                    UserSpeechText(text: line.text, final: true)
+                    Spacer(minLength: 0)
                     SpeakButton(id: "line-\(line.id)", text: line.text)
                 }
                 // 跟着这句话发出去的图（2026-11-01）：一排缩略图，点开看大图。
                 if !line.images.isEmpty, let sessionID {
-                    UserImagesRow(sessionID: sessionID, refs: line.images, onOpen: onOpenImage)
+                    UserImagesRow(sessionID: sessionID, refs: line.images, leading: 0, onOpen: onOpenImage)
                 }
             }
-            .padding(.top, 8)
+            .userSpeechCard()
+            .padding(.top, Theme.Space.l)
         case .assistantText:
             // agent 的话按 Markdown 排（2026-11-08，`MarkdownView`）；小喇叭念去掉记号的纯文字，
             // 不然会念出「星号星号」。
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
+            HStack(alignment: .firstTextBaseline, spacing: Theme.Space.s) {
                 MarkdownView(text: line.text)
+                    .lineSpacing(2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 SpeakButton(id: "line-\(line.id)", text: MarkdownBlocks.plainText(line.text))
             }
-            .padding(.leading, 12)
+            .padding(.leading, Theme.Space.l)
+            .padding(.trailing, Theme.Space.xs)
+            .padding(.vertical, Theme.Space.m)
+            .cardBackground()
+            .padding(.vertical, Theme.Space.xxs)
         case .toolUse:
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text("·").foregroundStyle(.secondary)
-                Text(line.toolName).font(.system(.callout, design: .monospaced).weight(.medium))
+            HStack(alignment: .firstTextBaseline, spacing: Theme.Space.s) {
+                Image(systemName: "terminal")
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+                    .accessibilityHidden(true)
+                Text(line.toolName).font(.system(.caption, design: .monospaced).weight(.semibold))
+                    .foregroundStyle(.secondary)
                 Text(linkified(line.text)).font(.system(.caption, design: .monospaced))
                     .foregroundStyle(.secondary).lineLimit(1)
             }
-            .padding(.leading, 12)
+            .padding(.leading, Self.toolIndent)
+            .padding(.top, Theme.Space.xs)
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel("工具 \(line.toolName)：\(line.text)")
         case .toolResult(let isError):
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: Theme.Space.xxs) {
                 // 折叠是显示层的事，全文一直在 detail 里 —— 一个 cat 能有
                 // 几千行，默认摊开的话终端就没法看了。
                 Button {
                     expanded.toggle()
                 } label: {
-                    HStack(alignment: .firstTextBaseline, spacing: 6) {
-                        Text(isError ? "✖" : "→").foregroundStyle(isError ? .red : .secondary)
+                    HStack(alignment: .firstTextBaseline, spacing: Theme.Space.s) {
+                        Image(systemName: isError ? "xmark.circle.fill" : "arrow.turn.down.right")
+                            .font(.caption2)
+                            .foregroundStyle(isError ? AnyShapeStyle(StatusTone.error.color) : AnyShapeStyle(.tertiary))
+                            .accessibilityHidden(true)
                         Text(line.toolName).font(.system(.caption, design: .monospaced))
                             .foregroundStyle(.secondary)
                         // 折叠那一行整行是展开按钮：网址照样染色，但点它是展开，
                         // 展开后的全文里才能点开网址（一个按钮里塞不下两种点法）。
                         Text(linkified(line.text)).font(.system(.caption, design: .monospaced))
-                            .foregroundStyle(isError ? .red : .secondary)
+                            .foregroundStyle(isError ? StatusTone.error.color : .secondary)
                             .lineLimit(1)
                         if line.isExpandable {
                             Image(systemName: expanded ? "chevron.down" : "chevron.right")
                                 .font(.caption2).foregroundStyle(.tertiary)
+                                .accessibilityHidden(true)
                         }
                     }
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .disabled(!line.isExpandable)
+                .accessibilityLabel("\(isError ? "出错" : "结果") \(line.toolName)：\(line.text)")
+                .accessibilityHint(line.isExpandable ? (expanded ? "收起全文" : "展开全文") : "")
                 if expanded {
                     Text(linkified(line.detail))
                         .font(.system(.caption, design: .monospaced))
                         .textSelection(.enabled)
-                        .padding(8)
+                        .padding(Theme.Space.m)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 6))
+                        .background(Theme.Fill.code, in: RoundedRectangle(cornerRadius: Theme.Radius.small))
                 }
             }
-            .padding(.leading, 24)
+            .padding(.leading, Self.toolIndent + Theme.Space.l)
         case .decision(let allow):
-            Text(allow ? "✓ 已放行" : "✗ 已拒绝")
+            Label(allow ? "已放行" : "已拒绝", systemImage: allow ? "checkmark.circle" : "xmark.circle")
                 .font(.caption)
-                .foregroundStyle(allow ? .green : .orange)
-                .padding(.leading, 24)
+                .foregroundStyle(allow ? StatusTone.ok.color : StatusTone.waiting.color)
+                .padding(.leading, Self.toolIndent + Theme.Space.l)
         case .turnResult:
-            Text("✔ \(line.text)")
+            Label(line.text, systemImage: "checkmark.seal")
                 .font(.caption).foregroundStyle(.secondary)
-                .padding(.leading, 12).padding(.bottom, 6)
+                .padding(.leading, Self.toolIndent)
+                .padding(.top, Theme.Space.xs)
+                .padding(.bottom, Theme.Space.s)
         case .error:
-            Text(linkified("✖ " + line.text))
-                .font(.callout).foregroundStyle(.red)
-                .textSelection(.enabled)
-                .padding(.leading, 12)
+            Label {
+                Text(linkified(line.text)).textSelection(.enabled)
+            } icon: {
+                Image(systemName: "exclamationmark.octagon.fill")
+            }
+            .font(.callout).foregroundStyle(StatusTone.error.color)
+            .padding(.leading, Self.toolIndent)
+            .padding(.vertical, Theme.Space.xs)
         case .fileDiff:
             if let diff = line.diff {
                 FileDiffRowView(diff: diff, sessionID: sessionID, onOpen: onOpenDiff)
@@ -116,27 +143,57 @@ struct TranscriptRowView: View {
             // agent 发来的图（2026-11-01 下半篇）：和 agent 的话同一层缩进，一排缩略图，
             // 附的那句说明在下面。点开和「你发的图」是同一个看大图的页面（能存到相册）。
             if let sessionID {
-                VStack(alignment: .leading, spacing: 2) {
-                    UserImagesRow(sessionID: sessionID, refs: line.images, leading: 12,
+                VStack(alignment: .leading, spacing: Theme.Space.xxs) {
+                    UserImagesRow(sessionID: sessionID, refs: line.images, leading: Theme.Space.l,
                                   accessibilityText: "agent 发来的图片，点开看大图",
                                   onOpen: onOpenImage)
                     if !line.text.isEmpty {
                         Text(linkified(line.text))
                             .font(.callout).foregroundStyle(.secondary)
                             .textSelection(.enabled)
-                            .padding(.leading, 12)
+                            .padding(.leading, Theme.Space.l)
                     }
                 }
-                .padding(.vertical, 2)
+                .padding(.vertical, Theme.Space.xxs)
             }
         }
     }
 }
 
-/// 权限请求那一行：按钮内联。
+/// 「你说的话」那几个字（会话里的定稿行和正在识别的那一行共用）。
+/// 前面原来是「▶ 你：」：图标换成卡片本身（强调色浅底），读屏照旧先念「你说」。
+private struct UserSpeechText: View {
+    let text: String
+    let final: Bool
+
+    var body: some View {
+        Text(linkified(text))
+            .font(.body.weight(.semibold))
+            .foregroundStyle(final ? .primary : .secondary)
+            .lineSpacing(2)
+            .textSelection(.enabled)
+            .accessibilityLabel(final ? "你说：\(text)" : "正在识别：\(text)")
+    }
+}
+
+private extension View {
+    /// 你说的话：藏青浅底的卡片（2026-11-28：不用琥珀强调色，免得和橙色的批准卡撞色）。
+    func userSpeechCard() -> some View {
+        padding(.horizontal, Theme.Space.l)
+            .padding(.vertical, Theme.Space.m)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Theme.Brand.navy.opacity(0.12),
+                        in: RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous))
+    }
+}
+
+/// 权限请求那一张卡片：按钮内联。
 ///
 /// confirm 走 `permission{allow|deny|allow_always}`，choice 走
 /// `answer{choice}` —— 两条不同的上行帧，别指望一个按钮打两处。
+///
+/// 2026-11-28：卡片更显眼（橙色描边 + 浅底），按钮用大号控件、横排放不下（大字号）
+/// 就竖排，点按区域不小于 44pt。
 struct PermissionRowView: View {
     let request: PermissionRequest
     let answered: Bool
@@ -144,43 +201,76 @@ struct PermissionRowView: View {
     var onChoose: (Int) -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text(request.isChoice ? "❓" : "⚠")
-                VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: Theme.Space.l) {
+            HStack(alignment: .firstTextBaseline, spacing: Theme.Space.m) {
+                Image(systemName: request.isChoice ? "questionmark.circle.fill" : "hand.raised.fill")
+                    .font(.body)
+                    .foregroundStyle(answered ? AnyShapeStyle(.secondary) : AnyShapeStyle(StatusTone.waiting.color))
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: Theme.Space.xs) {
                     if !request.isChoice, !request.tool.isEmpty {
                         Text("需要授权：\(request.tool)").font(.callout.weight(.semibold))
+                    } else if request.isChoice {
+                        Text("需要你选一个").font(.callout.weight(.semibold))
                     }
                     Text(linkified(request.prompt))
                         .font(.callout)
+                        .lineSpacing(2)
                         .textSelection(.enabled)
                 }
             }
+            .accessibilityElement(children: .combine)
             if answered {
-                Text("已答复").font(.caption).foregroundStyle(.secondary)
+                Label("已答复", systemImage: "checkmark.circle")
+                    .font(.caption).foregroundStyle(.secondary)
             } else if request.isChoice {
                 // 选项从 1 开始编号，和电话上按 1/2/3 一致。
-                ForEach(Array(request.options.enumerated()), id: \.offset) { index, option in
-                    Button("\(index + 1). \(option)") { onChoose(index + 1) }
+                VStack(alignment: .leading, spacing: Theme.Space.m) {
+                    ForEach(Array(request.options.enumerated()), id: \.offset) { index, option in
+                        Button { onChoose(index + 1) } label: {
+                            Text("\(index + 1). \(option)")
+                                .multilineTextAlignment(.leading)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
                         .buttonStyle(.bordered)
+                        .controlSize(.large)
+                    }
                 }
             } else {
-                HStack(spacing: 8) {
-                    Button(PermissionDecision.allow.label) { onDecide(.allow) }
-                        .buttonStyle(.borderedProminent)
-                    Button(PermissionDecision.deny.label) { onDecide(.deny) }
-                        .buttonStyle(.bordered)
-                    Button(PermissionDecision.allowAlways.label) { onDecide(.allowAlways) }
-                        .buttonStyle(.bordered)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: Theme.Space.m) { decisionButtons }
+                    VStack(alignment: .leading, spacing: Theme.Space.m) { decisionButtons }
                 }
             }
         }
-        .padding(10)
+        .padding(Theme.Space.l)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.orange.opacity(answered ? 0.06 : 0.14),
-                    in: RoundedRectangle(cornerRadius: 8))
-        .padding(.leading, 12)
-        .padding(.vertical, 4)
+        .background(StatusTone.waiting.color.opacity(answered ? 0.05 : 0.12),
+                    in: RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous)
+                .strokeBorder(StatusTone.waiting.color.opacity(answered ? 0.15 : 0.45), lineWidth: 1)
+        )
+        .padding(.vertical, Theme.Space.s)
+    }
+
+    @ViewBuilder
+    private var decisionButtons: some View {
+        Button { onDecide(.allow) } label: {
+            Text(PermissionDecision.allow.label).frame(minWidth: 64)
+        }
+        .buttonStyle(.borderedProminent)
+        .controlSize(.large)
+        Button(role: .destructive) { onDecide(.deny) } label: {
+            Text(PermissionDecision.deny.label).frame(minWidth: 64)
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.large)
+        Button { onDecide(.allowAlways) } label: {
+            Text(PermissionDecision.allowAlways.label)
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.large)
     }
 }
 
@@ -210,7 +300,7 @@ struct SpeakButton: View {
                 .font(.caption)
                 .foregroundStyle(speaking ? Color.accentColor : Color.secondary)
                 // 命中区域比图标大一圈：一个 12pt 的喇叭在手机上点不中。
-                .frame(width: 28, height: 24)
+                .frame(width: 32, height: 28)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -220,18 +310,18 @@ struct SpeakButton: View {
     }
 }
 
-/// 「正在说」的那一行（2026-10-20，手机本机识别 / 火山实时字幕）：样子和 `.userInstruction`
-/// 那一行一样，说着的时候灰、定稿之后黑。没有小喇叭——这句还没派出去，派出去之后
+/// 「正在说」的那一行（2026-10-20，手机本机识别 / 火山实时字幕）：样子和「你说的话」
+/// 那张卡片一样，说着的时候灰、定稿之后黑。没有小喇叭——这句还没派出去，派出去之后
 /// 真正的那一行会带上。
 struct LiveCaptionRow: View {
     let bubble: LiveCaption.Bubble
 
     var body: some View {
-        Text(linkified("▶ 你：" + bubble.displayText))
-            .font(.body.weight(.semibold))
-            .foregroundStyle(bubble.final ? .primary : .secondary)
-            .padding(.top, 8)
+        UserSpeechText(text: bubble.displayText, final: bubble.final)
             .accessibilityLabel(bubble.final ? "你说：\(bubble.text)" : "正在识别：\(bubble.text)")
+            .userSpeechCard()
+            .opacity(bubble.final ? 1 : 0.85)
+            .padding(.top, Theme.Space.l)
     }
 }
 

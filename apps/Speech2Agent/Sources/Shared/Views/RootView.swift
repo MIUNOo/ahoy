@@ -52,7 +52,9 @@ struct RootView: View {
             // 首启是配对引导（扫 Mac 上的码），手填表单折在它下面。
             PairingGuideView(onManualSave: saved)
             #else
-            SettingsView(onSave: saved)
+            NavigationStack {
+                SettingsView(onSave: saved)
+            }
             #endif
         }
         // 扫码唤起后的确认框。sheet 开着时由 sheet 里那一层弹（见 `PairingPrompts`）。

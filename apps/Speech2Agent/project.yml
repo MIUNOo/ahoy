@@ -7,7 +7,8 @@
 
 name: Speech2Agent
 options:
-  bundleIdPrefix: com.speech2agent
+  # 2026-11-28 换 Apple 账号，bundle id 换成 io.github.miunoo.ahoy.*（老的 iOS id 挂在别的 Team 名下）。
+  bundleIdPrefix: io.github.miunoo.ahoy
   deploymentTarget:
     macOS: "14.0"
     # 17.5（2026-10-30）：iroh-ffi 1.2.0 的最低要求（远程连接，见下面 packages）。
@@ -33,12 +34,19 @@ settings:
     # 自用 App，警告当错误会让每次 SDK 升级都变成一次修 bug，不开。
     GCC_TREAT_WARNINGS_AS_ERRORS: NO
     SWIFT_TREAT_WARNINGS_AS_ERRORS: NO
+    # 资源目录（2026-11-28）：`Sources/Shared/Resources/Assets.xcassets`，跟着 Sources/Shared
+    # 一起进两个 App target（测试 bundle 不收它）。AccentColor = 全 App 的强调色（按钮、链接以外的
+    # tint、选中态），浅 / 深两套；AppIcon 现在是空的占位，图标做好了直接往里放图。
+    ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+    ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
 
 targets:
   # ── macOS：本次里程碑真正跑起来的那个 ──────────────────
   Speech2Agent:
     type: application
     platform: macOS
+    # 产物文件名 Ahoy.app（2026-11-28），见下面 settings 里 PRODUCT_NAME 那段。
+    productName: Ahoy
     # 平台差异全在共享源码里用 #if os(macOS) 分叉，所以这里只有一份
     # sources；Sources/macOS 目录只装 XcodeGen 生成的 Info.plist。
     sources:
@@ -46,7 +54,8 @@ targets:
     info:
       path: Sources/macOS/Info.plist
       properties:
-        CFBundleDisplayName: Speech2Agent
+        CFBundleDisplayName: Ahoy
+        CFBundleName: Ahoy
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         LSMinimumSystemVersion: "$(MACOSX_DEPLOYMENT_TARGET)"
         # 不给这条，第一次装 tap 时进程直接被系统杀掉（不是拒绝，是 crash）。
@@ -70,7 +79,13 @@ targets:
               - speech2agent
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.speech2agent.mac
+        # 2026-11-28 从 com.speech2agent.mac 换来；老设置启动时搬一次，见 LegacyDefaultsMigration。
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.miunoo.ahoy.mac
+        # 产物叫 Ahoy.app（2026-11-28，对外名字），可执行文件也叫 Ahoy；但 Swift 模块名、
+        # target / scheme 名、URL scheme、钥匙串和 UserDefaults 的键全都不动，
+        # 所以老代码、老数据和 `@testable import Speech2Agent` 照旧。（bundle id 后来还是换了，见上一条。）
+        PRODUCT_NAME: Ahoy
+        PRODUCT_MODULE_NAME: Speech2Agent
         # 「Sign to Run Locally」：ad-hoc 签名，不需要任何 Team ID。
         # 免费 Apple ID 在 Mac 上本来就不需要开发者身份，只有分发才需要。
         CODE_SIGN_IDENTITY: "-"
@@ -88,6 +103,7 @@ targets:
   Speech2Agent-iOS:
     type: application
     platform: iOS
+    productName: Ahoy
     sources:
       - path: Sources/Shared
     dependencies:
@@ -97,7 +113,8 @@ targets:
     info:
       path: Sources/iOS/Info.plist
       properties:
-        CFBundleDisplayName: Speech2Agent
+        CFBundleDisplayName: Ahoy
+        CFBundleName: Ahoy
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         UILaunchScreen: {}
         UISupportedInterfaceOrientations:
@@ -154,7 +171,7 @@ targets:
         # 2026-10-25（D9）：Mac 没装 Tailscale 时配对码里是 `<名字>.local`（mDNS）或
         # 192.168.x.x，正是这条授权管的，文案跟着改成说同一个 Wi-Fi。ATS 不用动：NSAllowsLocalNetworking 放行 `.local` 和 IP 字面量
         # （iOS 17 起 IP 字面量默认被拦，就靠这个键放行，见 Apple 该键的文档）。
-        NSLocalNetworkUsageDescription: 连接同一个 Wi-Fi 下跑着 Speech2Agent 网关的 Mac（没装 Tailscale 时的局域网配对码就靠它）。
+        NSLocalNetworkUsageDescription: 连接同一个 Wi-Fi 下跑着 Ahoy 网关的 Mac（没装 Tailscale 时的局域网配对码就靠它）。
         CFBundleURLTypes:
           - CFBundleURLName: com.speech2agent.report
             CFBundleURLSchemes:
@@ -197,7 +214,11 @@ targets:
       Release: Configs/Signing.xcconfig
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.speech2agent.ios
+        # 2026-11-28 从 com.speech2agent.ios 换来（老 id 注册在别的 Team 下，新账号用不了）。
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.miunoo.ahoy.ios
+        # 产物同样叫 Ahoy.app（2026-11-28）；模块名保持原来的 Speech2Agent_iOS 不变。
+        PRODUCT_NAME: Ahoy
+        PRODUCT_MODULE_NAME: Speech2Agent_iOS
         TARGETED_DEVICE_FAMILY: "1"
         # DEVELOPMENT_TEAM 不写在这里：免费 Apple ID 的 Team ID 因人而异，写死在仓库里
         # 换台机器就编不过。它来自上面挂的 Configs/Signing.xcconfig，后者用
@@ -231,9 +252,11 @@ targets:
       # 上行音频的背压闸：纯计数（只 import Foundation），在途帧数和丢帧限流
       # 要钉在单测里（2026-10-19，远程连接不稳）。
       - path: Sources/Shared/Net/AudioBackpressure.swift
+      # 换 bundle id 后搬老设置（2026-11-28）：只 import Foundation。
+      - path: Sources/Shared/Support/LegacyDefaultsMigration.swift
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.speech2agent.tests
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.miunoo.ahoy.tests
         # 测试 bundle 也要签名，签名就要 Info.plist。没有可写的内容，
         # 让 Xcode 自己生成一个空的即可（不给这条：「Cannot code sign
         # because the target does not have an Info.plist file」）。

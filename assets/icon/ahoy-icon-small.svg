@@ -1,0 +1,25 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<!-- Ahoy app icon, simplified for 16/32 px (heavier strokes, one arc). Copyright (c) 2026 MIUNOo. See assets/icon/README.md. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0.8" y2="1">
+      <stop offset="0" stop-color="#FFCB47"/>
+      <stop offset="1" stop-color="#F0960E"/>
+    </linearGradient>
+    <radialGradient id="hi" cx="0.3" cy="0.15" r="0.75">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.22"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="1024" height="1024" fill="url(#bg)"/>
+  <rect width="1024" height="1024" fill="url(#hi)"/>
+  <!-- bubble with tail at lower-left -->
+  <path d="M 360 250 L 664 250 A 150 150 0 0 1 814 400 L 814 594 A 150 150 0 0 1 664 744 L 420 744
+           L 296 822 Q 270 838 274 806 L 284 730 A 150 150 0 0 1 210 594 L 210 400 A 150 150 0 0 1 360 250 Z"
+        fill="#FFFFFF"/>
+  <!-- prompt + calling arcs, navy -->
+  <path d="M 320 390 L 425 497 L 320 604" fill="none" stroke="#1B2A4E" stroke-width="104" stroke-linecap="round" stroke-linejoin="round"/>
+  <g fill="none" stroke="#1B2A4E" stroke-width="96" stroke-linecap="round">
+    <path d="M 560 380 A 150 150 0 0 1 560 614"/>
+  </g>
+</svg>

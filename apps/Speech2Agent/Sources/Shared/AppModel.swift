@@ -672,7 +672,7 @@ final class AppModel: ObservableObject {
             return
         }
         hasStarted = true
-        // 联调用的后门：`open Speech2Agent.app --args -autoOpenSession <id>`
+        // 联调用的后门：`open Ahoy.app --args -autoOpenSession <id>`
         // 一启动就进那个会话。UserDefaults 自己会解析 `-key value` 形式的
         // 启动参数，不用自己 parse argv。
         //

@@ -15,33 +15,63 @@ struct PairingGuideView: View {
 
     var body: some View {
         NavigationStack {
-            VStack(alignment: .leading, spacing: 18) {
-                Text("连上你的 Mac").font(.largeTitle.bold())
-                VStack(alignment: .leading, spacing: 12) {
-                    step(1, "在 Mac 菜单栏点 Speech2Agent 图标")
-                    step(2, "点「显示配对码」")
-                    step(3, "用 iPhone 自带的相机扫那个码")
+            // 大字号下一屏放不下：整页能滚。
+            ScrollView {
+                VStack(alignment: .leading, spacing: Theme.Space.xxl) {
+                    Image(systemName: "laptopcomputer.and.iphone")
+                        .font(.system(.largeTitle))
+                        .foregroundStyle(.tint)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: Theme.Space.s) {
+                        Text("连上你的 Mac").font(.largeTitle.bold())
+                            .accessibilityAddTraits(.isHeader)
+                        Text("Mac 上要先装好并打开 Ahoy。")
+                            .font(.callout).foregroundStyle(.secondary)
+                        // 品牌口号（2026-11-28）：只在未配对的欢迎页出现这一处。
+                        Text("Ahoy! Your agent is calling you.")
+                            .font(.footnote.italic()).foregroundStyle(.tertiary)
+                    }
+                    VStack(alignment: .leading, spacing: Theme.Space.l) {
+                        step(1, "在 Mac 菜单栏点 Ahoy 图标")
+                        step(2, "点「显示配对码」")
+                        step(3, "用 iPhone 自带的相机扫那个码")
+                    }
+                    .padding(Theme.Space.xl)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .cardBackground()
+                    Label("扫完会自动回到这里，确认一下就连上了。", systemImage: "checkmark.circle")
+                        .font(.callout).foregroundStyle(.secondary)
                 }
-                Text("扫完会自动回到这里，确认一下就连上了。")
-                    .font(.callout).foregroundStyle(.secondary)
-                Spacer()
-                Divider()
-                // 折叠起来的旧表单，给排查用。
-                Button("手动填写地址 ›") { manual = true }
-                    .font(.callout)
+                .padding(Theme.Space.page)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .padding(24)
+            .safeAreaInset(edge: .bottom) {
+                // 折叠起来的旧表单，给排查用。
+                Button { manual = true } label: {
+                    Label("手动填写地址", systemImage: "keyboard")
+                }
+                .font(.callout)
+                .padding(.vertical, Theme.Space.l)
+                .frame(maxWidth: .infinity)
+                .background(.bar)
+            }
             .navigationDestination(isPresented: $manual) {
-                SettingsView(onSave: onManualSave)
+                SettingsView(onSave: onManualSave, showsCancel: false)
             }
         }
     }
 
     private func step(_ number: Int, _ text: String) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Text("\(number).").font(.headline).monospacedDigit()
+        HStack(alignment: .firstTextBaseline, spacing: Theme.Space.l) {
+            Image(systemName: "\(number).circle.fill")
+                .font(.title3)
+                .foregroundStyle(.tint)
+                .accessibilityHidden(true)
             Text(text).font(.body)
+                .fixedSize(horizontal: false, vertical: true)
         }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("第 \(number) 步：\(text)")
     }
 }
 
@@ -109,30 +139,36 @@ struct ConnectionStatusCard: View {
         switch card {
         case .connected(let name):
             // 连上了就一行，不占地方。
-            HStack(spacing: 6) {
-                Circle().fill(Color.green).frame(width: 8, height: 8)
+            HStack(spacing: Theme.Space.s) {
+                StatusDot(tone: .ok)
                 Text("已连上 \(name)").font(.caption)
                 Spacer()
             }
             .padding(.horizontal, connectedInset)
-            .padding(.vertical, 6)
+            .padding(.vertical, Theme.Space.s)
+            .accessibilityElement(children: .combine)
         case .connecting(let name):
-            HStack(spacing: 8) {
+            HStack(spacing: Theme.Space.m) {
                 ProgressView().controlSize(.small)
                 Text("正在连 \(name)…").font(.callout)
                 Spacer()
             }
-            .padding(14)
-            .background(Color.secondary.opacity(0.08))
+            .padding(Theme.Space.l)
+            .background(Theme.Fill.card)
+            .accessibilityElement(children: .combine)
         case .notPaired:
             box(
+                icon: "link.badge.plus",
+                tone: .unread,
                 title: "还没和 Mac 配对",
-                detail: "在 Mac 菜单栏点 Speech2Agent 图标 →「显示配对码」，用相机扫一下。",
+                detail: "在 Mac 菜单栏点 Ahoy 图标，再点「显示配对码」，用相机扫一下。",
                 footer: nil,
                 button: ("怎么配对", onPair)
             )
         case .failed(let failure, let name, let retrying):
             box(
+                icon: "wifi.exclamationmark",
+                tone: .waiting,
                 title: failure.title,
                 detail: failure.detail(macName: name),
                 footer: retrying ? "正在等 \(name)…" : "已停止自动重试",
@@ -141,25 +177,26 @@ struct ConnectionStatusCard: View {
         }
     }
 
-    private func box(title: String, detail: String, footer: String?, button: (String, () -> Void)) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 6) {
-                Circle().stroke(Color.orange, lineWidth: 1.5).frame(width: 8, height: 8)
+    private func box(icon: String, tone: StatusTone, title: String, detail: String, footer: String?,
+                     button: (String, () -> Void)) -> some View {
+        VStack(alignment: .leading, spacing: Theme.Space.s) {
+            Label {
                 Text(title).font(.callout.weight(.semibold))
+            } icon: {
+                Image(systemName: icon).foregroundStyle(tone.color)
             }
             Text(detail).font(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            HStack {
+            HStack(alignment: .center) {
                 if let footer {
                     Text(footer).font(.caption2).foregroundStyle(.secondary)
                 }
                 Spacer()
                 Button(button.0, action: button.1)
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
+                    .buttonStyle(.borderedProminent)
             }
         }
-        .padding(14)
-        .background(Color.orange.opacity(0.1))
+        .padding(Theme.Space.l)
+        .background(tone.color.opacity(0.10))
     }
 }

@@ -62,8 +62,8 @@ xcodebuild -scheme Speech2Agent-iOS -destination 'generic/platform=iOS' build   
 ## DEBUG 启动参数
 
 都是 UserDefaults 的参数域（`-key value`），只在 DEBUG 构建里生效，Release 包里没有。
-Mac：`open <产物>/Speech2Agent.app --args -autoOpenSession <会话id>`；模拟器：
-`xcrun simctl launch <设备> com.speech2agent.ios -autoOpenSession <会话id>`。
+Mac：`open <产物>/Ahoy.app --args -autoOpenSession <会话id>`；模拟器：
+`xcrun simctl launch <设备> io.github.miunoo.ahoy.ios -autoOpenSession <会话id>`。
 
 | 参数 | 作用 |
 |---|---|

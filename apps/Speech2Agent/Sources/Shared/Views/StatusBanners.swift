@@ -28,22 +28,14 @@ struct ConnectionBanner: View {
     var body: some View {
         if let text = selfInflicted {
             // 橙色不是红色：这是「稍等一下」，不是「出事了」。
-            bar(icon: "arrow.clockwise", text: text, color: .orange)
+            bar(icon: "arrow.clockwise", text: text, tone: .waiting)
         } else if let text = status.banner(gatewayURL: gatewayURL) {
-            bar(icon: "wifi.slash", text: text, color: .red)
+            bar(icon: "wifi.slash", text: text, tone: .error)
         }
     }
 
-    private func bar(icon: String, text: String, color: Color) -> some View {
-        HStack(spacing: 8) {
-            Image(systemName: icon)
-            Text(text).font(.caption)
-            Spacer()
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 6)
-        .background(color.opacity(0.85))
-        .foregroundStyle(.white)
+    private func bar(icon: String, text: String, tone: StatusTone) -> some View {
+        Banner(icon: icon, text: text, tone: tone)
     }
 }
 
@@ -59,23 +51,12 @@ struct MicPermissionBanner: View {
 
     var body: some View {
         if let text = message {
-            HStack(spacing: 8) {
-                Image(systemName: "mic.slash.fill")
-                Text(text).font(.caption)
-                Spacer()
-                // 「等待授权」那个状态点这个按钮没有意义（系统弹窗还没有
-                // 答案），只在真被拒/受限的时候才给这条路。
-                if status == .denied || status == .restricted {
-                    Button("去系统设置开启") { openSystemSettings() }
-                        .font(.caption.weight(.semibold))
-                        .buttonStyle(.plain)
-                        .underline()
-                }
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
-            .background(Color.orange.opacity(0.9))
-            .foregroundStyle(.white)
+            // 「等待授权」那个状态点按钮没有意义（系统弹窗还没有
+            // 答案），只在真被拒/受限的时候才给这条路。
+            let blocked = status == .denied || status == .restricted
+            Banner(icon: "mic.slash.fill", text: text, tone: .waiting,
+                   actionTitle: blocked ? "去系统设置开启" : nil,
+                   action: blocked ? { openSystemSettings() } : nil)
         }
     }
 
@@ -127,19 +108,8 @@ struct CaptureDeadBanner: View {
 
     var body: some View {
         if TalkGate.showsCaptureDeadBanner(authorized: authorized, captureAlive: captureAlive) {
-            HStack(spacing: 8) {
-                Image(systemName: "waveform.badge.exclamationmark")
-                Text(CallBar.captureDeadText(inCall: inCall)).font(.caption)
-                Spacer()
-                Button("重试", action: onRetry)
-                    .font(.caption.weight(.semibold))
-                    .buttonStyle(.plain)
-                    .underline()
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
-            .background(Color.orange.opacity(0.9))
-            .foregroundStyle(.white)
+            Banner(icon: "waveform.badge.exclamationmark", text: CallBar.captureDeadText(inCall: inCall),
+                   tone: .waiting, actionTitle: "重试", action: onRetry)
         }
     }
 }
@@ -162,15 +132,7 @@ struct ServerErrorBanner: View {
         // 显隐规矩在 `TalkGate` 里，那边三个 target 都编得到、也被单测钉着；
         // 这个文件没进单测目标。
         if let message, TalkGate.showsServerErrorBanner(message) {
-            HStack(spacing: 8) {
-                Image(systemName: "exclamationmark.triangle.fill")
-                Text(message).font(.caption).lineLimit(3)
-                Spacer()
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
-            .background(Color.red.opacity(0.85))
-            .foregroundStyle(.white)
+            Banner(icon: "exclamationmark.triangle.fill", text: message, tone: .error)
         }
     }
 }
@@ -184,19 +146,8 @@ struct NotificationPermissionBanner: View {
 
     var body: some View {
         if !authorized {
-            HStack(spacing: 8) {
-                Image(systemName: "bell.slash.fill")
-                Text("通知未授权，任务完成时不会响铃").font(.caption)
-                Spacer()
-                Button("去系统设置开启") { openNotificationSettings() }
-                    .font(.caption.weight(.semibold))
-                    .buttonStyle(.plain)
-                    .underline()
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
-            .background(Color.orange.opacity(0.9))
-            .foregroundStyle(.white)
+            Banner(icon: "bell.slash.fill", text: "通知未授权，任务完成时不会响铃", tone: .waiting,
+                   actionTitle: "去系统设置开启", action: { openNotificationSettings() })
         }
     }
 
@@ -223,18 +174,46 @@ struct IncomingReportBar: View {
     let onDecline: () -> Void
 
     var body: some View {
-        HStack(spacing: 10) {
-            Image(systemName: report.needsDecision ? "hand.raised.fill" : "checkmark.circle.fill")
-            VStack(alignment: .leading, spacing: 2) {
-                Text(report.title).font(.callout.weight(.semibold))
-                Text(report.preview).font(.caption).lineLimit(2)
+        // 大字号下一排放不下两个按钮：按钮挪到字下面（`ViewThatFits`）。
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: Theme.Space.l) {
+                summary
+                Spacer(minLength: Theme.Space.s)
+                buttons
             }
-            Spacer()
+            VStack(alignment: .leading, spacing: Theme.Space.m) {
+                summary
+                HStack(spacing: Theme.Space.m) {
+                    Spacer(minLength: 0)
+                    buttons
+                }
+            }
+        }
+        .padding(.horizontal, Theme.Space.l)
+        .padding(.vertical, Theme.Space.m)
+        .background(.thinMaterial)
+    }
+
+    private var tone: StatusTone { report.needsDecision ? .waiting : .ok }
+
+    private var summary: some View {
+        HStack(alignment: .firstTextBaseline, spacing: Theme.Space.m) {
+            Image(systemName: report.needsDecision ? "hand.raised.fill" : "bell.badge.fill")
+                .foregroundStyle(tone.color)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: Theme.Space.xxs) {
+                Text(report.title).font(.callout.weight(.semibold))
+                Text(report.preview).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    private var buttons: some View {
+        HStack(spacing: Theme.Space.m) {
             Button("稍后", action: onDecline).buttonStyle(.bordered)
             Button("接听", action: onAccept).buttonStyle(.borderedProminent)
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .background(.thinMaterial)
+        .fixedSize()
     }
 }

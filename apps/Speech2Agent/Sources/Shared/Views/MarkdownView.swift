@@ -65,9 +65,7 @@ private struct MarkdownBlockView: View {
             VStack(alignment: .leading, spacing: 4) {
                 ForEach(Array(items.enumerated()), id: \.offset) { _, item in
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
-                        Text(item.marker)
-                            .font(font.monospacedDigit())
-                            .foregroundStyle(.secondary)
+                        marker(item.marker)
                         MarkdownBlocksView(blocks: item.blocks, font: font)
                     }
                 }
@@ -85,6 +83,23 @@ private struct MarkdownBlockView: View {
             Divider().padding(.vertical, 2)
         case .table(let table):
             TableBlockView(table: table, font: font)
+        }
+    }
+
+    /// 列表记号。任务列表的 ☑ / ☐（`MarkdownBlocks` 给的字符）画成 SF Symbol，别的照原样。
+    @ViewBuilder
+    private func marker(_ text: String) -> some View {
+        switch text {
+        case "☑":
+            Image(systemName: "checkmark.square.fill").font(font).foregroundStyle(.tint)
+                .accessibilityLabel("已完成")
+        case "☐":
+            Image(systemName: "square").font(font).foregroundStyle(.secondary)
+                .accessibilityLabel("未完成")
+        default:
+            Text(text)
+                .font(font.monospacedDigit())
+                .foregroundStyle(.secondary)
         }
     }
 
@@ -109,8 +124,8 @@ private struct CodeBlockView: View {
                 Text(language)
                     .font(.caption2.monospaced())
                     .foregroundStyle(.secondary)
-                    .padding(.horizontal, 8)
-                    .padding(.top, 6)
+                    .padding(.horizontal, Theme.Space.m)
+                    .padding(.top, Theme.Space.s)
             }
             ScrollView(.horizontal, showsIndicators: true) {
                 Text(styled(LinkText.attributed(code)))
@@ -122,7 +137,7 @@ private struct CodeBlockView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 6))
+        .background(Theme.Fill.code, in: RoundedRectangle(cornerRadius: Theme.Radius.small))
     }
 }
 

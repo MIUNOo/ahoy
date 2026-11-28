@@ -32,11 +32,16 @@ struct Speech2AgentApp: App {
     #endif
 
     init() {
+        #if os(macOS)
+        // 换了 bundle id（2026-11-28）：老域 com.speech2agent.mac 的设置搬一次过来，得在读设置之前。
+        let migrated = LegacyDefaultsMigration.run()
+        #endif
         let settings = AppSettings()
         _settings = StateObject(wrappedValue: settings)
         _model = StateObject(wrappedValue: AppModel(settings: settings))
         #if os(macOS)
         AppLog.startSession("macOS")
+        if migrated > 0 { AppLog.info("从 \(LegacyDefaultsMigration.legacyDomain) 搬来 \(migrated) 项设置") }
         #else
         AppLog.startSession("iOS")
         #endif
@@ -67,7 +72,7 @@ struct Speech2AgentApp: App {
         // 单实例的 `Window`，不是 `WindowGroup`（2026-09-24 第二轮）：主窗口首页
         // 就是控制台，一台 Mac 一个就够。菜单栏「打开控制台」调 `openWindow(id:)`
         // 时，`WindowGroup` 会每次新开一个窗口，`Window` 则是开着就带到前台。
-        Window("Speech2Agent", id: "main") {
+        Window("Ahoy", id: "main") {
             root.frame(minWidth: 680, minHeight: 520)
         }
         .defaultSize(width: 860, height: 680)

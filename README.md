@@ -129,7 +129,7 @@ xcodegen generate
 open Speech2Agent.xcodeproj
 ```
 
-- **Mac App**：scheme `Speech2Agent`，Run。建议拷到 `/Applications`（系统通知要这样才有权限）。
+- **Mac App**：scheme `Speech2Agent`，Run（产物叫 `Ahoy.app`）。建议拷到 `/Applications/Ahoy.app`（系统通知要这样才有权限）。
   首次打开在设置里确认「仓库路径」（默认 `~/Projects/speech2agent`）——控制台靠它找 `scripts/gatewayctl.sh` 和 `.env`。
 - **iPhone App**：scheme `Speech2Agent-iOS`，选你的 iPhone，Run。Team 只写在
   `Configs/Local.xcconfig`（不进仓库，**永远别提交它**），不要在 Xcode 的 Signing 面板里选。

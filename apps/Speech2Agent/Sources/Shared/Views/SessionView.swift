@@ -49,11 +49,12 @@ struct SessionView: View {
             ServerErrorBanner(message: model.serverError)
             // 换了模型 / 强度之后那一句（2026-11-14）：「下一句起用 …」或者没换成的原因。
             if let notice = model.modelNotice {
-                Text(notice)
+                Label(notice, systemImage: "cpu")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 4)
+                    .padding(.horizontal, Theme.Space.l)
+                    .padding(.vertical, Theme.Space.xs)
                     .background(.bar)
                     .transition(.opacity)
             }
@@ -109,11 +110,13 @@ struct SessionView: View {
         }
         .overlay {
             if dropTargeted {
-                RoundedRectangle(cornerRadius: 12)
+                RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous)
                     .strokeBorder(Color.accentColor, style: StrokeStyle(lineWidth: 3, dash: [8]))
-                    .overlay(Text("松手：图片跟下一句话一起发").font(.headline).padding(8)
+                    .overlay(Label("松手：图片跟下一句话一起发", systemImage: "photo.badge.plus")
+                        .font(.headline)
+                        .padding(.horizontal, Theme.Space.l).padding(.vertical, Theme.Space.m)
                         .background(.regularMaterial, in: Capsule()))
-                    .padding(6)
+                    .padding(Theme.Space.s)
                     .allowsHitTesting(false)
             }
         }
@@ -127,11 +130,13 @@ struct SessionView: View {
     private var transcript: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 2) {
-                    if let session = model.boundSession {
-                        Text(session.workdir)
+                LazyVStack(alignment: .leading, spacing: Theme.Space.xs) {
+                    if let session = model.boundSession, !session.workdir.isEmpty {
+                        Label(session.workdir, systemImage: "folder")
                             .font(.caption2).foregroundStyle(.secondary)
-                            .padding(.bottom, 4)
+                            .lineLimit(1).truncationMode(.head)
+                            .padding(.bottom, Theme.Space.xs)
+                            .accessibilityLabel("项目目录 \(session.workdir)")
                     }
                     ForEach(model.items) { item in
                         switch item {
@@ -163,7 +168,8 @@ struct SessionView: View {
                     Color.clear.frame(height: 1).id("bottom")
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(12)
+                .padding(.horizontal, Theme.Space.l)
+                .padding(.vertical, Theme.Space.m)
             }
             // 盯的是 `scrollTick` 不是 `items.count`：后者在补齐历史时一帧里
             // 要变十几次，SwiftUI 会刷一行 `onChange(of: Int) action tried to
@@ -253,7 +259,7 @@ struct SessionView: View {
     // ── 下半：通话 ──────────────────────────────────────
 
     private var controls: some View {
-        VStack(spacing: 10) {
+        VStack(spacing: Theme.Space.m) {
             captions
             hotkeys
             // 麦克风上行的实时账（2026-09-28）：只在按住 / 通话时出现的一行灰色
@@ -269,7 +275,7 @@ struct SessionView: View {
             // 「相册 / 拍照」；选的图进上面的托盘，跟下一句话（按住说话或通话里说的都算）一起发出去。
             // 原来最右边那个宽的「图片」按钮撤了（用户确认过的线框）。
             if model.inCall { callBar }
-            HStack(spacing: 8) {
+            HStack(spacing: Theme.Space.m) {
                 if attachMenu.visible {
                     AttachMenuButton(state: attachMenu) { model.addImages($0) }
                 }
@@ -286,19 +292,21 @@ struct SessionView: View {
             // 手势——它就是一条缓冲带。数值和理由见 `PttSafety.bottomGuard`。
             .padding(.bottom, PttSafety.bottomGuard)
             #else
-            HStack(spacing: 8) {
+            HStack(spacing: Theme.Space.m) {
                 if attachMenu.visible {
                     AttachMenuButton(state: attachMenu) { model.addImages($0) }
                 }
                 talkButton
             }
             if model.imagesSupported, model.boundSession != nil, model.tray.isEmpty {
-                Text("要给 agent 看图：点 +、把图片拖进这个窗口，或者 ⌘V 粘贴截图")
+                Text("要给 agent 看图：点「+」、把图片拖进这个窗口，或者 ⌘V 粘贴截图")
                     .font(.caption2).foregroundStyle(.secondary)
             }
             #endif
         }
-        .padding(12)
+        .padding(.horizontal, Theme.Space.l)
+        .padding(.top, Theme.Space.m)
+        .padding(.bottom, Theme.Space.s)
         #if os(macOS)
         // 空格键 = 按住说话，和 scripts/ws-client.py 的键位一致。
         // macOS 14 起 onKeyPress 能拿到按下/抬起两相，这才是真「按住」。
@@ -323,7 +331,7 @@ struct SessionView: View {
     }
 
     private var captions: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: Theme.Space.xs) {
             // partial 灰、final 黑：说到一半和说完了要一眼分得出，不然
             // 用户不知道该不该松手。
             if !model.asrPartial.isEmpty {
@@ -334,8 +342,8 @@ struct SessionView: View {
             if !model.agentSay.isEmpty {
                 // 播报稿/回复的那一行也挂一个喇叭：这正是「刚才那句没听清」
                 // 最常发生的地方（M7 用户反馈「只有文字没有声音」时的救生索）。
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text("agent：\(model.agentSay)").font(.callout).foregroundStyle(.blue)
+                HStack(alignment: .firstTextBaseline, spacing: Theme.Space.s) {
+                    Text("agent：\(model.agentSay)").font(.callout).foregroundStyle(.tint)
                         .lineLimit(3)
                     SpeakButton(id: "say", text: model.agentSay)
                 }
@@ -344,8 +352,16 @@ struct SessionView: View {
         .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
     }
 
+    /// 热键排。大字号下一排放不下就横着滑（不折行、不截字）。
     private var hotkeys: some View {
-        HStack(spacing: 8) {
+        ViewThatFits(in: .horizontal) {
+            hotkeyRow
+            ScrollView(.horizontal, showsIndicators: false) { hotkeyRow }
+        }
+    }
+
+    private var hotkeyRow: some View {
+        HStack(spacing: Theme.Space.m) {
             ForEach(Hotkey.allCases, id: \.rawValue) { key in
                 if key == .auto {
                     autoToggle
@@ -356,6 +372,7 @@ struct SessionView: View {
                 }
             }
         }
+        .fixedSize()
     }
 
     /// 「自动」是个切换按钮（2026-09-30，用户要的）：自动批准开着时一直画成按下的
@@ -413,7 +430,7 @@ struct SessionView: View {
             let started = model.callStartedAt ?? context.date
             let phase = CallPhase.shown(wire: model.callPhase, agent: model.agentActivity)
             let elapsed = Int(context.date.timeIntervalSince(started))
-            HStack(spacing: 8) {
+            HStack(spacing: Theme.Space.m) {
                 if model.callMute.muted {
                     Text(CallMuteState.barText(elapsedSeconds: elapsed))
                         .font(.callout.monospacedDigit())
@@ -429,23 +446,22 @@ struct SessionView: View {
                 }
                 // 自动批准开着：等批准时它会自己过（2026-09-28 晚）。
                 if let badge = CallBar.autoBadge(model.callAutoApprove) {
-                    Text(badge)
+                    Label(badge, systemImage: "checkmark.shield.fill")
+                        .labelStyle(.titleAndIcon)
                         .font(.caption2.weight(.semibold))
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
+                        .padding(.horizontal, Theme.Space.s)
+                        .padding(.vertical, Theme.Space.xxs)
                         .background(Color.purple.opacity(0.15), in: Capsule())
                         .foregroundStyle(Color.purple)
+                        .lineLimit(1)
                 }
                 // 现在从哪出声（2026-10-06）：蓝牙耳机 / 扬声器 / 听筒。
                 if let route = CallBar.routeBadge(model.callRoute) {
-                    Text(route)
-                        .font(.caption2)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                        .foregroundStyle(.secondary)
+                    CallRouteLabel(text: route)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .combine)
         }
     }
 
@@ -497,11 +513,16 @@ struct SessionView: View {
         // 现在两头都堵：收尾另有 `AppModel.sceneChanged` 和那个看门狗兜着
         // （见 `PttSafety`），按钮本身也往上挪开了那条手势带（下面的 bottomGuard）。
         talkFace
-            .frame(maxWidth: .infinity, minHeight: 64)
-            .background(talkColor, in: RoundedRectangle(cornerRadius: 14))
+            .frame(maxWidth: .infinity, minHeight: Theme.Size.bigButton)
+            .background(talkColor, in: RoundedRectangle(cornerRadius: Theme.Radius.control, style: .continuous))
             .foregroundStyle(.white)
             .opacity(talkEnabled ? 1 : 0.6)
-            .contentShape(RoundedRectangle(cornerRadius: 14))
+            .contentShape(RoundedRectangle(cornerRadius: Theme.Radius.control, style: .continuous))
+            // 读屏：它是个按钮，念的是此刻按钮上的字（「按住说话」「按住打断」「已静音」…）。
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(talkLabel)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityHint(talkEnabled ? "按住说话，松开发送" : "")
             // `.disabled()` 对着一个手搓手势的纯 Text 未必管用（它主要认
             // 控件的 isEnabled 环境值），直接掐掉 hit-test 才是真的按不动。
             // 通话中也按不动（2026-09-28）：挂断之后才能用。
@@ -533,7 +554,8 @@ struct SessionView: View {
 enum TalkButtonFace {
     static func color(_ tint: TalkButtonState.Tint) -> Color {
         switch tint {
-        case .normal: return .accentColor
+        // 2026-11-28：藏青而不是强调色——琥珀强调色和下面「按住打断」的橙分不开。
+        case .normal: return Theme.Brand.navy
         case .interrupt: return .orange
         case .talking: return .red
         case .off: return .gray
@@ -585,10 +607,10 @@ struct CallButtonFace: View {
                 .minimumScaleFactor(0.8)
                 .contentTransition(.opacity)
         }
-        .frame(maxWidth: .infinity, minHeight: 64)
+        .frame(maxWidth: .infinity, minHeight: Theme.Size.bigButton)
         .background(
             inCall ? Color.red : (enabled ? Color.green : Color.gray),
-            in: RoundedRectangle(cornerRadius: 14)
+            in: RoundedRectangle(cornerRadius: Theme.Radius.control, style: .continuous)
         )
         .foregroundStyle(.white)
         .opacity(enabled ? 1 : 0.6)
@@ -776,8 +798,9 @@ struct CallRowDemoView: View {
                 left: { CallButtonFace(inCall: inCall, enabled: true) },
                 right: {
                     TalkButtonFace.content(state: talk, isTalking: false, muted: muted)
-                        .frame(maxWidth: .infinity, minHeight: 64)
-                        .background(TalkButtonFace.color(talk.tint), in: RoundedRectangle(cornerRadius: 14))
+                        .frame(maxWidth: .infinity, minHeight: Theme.Size.bigButton)
+                        .background(TalkButtonFace.color(talk.tint),
+                                    in: RoundedRectangle(cornerRadius: Theme.Radius.control, style: .continuous))
                         .foregroundStyle(.white)
                         .opacity(talk.enabled ? 1 : 0.6)
                 }
@@ -786,6 +809,39 @@ struct CallRowDemoView: View {
     }
 }
 #endif
+#endif
+
+#if os(iOS)
+/// 通话状态栏上「从哪出声」那一小段（2026-11-28）。字来自 `AudioRoutePolicy.label`（有单测钉着，
+/// 耳机那一种前面带个 🎧 字符）：这里把那个字符换成 SF Symbol，别的几种也配上图标。
+struct CallRouteLabel: View {
+    let text: String
+
+    var body: some View {
+        Label(name, systemImage: symbol)
+            .labelStyle(.titleAndIcon)
+            .font(.caption2)
+            .lineLimit(1)
+            .truncationMode(.tail)
+            .foregroundStyle(.secondary)
+            .accessibilityLabel("声音从\(name)出")
+    }
+
+    private static let headsetPrefix = "🎧 "
+
+    private var name: String {
+        text.hasPrefix(Self.headsetPrefix) ? String(text.dropFirst(Self.headsetPrefix.count)) : text
+    }
+
+    private var symbol: String {
+        if text.hasPrefix(Self.headsetPrefix) { return "headphones" }
+        switch text {
+        case "扬声器": return "speaker.wave.2.fill"
+        case "听筒": return "iphone"
+        default: return "speaker.wave.1"
+        }
+    }
+}
 #endif
 
 /// 会话页那行麦克风小字（2026-09-28；2026-11-14 拆成单独的小视图）。只有它盯 `UplinkMeterText`，
@@ -815,21 +871,22 @@ struct ModelChip: View {
 
     var body: some View {
         Button(action: open) {
-            HStack(spacing: 3) {
+            HStack(spacing: Theme.Space.xs) {
                 Text(text)
                     .lineLimit(1)
                     .truncationMode(.middle)
                 Image(systemName: "chevron.down").font(.caption2)
+                    .accessibilityHidden(true)
             }
             .font(.caption.monospaced())
-            .padding(.horizontal, 8)
-            .padding(.vertical, 3)
-            .background(.quaternary, in: Capsule())
+            .chipStyle()
             .frame(maxWidth: 150)
         }
         .buttonStyle(.plain)
         .fixedSize(horizontal: false, vertical: true)
         .help("换模型 / 强度，下一句起生效")
+        .accessibilityLabel("模型：\(text)")
+        .accessibilityHint("换模型和强度，下一句起生效")
     }
 }
 
@@ -883,7 +940,10 @@ private struct ModelPickerForm: View {
             Form {
                 Section("模型") {
                     if menu == nil {
-                        Text("正在取模型列表…").foregroundStyle(.secondary)
+                        HStack(spacing: Theme.Space.m) {
+                            ProgressView().controlSize(.small)
+                            Text("正在取模型列表…").foregroundStyle(.secondary)
+                        }
                     }
                     ForEach(menu?.models ?? []) { choice in
                         row(choice.id == menu?.defaultModel ? "\(choice.name)（默认）" : choice.name,

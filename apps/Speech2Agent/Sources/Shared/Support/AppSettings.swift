@@ -13,7 +13,7 @@ import SwiftUI
 /// 任何解析代码**就能被命令行盖掉，模拟器验收全靠它：
 ///
 /// ```
-/// xcrun simctl launch booted com.speech2agent.ios \
+/// xcrun simctl launch booted io.github.miunoo.ahoy.ios \
 ///     -gatewayURL ws://127.0.0.1:8092 -configured YES \
 ///     -autoOpenSession <会话 id> -autoTalk 3
 /// ```

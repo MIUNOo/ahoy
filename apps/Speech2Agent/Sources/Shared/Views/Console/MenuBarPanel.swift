@@ -20,13 +20,14 @@ struct MenuBarPanel: View {
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 7) {
-                Circle().fill(dotColor).frame(width: 8, height: 8)
+        VStack(alignment: .leading, spacing: Theme.Space.m) {
+            HStack(spacing: Theme.Space.s) {
+                StatusDot(tone: tone)
                 Text(MenuBarSummary.line(gateway: model.console.switchState, status: model.gatewayStatus, link: ConsoleLink.from(model.connection)))
                     .font(.callout)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            .accessibilityElement(children: .combine)
             if let report = model.incomingReport {
                 Divider()
                 ringCard(report)
@@ -40,15 +41,15 @@ struct MenuBarPanel: View {
             .buttonStyle(.borderedProminent)
             .controlSize(.large)
             // 说清楚退出 ≠ 关网关：网关由 launchd 托管，App 退了它照样跑。
-            Button(model.console.switchState == .on ? "退出 Speech2Agent（网关照常运行）" : "退出 Speech2Agent") {
+            Button(model.console.switchState == .on ? "退出 Ahoy（网关照常运行）" : "退出 Ahoy") {
                 NSApp.terminate(nil)
             }
             .buttonStyle(.plain)
             .font(.caption)
             .foregroundStyle(.secondary)
         }
-        .padding(14)
-        .frame(width: 270)
+        .padding(Theme.Space.l)
+        .frame(width: 280)
         // 面板开着时查一次就够看；3 秒一刷，随面板关闭取消。
         .task {
             while !Task.isCancelled {
@@ -58,22 +59,26 @@ struct MenuBarPanel: View {
         }
     }
 
-    private var dotColor: Color {
+    /// 和控制台那颗点同一套口径（`StatusTone`）。
+    private var tone: StatusTone {
         switch model.console.switchState {
-        case .on: return .green
-        case .off: return .secondary
-        case .unknown, .busy: return .orange
+        case .on: return .ok
+        case .off: return .idle
+        case .unknown, .busy: return .waiting
         }
     }
 
     private func ringCard(_ report: IncomingReport) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Label(report.title, systemImage: "bell.badge.fill").font(.callout.weight(.semibold))
-            Text(report.preview).font(.caption).lineLimit(3)
+        VStack(alignment: .leading, spacing: Theme.Space.s) {
+            Label(report.title, systemImage: report.needsDecision ? "hand.raised.fill" : "bell.badge.fill")
+                .font(.callout.weight(.semibold))
+            Text(report.preview).font(.caption).foregroundStyle(.secondary).lineLimit(3)
+            // 和 App 里那条接听条同一个顺序：「稍后」在左、「接听」在右（主按钮）。
             HStack {
+                Spacer()
+                Button("稍后") { model.declineReport(taskID: report.taskID) }
                 Button("接听") { model.acceptReport(taskID: report.taskID) }
                     .buttonStyle(.borderedProminent)
-                Button("稍后") { model.declineReport(taskID: report.taskID) }
             }
         }
     }

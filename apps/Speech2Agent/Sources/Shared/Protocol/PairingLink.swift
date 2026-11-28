@@ -59,7 +59,7 @@ struct PairingLink: Equatable, Sendable {
         /// 给用户看的那句话。
         var message: String {
             switch self {
-            case .notPairLink: return "这不是 Speech2Agent 的配对码"
+            case .notPairLink: return "这不是 Ahoy 的配对码"
             case .unsupportedVersion: return "配对码的版本太新，先把 App 更新一下"
             case .malformed: return "配对码不完整，重新在 Mac 上点一次「显示配对码」"
             case .hostNotAllowed(let host): return "配对码里的地址 \(host) 不是 Tailscale 或局域网地址，不接受"

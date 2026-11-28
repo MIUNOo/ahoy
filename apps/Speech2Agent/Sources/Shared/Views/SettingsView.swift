@@ -25,117 +25,96 @@ struct SettingsView: View {
     @State private var pathLine = TransportPath.line(nil, rttMs: nil)
     #endif
 
-    var body: some View {
-        #if os(iOS)
-        // 加了「播报」那一节（2026-10-21）之后 iPhone 上一屏放不下：整页可以滚。
-        ScrollView { form }
-        #else
-        form
-        #endif
-    }
+    /// 作为 sheet 弹出来时左上角给一个「取消」（Mac 上按 Esc 也关）。从配对引导页 push 进来时
+    /// 传 false：那里已经有返回键。
+    var showsCancel = true
 
-    private var form: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Text("连接设置").font(.title2).bold()
+    var body: some View {
+        // 2026-11-28：原来是一列手排的 VStack，改成系统 Form——分组、说明小字、点按区域、
+        // 大字号下的折行都交给系统。设置项和它们的行为一个没变。
+        Form {
+            connectionSection
             #if os(iOS)
-            if let name = pairedName {
-                pairedRow(name)
-                DisclosureGroup("手动填写", isExpanded: $showManual) { manualFields }
-                    .font(.callout)
-            } else {
-                manualFields
-            }
-            #else
-            manualFields
-            #endif
-            #if os(iOS)
-            VStack(alignment: .leading, spacing: 6) {
+            Section {
                 Toggle("值班：退到后台也保持连接，能接回拨", isOn: $settings.onDuty)
+            } footer: {
                 Text("开着的话锁屏、切到别的 App 也能响铃接回拨，代价是更耗电；关掉之后退后台不久 App 就会被系统冻住，只能靠 Bark 通知兜底。")
-                    .font(.caption2).foregroundStyle(.secondary)
             }
-            #endif
-            #if os(iOS)
             // 识别在哪做（2026-10-20）：手机本机（iOS 26 的系统识别，默认）/ 火山（Mac）。
-            VStack(alignment: .leading, spacing: 6) {
+            Section {
                 Picker("识别", selection: $settings.recognition) {
                     ForEach(RecognitionChoice.allCases, id: \.self) { choice in
                         Text(choice.label).tag(choice)
                     }
                 }
                 .pickerStyle(.segmented)
-                HStack(spacing: 8) {
-                    Text(model.recognitionStatusLine)
-                        .font(.caption).foregroundStyle(model.clientASRActive ? .green : .secondary)
+                HStack(spacing: Theme.Space.m) {
+                    statusLine(model.recognitionStatusLine, active: model.clientASRActive)
+                    Spacer(minLength: 0)
                     if settings.recognition == .onDevice, model.onDeviceStatus.fallback?.retryable == true {
                         Button("重试") { model.retryRecognition() }
-                            .buttonStyle(.bordered).controlSize(.mini)
+                            .buttonStyle(.bordered).controlSize(.small)
                     }
                 }
+            } header: {
+                Text("识别")
+            } footer: {
                 Text("手机本机：在 iPhone 上把话识别成字，只把字送给 Mac，不花火山的钱；第一次要下载系统的中文模型。用不了（系统低于 iOS 26、模型装不上、出错、Mac 上的网关太旧）时自动改用火山。")
-                    .font(.caption2).foregroundStyle(.secondary)
             }
-            #endif
-            #if os(iOS)
             speechSection
-            #endif
-            #if os(iOS)
-            VStack(alignment: .leading, spacing: 6) {
+            Section {
                 Toggle("回拨汇报念完不挂断，接着通话", isOn: $settings.continueAfterReport)
-                Text("开着：接了回拨、汇报念完之后电话不挂，可以直接说话回应或派新活，想结束自己挂。关掉：念完 2 秒自动挂断（以前的样子）。")
-                    .font(.caption2).foregroundStyle(.secondary)
                 Stepper(
                     settings.callIdleMinutes == 0
                         ? "通话里没动静也不自动挂断"
                         : "通话里 \(settings.callIdleMinutes) 分钟没动静就自动挂断",
                     value: $settings.callIdleMinutes, in: 0...60
                 )
-                Text("没人说话、agent 也没在干活才算没动静。静音不花钱，这是防忘挂、省电。")
-                    .font(.caption2).foregroundStyle(.secondary)
+            } header: {
+                Text("通话")
+            } footer: {
+                Text("念完不挂断：接了回拨、汇报念完之后电话不挂，可以直接说话回应或派新活，想结束自己挂；关掉则念完 2 秒自动挂断。没人说话、agent 也没在干活才算没动静——静音不花钱，自动挂断是防忘挂、省电。")
             }
+            #if DEBUG
+            debugSection
             #endif
-            #if os(iOS)
-            // 调试开关，刻意摆在最下面、字最小：它不是给日常用的。
-            VStack(alignment: .leading, spacing: 6) {
-                Toggle("通话内发声自检（调试）", isOn: $callSelfTest)
-                Text("开着的时候，接听来电后只依次播 440 / 660 / 880 Hz 三段测试音（各 1.5 秒），不念播报、也不会自动挂断；结果在日志里搜「\(CallSelfTest.logPrefix)」。平时请关掉。")
-                    .font(.caption2).foregroundStyle(.secondary)
-                if callSelfTest {
-                    // 从属开关：只在总开关开着时才出现，关着时行为和上一轮
-                    // （cb52311）逐字一样。缩进一格，读起来就知道它管的是
-                    // 上面那件事的一个模式，不是另一件事。
-                    Toggle("只测探针 A（440 Hz 长鸣）", isOn: $callSelfTestAOnly)
-                        .padding(.leading, 16)
-                    Text("上一轮三段音连着响，分不清第一声到底有没有响。开着这个：接听后只播一声 3 秒的 440 Hz 长鸣（现有播放引擎，就是怀疑哑掉的那条路），停 0.5 秒，再用已经证明能出声的那条路补一声 0.4 秒的 880 Hz 短促标记音。听到「长鸣→滴」= 那条路是好的；只听到「滴」= 它确实一帧都没出去。")
-                        .font(.caption2).foregroundStyle(.secondary)
-                        .padding(.leading, 16)
-                    Button("触发一通自检来电") { model.ringSelfTestCall() }
-                        .buttonStyle(.bordered)
-                    Text(callSelfTestAOnly
-                        ? "按下之后锁屏/全屏来电 UI 会响，接听，然后把手机放在耳边或外放，听「长鸣 → 滴」这两声。"
-                        : "按下之后锁屏/全屏来电 UI 会响，接听，然后把手机放在耳边或外放听这三段音。")
-                        .font(.caption2).foregroundStyle(.secondary)
-                }
-            }
             #endif
             #if os(macOS)
             // 控制台那三个启停按钮要靠它找到 gatewayctl.sh。iOS 上没有控制台，
             // 这一行不显示（值也用不上，见 `AppSettings.defaultRepoRoot`）。
-            VStack(alignment: .leading, spacing: 6) {
-                Text("仓库路径").font(.caption).foregroundStyle(.secondary)
-                TextField(AppSettings.defaultRepoRoot, text: $settings.repoRoot)
-                    .textFieldStyle(.roundedBorder)
+            Section {
+                TextField("仓库路径", text: $settings.repoRoot, prompt: Text(AppSettings.defaultRepoRoot))
+            } header: {
+                Text("仓库")
+            } footer: {
                 Text("菜单栏里启停网关要用它拼出 scripts/gatewayctl.sh 的绝对路径。填错了按钮会报「起不来」。")
-                    .font(.caption2).foregroundStyle(.secondary)
             }
             #endif
             if let path = AppLog.fileURL?.path {
-                Text("日志：\(path)").font(.caption2).foregroundStyle(.secondary)
-                    .textSelection(.enabled)
+                Section {
+                    Text(path)
+                        .font(.caption.monospaced())
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                } header: {
+                    Text("日志")
+                } footer: {
+                    Text("报问题时附上这个文件最有用。")
+                }
             }
-            Spacer()
-            HStack {
-                Spacer()
+        }
+        .formStyle(.grouped)
+        .navigationTitle("连接设置")
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+        #endif
+        .toolbar {
+            if showsCancel {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                }
+            }
+            ToolbarItem(placement: .confirmationAction) {
                 Button("保存并连接") {
                     settings.configured = true
                     onSave()
@@ -144,24 +123,101 @@ struct SettingsView: View {
                 .keyboardShortcut(.defaultAction)
             }
         }
-        .padding(20)
-        .frame(minWidth: 420, minHeight: 320)
+        #if os(macOS)
+        .frame(minWidth: 460, idealWidth: 520, minHeight: 360, idealHeight: 440)
+        #endif
     }
+
+    /// 连接那一节：已配对 → 配对信息 +（折起来的）手填两栏；没配对 → 直接是手填两栏。
+    @ViewBuilder
+    private var connectionSection: some View {
+        #if os(iOS)
+        if let name = pairedName {
+            Section {
+                pairedRow(name)
+            } header: {
+                Text("连接")
+            } footer: {
+                Text("重新配对：在 Mac 菜单栏点「显示配对码」，用 iPhone 相机再扫一次，新的会替掉旧的。")
+            }
+            Section {
+                DisclosureGroup("手动填写", isExpanded: $showManual) { manualFields }
+            } footer: {
+                if showManual { manualFooter }
+            }
+        } else {
+            Section {
+                manualFields
+            } header: {
+                Text("连接")
+            } footer: {
+                manualFooter
+            }
+        }
+        #else
+        Section {
+            manualFields
+        } header: {
+            Text("连接")
+        } footer: {
+            manualFooter
+        }
+        #endif
+    }
+
+    /// 状态那一行：在用的时候绿字带勾。
+    private func statusLine(_ text: String, active: Bool) -> some View {
+        Label {
+            Text(text)
+        } icon: {
+            Image(systemName: active ? StatusTone.ok.symbol : "circle.dashed")
+        }
+        .font(.caption)
+        .foregroundStyle(active ? StatusTone.ok.color : .secondary)
+    }
+
+    #if os(iOS) && DEBUG
+    /// 通话内发声自检（第七、八轮）：**只在 DEBUG 包里**（2026-11-28，开源前收起来）。
+    /// 正式包里这一节整个没有，两个开关的默认值都是关，`CallProvider` / `AppModel` 读到的也就是关。
+    @ViewBuilder
+    private var debugSection: some View {
+        Section {
+            Toggle("通话内发声自检（调试）", isOn: $callSelfTest)
+            if callSelfTest {
+                // 从属开关：只在总开关开着时才出现，关着时行为和上一轮
+                // （cb52311）逐字一样。
+                Toggle("只测探针 A（440 Hz 长鸣）", isOn: $callSelfTestAOnly)
+                Button("触发一通自检来电") { model.ringSelfTestCall() }
+            }
+        } header: {
+            Text("调试")
+        } footer: {
+            VStack(alignment: .leading, spacing: Theme.Space.s) {
+                Text("开着的时候，接听来电后只依次播 440 / 660 / 880 Hz 三段测试音（各 1.5 秒），不念播报、也不会自动挂断；结果在日志里搜「\(CallSelfTest.logPrefix)」。平时请关掉。")
+                if callSelfTest {
+                    Text("只测探针 A：接听后只播一声 3 秒的 440 Hz 长鸣（现有播放引擎，就是怀疑哑掉的那条路），停 0.5 秒，再用已经证明能出声的那条路补一声 0.4 秒的 880 Hz 短促标记音。听到「长鸣→滴」= 那条路是好的；只听到「滴」= 它确实一帧都没出去。")
+                    Text(callSelfTestAOnly
+                        ? "按下之后锁屏/全屏来电 UI 会响，接听，然后把手机放在耳边或外放，听「长鸣 → 滴」这两声。"
+                        : "按下之后锁屏/全屏来电 UI 会响，接听，然后把手机放在耳边或外放听这三段音。")
+                }
+            }
+        }
+    }
+    #endif
 
     #if os(iOS)
     /// 播报在哪合成（2026-10-21）：手机本机（系统语音 / 火山直连）/ 火山（Mac）。
     /// 和上面「识别」同一个样子：分段选择 + 一行状态 + 一段说明。
     @ViewBuilder
     private var speechSection: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        Section {
             Picker("播报", selection: $settings.speechOutput) {
                 ForEach(SpeechOutputChoice.allCases, id: \.self) { choice in
                     Text(choice.label).tag(choice)
                 }
             }
             .pickerStyle(.segmented)
-            Text(model.speechStatusLine)
-                .font(.caption).foregroundStyle(model.clientTTSActive ? .green : .secondary)
+            statusLine(model.speechStatusLine, active: model.clientTTSActive)
             if settings.speechOutput == .onDevice {
                 Picker("合成", selection: $settings.speechEngine) {
                     ForEach(SpeechEngineChoice.allCases, id: \.self) { engine in
@@ -170,87 +226,80 @@ struct SettingsView: View {
                 }
                 .pickerStyle(.segmented)
                 systemVoiceRows
-                if settings.speechEngine == .volcano {
-                    cloudRows
-                }
             }
+        } header: {
+            Text("播报")
+        } footer: {
             Text("手机本机：Mac 只把要念的字发过来，手机自己合成、自己播，网关不花合成的钱。系统语音免费、不联网；火山（手机直连）用你自己填的 key，花的是你自己的额度，连不上或超时就这一句改用系统语音。网关太旧时自动改回 Mac 合成。")
-                .font(.caption2).foregroundStyle(.secondary)
+        }
+        if settings.speechOutput == .onDevice, settings.speechEngine == .volcano {
+            cloudRows
         }
     }
 
     /// 系统语音：选哪个、语速、试听、去哪下载更好的。
     @ViewBuilder
     private var systemVoiceRows: some View {
-        HStack {
-            Text("系统语音").font(.callout)
-            Spacer()
-            Picker("系统语音", selection: $settings.systemVoiceID) {
-                Text("自动（\(model.activeSystemVoice?.label ?? "无")）").tag("")
-                ForEach(model.systemVoices) { voice in
-                    Text(voice.label).tag(voice.id)
-                }
+        Picker("系统语音", selection: $settings.systemVoiceID) {
+            Text("自动（\(model.activeSystemVoice?.label ?? "无")）").tag("")
+            ForEach(model.systemVoices) { voice in
+                Text(voice.label).tag(voice.id)
             }
-            .pickerStyle(.menu)
         }
+        .pickerStyle(.menu)
         HStack {
-            Text("语速 \(SpeechRateMapping.label(settings.speechRate))").font(.callout).monospacedDigit()
+            Text("语速 \(SpeechRateMapping.label(settings.speechRate))").monospacedDigit()
             Slider(value: $settings.speechRate, in: SpeechRateMapping.range, step: 0.1)
+                .accessibilityLabel("语速")
         }
-        HStack(spacing: 8) {
+        HStack(spacing: Theme.Space.m) {
             Button("试听") { model.previewSpeech() }
-                .buttonStyle(.bordered).controlSize(.small)
             Button("刷新语音列表") { model.refreshSystemVoices() }
-                .buttonStyle(.bordered).controlSize(.small)
             Button("打开系统设置") { openSystemSettings() }
-                .buttonStyle(.bordered).controlSize(.small)
         }
+        .buttonStyle(.bordered).controlSize(.small)
         Text((model.onlyStandardVoices ? "现在只有「标准」质量的中文语音，听着比较机械。" : "")
             + "更自然的声音：iPhone「设置 → 辅助功能 → 朗读内容 → 声音 → 中文」里下载「增强」或「高级」语音（几十到几百 MB），回来点「刷新语音列表」。")
-            .font(.caption2).foregroundStyle(model.onlyStandardVoices ? .orange : .secondary)
+            .footnoteStyle(model.onlyStandardVoices ? StatusTone.waiting.color : .secondary)
     }
 
     /// 火山（手机直连）：key（钥匙串）、音色、每日上限。
     @ViewBuilder
     private var cloudRows: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        Section {
             if model.hasCloudKey {
                 HStack {
-                    Text("已保存 key：App ID \(model.maskedCloudAppID)").font(.caption).foregroundStyle(.secondary)
+                    Label("已保存 key：App ID \(model.maskedCloudAppID)", systemImage: "key.fill")
+                        .font(.callout).foregroundStyle(.secondary)
                     Spacer()
                     Button("清除", role: .destructive) { model.clearCloudKey() }
-                        .buttonStyle(.bordered).controlSize(.mini)
+                        .buttonStyle(.bordered).controlSize(.small)
                 }
             }
             TextField(model.hasCloudKey ? "换一个 App ID" : "火山 App ID", text: $cloudAppID)
-                .textFieldStyle(.roundedBorder)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
             SecureField(model.hasCloudKey ? "换一个 Access Token" : "火山 Access Token", text: $cloudToken)
-                .textFieldStyle(.roundedBorder)
             Button("保存 key 到钥匙串") {
                 model.saveCloudKey(appID: cloudAppID, accessToken: cloudToken)
                 cloudAppID = ""
                 cloudToken = ""
             }
-            .buttonStyle(.bordered).controlSize(.small)
             .disabled(cloudAppID.trimmingCharacters(in: .whitespaces).isEmpty || cloudToken.trimmingCharacters(in: .whitespaces).isEmpty)
-            HStack {
-                Text("音色").font(.callout)
-                TextField(VolcTTS.defaultVoice, text: $settings.cloudVoice)
-                    .textFieldStyle(.roundedBorder)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .font(.caption)
-            }
+            TextField("音色", text: $settings.cloudVoice, prompt: Text(VolcTTS.defaultVoice))
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .font(.callout.monospaced())
             Stepper(
                 settings.cloudDailyCap == 0
                     ? "每天火山直连不设上限"
                     : "每天火山直连最多 \(settings.cloudDailyCap) 字",
                 value: $settings.cloudDailyCap, in: 0...200_000, step: 1000
             )
+        } header: {
+            Text("火山（手机直连）")
+        } footer: {
             Text("今天已用 \(settings.cloudCapToday.used) 字。到了上限当天改用系统语音；固定句（问候、回执、确认）合成一次就存在手机上，之后不再花钱。key 只存在这台 iPhone 的钥匙串里，不写日志、不发给 Mac。")
-                .font(.caption2).foregroundStyle(.secondary)
         }
     }
 
@@ -269,10 +318,15 @@ struct SettingsView: View {
         PairingLink.shortName(ofGatewayURL: settings.gatewayURL)
     }
 
-    /// 「已配对：your-mac · 重新配对 / 取消配对」。
+    /// 「已配对：your-mac · 当前路径 · 取消配对」。
+    @ViewBuilder
     private func pairedRow(_ name: String) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("已配对：\(name)").font(.body.weight(.semibold))
+        VStack(alignment: .leading, spacing: Theme.Space.xs) {
+            Label {
+                Text("已配对：\(name)").font(.body.weight(.semibold))
+            } icon: {
+                Image(systemName: "laptopcomputer").foregroundStyle(.tint)
+            }
             // 当前走的哪条路（2026-10-30，用户定的：只在这里显示，别的页面不加东西）。
             Text(pathLine).font(.caption).foregroundStyle(.secondary)
                 .task {
@@ -282,48 +336,43 @@ struct SettingsView: View {
                         try? await Task.sleep(for: .seconds(2))
                     }
                 }
-            Text("重新配对：在 Mac 菜单栏点「显示配对码」，用 iPhone 相机再扫一次，新的会替掉旧的。")
-                .font(.caption2).foregroundStyle(.secondary)
-            Button("取消配对", role: .destructive) { confirmUnpair = true }
-                .confirmationDialog("忘掉这台 Mac 的地址和密钥？", isPresented: $confirmUnpair) {
-                    Button("取消配对", role: .destructive) {
-                        model.unpair()
-                        dismiss()
-                    }
-                }
         }
+        .accessibilityElement(children: .combine)
+        Button("取消配对", role: .destructive) { confirmUnpair = true }
+            .confirmationDialog("忘掉这台 Mac 的地址和密钥？", isPresented: $confirmUnpair, titleVisibility: .visible) {
+                Button("取消配对", role: .destructive) {
+                    model.unpair()
+                    dismiss()
+                }
+            }
     }
     #endif
 
     /// 网关地址 + token 两栏。
     @ViewBuilder
     private var manualFields: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("网关地址").font(.caption).foregroundStyle(.secondary)
-            TextField(AppSettings.gatewayURLPlaceholder, text: $settings.gatewayURL)
-                .textFieldStyle(.roundedBorder)
-                #if os(iOS)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                #endif
+        TextField("网关地址", text: $settings.gatewayURL, prompt: Text(AppSettings.gatewayURLPlaceholder))
+            .font(.body.monospaced())
             #if os(iOS)
-            Text("填 Mac 的地址，如 ws://192.168.x.x:8092 或 Tailscale 的 ws://你的Mac名.tailXXXX.ts.net:8092（MagicDNS 主机名，别填裸 IP，ATS 不放行）。")
-                .font(.caption2).foregroundStyle(.secondary)
-            #else
-            Text("本机联调用 ws://127.0.0.1:8092；手机走 Tailscale 时换成这台 Mac 的地址。")
-                .font(.caption2).foregroundStyle(.secondary)
+            .keyboardType(.URL)
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
             #endif
-        }
-        VStack(alignment: .leading, spacing: 6) {
-            Text("Token").font(.caption).foregroundStyle(.secondary)
-            // 用 TextField 而不是 SecureField：这不是密码，是 .env 里的
-            // WS_AUTH_TOKEN，看得见才好核对（默认还是空的）。
-            TextField("对应 .env 的 WS_AUTH_TOKEN，留空表示不校验", text: $settings.token)
-                .textFieldStyle(.roundedBorder)
-                #if os(iOS)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                #endif
-        }
+        // 用 TextField 而不是 SecureField：这不是密码，是 .env 里的
+        // WS_AUTH_TOKEN，看得见才好核对（默认还是空的）。
+        TextField("Token", text: $settings.token, prompt: Text("对应 .env 的 WS_AUTH_TOKEN，留空表示不校验"))
+            .font(.body.monospaced())
+            #if os(iOS)
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
+            #endif
+    }
+
+    private var manualFooter: some View {
+        #if os(iOS)
+        Text("网关地址填 Mac 的地址，如 ws://192.168.x.x:8092 或 Tailscale 的 ws://你的Mac名.tailXXXX.ts.net:8092（MagicDNS 主机名，别填裸 IP，ATS 不放行）。Token 对应 .env 的 WS_AUTH_TOKEN，留空表示不校验。")
+        #else
+        Text("本机联调用 ws://127.0.0.1:8092；手机走 Tailscale 时换成这台 Mac 的地址。Token 对应 .env 的 WS_AUTH_TOKEN，留空表示不校验。")
+        #endif
     }
 }

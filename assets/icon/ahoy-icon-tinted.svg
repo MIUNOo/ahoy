@@ -1,0 +1,13 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<!-- Ahoy app icon, iOS tinted appearance (grayscale on black; the system applies the tint). Copyright (c) 2026 MIUNOo. See assets/icon/README.md. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <rect width="1024" height="1024" fill="#000000"/>
+  <path d="M 360 250 L 664 250 A 150 150 0 0 1 814 400 L 814 594 A 150 150 0 0 1 664 744 L 420 744
+           L 296 822 Q 270 838 274 806 L 284 730 A 150 150 0 0 1 210 594 L 210 400 A 150 150 0 0 1 360 250 Z"
+        fill="#FFFFFF"/>
+  <path d="M 330 400 L 426 497 L 330 594" fill="none" stroke="#000000" stroke-width="72" stroke-linecap="round" stroke-linejoin="round"/>
+  <g fill="none" stroke="#000000" stroke-width="58" stroke-linecap="round">
+    <path d="M 542 425 A 100 100 0 0 1 542 569"/>
+    <path d="M 640 362 A 190 190 0 0 1 640 632"/>
+  </g>
+</svg>

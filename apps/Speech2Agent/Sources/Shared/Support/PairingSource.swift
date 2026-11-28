@@ -152,15 +152,7 @@ enum PairingSource {
         return result
     }
 
-    /// 临时测试开关：Tailscale 开着也当它不在，出局域网码（D9 真机验收用，
-    /// Mac 上 Tailscale 不能关）。`defaults write com.speech2agent.mac
-    /// pairing.ignoreTailscale -bool YES` 打开，`defaults delete` 关掉。
-    static let ignoreTailscaleKey = "pairing.ignoreTailscale"
-
     static func probeTailscale() -> TailscaleProbe {
-        if UserDefaults.standard.bool(forKey: ignoreTailscaleKey) {
-            return .failed("测试开关 \(ignoreTailscaleKey) 开着，当作 Tailscale 不在")
-        }
         guard FileManager.default.isExecutableFile(atPath: tailscaleCLI) else {
             return .notInstalled
         }

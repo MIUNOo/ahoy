@@ -23,15 +23,13 @@ struct AIProvidersSheet: View {
     @State private var visionDraft = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("AI 接口").font(.title2.weight(.semibold))
-            Text("新建会话时选用哪家的模型，会话一旦建好就固定在那家。Claude 和 Codex (GPT) 用这台 Mac 上登录的账号——没登录就点「连接」，在浏览器里登一下；各家兼容接口填 Key。批准、改动、发图照旧。Key 只存在这台 Mac 的钥匙串里，不会到手机上。")
-                .font(.callout).foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+        VStack(alignment: .leading, spacing: Theme.Space.l) {
+            SheetHeader(title: "AI 接口",
+                        detail: "新建会话时选用哪家的模型，会话一旦建好就固定在那家。Claude 和 Codex (GPT) 用这台 Mac 上登录的账号——没登录就点「连接」，在浏览器里登一下；各家兼容接口填 Key。批准、改动、发图照旧。Key 只存在这台 Mac 的钥匙串里，不会到手机上。")
 
             if let error = console.loadError {
                 Label(error, systemImage: "exclamationmark.triangle.fill")
-                    .font(.callout).foregroundStyle(.orange)
+                    .font(.callout).foregroundStyle(StatusTone.waiting.color)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
@@ -42,12 +40,16 @@ struct AIProvidersSheet: View {
                         if row.id != board.rows.last?.id { Divider() }
                     }
                 }
-                .padding(.horizontal, 12)
-                .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 10))
+                .padding(.horizontal, Theme.Space.l)
+                .cardBackground()
 
                 defaultPicker(board)
             } else if console.loadError == nil {
-                ProgressView().controlSize(.small)
+                HStack(spacing: Theme.Space.m) {
+                    ProgressView().controlSize(.small)
+                    Text("正在读各家接口的状态…").font(.callout).foregroundStyle(.secondary)
+                }
+                .padding(.vertical, Theme.Space.m)
             }
 
             HStack {
@@ -57,8 +59,8 @@ struct AIProvidersSheet: View {
                 Button("关闭") { dismiss() }.keyboardShortcut(.cancelAction)
             }
         }
-        .padding(22)
-        .frame(width: 540)
+        .padding(Theme.Space.xxl)
+        .frame(width: 560)
         .task { await console.load(baseURL: model.taskServerBaseURL()) }
         .onDisappear { console.stop() }
     }
@@ -80,8 +82,8 @@ struct AIProvidersSheet: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 10) {
                 Text(row.name).frame(width: 96, alignment: .leading)
-                Text(row.statusText)
-                    .foregroundStyle(local.state == .connected ? Color.green : Color.secondary)
+                CheckmarkStatusText(text: row.statusText)
+                    .foregroundStyle(local.state == .connected ? StatusTone.ok.color : Color.secondary)
                     .fixedSize()
                 if !row.accountText.isEmpty {
                     Text(row.accountText).font(.callout).foregroundStyle(.secondary).lineLimit(1)
@@ -98,6 +100,7 @@ struct AIProvidersSheet: View {
                     Button { toggleEditor(row) } label: { Image(systemName: "pencil") }
                         .buttonStyle(.borderless)
                         .help(row.keyOptional ? "改模型名 / 填一把 API Key（可选）" : "改模型名")
+                        .accessibilityLabel("编辑 \(row.name)")
                 }
                 if let action = row.localAction {
                     Button(action.label) { perform(action, row) }
@@ -140,7 +143,7 @@ struct AIProvidersSheet: View {
                 HStack(spacing: 6) {
                     Text(command).font(.caption.monospaced()).textSelection(.enabled)
                         .padding(.horizontal, 6).padding(.vertical, 2)
-                        .background(.quaternary, in: RoundedRectangle(cornerRadius: 4))
+                        .background(Theme.Fill.chip, in: RoundedRectangle(cornerRadius: Theme.Radius.small))
                     Button {
                         NSPasteboard.general.clearContents()
                         NSPasteboard.general.setString(command, forType: .string)
@@ -148,6 +151,7 @@ struct AIProvidersSheet: View {
                     } label: { Image(systemName: "doc.on.doc") }
                         .buttonStyle(.borderless)
                         .help("复制")
+                        .accessibilityLabel("复制安装命令")
                 }
             }
             Text("装好后点右边的「重新检测」。").font(.caption2)
@@ -179,7 +183,7 @@ struct AIProvidersSheet: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 10) {
                 Text(row.name).frame(width: 96, alignment: .leading)
-                Text(row.statusText)
+                CheckmarkStatusText(text: row.statusText)
                     .foregroundStyle(row.configured ? Color.primary : Color.secondary)
                     .font(row.configured && row.needsKey ? .body.monospaced() : .body)
                     .frame(width: 96, alignment: .leading)
@@ -192,12 +196,14 @@ struct AIProvidersSheet: View {
                     ProgressView().controlSize(.small)
                 }
                 if !row.isEditable {
-                    Image(systemName: "checkmark").foregroundStyle(.green)
+                    Image(systemName: "checkmark").foregroundStyle(StatusTone.ok.color)
+                        .accessibilityLabel("可用")
                 } else {
                     if row.configured {
                         Button { toggleEditor(row) } label: { Image(systemName: "pencil") }
                             .buttonStyle(.borderless)
                             .help("改 Key / 模型名")
+                            .accessibilityLabel("编辑 \(row.name)")
                     }
                     Button(row.actionLabel) {
                         if row.configured {

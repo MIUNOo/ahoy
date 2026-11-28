@@ -105,7 +105,7 @@ enum ConnectionFailure: Equatable, Sendable {
             // 授权被拒时的样子——症状和不在同一个 Wi-Fi 下分不开，一起说。
             return "这个配对码只能在同一个 Wi-Fi 下用：手机和 \(macName) 连的是同一个 Wi-Fi 吗？"
                 + "回到那个 Wi-Fi 这里会自己连上；要在外面也能用，Mac 和 iPhone 都装上 Tailscale 再重新配对。"
-                + "明明在同一个 Wi-Fi 下还连不上，看看「设置 › 隐私与安全性 › 本地网络」里 Speech2Agent 开着没有。"
+                + "明明在同一个 Wi-Fi 下还连不上，看看「设置 › 隐私与安全性 › 本地网络」里 Ahoy 开着没有。"
         case .macUnreachable:
             return "\(macName) 可能睡着了、断网了，或 Mac 上的 Tailscale 没开。"
         case .unauthorized:

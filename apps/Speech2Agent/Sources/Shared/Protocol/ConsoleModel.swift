@@ -283,7 +283,7 @@ struct PhoneSummary: Equatable, Sendable {
             return PhoneSummary(
                 tone: .disconnected,
                 headline: "已配对，但现在没连上",
-                hint: "在手机上打开 Speech2Agent 就会自己连上"
+                hint: "在手机上打开 Ahoy 就会自己连上"
             )
         }
         return PhoneSummary(

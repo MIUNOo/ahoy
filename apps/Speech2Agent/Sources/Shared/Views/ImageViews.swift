@@ -69,8 +69,8 @@ struct ImageThumb: View {
     var body: some View {
         content
             .frame(width: side, height: side)
-            .clipShape(RoundedRectangle(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(.quaternary))
+            .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.medium, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: Theme.Radius.medium, style: .continuous).strokeBorder(.quaternary))
             .onAppear { if localData == nil { images.request(key) } }
     }
 
@@ -150,7 +150,8 @@ struct PendingTrayView: View {
                 }
             }
             if let notice = tray.notice {
-                Text(notice).font(.caption).foregroundStyle(.orange)
+                Label(notice, systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption).foregroundStyle(StatusTone.waiting.color)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -166,7 +167,7 @@ struct PendingTrayView: View {
             if entry.uploading {
                 ProgressView().controlSize(.small)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(.black.opacity(0.25), in: RoundedRectangle(cornerRadius: 8))
+                    .background(.black.opacity(0.25), in: RoundedRectangle(cornerRadius: Theme.Radius.medium, style: .continuous))
             }
         }
         .overlay(alignment: .topTrailing) {
@@ -354,7 +355,7 @@ enum ImageSaving {
     static func saveToPhotos(_ data: Data) async -> String? {
         let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
         guard status == .authorized || status == .limited else {
-            return "没有相册权限：到「设置 › Speech2Agent › 照片」里允许「仅添加照片」"
+            return "没有相册权限：到「设置 › Ahoy › 照片」里允许「仅添加照片」"
         }
         do {
             try await PHPhotoLibrary.shared().performChanges {
@@ -405,8 +406,9 @@ struct AttachMenuButton: View {
     @State private var selection: [PhotosPickerItem] = []
     #endif
 
-    /// 圆的直径。iPhone SE（320pt 宽）上通话中两个大按钮也还剩 ~85pt，装得下「按住打断」。
-    static let side: CGFloat = 40
+    /// 圆的直径 = 最小点按区域 44pt（2026-11-28 从 40 调上来）。iPhone SE（320pt 宽）上通话中
+    /// 两个大按钮也还剩 ~80pt，装得下「按住打断」。
+    static let side: CGFloat = Theme.Size.minTap
 
     var body: some View {
         Menu {

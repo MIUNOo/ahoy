@@ -1798,8 +1798,15 @@ enum CallSelfTest {
     /// 不上超时闹钟、不触发降级挂断——见 `AppModel.acceptReport`。
     static let taskPrefix = "selftest-"
 
-    /// 非视图代码读开关。
-    static var isOn: Bool { UserDefaults.standard.bool(forKey: key) }
+    /// 非视图代码读开关。正式包（非 DEBUG）里恒为关（2026-11-28）：设置页里这个开关只在
+    /// DEBUG 包里有，正式包里关不掉它，就不能让一个以前存下的 `true` 悄悄生效。
+    static var isOn: Bool {
+        #if DEBUG
+        UserDefaults.standard.bool(forKey: key)
+        #else
+        false
+        #endif
+    }
 
     /// 非视图代码读「只测 A」这个从属开关。**读它之前先读 `isOn`**：总开关
     /// 关着的时候整场自检压根不跑，这一位是什么都无所谓。

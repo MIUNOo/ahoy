@@ -85,15 +85,21 @@ struct SessionListView: View {
                 } label: {
                     Label("新会话", systemImage: "plus")
                 }
+                .keyboardShortcut("n", modifiers: .command)
+                .help("新会话（⌘N）")
             }
             ToolbarItem {
                 Button { showSettings = true } label: {
                     Label("设置", systemImage: "gearshape")
                 }
+                .keyboardShortcut(",", modifiers: .command)
+                .help("设置（⌘,）")
             }
         }
         .sheet(isPresented: $showSettings) {
-            SettingsView(onSave: { model.startOrReconnect() })
+            NavigationStack {
+                SettingsView(onSave: { model.startOrReconnect() })
+            }
         }
         #if os(iOS)
         .sheet(isPresented: $showPairingGuide) {
@@ -121,10 +127,11 @@ struct SessionListView: View {
         List {
             Section {
                 if model.activeSessions.isEmpty {
-                    // 就两种可能，字面上区分开：「未连接」是网关的问题（横幅已经
-                    // 在说细节了，这里不重复），「还没有会话」才是真的没有历史。
-                    Text(model.connection == .connected ? "还没有会话" : "未连接")
-                        .foregroundStyle(.secondary)
+                    // 就两种可能，字面上区分开：「未连接」是网关的问题（横幅 / 状态卡片
+                    // 已经在说细节了，这里不重复），「还没有会话」才是真的没有历史。
+                    emptyState
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
                 }
                 ForEach(model.activeSessions) { session in
                     Button {
@@ -169,11 +176,8 @@ struct SessionListView: View {
                     NavigationLink {
                         ArchivedSessionsView()
                     } label: {
-                        HStack {
-                            Label("已归档的会话", systemImage: "archivebox")
-                            Spacer()
-                            Text("\(model.archivedSessions.count)").foregroundStyle(.secondary)
-                        }
+                        Label("已归档的会话", systemImage: "archivebox")
+                            .badge(model.archivedSessions.count)
                     }
                 }
             }
@@ -191,6 +195,23 @@ struct SessionListView: View {
             Button("取消", role: .cancel) {}
         } message: { ask in
             Text(ask.confirmation.message)
+        }
+    }
+
+    @ViewBuilder
+    private var emptyState: some View {
+        if model.connection == .connected {
+            ContentUnavailableView {
+                Label("还没有会话", systemImage: "bubble.left.and.bubble.right")
+            } description: {
+                Text("点右上角的「+」新建一个。")
+            }
+        } else {
+            ContentUnavailableView {
+                Label("未连接", systemImage: "wifi.slash")
+            } description: {
+                Text("连上 Mac 上的网关之后，会话会出现在这里。")
+            }
         }
     }
 
@@ -212,7 +233,7 @@ struct SessionListView: View {
     /// 列表是灰底，一条硬边。放进列表之后，列表紧贴导航栏，大标题、状态行、会话行
     /// 作为一个整体跟手，背景也是同一块。
     private var listHeader: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: Theme.Space.m) {
             ConnectionStatusCard(
                 card: ConnectionCard.make(
                     gatewayURL: settings.gatewayURL,
@@ -224,21 +245,28 @@ struct SessionListView: View {
                 onPair: { showPairingGuide = true },
                 connectedInset: 0
             )
-            .clipShape(RoundedRectangle(cornerRadius: 10))
+            .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous))
             if !model.alerts.authorized {
                 NotificationPermissionBanner(authorized: false)
-                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                    .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous))
             }
         }
         // header 默认是小号灰字、全大写；这里是正文级的卡片，按原样显示。
         .textCase(nil)
         .foregroundStyle(.primary)
-        .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 8, trailing: 0))
+        .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: Theme.Space.m, trailing: 0))
     }
     #endif
 
+    /// 一行（2026-11-28 统一）：
+    ///
+    ///     ●  标题（📌）                        ⏵ 在跑
+    ///        ~/项目/目录
+    ///        DeepSeek · deepseek-chat · 11-05 14:20
+    ///
+    /// 状态是「图标 + 字」，不只靠颜色；读屏把一行合成一句。
     private func row(_ session: AgentSessionInfo) -> some View {
-        HStack(alignment: .top, spacing: 10) {
+        HStack(alignment: .top, spacing: Theme.Space.m) {
             // 点：这个会话有事等你。**两种颜色**（2026-10-05，`AttentionDot`）：
             // 橙 = 等你批准（看过不算，批了才灭）；蓝 = 有新汇报没看（打开会话页
             // 看到文字就灭）。列表页上漏掉它，等于模型阻塞着而屏幕上什么都没有。
@@ -247,64 +275,71 @@ struct SessionListView: View {
             // 权限请求可能在 session_list 之前就推过来了（`send_pending_permissions`），
             // 那一刻服务端算的计数还没重新推。宁可多亮不可漏。
             dot(session)
-                .frame(width: 14, height: 14)
-                .padding(.top, 4)
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 4) {
+                .frame(width: 18, height: 18)
+                .padding(.top, 1)
+            VStack(alignment: .leading, spacing: Theme.Space.xxs) {
+                HStack(alignment: .firstTextBaseline, spacing: Theme.Space.s) {
                     if session.pinned {
                         Image(systemName: "pin.fill")
                             .font(.caption2)
                             .foregroundStyle(.orange)
                             .accessibilityLabel("已置顶")
                     }
-                    Text(session.displayTitle).font(.body)
+                    Text(session.displayTitle)
+                        .font(.body)
+                        .lineLimit(2)
+                    Spacer(minLength: Theme.Space.s)
+                    StatusBadge(text: session.statusLabel, tone: StatusTone.session(session.status))
+                        .layoutPriority(1)
                 }
-                Text(session.workdir).font(.caption).foregroundStyle(.secondary)
-                    .lineLimit(1).truncationMode(.head)
-            }
-            Spacer()
-            VStack(alignment: .trailing, spacing: 3) {
-                Text(session.statusLabel).font(.caption).foregroundStyle(statusColor(session))
-                // 钉在哪家 AI 接口上（2026-11-05）：`DeepSeek · 11-05 14:20`。老网关不带就只有时间。
-                Text(session.providerLine(time: shortTime(session.lastActiveAt)))
-                    .font(.caption2).foregroundStyle(.secondary)
+                if !session.workdir.isEmpty {
+                    Text(session.workdir).font(.caption).foregroundStyle(.secondary)
+                        .lineLimit(1).truncationMode(.head)
+                }
+                let meta = metaLine(session)
+                if !meta.isEmpty {
+                    Text(meta)
+                        .font(.caption2).foregroundStyle(.secondary)
+                        .lineLimit(1).truncationMode(.middle)
+                }
             }
         }
         .contentShape(Rectangle())
-        .padding(.vertical, 4)
+        .padding(.vertical, Theme.Space.xs)
+        .accessibilityElement(children: .combine)
+    }
+
+    /// 第三行：`接口 · 模型 · 时间`，哪样没有就省掉哪样（老网关不带接口和模型）。
+    private func metaLine(_ session: AgentSessionInfo) -> String {
+        [session.providerName ?? "", session.modelLabel, shortTime(session.lastActiveAt)]
+            .filter { !$0.isEmpty }
+            .joined(separator: " · ")
     }
 
     @ViewBuilder
     private func dot(_ session: AgentSessionInfo) -> some View {
         switch AttentionDot.of(session, localDecision: model.attentionSessions.contains(session.id)) {
         case .decision(let count):
-            badge(count, color: .orange).accessibilityLabel("等你批准 \(count) 件")
+            badge(count, tone: .waiting).accessibilityLabel("等你批准 \(count) 件")
         case .unread(let count):
-            badge(count, color: .blue).accessibilityLabel("\(count) 条新汇报没看")
+            badge(count, tone: .unread).accessibilityLabel("\(count) 条新汇报没看")
         case .none:
-            Color.clear
+            Color.clear.accessibilityHidden(true)
         }
     }
 
     /// 攒了好几件事就把数字写出来：一个点画不出"三条在等你"，而那正是最该点进去的那一行。
     @ViewBuilder
-    private func badge(_ count: Int, color: Color) -> some View {
+    private func badge(_ count: Int, tone: StatusTone) -> some View {
         if count > 1 {
             Text("\(count)")
-                .font(.system(size: 9, weight: .bold))
+                .font(.caption2.weight(.bold).monospacedDigit())
+                .minimumScaleFactor(0.6)
                 .foregroundStyle(.white)
-                .frame(width: 14, height: 14)
-                .background(Circle().fill(color))
+                .frame(minWidth: 18, minHeight: 18)
+                .background(Circle().fill(tone.color))
         } else {
-            Circle().fill(color).frame(width: 8, height: 8)
-        }
-    }
-
-    private func statusColor(_ session: AgentSessionInfo) -> Color {
-        switch session.status {
-        case "running": return .green
-        case "waiting": return .orange
-        default: return .secondary
+            Circle().fill(tone.color).frame(width: 10, height: 10)
         }
     }
 
@@ -316,19 +351,18 @@ struct SessionListView: View {
     }
 
     private var statusBar: some View {
-        HStack(spacing: 6) {
-            Circle()
-                .fill(model.connection == .connected ? Color.green : Color.orange)
-                .frame(width: 7, height: 7)
+        HStack(spacing: Theme.Space.s) {
+            StatusDot(tone: model.connection == .connected ? .ok : .waiting, size: 7)
             Text(model.connection.label).font(.caption).foregroundStyle(.secondary)
             if let error = model.serverError {
-                Text("· \(error)").font(.caption).foregroundStyle(.red).lineLimit(1)
+                Text("· \(error)").font(.caption).foregroundStyle(StatusTone.error.color).lineLimit(1)
             }
             Spacer()
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 6)
+        .padding(.horizontal, Theme.Space.l)
+        .padding(.vertical, Theme.Space.s)
         .background(.bar)
+        .accessibilityElement(children: .combine)
     }
 
     /// 新会话会钉在哪家：选择器出来了就是选的那家，没出来就是服务端的默认那家。
@@ -499,34 +533,39 @@ struct SessionOpBars: View {
     @EnvironmentObject private var model: AppModel
 
     var body: some View {
-        VStack(spacing: 6) {
+        VStack(spacing: Theme.Space.s) {
             if let notice = model.sessionOpNotice {
-                HStack(spacing: 8) {
-                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                HStack(spacing: Theme.Space.m) {
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(StatusTone.waiting.color)
+                        .accessibilityHidden(true)
                     Text(notice).font(.callout).lineLimit(2)
                     Spacer()
                 }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
-                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+                .padding(.horizontal, Theme.Space.l)
+                .padding(.vertical, Theme.Space.m)
+                .frame(minHeight: Theme.Size.minTap)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous))
+                .accessibilityElement(children: .combine)
             }
             if let undo = model.archiveUndo {
-                HStack(spacing: 8) {
+                HStack(spacing: Theme.Space.m) {
                     Image(systemName: "archivebox.fill").foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
                     Text(undo.text).font(.callout).lineLimit(1)
                     Spacer()
                     Button("撤销") { model.undoArchive() }
                         .font(.callout.weight(.semibold))
                         .buttonStyle(.borderless)
                 }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
-                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+                .padding(.horizontal, Theme.Space.l)
+                .padding(.vertical, Theme.Space.m)
+                .frame(minHeight: Theme.Size.minTap)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous))
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.bottom, (model.archiveUndo != nil || model.sessionOpNotice != nil) ? 8 : 0)
+        .padding(.horizontal, Theme.Space.l)
+        .padding(.bottom, (model.archiveUndo != nil || model.sessionOpNotice != nil) ? Theme.Space.m : 0)
         .animation(.default, value: model.archiveUndo)
         .animation(.default, value: model.sessionOpNotice)
     }

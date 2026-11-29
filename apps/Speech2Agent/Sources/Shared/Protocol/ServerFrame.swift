@@ -72,6 +72,16 @@ enum ServerFrame: Equatable {
     case providers(ProviderMenu)
     /// 答 `models_fetch`（2026-11-14）：这家有哪些模型、每个有哪几档强度。
     case models(ModelMenu)
+    /// 答 `hello.lang` / `set_language`（2026-11-28）：网关确认这条连接的语言；
+    /// `clientSpeechRequired` = 这门语言要手机本机识别和播报（英文就是）。
+    case language(lang: AppLanguage, clientSpeechRequired: Bool)
+    /// 答 `projects_fetch` / `project_favorite`（2026-11-28）：选项目的列表 + 默认选谁。
+    case projects(ProjectList)
+    /// 申请访问的进度 / 结果（2026-11-28）：`pending` → Mac 上点了之后 `allowed_once` / `added` / `denied` / `expired`。
+    case projectAccess(ProjectAccess)
+    /// 建会话时目录没过校验（2026-11-28）：`error` 带 `code`（`workdir_not_allowed` 等）和
+    /// `project_id` / `can_request`。单拆一个 case：它驱动选择器和「申请」按钮，不是红横幅。
+    case projectError(ProjectError)
     case unknown(type: String)
 
     /// 鉴权失败那帧 error 的 `code`。和服务端 `ws_server.ERROR_CODE_UNAUTHORIZED` 一字不差。
@@ -83,9 +93,10 @@ enum ServerFrame: Equatable {
 
     /// 这条 error 是不是「这条连接没握上手」——是的话连接层自己会重连，不挂红横幅
     /// （2026-10-31 iroh 真机：中继慢、握手超时，重连上之后「握手超时」还一直挂着）。
-    /// 老网关不带 code，按文案认。
+    /// 老网关不带 code，按文案认（握手时网关还不知道这条连接的语言，文案总是中文；
+    /// 英文那句也认上，免得哪天网关改了）。
     static func isHandshakeFailure(message: String, code: String?) -> Bool {
-        code == handshakeCode || message.hasPrefix("握手")
+        code == handshakeCode || message.hasPrefix("握手") || message.lowercased().hasPrefix("handshake")
     }
     /// 鉴权失败时服务端关连接用的 close code（`ws_server.CLOSE_UNAUTHORIZED`）。
     static let unauthorizedCloseCode = 4003
@@ -161,6 +172,9 @@ enum ServerFrame: Equatable {
                 session: root["session"]?.objectValue.map(AgentSessionInfo.init(json:)),
                 message: root["message"]?.stringValue
             )
+        case "language":
+            return .language(lang: AppLanguage.fromWire(root["lang"]?.stringValue),
+                             clientSpeechRequired: root["client_speech_required"]?.boolValue ?? false)
         case "capabilities":
             return .capabilities(root["capabilities"]?.arrayValue?.compactMap(\.stringValue) ?? [])
         case "asr_mode":
@@ -185,9 +199,19 @@ enum ServerFrame: Equatable {
             return .providers(ProviderMenu(json: root))
         case "models":
             return .models(ModelMenu(json: root))
+        case "projects":
+            return .projects(ProjectList(json: root))
+        case "project_access":
+            return .projectAccess(ProjectAccess(json: root))
         case "error":
             if str("code") == unauthorizedCode {
                 return .unauthorized(message: str("message"))
+            }
+            if ProjectError.codes.contains(str("code")) {
+                return .projectError(ProjectError(
+                    message: str("message"), code: str("code"),
+                    projectID: root["project_id"]?.stringValue,
+                    canRequest: root["can_request"]?.boolValue ?? false))
             }
             return .error(message: str("message"), code: root["code"]?.stringValue)
         default:
@@ -230,6 +254,10 @@ extension ServerFrame {
         case .image: return "image"
         case .providers: return "providers"
         case .models: return "models"
+        case .projects: return "projects"
+        case .projectAccess: return "project_access"
+        case .projectError: return "project_error"
+        case .language: return "language"
         case .unknown(let type): return "unknown(\(type))"
         }
     }

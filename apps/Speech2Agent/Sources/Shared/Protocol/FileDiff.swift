@@ -172,9 +172,9 @@ struct BulkChange: Equatable, Sendable {
         exploded = p["exploded"]?.boolValue ?? false
     }
 
-    var title: String { count > 0 ? "这一步改动了 \(count) 个文件" : "这一步改动了很多文件" }
+    var title: String { count > 0 ? String(localized: "这一步改动了 \(String(count)) 个文件") : String(localized: "这一步改动了很多文件") }
 
-    var note: String { exploded ? "太多了，没有逐个检查" : "没有逐个列出" }
+    var note: String { exploded ? String(localized: "太多了，没有逐个检查") : String(localized: "没有逐个列出") }
 
     /// 「新建 3 · 删除 2 · 修改 1」，0 的不说。
     var breakdown: String {
@@ -254,11 +254,11 @@ struct ChangeSummary: Equatable, Sendable {
     var isEmpty: Bool { files.isEmpty && unlisted == 0 }
 
     /// 「本次改了 3 个文件」
-    var headline: String { "本次改了 \(files.count + unlisted) 个文件" }
+    var headline: String { String(localized: "本次改了 \(String(files.count + unlisted)) 个文件") }
 
     /// 汇总清单最后一行：「另有 120 个文件的改动没有逐个列出」。
     var unlistedNote: String? {
-        unlisted > 0 ? "另有 \(unlisted) 个文件的改动没有逐个列出" : nil
+        unlisted > 0 ? String(localized: "另有 \(String(unlisted)) 个文件的改动没有逐个列出") : nil
     }
 }
 
@@ -327,28 +327,28 @@ enum DiffText {
                      sizeBefore: Int, sizeAfter: Int) -> String? {
         if change == "deleted" {
             if sensitive {
-                return removed > 0 ? "已删除 \(removed) 行，内容已隐藏" : "已删除，内容已隐藏"
+                return removed > 0 ? String(localized: "已删除 \(String(removed)) 行，内容已隐藏") : String(localized: "已删除，内容已隐藏")
             }
             if contentUnavailable || tooLarge {
-                return sizeBefore > 0 ? "已删除（\(bytes(sizeBefore))）" : "已删除"
+                return sizeBefore > 0 ? String(localized: "已删除（\(bytes(sizeBefore))）") : String(localized: "已删除")
             }
-            if binary { return "已删除 · 二进制文件" }
+            if binary { return String(localized: "已删除 · 二进制文件") }
             return nil
         }
         if change == "renamed", added + removed == 0, !contentUnavailable {
-            return "重命名，内容没变"
+            return String(localized: "重命名，内容没变")
         }
         // `touch new`：新建了个空文件（2026-10-03）。不写「+0 −0」，那看着像什么都没发生。
         if change == "created", added + removed == 0, !contentUnavailable, !binary, !tooLarge {
-            return "新建（空文件）"
+            return String(localized: "新建（空文件）")
         }
         if contentUnavailable {
-            return sensitive ? "改了，内容已隐藏" : "改了，之前的内容没留住"
+            return sensitive ? String(localized: "改了，内容已隐藏") : String(localized: "改了，之前的内容没留住")
         }
-        if sensitive { return "改了 \(added + removed) 行，内容已隐藏" }
-        if binary { return "二进制文件" }
+        if sensitive { return String(localized: "改了 \(String(added + removed)) 行，内容已隐藏") }
+        if binary { return String(localized: "二进制文件") }
         if tooLarge {
-            return sizeAfter > 0 ? "文件太大（\(bytes(sizeAfter))），没有逐行对比" : "文件太大，没有逐行对比"
+            return sizeAfter > 0 ? String(localized: "文件太大（\(bytes(sizeAfter))），没有逐行对比") : String(localized: "文件太大，没有逐行对比")
         }
         return nil
     }
@@ -356,8 +356,8 @@ enum DiffText {
     /// 计数前面挂的小标签：删除说「已删除」、重命名说「重命名」，别的不挂（图标已经够了）。
     static func tag(change: String) -> String? {
         switch change {
-        case "deleted": return "已删除"
-        case "renamed": return "重命名"
+        case "deleted": return String(localized: "已删除")
+        case "renamed": return String(localized: "重命名")
         default: return nil
         }
     }
@@ -372,25 +372,25 @@ enum DiffText {
     /// 给读屏的那一句：「删除文件 a.txt」。
     static func action(change: String) -> String {
         switch change {
-        case "created": return "新建"
-        case "deleted": return "删除"
-        case "renamed": return "重命名"
-        default: return "修改"
+        case "created": return String(localized: "新建")
+        case "deleted": return String(localized: "删除")
+        case "renamed": return String(localized: "重命名")
+        default: return String(localized: "修改")
         }
     }
 
     /// 「12 字节」「3.4 KB」。
     static func bytes(_ count: Int) -> String {
-        if count < 1024 { return "\(count) 字节" }
+        if count < 1024 { return String(localized: "\(String(count)) 字节") }
         return ByteCountFormatter.string(fromByteCount: Int64(count), countStyle: .file)
     }
 
     /// 「… 还有 9 行改动」
-    static func more(_ count: Int) -> String { "… 还有 \(count) 行改动" }
+    static func more(_ count: Int) -> String { String(localized: "… 还有 \(String(count)) 行改动") }
 
     /// 全屏页底部：完整 diff 太长被截断了。
     static func truncated(_ omitted: Int) -> String {
-        omitted > 0 ? "… 还有 \(omitted) 行太长没有显示" : "… 后面太长没有显示"
+        omitted > 0 ? String(localized: "… 还有 \(String(omitted)) 行太长没有显示") : String(localized: "… 后面太长没有显示")
     }
 }
 
@@ -501,16 +501,16 @@ enum DiffLayout {
     /// hunk 之间的分隔条：「⋯ 第 120 行 ⋯」；notebook 是「⋯ cell 3 ⋯」。
     static func hunkLabel(_ row: DiffRow) -> String {
         if !row.text.isEmpty { return "⋯ \(row.text) ⋯" }
-        if let line = row.newNo ?? row.oldNo { return "⋯ 第 \(line) 行 ⋯" }
+        if let line = row.newNo ?? row.oldNo { return String(localized: "⋯ 第 \(String(line)) 行 ⋯") }
         return "⋯"
     }
 
     /// 给读屏的那一句：颜色和符号之外再说一遍这一行是什么。
     static func accessibilityLabel(_ row: DiffRow) -> String {
         switch row.kind {
-        case .added: return "新增，第 \(row.newNo ?? 0) 行：\(row.text)"
-        case .removed: return "删除，原第 \(row.oldNo ?? 0) 行：\(row.text)"
-        case .context: return "第 \(row.newNo ?? 0) 行：\(row.text)"
+        case .added: return String(localized: "新增，第 \(String(row.newNo ?? 0)) 行：\(row.text)")
+        case .removed: return String(localized: "删除，原第 \(String(row.oldNo ?? 0)) 行：\(row.text)")
+        case .context: return String(localized: "第 \(String(row.newNo ?? 0)) 行：\(row.text)")
         case .hunk: return hunkLabel(row)
         }
     }

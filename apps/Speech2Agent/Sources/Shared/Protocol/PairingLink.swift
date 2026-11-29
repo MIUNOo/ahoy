@@ -59,12 +59,12 @@ struct PairingLink: Equatable, Sendable {
         /// 给用户看的那句话。
         var message: String {
             switch self {
-            case .notPairLink: return "这不是 Ahoy 的配对码"
-            case .unsupportedVersion: return "配对码的版本太新，先把 App 更新一下"
-            case .malformed: return "配对码不完整，重新在 Mac 上点一次「显示配对码」"
-            case .hostNotAllowed(let host): return "配对码里的地址 \(host) 不是 Tailscale 或局域网地址，不接受"
-            case .badPort: return "配对码里的端口不对"
-            case .missingToken: return "配对码里没有连接密钥"
+            case .notPairLink: return String(localized: "这不是 Ahoy 的配对码")
+            case .unsupportedVersion: return String(localized: "配对码的版本太新，先把 App 更新一下")
+            case .malformed: return String(localized: "配对码不完整，重新在 Mac 上点一次「显示配对码」")
+            case .hostNotAllowed(let host): return String(localized: "配对码里的地址 \(host) 不是 Tailscale 或局域网地址，不接受")
+            case .badPort: return String(localized: "配对码里的端口不对")
+            case .missingToken: return String(localized: "配对码里没有连接密钥")
             }
         }
     }

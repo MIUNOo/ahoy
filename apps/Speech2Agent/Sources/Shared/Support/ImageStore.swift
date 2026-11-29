@@ -45,11 +45,11 @@ final class ImageStore: ObservableObject {
             return
         }
         guard !key.sessionID.isEmpty, !key.imageID.isEmpty else {
-            loads[key] = .failed("不知道是哪张图")
+            loads[key] = .failed(String(localized: "不知道是哪张图"))
             return
         }
         guard send(.imageFetch(sessionID: key.sessionID, imageID: key.imageID, variant: key.variant)) else {
-            loads[key] = .failed("没连上 Mac，连上之后再点一次")
+            loads[key] = .failed(String(localized: "没连上 Mac，连上之后再点一次"))
             return
         }
         loads[key] = .loading
@@ -57,7 +57,7 @@ final class ImageStore: ObservableObject {
         timeouts[key] = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(Self.fetchTimeoutSeconds))
             guard !Task.isCancelled, let self, self.loads[key] == .loading else { return }
-            self.loads[key] = .failed("等了 \(Self.fetchTimeoutSeconds) 秒没取到，稍后再试")
+            self.loads[key] = .failed(String(localized: "等了 \(Self.fetchTimeoutSeconds) 秒没取到，稍后再试"))
             self.timeouts[key] = nil
         }
     }
@@ -80,7 +80,7 @@ final class ImageStore: ObservableObject {
             return
         }
         guard let base64 = result.base64 else {
-            loads[key] = .failed("网关回的图片是空的")
+            loads[key] = .failed(String(localized: "网关回的图片是空的"))
             return
         }
         let directory = directory
@@ -89,7 +89,7 @@ final class ImageStore: ObservableObject {
             if let data { Self.writeDisk(directory: directory, key: key, data: data) }
             await MainActor.run {
                 guard let self else { return }
-                self.loads[key] = data.map(ImageLoad.loaded) ?? .failed("图片数据坏了")
+                self.loads[key] = data.map(ImageLoad.loaded) ?? .failed(String(localized: "图片数据坏了"))
             }
         }
     }

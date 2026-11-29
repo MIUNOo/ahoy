@@ -343,7 +343,7 @@ extension CallProvider: CXProviderDelegate {
             action.fulfill()
             provider.reportOutgoingCall(with: action.callUUID, connectedAt: nil)
             let update = CXCallUpdate()
-            update.localizedCallerName = "打给 Mac"
+            update.localizedCallerName = String(localized: "打给 Mac")
             update.supportsDTMF = true
             update.supportsHolding = false
             update.supportsGrouping = false

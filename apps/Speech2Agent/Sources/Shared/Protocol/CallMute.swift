@@ -42,14 +42,14 @@ struct CallMuteState: Equatable, Sendable {
     // ── 界面上的字（视图和单测读同一份）──────────────────
 
     /// 静音时状态栏那一行的字（只是提示，主控件是静音球）。
-    static let statusText = "已静音"
+    static let statusText = String(localized: "已静音")
 
     /// 静音时右边那个大按钮上的字（灰、按不动）。
-    static let talkLabel = "已静音"
+    static let talkLabel = String(localized: "已静音")
 
     /// 静音时音量那行小字：不显示 dB——静音时那个数是麦克风还在采的音量，
     /// 写出来像是「还在送」。
-    static let meterText = "麦克风已静音 · 不送音频"
+    static let meterText = String(localized: "麦克风已静音 · 不送音频")
 
     /// 「● 已静音 · 03:12」
     static func barText(elapsedSeconds: Int) -> String {
@@ -64,8 +64,8 @@ struct CallMuteState: Equatable, Sendable {
     var iconName: String { muted ? "mic.slash.fill" : "mic.fill" }
 
     /// 静音球的无障碍标签：说的是「按下去会怎样」。
-    var accessibilityLabel: String { muted ? "取消静音" : "静音" }
-    var accessibilityValue: String { muted ? "已静音，麦克风不送音频" : "麦克风开着" }
+    var accessibilityLabel: String { muted ? String(localized: "取消静音") : String(localized: "静音") }
+    var accessibilityValue: String { muted ? String(localized: "已静音，麦克风不送音频") : String(localized: "麦克风开着") }
 }
 
 /// 我们自己请求的 `CXSetMutedCallAction` 回来时认出它是回声（2026-10-15）。

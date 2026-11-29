@@ -127,34 +127,34 @@ enum IrohRemote: Equatable, Sendable {
     /// 「…」菜单「远程连接」里那一行。
     var statusLine: String {
         switch self {
-        case .absent: return "远程服务：没装"
-        case .starting(let id): return "远程服务：正在上线… · \(IrohEndpointID.short(id))"
-        case .online(let id, _): return "远程服务：已上线 · \(IrohEndpointID.short(id))"
-        case .down: return "远程服务：没在跑"
+        case .absent: return String(localized: "远程服务：没装")
+        case .starting(let id): return String(localized: "远程服务：正在上线… · \(IrohEndpointID.short(id))")
+        case .online(let id, _): return String(localized: "远程服务：已上线 · \(IrohEndpointID.short(id))")
+        case .down: return String(localized: "远程服务：没在跑")
         }
     }
 
     /// 「…」菜单里中继那一行。
     func relayLine(configured: String) -> String {
-        if case .online(_, let home) = self { return "中继：\(RelayAddress.host(of: home))" }
-        if case .custom(let url) = RelayAddress.check(configured) { return "中继：\(RelayAddress.host(of: url))（自建）" }
-        return "中继：n0 公共中继"
+        if case .online(_, let home) = self { return String(localized: "中继：\(RelayAddress.host(of: home))") }
+        if case .custom(let url) = RelayAddress.check(configured) { return String(localized: "中继：\(RelayAddress.host(of: url))（自建）") }
+        return String(localized: "中继：n0 公共中继")
     }
 
     /// 配对卡片上那一行（**只有一行**，用户定的，2026-10-30）。`tailnet`：码里的地址是
     /// Tailscale 的名字（不是局域网码）。
     func pairingSummary(tailnet: Bool) -> PairingSummary {
-        if isOnline { return PairingSummary(text: "同一 Wi-Fi 和在外面都能连", ok: true) }
+        if isOnline { return PairingSummary(text: String(localized: "同一 Wi-Fi 和在外面都能连"), ok: true) }
         let why: String
         switch self {
-        case .absent: why = "远程服务没装"
-        case .starting: why = "远程服务正在上线"
-        case .online, .down: why = "远程服务没在跑"
+        case .absent: why = String(localized: "远程服务没装")
+        case .starting: why = String(localized: "远程服务正在上线")
+        case .online, .down: why = String(localized: "远程服务没在跑")
         }
         if tailnet {
-            return PairingSummary(text: "在外面要手机开着 Tailscale 才能连（\(why)）", ok: true)
+            return PairingSummary(text: String(localized: "在外面要手机开着 Tailscale 才能连（\(why)）"), ok: true)
         }
-        return PairingSummary(text: "只在同一个 Wi-Fi 下能用（\(why)）", ok: false)
+        return PairingSummary(text: String(localized: "只在同一个 Wi-Fi 下能用（\(why)）"), ok: false)
     }
 }
 

@@ -55,7 +55,7 @@ struct MicPermissionBanner: View {
             // 答案），只在真被拒/受限的时候才给这条路。
             let blocked = status == .denied || status == .restricted
             Banner(icon: "mic.slash.fill", text: text, tone: .waiting,
-                   actionTitle: blocked ? "去系统设置开启" : nil,
+                   actionTitle: blocked ? String(localized: "去系统设置开启") : nil,
                    action: blocked ? { openSystemSettings() } : nil)
         }
     }
@@ -65,9 +65,9 @@ struct MicPermissionBanner: View {
         case .authorized:
             return nil
         case .notDetermined:
-            return "等待麦克风授权…"
+            return String(localized: "等待麦克风授权…")
         case .denied, .restricted:
-            return "麦克风未授权，只能听不能说"
+            return String(localized: "麦克风未授权，只能听不能说")
         @unknown default:
             return nil
         }
@@ -109,7 +109,7 @@ struct CaptureDeadBanner: View {
     var body: some View {
         if TalkGate.showsCaptureDeadBanner(authorized: authorized, captureAlive: captureAlive) {
             Banner(icon: "waveform.badge.exclamationmark", text: CallBar.captureDeadText(inCall: inCall),
-                   tone: .waiting, actionTitle: "重试", action: onRetry)
+                   tone: .waiting, actionTitle: String(localized: "重试"), action: onRetry)
         }
     }
 }
@@ -137,6 +137,25 @@ struct ServerErrorBanner: View {
     }
 }
 
+/// 「英文要用手机本机识别和播报」（2026-11-28）：网关 `error {code: lang_needs_client_speech}`。
+///
+/// 网关照常干活（火山识别多半还认得英文，播报却是一口中文腔），所以是橙色的「建议」，
+/// 不是红色的故障。按钮把识别、播报都改成手机本机；都已经选了本机还在提示，说明本机那条路
+/// 此刻用不了（英文模型在下载 / 装不上），按钮帮不上，不给——设置页那两行写着原因。
+struct LanguageSpeechBanner: View {
+    let message: String?
+    let canEnable: Bool
+    let onEnable: () -> Void
+
+    var body: some View {
+        if let message {
+            Banner(icon: "character.bubble", text: message, tone: .waiting, lineLimit: 4,
+                   actionTitle: canEnable ? String(localized: "开启本机语音") : nil,
+                   action: canEnable ? onEnable : nil)
+        }
+    }
+}
+
 /// 通知没授权时的提醒。M4 那套横幅的第三条。
 ///
 /// 为什么值得单独一条：回拨的整条链路都指望那声铃。通知被拒时 App 一切
@@ -146,8 +165,8 @@ struct NotificationPermissionBanner: View {
 
     var body: some View {
         if !authorized {
-            Banner(icon: "bell.slash.fill", text: "通知未授权，任务完成时不会响铃", tone: .waiting,
-                   actionTitle: "去系统设置开启", action: { openNotificationSettings() })
+            Banner(icon: "bell.slash.fill", text: String(localized: "通知未授权，任务完成时不会响铃"), tone: .waiting,
+                   actionTitle: String(localized: "去系统设置开启"), action: { openNotificationSettings() })
         }
     }
 

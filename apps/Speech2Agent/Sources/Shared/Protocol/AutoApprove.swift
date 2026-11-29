@@ -78,8 +78,8 @@ struct AutoApproveToggle: Equatable, Sendable {
     mutating func tick(now: TimeInterval) -> Outcome {
         guard let press = pending, now - press.since >= Self.replyTimeout else { return .none }
         pending = nil
-        let state = truth.map { $0 ? "开着" : "关着" } ?? "不知道"
-        return .failed("自动批准的切换没收到网关回执（现在按服务端最后一次说的：\(state)）。网关可能需要重启。")
+        let state = truth.map { $0 ? String(localized: "开着") : String(localized: "关着") } ?? String(localized: "不知道")
+        return .failed(String(localized: "自动批准的切换没收到网关回执（现在按服务端最后一次说的：\(state)）。网关可能需要重启。"))
     }
 
     /// 连接断了：回执不会来了，按钮弹回真值（真值留着，重连后服务端会再发一帧）。
@@ -88,6 +88,6 @@ struct AutoApproveToggle: Equatable, Sendable {
     }
 
     static func failureText(now enabled: Bool) -> String {
-        "自动批准没切换成功，现在仍是\(enabled ? "开着" : "关着")。"
+        enabled ? String(localized: "自动批准没切换成功，现在仍是开着。") : String(localized: "自动批准没切换成功，现在仍是关着。")
     }
 }

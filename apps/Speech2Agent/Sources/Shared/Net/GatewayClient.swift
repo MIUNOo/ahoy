@@ -34,12 +34,12 @@ final class GatewayClient: ObservableObject {
 
         var label: String {
             switch self {
-            case .idle: return "未连接"
-            case .connecting: return "连接中…"
-            case .connected: return "已连接"
-            case .waiting(let attempt, let seconds): return "断线，\(seconds)s 后重连（第 \(attempt) 次）"
-            case .failed(let message): return "连接失败：\(message)"
-            case .unauthorized: return "token 不对，已停止重试"
+            case .idle: return String(localized: "未连接")
+            case .connecting: return String(localized: "连接中…")
+            case .connected: return String(localized: "已连接")
+            case .waiting(let attempt, let seconds): return String(localized: "断线，\(seconds)s 后重连（第 \(attempt) 次）")
+            case .failed(let message): return String(localized: "连接失败：\(message)")
+            case .unauthorized: return String(localized: "token 不对，已停止重试")
             }
         }
     }
@@ -89,6 +89,8 @@ final class GatewayClient: ObservableObject {
     var helloASR: (() -> String?)?
     /// `hello.tts` 带什么（2026-10-21）：返回 `"client"` = 想用手机本机播报。每次开连接都现问一次。
     var helloTTS: (() -> String?)?
+    /// `hello.lang` 带什么（2026-11-28）：`"zh"` / `"en"`。每次开连接都现问一次（设置页可能刚换过）。
+    var helloLang: (() -> String?)?
 
     private var url: URL?
     private var token: String = ""
@@ -288,7 +290,8 @@ final class GatewayClient: ObservableObject {
             openReport: openReportTask,
             platform: ClientPlatform.current,
             asr: helloASR?(),
-            tts: helloTTS?()
+            tts: helloTTS?(),
+            lang: helloLang?()
         ))
         if let task = openReportTask {
             // **不在这里清**，理由见 `openReportTask` 的注释。
@@ -596,13 +599,13 @@ extension GatewayClient.Status {
         case .connected:
             return nil
         case .idle, .connecting:
-            return "未连接网关 \(gatewayURL)"
+            return String(localized: "未连接网关 \(gatewayURL)")
         case .waiting(let attempt, _):
-            return "未连接网关 \(gatewayURL)，第 \(attempt) 次重连"
+            return String(localized: "未连接网关 \(gatewayURL)，第 \(attempt) 次重连")
         case .failed(let message):
-            return "未连接网关 \(gatewayURL)：\(message)"
+            return String(localized: "未连接网关 \(gatewayURL)：\(message)")
         case .unauthorized:
-            return "网关拒绝了 token（配对已失效），已停止重试"
+            return String(localized: "网关拒绝了 token（配对已失效），已停止重试")
         }
     }
 }

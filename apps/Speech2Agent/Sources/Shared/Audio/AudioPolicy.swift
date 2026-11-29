@@ -1328,7 +1328,7 @@ struct TalkTally: Equatable {
 
     /// 峰值换成 dBFS 的文字（满幅 = 0 dBFS）。全 0 写「全是 0」，负无穷没人看得懂。
     static func dbfsText(_ peak: Int) -> String {
-        guard peak > 0 else { return "全是 0" }
+        guard peak > 0 else { return String(localized: "全是 0") }
         // 取整成 Int 再打：`%.0f` 会把 -0.4 打成「-0」。
         let db = Int((20 * log10(Double(min(peak, 32767)) / 32767)).rounded())
         return "\(db) dBFS"
@@ -1342,9 +1342,9 @@ struct TalkTally: Equatable {
     /// 会话页上那行小字：「已送出 123 帧 · 此刻 -62 dBFS」。静音时回落到
     /// 底噪，说话时跳起来；这 300ms 一块都没来就直说。
     func liveMeterText(now: TimeInterval) -> String {
-        guard frames > 0 else { return "已送出 0 帧" }
-        guard let live = livePeak(now: now) else { return "已送出 \(frames) 帧 · 此刻没有音频进来" }
-        return "已送出 \(frames) 帧 · 此刻 \(Self.dbfsText(live))"
+        guard frames > 0 else { return String(localized: "已送出 0 帧") }
+        guard let live = livePeak(now: now) else { return String(localized: "已送出 \(String(frames)) 帧 · 此刻没有音频进来") }
+        return String(localized: "已送出 \(String(frames)) 帧 · 此刻 \(Self.dbfsText(live))")
     }
 
     /// 松开时打的那一行。

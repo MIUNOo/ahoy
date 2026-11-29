@@ -48,9 +48,9 @@ struct GatewayPeer: Identifiable, Equatable, Sendable {
     /// 就只报分钟，超过一小时就报小时+分钟。
     var durationLabel: String {
         let seconds = max(0, connectedSeconds)
-        if seconds < 60 { return "\(seconds) 秒" }
-        if seconds < 3600 { return "\(seconds / 60) 分" }
-        return "\(seconds / 3600) 小时 \(seconds % 3600 / 60) 分"
+        if seconds < 60 { return String(localized: "\(seconds) 秒") }
+        if seconds < 3600 { return String(localized: "\(seconds / 60) 分") }
+        return String(localized: "\(seconds / 3600) 小时 \(seconds % 3600 / 60) 分")
     }
 
     /// 对端是不是本机回环地址。`peer` 形如 `127.0.0.1:55123` / `::1:55123`。
@@ -187,7 +187,7 @@ struct GatewayStatus: Equatable, Sendable {
     }
 
     var summary: String {
-        count == 0 ? "没有客户端连着" : "\(count) 个客户端连着"
+        count == 0 ? String(localized: "没有客户端连着") : String(localized: "\(count) 个客户端连着")
     }
 
     /// 手机那几条连接。
@@ -200,7 +200,7 @@ struct GatewayStatus: Equatable, Sendable {
         guard let longest = phones.max(by: { $0.connectedSeconds < $1.connectedSeconds }) else {
             return nil
         }
-        return "iPhone 已连上 · \(longest.durationLabel)"
+        return String(localized: "iPhone 已连上 · \(longest.durationLabel)")
     }
 }
 
@@ -212,9 +212,9 @@ enum AttentionSummary {
         let waiting = live.filter(\.needsDecision).count
         let unread = live.reduce(0) { $0 + max(0, $1.unreadReports) }
         var lines: [String] = []
-        if waiting > 0 { lines.append("\(waiting) 个会话等你批准") }
+        if waiting > 0 { lines.append(String(localized: "\(waiting) 个会话等你批准")) }
         // 「没听」→「没看」（2026-10-05）：会话页上看到文字也算读过了。
-        if unread > 0 { lines.append("\(unread) 条汇报还没看") }
+        if unread > 0 { lines.append(String(localized: "\(unread) 条汇报还没看")) }
         return lines
     }
 
@@ -256,9 +256,52 @@ struct GatewayConsole: Equatable {
 
         var label: String {
             switch self {
-            case .start: return "启动"
-            case .stop: return "停止"
-            case .restart: return "重启"
+            case .start: return String(localized: "启动")
+            case .stop: return String(localized: "停止")
+            case .restart: return String(localized: "重启")
+            }
+        }
+
+        /// 拼句子用的几句（2026-11-28）：英文的动词要跟着句子变形，整句各写一份，不拿 `label` 拼。
+        /// 中文和以前逐字一样。
+        func failedText(exitCode: Int32) -> String {
+            switch self {
+            case .start: return String(localized: "启动失败（退出码 \(exitCode)）")
+            case .stop: return String(localized: "停止失败（退出码 \(exitCode)）")
+            case .restart: return String(localized: "重启失败（退出码 \(exitCode)）")
+            }
+        }
+
+        var actingNote: String {
+            switch self {
+            case .start: return String(localized: "网关启动中，稍等")
+            case .stop: return String(localized: "网关停止中，稍等")
+            case .restart: return String(localized: "网关重启中，稍等")
+            }
+        }
+
+        var reconnectingNote: String {
+            switch self {
+            case .start: return String(localized: "网关已启动，正在重新连接…")
+            case .stop: return String(localized: "网关已停止，正在重新连接…")
+            case .restart: return String(localized: "网关已重启，正在重新连接…")
+            }
+        }
+
+        var gaveUpText: String {
+            switch self {
+            case .start: return String(localized: "启动之后一直没能重新连上网关，检查设置页的地址和 token")
+            case .stop: return String(localized: "停止之后一直没能重新连上网关，检查设置页的地址和 token")
+            case .restart: return String(localized: "重启之后一直没能重新连上网关，检查设置页的地址和 token")
+            }
+        }
+
+        /// 远程服务（iroh）那一行的失败说明。
+        func remoteFailedText(exitCode: Int32) -> String {
+            switch self {
+            case .start: return String(localized: "远程服务启动失败（退出码 \(exitCode)）")
+            case .stop: return String(localized: "远程服务停止失败（退出码 \(exitCode)）")
+            case .restart: return String(localized: "远程服务重启失败（退出码 \(exitCode)）")
             }
         }
     }
@@ -367,7 +410,7 @@ struct GatewayConsole: Equatable {
             phase = .idle
             confirmingSince = nil
             epoch += 1
-            failure = "关闭之后 \(Int(Self.stopConfirmSeconds)) 秒网关还在运行，没能关掉。日志在 ~/Library/Logs/speech2agent/"
+            failure = String(localized: "关闭之后 \(Int(Self.stopConfirmSeconds)) 秒网关还在运行，没能关掉。日志在 ~/Library/Logs/speech2agent/")
             return true
         case .acting, .waitingForReconnect:
             return false
@@ -391,11 +434,11 @@ struct GatewayConsole: Equatable {
         epoch += 1
         guard exitCode == 0 else {
             phase = .idle
-            var text = "\(action.label)失败（退出码 \(exitCode)）"
+            var text = action.failedText(exitCode: exitCode)
             if let detail = detail?.trimmingCharacters(in: .whitespacesAndNewlines), !detail.isEmpty {
-                text += "：\(detail)"
+                text += String(localized: "：\(detail)")
             }
-            failure = text + "。日志在 ~/Library/Logs/speech2agent/"
+            failure = text + String(localized: "。日志在 ~/Library/Logs/speech2agent/")
             return
         }
         failure = nil
@@ -449,7 +492,7 @@ struct GatewayConsole: Equatable {
     mutating func gaveUpWaiting() {
         guard case .waitingForReconnect(let action) = phase else { return }
         phase = .idle
-        failure = "\(action.label)之后一直没能重新连上网关，检查设置页的地址和 token"
+        failure = action.gaveUpText
     }
 
     var isIdle: Bool { phase == .idle }
@@ -466,9 +509,9 @@ struct GatewayConsole: Equatable {
     var note: String? {
         switch phase {
         case .idle: return nil
-        case .acting(let action): return "网关\(action.label)中，稍等"
-        case .waitingForReconnect(let action): return "网关已\(action.label)，正在重新连接…"
-        case .confirmingStop: return "网关停止中，稍等"
+        case .acting(let action): return action.actingNote
+        case .waitingForReconnect(let action): return action.reconnectingNote
+        case .confirmingStop: return String(localized: "网关停止中，稍等")
         }
     }
 
@@ -476,9 +519,9 @@ struct GatewayConsole: Equatable {
     var statusLabel: String {
         if let note { return note }
         switch run {
-        case .unknown: return "网关：查询中…"
-        case .running: return "网关：运行中"
-        case .stopped: return "网关：已停止"
+        case .unknown: return String(localized: "网关：查询中…")
+        case .running: return String(localized: "网关：运行中")
+        case .stopped: return String(localized: "网关：已停止")
         }
     }
 
@@ -503,14 +546,14 @@ struct GatewayConsole: Equatable {
         switch phase {
         case .acting(let action):
             switch action {
-            case .start: return .busy("正在开…")
-            case .stop: return .busy("正在关…")
-            case .restart: return .busy("重启中…")
+            case .start: return .busy(String(localized: "正在开…"))
+            case .stop: return .busy(String(localized: "正在关…"))
+            case .restart: return .busy(String(localized: "重启中…"))
             }
         case .waitingForReconnect:
-            return .busy("已开，正在连上…")
+            return .busy(String(localized: "已开，正在连上…"))
         case .confirmingStop:
-            return .busy("正在关…")
+            return .busy(String(localized: "正在关…"))
         case .idle:
             switch run {
             case .unknown: return .unknown
@@ -523,9 +566,9 @@ struct GatewayConsole: Equatable {
     /// 开关旁边那句人话。**把关掉的代价写在开关旁边。**
     var switchSentence: String {
         switch switchState {
-        case .unknown: return "查询中…"
-        case .on: return "运行中 · 手机和回拨都靠它"
-        case .off: return "已关闭 · 手机连不上，干完活也不会回拨"
+        case .unknown: return String(localized: "查询中…")
+        case .on: return String(localized: "运行中 · 手机和回拨都靠它")
+        case .off: return String(localized: "已关闭 · 手机连不上，干完活也不会回拨")
         case .busy(let text): return text
         }
     }

@@ -132,7 +132,7 @@ struct ClientUtteranceTracker {
         var endpointAudio: Double?
 
         var text: String {
-            (segments.joined() + volatile).trimmingCharacters(in: .whitespacesAndNewlines)
+            ClientUtteranceTracker.join(segments + [volatile]).trimmingCharacters(in: .whitespacesAndNewlines)
         }
     }
 
@@ -374,6 +374,31 @@ struct ClientUtteranceTracker {
     }
 
     private static func ms(_ seconds: Double) -> Int { Int((seconds * 1000).rounded()) }
+
+    /// 几段识别结果接成一句（2026-11-28，英文）：中文段之间直接接（老样子）；两头都是
+    /// 拉丁字母 / 数字、中间又没有空白时补一个空格——不然英文的两段会粘成「fileand」。
+    /// 后一段以标点开头（`.`、`,`、`'s`……）不补。
+    static func join(_ parts: [String]) -> String {
+        var result = ""
+        for part in parts where !part.isEmpty {
+            if let last = result.unicodeScalars.last, let first = part.unicodeScalars.first,
+               !CharacterSet.whitespacesAndNewlines.contains(last),
+               !CharacterSet.whitespacesAndNewlines.contains(first),
+               isLatinWordEnd(last), isLatinWordStart(first) {
+                result += " "
+            }
+            result += part
+        }
+        return result
+    }
+
+    private static func isLatinWordEnd(_ s: Unicode.Scalar) -> Bool {
+        s.isASCII && (CharacterSet.alphanumerics.contains(s) || ".,!?;:)\"".unicodeScalars.contains(s))
+    }
+
+    private static func isLatinWordStart(_ s: Unicode.Scalar) -> Bool {
+        s.isASCII && CharacterSet.alphanumerics.contains(s)
+    }
 
     /// 识别器的字收拾一下：首尾空白去掉，中文标点前面的空格去掉（实测会出
     /// 「有哪些文件 ，然后」这种）。英文词之间的空格不动。

@@ -45,9 +45,10 @@ final class LocalSpeech: NSObject, ObservableObject {
 
     private let synthesizer = AVSpeechSynthesizer()
 
-    /// 中文。不指定的话系统会按 App 的首选语言猜，中英混排的行上经常猜成
-    /// 英文，读出来是一串字母。
-    private static let voiceLanguage = "zh-CN"
+    /// 念哪门语言（2026-11-28）：跟着 App 的语音语言走。不指定的话系统会按 App 的首选语言猜，
+    /// 中英混排的行上经常猜成英文，读出来是一串字母——所以中文照旧钉 zh-CN；英文时
+    /// 带汉字的行仍用 zh-CN（`LocalSpeechVoice.languageCode`）。
+    var language: AppLanguage = .zh
 
     override init() {
         super.init()
@@ -90,12 +91,13 @@ final class LocalSpeech: NSObject, ObservableObject {
             // 的开头叠在一起。
             halt()
             let utterance = AVSpeechUtterance(string: trimmed)
-            utterance.voice = AVSpeechSynthesisVoice(language: Self.voiceLanguage)
+            let voiceLanguage = LocalSpeechVoice.languageCode(for: trimmed, appLanguage: language)
+            utterance.voice = AVSpeechSynthesisVoice(language: voiceLanguage)
             // id 借道 `AVSpeechUtterance` 带到回调里：`didFinish` 只给
             // utterance，不给我们自己的行号，不带的话回调认不出是哪一条念完了。
             utteranceIDs[ObjectIdentifier(utterance)] = target
             synthesizer.speak(utterance)
-            AppLog.info("本地朗读开始 \(target)（\(trimmed.count) 字，\(Self.voiceLanguage)）")
+            AppLog.info("本地朗读开始 \(target)（\(trimmed.count) 字，\(voiceLanguage)）")
         case .nothing:
             break
         }

@@ -99,8 +99,8 @@ struct TranscriptRowView: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(!line.isExpandable)
-                .accessibilityLabel("\(isError ? "出错" : "结果") \(line.toolName)：\(line.text)")
-                .accessibilityHint(line.isExpandable ? (expanded ? "收起全文" : "展开全文") : "")
+                .accessibilityLabel(isError ? "出错 \(line.toolName)：\(line.text)" : "结果 \(line.toolName)：\(line.text)")
+                .accessibilityHint(line.isExpandable ? (expanded ? String(localized: "收起全文") : String(localized: "展开全文")) : "")
                 if expanded {
                     Text(linkified(line.detail))
                         .font(.system(.caption, design: .monospaced))
@@ -145,7 +145,7 @@ struct TranscriptRowView: View {
             if let sessionID {
                 VStack(alignment: .leading, spacing: Theme.Space.xxs) {
                     UserImagesRow(sessionID: sessionID, refs: line.images, leading: Theme.Space.l,
-                                  accessibilityText: "agent 发来的图片，点开看大图",
+                                  accessibilityText: String(localized: "agent 发来的图片，点开看大图"),
                                   onOpen: onOpenImage)
                     if !line.text.isEmpty {
                         Text(linkified(line.text))

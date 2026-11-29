@@ -14,6 +14,9 @@ options:
     # 17.5（2026-10-30）：iroh-ffi 1.2.0 的最低要求（远程连接，见下面 packages）。
     iOS: "17.5"
   createIntermediateGroups: true
+  # 界面字（2026-11-28，英文支持）：源语言是中文（`Sources/Shared/Resources/Localizable.xcstrings`
+  # 的 sourceLanguage = zh-Hans），另有一份 en。约定写在 `Protocol/AppLanguage.swift` 文件头。
+  developmentLanguage: zh-Hans
   # 生成的工程不带 scheme 里的 test action 之外的花活，保持最小。
   generateEmptyDirectories: false
 
@@ -39,6 +42,10 @@ settings:
     # tint、选中态），浅 / 深两套；AppIcon 现在是空的占位，图标做好了直接往里放图。
     ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
     ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+    # 字符串表（2026-11-28）：编的时候把 `Text("…")` / `String(localized:)` 里的键抽出来
+    # （.stringsdata），Xcode 据此同步 `Localizable.xcstrings`。
+    LOCALIZATION_PREFERS_STRING_CATALOGS: YES
+    SWIFT_EMIT_LOC_STRINGS: YES
 
 targets:
   # ── macOS：本次里程碑真正跑起来的那个 ──────────────────
@@ -54,6 +61,12 @@ targets:
     info:
       path: Sources/macOS/Info.plist
       properties:
+        # 2026-11-28：系统语言既不是中文也不是英文（法语、日语……）时落到英文，而不是源语言中文；
+        # 中文系统照旧中文。权限说明的英文在 `Resources/InfoPlist.xcstrings`。
+        CFBundleDevelopmentRegion: en
+        CFBundleLocalizations:
+          - zh-Hans
+          - en
         CFBundleDisplayName: Ahoy
         CFBundleName: Ahoy
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
@@ -113,6 +126,12 @@ targets:
     info:
       path: Sources/iOS/Info.plist
       properties:
+        # 2026-11-28：系统语言既不是中文也不是英文（法语、日语……）时落到英文，而不是源语言中文；
+        # 中文系统照旧中文。权限说明的英文在 `Resources/InfoPlist.xcstrings`。
+        CFBundleDevelopmentRegion: en
+        CFBundleLocalizations:
+          - zh-Hans
+          - en
         CFBundleDisplayName: Ahoy
         CFBundleName: Ahoy
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
@@ -271,6 +290,10 @@ schemes:
       targets:
         Speech2Agent: all
     test:
+      # 老测试断言中文（2026-11-28）：测试一律在中文环境跑；英文另用 `-testLanguage en` 跑一遍，
+      # 看哪些断言是「设计上就只对中文」。
+      language: zh-Hans
+      region: CN
       targets:
         - Speech2AgentTests
   Speech2Agent-iOS:

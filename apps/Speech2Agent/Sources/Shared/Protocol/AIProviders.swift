@@ -116,24 +116,24 @@ struct ProviderConfig: Equatable, Identifiable, Sendable {
     /// **不显示 Key 的任何一截**：这一页拿不到 Key（task-server 不回），也不该拿。
     var statusText: String {
         if let local {
-            if local.login.isRunning { return "浏览器里登录中…" }
+            if local.login.isRunning { return String(localized: "浏览器里登录中…") }
             switch local.state {
-            case .connected: return "✓ 已连接"
-            case .missing: return "未安装"
-            case .unknown: return "已安装"
+            case .connected: return String(localized: "✓ 已连接")
+            case .missing: return String(localized: "未安装")
+            case .unknown: return String(localized: "已安装")
             case .loggedOut:
                 // Codex 没登录但填了 Key：照样能用。
-                return isCodex && configured ? "sk-••••" : "未登录"
+                return isCodex && configured ? "sk-••••" : String(localized: "未登录")
             }
         }
         if isCodex {
-            if codexLoggedIn { return "本机登录 ✓" }
+            if codexLoggedIn { return String(localized: "本机登录 ✓") }
             if configured { return "sk-••••" }
-            return login == "missing" ? "未安装" : "未登录"
+            return login == "missing" ? String(localized: "未安装") : String(localized: "未登录")
         }
-        if !needsKey { return "本机登录" }
-        if isCustom && baseURL.isEmpty { return "地址+Key" }
-        return configured ? "sk-••••" : "未填"
+        if !needsKey { return String(localized: "本机登录") }
+        if isCustom && baseURL.isEmpty { return String(localized: "地址+Key") }
+        return configured ? "sk-••••" : String(localized: "未填")
     }
 
     /// 本机登录那两行右边的按钮（2026-11-15）。没有 local（老 task-server）= nil，按老规矩。
@@ -157,10 +157,10 @@ struct ProviderConfig: Equatable, Identifiable, Sendable {
     /// 右边那个按钮上的字。
     var actionLabel: String {
         if let action = localAction { return action.label }
-        if isCodex { return configured ? "测试" : "填写" }
+        if isCodex { return configured ? String(localized: "测试") : String(localized: "填写") }
         if !needsKey { return "" }
-        if isCustom && !configured { return "添加" }
-        return configured ? "测试" : "填写"
+        if isCustom && !configured { return String(localized: "添加") }
+        return configured ? String(localized: "测试") : String(localized: "填写")
     }
 }
 
@@ -170,10 +170,10 @@ enum LocalAction: Equatable, Sendable {
 
     var label: String {
         switch self {
-        case .test: return "测试"
-        case .connect: return "连接"
-        case .cancel: return "取消"
-        case .redetect: return "重新检测"
+        case .test: return String(localized: "测试")
+        case .connect: return String(localized: "连接")
+        case .cancel: return String(localized: "取消")
+        case .redetect: return String(localized: "重新检测")
         }
     }
 }
@@ -242,9 +242,9 @@ struct LoginProgress: Equatable, Sendable {
     /// 登录结束后那一行底下的结论：(通没通, 一句中文)。进行中 / 没连过 = nil。
     var note: (ok: Bool, text: String)? {
         switch state {
-        case "succeeded": return (true, message.isEmpty ? "已连接" : message)
-        case "failed": return (false, message.isEmpty ? "登录没成功" : message)
-        case "cancelled": return (true, message.isEmpty ? "已取消" : message)
+        case "succeeded": return (true, message.isEmpty ? String(localized: "已连接") : message)
+        case "failed": return (false, message.isEmpty ? String(localized: "登录没成功") : message)
+        case "cancelled": return (true, message.isEmpty ? String(localized: "已取消") : message)
         default: return nil
         }
     }
@@ -306,9 +306,9 @@ enum ProviderKeychain {
 
         var message: String {
             switch self {
-            case .empty: return "Key 是空的"
-            case .tooLong: return "Key 太长了，检查一下是不是粘多了"
-            case .badCharacters: return "Key 里有不该有的字符（空格、引号、中文？），重新复制一次"
+            case .empty: return String(localized: "Key 是空的")
+            case .tooLong: return String(localized: "Key 太长了，检查一下是不是粘多了")
+            case .badCharacters: return String(localized: "Key 里有不该有的字符（空格、引号、中文？），重新复制一次")
             }
         }
     }
@@ -349,8 +349,8 @@ enum ProviderKeychain {
 /// 强度的中文名。服务端每一档都带了 `label`，这张表只在老服务端 / 没带时兜底。
 enum EffortNames {
     static let table: [String: String] = [
-        "none": "不思考", "minimal": "最低", "low": "低", "medium": "中",
-        "high": "高", "xhigh": "极高", "max": "最高", "ultra": "超高",
+        "none": String(localized: "不思考"), "minimal": String(localized: "最低"), "low": String(localized: "低"), "medium": String(localized: "中"),
+        "high": String(localized: "高"), "xhigh": String(localized: "极高"), "max": String(localized: "最高"), "ultra": String(localized: "超高"),
     ]
 
     static func label(_ id: String) -> String { table[id] ?? id }

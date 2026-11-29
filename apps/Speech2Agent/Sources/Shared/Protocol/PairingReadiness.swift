@@ -117,21 +117,21 @@ enum PairingReadiness {
         let token = env["WS_AUTH_TOKEN"] ?? ""
         guard !token.isEmpty else {
             return .blocked(
-                title: "网关没设连接密钥",
-                detail: "手机从外面连进来必须有 token。在仓库根目录跑：\n\(tokenCommand)\n然后在「更多」里重启网关，再点一次显示配对码。"
+                title: String(localized: "网关没设连接密钥"),
+                detail: String(localized: "手机从外面连进来必须有 token。在仓库根目录跑：\n\(tokenCommand)\n然后在「更多」里重启网关，再点一次显示配对码。")
             )
         }
         if let bind = env["WS_HOST"], isLoopback(bind) {
             return .blocked(
-                title: "网关只监听本机，手机连不上",
+                title: String(localized: "网关只监听本机，手机连不上"),
                 // 删掉这一行也行：代码默认 0.0.0.0，局域网和 Tailscale 两边都进得来（2026-10-25，D9）。
-                detail: "把 .env 里的 WS_HOST=\(bind) 改成 WS_HOST=0.0.0.0（或删掉这一行，代码默认就是 0.0.0.0），再在「更多」里重启网关。"
+                detail: String(localized: "把 .env 里的 WS_HOST=\(bind) 改成 WS_HOST=0.0.0.0（或删掉这一行，代码默认就是 0.0.0.0），再在「更多」里重启网关。")
             )
         }
         let port: Int
         if let raw = env["WS_PORT"], !raw.isEmpty {
             guard let value = Int(raw), (1...65535).contains(value) else {
-                return .blocked(title: ".env 里的 WS_PORT 不对", detail: "现在是 \(raw)，应该是一个端口号，比如 8092。")
+                return .blocked(title: String(localized: ".env 里的 WS_PORT 不对"), detail: String(localized: "现在是 \(raw)，应该是一个端口号，比如 8092。"))
             }
             port = value
         } else {
@@ -142,7 +142,7 @@ enum PairingReadiness {
         if appToken != token {
             // 顺手把 Mac 自己连不上的原因也抓出来：设置页那个 token 是手填的
             // 副本，可能是旧的；`.env` 才是网关真正在比对的那份。
-            notes.append("Mac app 自己设置页里的 token 和 .env 不一样，Mac 这边会连不上网关。")
+            notes.append(String(localized: "Mac app 自己设置页里的 token 和 .env 不一样，Mac 这边会连不上网关。"))
         }
 
         let irohID = iroh.endpointID
@@ -164,9 +164,9 @@ enum PairingReadiness {
         // 码下面写明「只在同一个 Wi-Fi 下能用」和怎么换成在外面也能用的码。
         guard let lanIP = LANAddress.primaryIPv4(lan.interfaces, primaryInterface: lan.primaryInterface) else {
             return .blocked(
-                title: "\(why.title)，这台 Mac 也没连局域网",
-                detail: "Mac 现在没有局域网地址（Wi-Fi、网线都没连上），同一个 Wi-Fi 下的码也出不了。"
-                    + "连上和 iPhone 同一个 Wi-Fi 再点一次显示配对码；要在外面也能用，\(why.fix)"
+                title: String(localized: "\(why.title)，这台 Mac 也没连局域网"),
+                detail: String(localized: "Mac 现在没有局域网地址（Wi-Fi、网线都没连上），同一个 Wi-Fi 下的码也出不了。")
+                    + String(localized: "连上和 iPhone 同一个 Wi-Fi 再点一次显示配对码；要在外面也能用，\(why.fix)")
             )
         }
         var host = LANAddress.bonjourHost(localHostName: lan.localHostName) ?? lanIP.ipv4
@@ -176,9 +176,9 @@ enum PairingReadiness {
             // 绑的正好是这块网卡就照它写 IP；绑的是别处，局域网里的手机注定连不上。
             guard rawBind == lanIP.ipv4 else {
                 return .blocked(
-                    title: "网关只监听 \(rawBind)，同一个 Wi-Fi 下的手机连不上",
-                    detail: "\(why.title)，只能出局域网码，可网关没在这台 Mac 的局域网地址 \(lanIP.ipv4) 上听。"
-                        + "把 .env 里的 WS_HOST 改成 0.0.0.0（或删掉这一行，代码默认就是 0.0.0.0），再在「更多」里重启网关。"
+                    title: String(localized: "网关只监听 \(rawBind)，同一个 Wi-Fi 下的手机连不上"),
+                    detail: String(localized: "\(why.title)，只能出局域网码，可网关没在这台 Mac 的局域网地址 \(lanIP.ipv4) 上听。")
+                        + String(localized: "把 .env 里的 WS_HOST 改成 0.0.0.0（或删掉这一行，代码默认就是 0.0.0.0），再在「更多」里重启网关。")
                 )
             }
             host = lanIP.ipv4
@@ -191,10 +191,10 @@ enum PairingReadiness {
                 fix = why.fix
             } else {
                 // 码里已经有 id：服务起来之后手机自己就走得通，不用重扫。
-                let rescan = irohID == nil ? "，再点一次显示配对码" : "（码不用重扫）"
-                fix = "在「…」菜单里启动远程服务\(rescan)；或者\(why.fix)"
+                let rescan = irohID == nil ? String(localized: "，再点一次显示配对码") : String(localized: "（码不用重扫）")
+                fix = String(localized: "在「…」菜单里启动远程服务\(rescan)；或者\(why.fix)")
             }
-            notes.insert("\(why.title)，这个码只在同一个 Wi-Fi 下能用（在家里）。要在外面也能用，\(fix)", at: 0)
+            notes.insert(String(localized: "\(why.title)，这个码只在同一个 Wi-Fi 下能用（在家里）。要在外面也能用，\(fix)"), at: 0)
         }
         return .ready(link(host), notes: notes)
     }
@@ -213,30 +213,30 @@ enum PairingReadiness {
     }
 
     static func tailnet(_ tailscale: TailscaleProbe) -> Tailnet {
-        let install = "先在 Mac 和 iPhone 上都装好 Tailscale、登录同一个账号，再点一次显示配对码。"
+        let install = String(localized: "先在 Mac 和 iPhone 上都装好 Tailscale、登录同一个账号，再点一次显示配对码。")
         switch tailscale {
         case .notInstalled:
-            return .unavailable(TailnetGap(title: "没装 Tailscale", fix: install))
+            return .unavailable(TailnetGap(title: String(localized: "没装 Tailscale"), fix: install))
         case .failed(let why):
-            return .unavailable(TailnetGap(title: "读不到 Tailscale 的状态", fix: "先看看 Tailscale 怎么了（\(why)），好了再点一次显示配对码。"))
+            return .unavailable(TailnetGap(title: String(localized: "读不到 Tailscale 的状态"), fix: String(localized: "先看看 Tailscale 怎么了（\(why)），好了再点一次显示配对码。")))
         case .status(let me):
             guard me.backendState == "Running" else {
-                let state = me.backendState.isEmpty ? "未知" : me.backendState
+                let state = me.backendState.isEmpty ? String(localized: "未知") : me.backendState
                 return .unavailable(TailnetGap(
-                    title: "Tailscale 没开",
-                    fix: "先在菜单栏打开 Tailscale 并登录（现在是 \(state)），再点一次显示配对码。"
+                    title: String(localized: "Tailscale 没开"),
+                    fix: String(localized: "先在菜单栏打开 Tailscale 并登录（现在是 \(state)），再点一次显示配对码。")
                 ))
             }
             guard PairingLink.hostKind(me.dnsName) == .tailnet else {
                 return .unavailable(TailnetGap(
-                    title: "拿不到这台 Mac 的 Tailscale 名字",
-                    fix: "Tailscale 报的名字是「\(me.dnsName)」，不是 *.ts.net 形式，先在 Tailscale 里看看这台 Mac 的设置。"
+                    title: String(localized: "拿不到这台 Mac 的 Tailscale 名字"),
+                    fix: String(localized: "Tailscale 报的名字是「\(me.dnsName)」，不是 *.ts.net 形式，先在 Tailscale 里看看这台 Mac 的设置。")
                 ))
             }
             guard me.magicDNSEnabled else {
                 return .unavailable(TailnetGap(
-                    title: "Tailscale 的 MagicDNS 没开",
-                    fix: "去 Tailscale 管理后台的 DNS 页打开 MagicDNS，再点一次显示配对码。"
+                    title: String(localized: "Tailscale 的 MagicDNS 没开"),
+                    fix: String(localized: "去 Tailscale 管理后台的 DNS 页打开 MagicDNS，再点一次显示配对码。")
                 ))
             }
             return .ready(me.dnsName)
@@ -254,7 +254,7 @@ enum PairingReadiness {
         var port = defaultPort
         if let raw = env["WS_PORT"], !raw.isEmpty {
             guard let value = Int(raw), (1...65535).contains(value) else {
-                return .unavailable(".env 里的 WS_PORT 不对")
+                return .unavailable(String(localized: ".env 里的 WS_PORT 不对"))
             }
             port = value
         }
@@ -266,7 +266,7 @@ enum PairingReadiness {
             why = gap
         }
         guard let ip = LANAddress.primaryIPv4(lan.interfaces, primaryInterface: lan.primaryInterface) else {
-            return .unavailable("\(why.title)，也没连局域网")
+            return .unavailable(String(localized: "\(why.title)，也没连局域网"))
         }
         return .lan("\(LANAddress.bonjourHost(localHostName: lan.localHostName) ?? ip.ipv4):\(port)")
     }

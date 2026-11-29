@@ -16,8 +16,8 @@ enum RecognitionChoice: String, CaseIterable, Sendable {
 
     var label: String {
         switch self {
-        case .onDevice: return "手机本机"
-        case .volcano: return "火山（Mac）"
+        case .onDevice: return String(localized: "手机本机")
+        case .volcano: return String(localized: "火山（Mac）")
         }
     }
 
@@ -43,13 +43,19 @@ enum OnDeviceFallback: Equatable, Sendable {
 
     var reason: String {
         switch self {
-        case .systemTooOld: return "系统低于 iOS 26"
-        case .deviceUnsupported: return "这台设备不支持系统的本机识别"
-        case .localeUnsupported: return "系统的本机识别不支持中文（zh-CN）"
-        case .assetsUnavailable(let why): return "中文模型装不上：\(why)"
-        case .engineFailed(let why): return "识别引擎出错：\(why)"
-        case .gatewayTooOld: return "Mac 上的网关是旧版本，不认本机识别（重启网关）"
-        case .notOnThisPlatform: return "Mac 上只用火山"
+        case .systemTooOld: return String(localized: "系统低于 iOS 26")
+        case .deviceUnsupported: return String(localized: "这台设备不支持系统的本机识别")
+        case .localeUnsupported:
+            return VoiceLanguageHint.current == .en
+                ? String(localized: "系统的本机识别不支持英文（en-US）")
+                : String(localized: "系统的本机识别不支持中文（zh-CN）")
+        case .assetsUnavailable(let why):
+            return VoiceLanguageHint.current == .en
+                ? String(localized: "英文模型装不上：\(why)")
+                : String(localized: "中文模型装不上：\(why)")
+        case .engineFailed(let why): return String(localized: "识别引擎出错：\(why)")
+        case .gatewayTooOld: return String(localized: "Mac 上的网关是旧版本，不认本机识别（重启网关）")
+        case .notOnThisPlatform: return String(localized: "Mac 上只用火山")
         }
     }
 
@@ -111,14 +117,15 @@ enum RecognitionSelector {
             switch gatewaySupportsClientASR {
             case true?: return .onDevice
             case false?: return .volcano(reason: OnDeviceFallback.gatewayTooOld.reason)
-            case nil: return .volcano(reason: "还没连上 Mac 的网关")
+            case nil: return .volcano(reason: String(localized: "还没连上 Mac 的网关"))
             }
         case .unavailable(let why):
             return .volcano(reason: why.reason)
         case .idle, .checking:
-            return .volcano(reason: "本机识别还在准备")
+            return .volcano(reason: String(localized: "本机识别还在准备"))
         case .downloading:
-            return .volcano(reason: "中文模型还在下载")
+            return .volcano(reason: VoiceLanguageHint.current == .en
+                ? String(localized: "英文模型还在下载") : String(localized: "中文模型还在下载"))
         }
     }
 
@@ -136,23 +143,27 @@ enum RecognitionSelector {
         gatewaySupportsClientASR: Bool?,
         active: Bool
     ) -> String {
-        guard choice == .onDevice else { return "用火山识别（音频送到 Mac）" }
+        guard choice == .onDevice else { return String(localized: "用火山识别（音频送到 Mac）") }
         switch status {
         case .idle, .checking:
-            return "正在检查本机识别…"
+            return String(localized: "正在检查本机识别…")
         case .downloading(let fraction):
+            let english = VoiceLanguageHint.current == .en
             if let fraction {
-                return "正在下载中文模型 \(Int((max(0, min(1, fraction)) * 100).rounded()))%"
+                let percent = Int((max(0, min(1, fraction)) * 100).rounded())
+                return english
+                    ? String(localized: "正在下载英文模型 \(percent)%")
+                    : String(localized: "正在下载中文模型 \(percent)%")
             }
-            return "正在下载中文模型…"
+            return english ? String(localized: "正在下载英文模型…") : String(localized: "正在下载中文模型…")
         case .ready:
-            if active { return "本机识别就绪" }
+            if active { return String(localized: "本机识别就绪") }
             switch gatewaySupportsClientASR {
-            case false?: return "不可用，已改用火山：\(OnDeviceFallback.gatewayTooOld.reason)"
-            case true?, nil: return "本机识别就绪（等连上网关就切过去）"
+            case false?: return String(localized: "不可用，已改用火山：\(OnDeviceFallback.gatewayTooOld.reason)")
+            case true?, nil: return String(localized: "本机识别就绪（等连上网关就切过去）")
             }
         case .unavailable(let why):
-            return "不可用，已改用火山：\(why.reason)"
+            return String(localized: "不可用，已改用火山：\(why.reason)")
         }
     }
 }
@@ -201,4 +212,12 @@ enum CodingVocabulary {
         "README", "pytest", "npm", "pip", "Xcode", "Swift", "Python", "TypeScript", "JSON",
         "API", "bug", "issue", "log", "测试", "提交", "回滚", "重构", "部署",
     ]
+
+    /// 这门语言用的词表（2026-11-28）：英文去掉中文那几个词。
+    static func terms(for language: AppLanguage) -> [String] {
+        switch language {
+        case .zh: return terms
+        case .en: return terms.filter { !LocalSpeechVoice.containsHan($0) }
+        }
+    }
 }

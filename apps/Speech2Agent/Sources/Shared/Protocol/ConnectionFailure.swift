@@ -83,13 +83,13 @@ enum ConnectionFailure: Equatable, Sendable {
     /// 卡片标题（粗体那一句）。
     var title: String {
         switch self {
-        case .macGatewayOff: return "Mac 端没开"
-        case .tailscaleOff: return "Tailscale 没开"
-        case .macNotFound: return "找不到 Mac"
-        case .macUnreachable: return "Mac 没响应"
-        case .unauthorized: return "配对已失效"
-        case .phoneOffline: return "手机没联网"
-        case .other: return "连不上 Mac"
+        case .macGatewayOff: return String(localized: "Mac 端没开")
+        case .tailscaleOff: return String(localized: "Tailscale 没开")
+        case .macNotFound: return String(localized: "找不到 Mac")
+        case .macUnreachable: return String(localized: "Mac 没响应")
+        case .unauthorized: return String(localized: "配对已失效")
+        case .phoneOffline: return String(localized: "手机没联网")
+        case .other: return String(localized: "连不上 Mac")
         }
     }
 
@@ -97,23 +97,23 @@ enum ConnectionFailure: Equatable, Sendable {
     func detail(macName: String) -> String {
         switch self {
         case .macGatewayOff:
-            return "在 Mac 菜单栏打开网关，打开后这里会自己连上。"
+            return String(localized: "在 Mac 菜单栏打开网关，打开后这里会自己连上。")
         case .tailscaleOff:
-            return "打开 iPhone 上的 Tailscale，连上之后这里会自己接上。"
+            return String(localized: "打开 iPhone 上的 Tailscale，连上之后这里会自己接上。")
         case .macNotFound:
             // 只有局域网地址会归到这一类（2026-10-25，D9）。最后半句是 iOS「本地网络」
             // 授权被拒时的样子——症状和不在同一个 Wi-Fi 下分不开，一起说。
-            return "这个配对码只能在同一个 Wi-Fi 下用：手机和 \(macName) 连的是同一个 Wi-Fi 吗？"
-                + "回到那个 Wi-Fi 这里会自己连上；要在外面也能用，Mac 和 iPhone 都装上 Tailscale 再重新配对。"
-                + "明明在同一个 Wi-Fi 下还连不上，看看「设置 › 隐私与安全性 › 本地网络」里 Ahoy 开着没有。"
+            return String(localized: "这个配对码只能在同一个 Wi-Fi 下用：手机和 \(macName) 连的是同一个 Wi-Fi 吗？")
+                + String(localized: "回到那个 Wi-Fi 这里会自己连上；要在外面也能用，Mac 和 iPhone 都装上 Tailscale 再重新配对。")
+                + String(localized: "明明在同一个 Wi-Fi 下还连不上，看看「设置 › 隐私与安全性 › 本地网络」里 Ahoy 开着没有。")
         case .macUnreachable:
-            return "\(macName) 可能睡着了、断网了，或 Mac 上的 Tailscale 没开。"
+            return String(localized: "\(macName) 可能睡着了、断网了，或 Mac 上的 Tailscale 没开。")
         case .unauthorized:
-            return "Mac 上的密钥换过了，在 Mac 菜单栏点「显示配对码」，重新扫一次。"
+            return String(localized: "Mac 上的密钥换过了，在 Mac 菜单栏点「显示配对码」，重新扫一次。")
         case .phoneOffline:
-            return "网络恢复后这里会自己连上。"
+            return String(localized: "网络恢复后这里会自己连上。")
         case .other(let why):
-            return why.isEmpty ? "正在重试。" : why
+            return why.isEmpty ? String(localized: "正在重试。") : why
         }
     }
 }
@@ -170,7 +170,7 @@ enum ConnectionCard: Equatable, Sendable {
 /// 和 `MuteAlarm` 同一个套路：只撤**我们断线时挂上的那一条**——横幅这期间被
 /// 别的错误（配额没了之类）顶掉的话，那条不归重连管。
 enum DisconnectBanner {
-    static let callDropped = "和 Mac 的连接断了，通话已挂断。"
+    static let callDropped = String(localized: "和 Mac 的连接断了，通话已挂断。")
 
     static func clearsOnReconnect(serverError: String?, raised: String?) -> Bool {
         guard let serverError, let raised else { return false }

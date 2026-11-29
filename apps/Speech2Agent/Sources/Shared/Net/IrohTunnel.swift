@@ -29,8 +29,8 @@ actor IrohTunnel {
 
         var description: String {
             switch self {
-            case .badEndpointID: return "配对码里的远程 id 不对"
-            case .timeout(let seconds): return "\(Int(seconds)) 秒没拨通"
+            case .badEndpointID: return String(localized: "配对码里的远程 id 不对")
+            case .timeout(let seconds): return String(localized: "\(Int(seconds)) 秒没拨通")
             }
         }
     }

@@ -34,6 +34,7 @@ struct SettingsView: View {
         // 大字号下的折行都交给系统。设置项和它们的行为一个没变。
         Form {
             connectionSection
+            languageSection
             #if os(iOS)
             Section {
                 Toggle("值班：退到后台也保持连接，能接回拨", isOn: $settings.onDuty)
@@ -165,6 +166,54 @@ struct SettingsView: View {
         #endif
     }
 
+    /// 语言（2026-11-28）：跟随系统 / 中文 / English。语音马上换；界面字下次启动换。
+    private var languageSection: some View {
+        Section {
+            Picker("语言", selection: $settings.languagePreference) {
+                Text("跟随系统").tag(AppLanguagePreference.system)
+                // 两门语言的名字各用自己的写法，不随界面翻译。
+                Text(verbatim: "中文").tag(AppLanguagePreference.zh)
+                Text(verbatim: "English").tag(AppLanguagePreference.en)
+            }
+        } header: {
+            Text("语言")
+        } footer: {
+            VStack(alignment: .leading, spacing: Theme.Space.xs) {
+                if settings.voiceLanguage != AppLanguage.ui {
+                    Text("界面文字重开 Ahoy 后换过来。")
+                        .foregroundStyle(StatusTone.waiting.color)
+                }
+                #if os(iOS)
+                Text("识别、播报和 agent 说的话马上换。英文要用手机本机识别和播报（下面两节选「手机本机」），第一次要下载系统的英文模型。")
+                #else
+                Text("Mac 上的按住说话走网关的火山语音，只会说中文；英文请在 iPhone 上用手机本机识别和播报。")
+                #endif
+            }
+        }
+    }
+
+    #if os(iOS)
+    /// 「更自然的声音」那段提示：按语音此刻的语言说去哪下载（界面可能还是上次的语言）。
+    private var voiceHint: String {
+        let standardOnly: String
+        let download: String
+        switch settings.voiceLanguage {
+        case .zh:
+            standardOnly = String(localized: "现在只有「标准」质量的中文语音，听着比较机械。")
+            download = String(localized: "更自然的声音：iPhone「设置 → 辅助功能 → 朗读内容 → 声音 → 中文」里下载「增强」或「高级」语音（几十到几百 MB），回来点「刷新语音列表」。")
+        case .en:
+            standardOnly = String(localized: "现在只有「标准」质量的英文语音，听着比较机械。")
+            download = String(localized: "更自然的声音：iPhone「设置 → 辅助功能 → 朗读内容 → 声音 → 英语」里下载「增强」或「高级」语音（几十到几百 MB），回来点「刷新语音列表」。")
+        }
+        return model.onlyStandardVoices ? standardOnly + (AppLanguage.ui == .en ? " " : "") + download : download
+    }
+
+    /// 系统语音的选择存两份（中文 / 英文），设置页只改此刻语言的那一份。
+    private var systemVoiceSelection: Binding<String> {
+        settings.voiceLanguage == .en ? $settings.systemVoiceIDEn : $settings.systemVoiceID
+    }
+    #endif
+
     /// 状态那一行：在用的时候绿字带勾。
     private func statusLine(_ text: String, active: Bool) -> some View {
         Label {
@@ -240,8 +289,12 @@ struct SettingsView: View {
     /// 系统语音：选哪个、语速、试听、去哪下载更好的。
     @ViewBuilder
     private var systemVoiceRows: some View {
-        Picker("系统语音", selection: $settings.systemVoiceID) {
-            Text("自动（\(model.activeSystemVoice?.label ?? "无")）").tag("")
+        Picker("系统语音", selection: systemVoiceSelection) {
+            if let voice = model.activeSystemVoice {
+                Text("自动（\(voice.label)）").tag("")
+            } else {
+                Text("自动（无）").tag("")
+            }
             ForEach(model.systemVoices) { voice in
                 Text(voice.label).tag(voice.id)
             }
@@ -258,8 +311,7 @@ struct SettingsView: View {
             Button("打开系统设置") { openSystemSettings() }
         }
         .buttonStyle(.bordered).controlSize(.small)
-        Text((model.onlyStandardVoices ? "现在只有「标准」质量的中文语音，听着比较机械。" : "")
-            + "更自然的声音：iPhone「设置 → 辅助功能 → 朗读内容 → 声音 → 中文」里下载「增强」或「高级」语音（几十到几百 MB），回来点「刷新语音列表」。")
+        Text(voiceHint)
             .footnoteStyle(model.onlyStandardVoices ? StatusTone.waiting.color : .secondary)
     }
 
@@ -293,13 +345,13 @@ struct SettingsView: View {
             Stepper(
                 settings.cloudDailyCap == 0
                     ? "每天火山直连不设上限"
-                    : "每天火山直连最多 \(settings.cloudDailyCap) 字",
+                    : "每天火山直连最多 \(String(settings.cloudDailyCap)) 字",
                 value: $settings.cloudDailyCap, in: 0...200_000, step: 1000
             )
         } header: {
             Text("火山（手机直连）")
         } footer: {
-            Text("今天已用 \(settings.cloudCapToday.used) 字。到了上限当天改用系统语音；固定句（问候、回执、确认）合成一次就存在手机上，之后不再花钱。key 只存在这台 iPhone 的钥匙串里，不写日志、不发给 Mac。")
+            Text("今天已用 \(String(settings.cloudCapToday.used)) 字。到了上限当天改用系统语音；固定句（问候、回执、确认）合成一次就存在手机上，之后不再花钱。key 只存在这台 iPhone 的钥匙串里，不写日志、不发给 Mac。")
         }
     }
 

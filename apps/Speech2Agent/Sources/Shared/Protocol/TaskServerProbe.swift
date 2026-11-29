@@ -76,24 +76,24 @@ struct TaskServerProbe: Equatable, Sendable {
 extension ServiceHealth {
     /// 「服务状态」里任务服务那一行。旧版直接在这一行说「需要重启才能用打断」。
     static func taskServer(_ probe: TaskServerProbe?) -> ServiceHealth {
-        guard let probe else { return ServiceHealth(tone: .unknown, label: "未知") }
+        guard let probe else { return ServiceHealth(tone: .unknown, label: String(localized: "未知")) }
         guard probe.reachable else {
-            return ServiceHealth(tone: .bad, label: "异常", detail: "没在跑，网关开着也派不了活")
+            return ServiceHealth(tone: .bad, label: String(localized: "异常"), detail: String(localized: "没在跑，网关开着也派不了活"))
         }
         if probe.needsRestart {
             return ServiceHealth(
                 tone: .bad,
-                label: "需要重启才能用打断",
-                detail: "在跑的是旧版本（没有打断接口）。点右上角「…」里的「重启任务服务」"
+                label: String(localized: "需要重启才能用打断"),
+                detail: String(localized: "在跑的是旧版本（没有打断接口）。点右上角「…」里的「重启任务服务」")
             )
         }
-        return ServiceHealth(tone: .ok, label: "正常")
+        return ServiceHealth(tone: .ok, label: String(localized: "正常"))
     }
 }
 
 /// 「…」菜单里的「重启任务服务」。
 enum TaskServerRestart {
-    static let menuLabel = "重启任务服务"
+    static let menuLabel = String(localized: "重启任务服务")
 
     /// 按下去之前要不要先问一句。nil = 不用问，直接重启。
     ///
@@ -102,13 +102,13 @@ enum TaskServerRestart {
     static func confirmation(for probe: TaskServerProbe?) -> String? {
         guard let probe, probe.reachable, probe.busy else { return nil }
         let count = max(probe.active, probe.runningSessions.count)
-        return "现在有 \(count) 个任务没做完。重启任务服务会把它们打断（记成「因服务重启中断」），需要的话之后再派一次。"
+        return String(localized: "现在有 \(count) 个任务没做完。重启任务服务会把它们打断（记成「因服务重启中断」），需要的话之后再派一次。")
     }
 
     /// 重启结果给人看的那句话。
     static func outcome(exitCode: Int32) -> String {
         exitCode == 0
-            ? "任务服务已重启"
-            : "重启任务服务失败（退出码 \(exitCode)），日志在 ~/Library/Logs/speech2agent/"
+            ? String(localized: "任务服务已重启")
+            : String(localized: "重启任务服务失败（退出码 \(exitCode)），日志在 ~/Library/Logs/speech2agent/")
     }
 }

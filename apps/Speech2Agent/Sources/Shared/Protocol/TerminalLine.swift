@@ -109,10 +109,10 @@ final class TerminalRenderer {
         case "permission_decision":
             let allow = p["allow"]?.boolValue ?? false
             return TerminalLine(id: event.seq, style: .decision(allow: allow),
-                                text: allow ? "已放行" : "已拒绝", ts: event.ts)
+                                text: allow ? String(localized: "已放行") : String(localized: "已拒绝"), ts: event.ts)
         case "result":
             let seconds = (p["duration_ms"]?.doubleValue ?? 0) / 1000
-            var text = String(format: "回合结束  %.0fs", seconds)
+            var text = String(format: String(localized: "回合结束  %.0fs"), seconds)
             if let cost = p["cost_usd"]?.doubleValue {
                 text += String(format: " · $%.2f", cost)
             }
@@ -149,7 +149,7 @@ final class TerminalRenderer {
     /// 发图工具的全名（`mcp__speech2agent__send_image_to_user`）太长、也不是人话，终端里那一行
     /// 换个说法。别的工具原样。
     static func displayToolName(_ name: String) -> String {
-        name == "mcp__speech2agent__send_image_to_user" ? "发图" : name
+        name == "mcp__speech2agent__send_image_to_user" ? String(localized: "发图") : name
     }
 
     /// 折成一行。工具结果动辄几千行，屏上要的是「它干了什么」。

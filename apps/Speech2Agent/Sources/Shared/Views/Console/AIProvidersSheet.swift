@@ -24,8 +24,8 @@ struct AIProvidersSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Space.l) {
-            SheetHeader(title: "AI 接口",
-                        detail: "新建会话时选用哪家的模型，会话一旦建好就固定在那家。Claude 和 Codex (GPT) 用这台 Mac 上登录的账号——没登录就点「连接」，在浏览器里登一下；各家兼容接口填 Key。批准、改动、发图照旧。Key 只存在这台 Mac 的钥匙串里，不会到手机上。")
+            SheetHeader(title: String(localized: "AI 接口"),
+                        detail: String(localized: "新建会话时选用哪家的模型，会话一旦建好就固定在那家。Claude 和 Codex (GPT) 用这台 Mac 上登录的账号——没登录就点「连接」，在浏览器里登一下；各家兼容接口填 Key。批准、改动、发图照旧。Key 只存在这台 Mac 的钥匙串里，不会到手机上。"))
 
             if let error = console.loadError {
                 Label(error, systemImage: "exclamationmark.triangle.fill")
@@ -137,7 +137,9 @@ struct AIProvidersSheet: View {
     /// 没找到命令行：官方安装命令 + 复制，装好点「重新检测」。**不替人装。**
     private func installHelp(_ row: ProviderConfig, _ local: LocalCLIStatus) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(local.problem.isEmpty ? "没找到 \(row.id == "codex" ? "Codex" : "Claude Code")，在终端里装一下（任选一条）：" : local.problem)
+            Text(local.problem.isEmpty
+                 ? String(localized: "没找到 \(row.id == "codex" ? "Codex" : "Claude Code")，在终端里装一下（任选一条）：")
+                 : local.problem)
                 .fixedSize(horizontal: false, vertical: true)
             ForEach(local.install, id: \.self) { command in
                 HStack(spacing: 6) {
@@ -231,21 +233,21 @@ struct AIProvidersSheet: View {
     private func editor(_ row: ProviderConfig) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             if row.isCustom {
-                field("名字") {
+                field(String(localized: "名字")) {
                     TextField("比如 公司网关", text: $nameDraft).textFieldStyle(.roundedBorder)
                 }
-                field("地址") {
+                field(String(localized: "地址")) {
                     TextField("https://example.com/anthropic", text: $urlDraft)
                         .textFieldStyle(.roundedBorder).font(.body.monospaced())
                 }
             }
             field("Key") {
-                SecureField(row.keyOptional ? "可选：OpenAI API Key；留空 = 用本机登录的账号"
-                            : (row.configured ? "已存在钥匙串里；留空 = 不改" : "粘贴 API Key"), text: $keyDraft)
+                SecureField(row.keyOptional ? String(localized: "可选：OpenAI API Key；留空 = 用本机登录的账号")
+                            : (row.configured ? String(localized: "已存在钥匙串里；留空 = 不改") : String(localized: "粘贴 API Key")), text: $keyDraft)
                     .textFieldStyle(.roundedBorder).font(.body.monospaced())
             }
-            field("模型") {
-                TextField(row.presetModel.isEmpty ? "模型名" : row.presetModel, text: $modelDraft)
+            field(String(localized: "模型")) {
+                TextField(row.presetModel.isEmpty ? String(localized: "模型名") : row.presetModel, text: $modelDraft)
                     .textFieldStyle(.roundedBorder).font(.body.monospaced())
                 // 2026-11-14：和新建会话页同一份列表（能在线拿就在线拿）。选了填进左边，也可以接着手改。
                 if let menu = console.modelMenus[row.id], !menu.models.isEmpty {
@@ -303,7 +305,7 @@ struct AIProvidersSheet: View {
 
     private func field<Content: View>(_ label: String, @ViewBuilder _ content: () -> Content) -> some View {
         HStack(spacing: 8) {
-            Text(label).font(.callout).foregroundStyle(.secondary).frame(width: 36, alignment: .leading)
+            Text(label).font(.callout).foregroundStyle(.secondary).frame(width: AppLanguage.ui == .en ? 60 : 36, alignment: .leading)
             content()
         }
     }

@@ -85,6 +85,7 @@ struct Speech2AgentApp: App {
                 .environmentObject(settings)
                 .environmentObject(model)
                 .environmentObject(navigation)
+                .environmentObject(model.accessWatcher)
         } label: {
             Image(systemName: menuBarIcon)
         }

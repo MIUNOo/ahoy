@@ -17,6 +17,7 @@ import SwiftUI
 struct MenuBarPanel: View {
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var navigation: MainNavigation
+    @EnvironmentObject private var accessWatcher: AccessRequestWatcher
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
@@ -31,6 +32,11 @@ struct MenuBarPanel: View {
             if let report = model.incomingReport {
                 Divider()
                 ringCard(report)
+            }
+            // 手机想在白名单之外的项目里工作（2026-11-28）：窗口关着时悬浮小窗弹过一次，这里一直留着直到处理。
+            ForEach(accessWatcher.pending) { request in
+                Divider()
+                AccessRequestCard(request: request, watcher: accessWatcher)
             }
             Divider()
             Button {

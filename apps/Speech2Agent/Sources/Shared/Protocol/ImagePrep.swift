@@ -32,8 +32,8 @@ enum ImagePrep {
 
         var message: String {
             switch self {
-            case .unreadable: return "这张图打不开（不是图片，或者格式不认识）"
-            case .tooLarge: return "这张图压缩之后还是太大，换一张试试"
+            case .unreadable: return String(localized: "这张图打不开（不是图片，或者格式不认识）")
+            case .tooLarge: return String(localized: "这张图压缩之后还是太大，换一张试试")
             }
         }
     }

@@ -91,7 +91,15 @@ final class AppModel: ObservableObject {
     /// 这条连接此刻在用本机识别（网关回了 `asr_mode client`）：手机不送音频，送字。
     @Published private(set) var clientASRActive = false
     /// 网关握手后报的能力（`capabilities` 帧）。nil = 还没报（老网关不报）。
-    @Published private(set) var gatewayCapabilities: Set<String>?
+    @Published private(set) var gatewayCapabilities: Set<String>? {
+        didSet {
+            // 选项目（2026-11-28）：网关报了才显示选择器。只在「报过」时更新，断线（nil）不动它，
+            // 免得重连的几秒里新会话页在选择器和文本框之间来回跳。
+            if let supported = GatewayProjectsCapability.supports(gatewayCapabilities) {
+                projectStore.mutate { $0.supported = supported }
+            }
+        }
+    }
     /// 会话页终端末尾那个「正在说」的气泡。
     @Published private(set) var liveCaption = LiveCaption()
     /// 音频线程读：本机识别时 8k 帧不发给网关（采集照跑——识别器、电平、5 秒体检都要它）。
@@ -128,6 +136,11 @@ final class AppModel: ObservableObject {
     private var previewCount = 0
     @Published var agentSay = ""
     @Published var serverError: String?
+    /// 「英文要手机本机识别和播报」那条横幅（2026-11-28，网关 `error {code: lang_needs_client_speech}`）。
+    /// 和 `serverError` 分开：它带一个「开启本机语音」的按钮，本机识别 + 播报都用上之后自己撤。
+    @Published var languageSpeechNotice: String?
+    /// 网关确认过的这条连接的语言（`language` 帧）。nil = 还没确认（老网关永远不确认）。
+    @Published private(set) var gatewayLanguage: AppLanguage?
     /// `client.status` 的镜像。嵌套的 ObservableObject 变了不会让外层重发
     /// objectWillChange —— 视图直接读 `model.client.status` 是不会刷新的，
     /// 这个坑很安静。转发一份出来。
@@ -213,6 +226,9 @@ final class AppModel: ObservableObject {
     #if os(macOS)
     /// 面板关着时让菜单栏图标别过时的慢查询（见 `watchGatewayInBackground`）。
     private var gatewayWatch: Task<Void, Never>?
+    /// 手机的访问申请（2026-11-28，选项目）：App 开着就一直在查（窗口关了也查，菜单栏 App），
+    /// 来了就在 Mac 上弹提示。自己是个小盒子，不挤 `AppModel` 的 `@Published`。
+    let accessWatcher = AccessRequestWatcher()
     /// Mac 自己那条 WS 是在控制台状态机的哪一代连上的（断着是 nil）。
     private var ownConnectionToken: Int?
     /// 停止之后「等一次新鲜的查询说没在跑」的那个循环（`GatewayConsole.confirmingStop`）。
@@ -331,6 +347,9 @@ final class AppModel: ObservableObject {
     /// 每家的模型列表（网关 `models` 帧，按 provider id 存）。没有 = 还没问到 / 老网关不回。
     /// 装在自己的小盒子里（2026-11-14）：换模型那一页只盯它，不盯 `AppModel`。
     let modelStore = ModelMenuStore()
+    /// 新会话页选项目的状态（2026-11-28）：盒子单拎，页面只盯它。
+    let projectStore = ProjectStore()
+    private var desiredProjectID: String?
     var modelMenus: [String: ModelMenu] { modelStore.menus }
     private var modelFetchGate = ModelFetchGate()
     /// 会话页胶囊下面那一句（「下一句起用 …」/ 换失败的原因），几秒后自己消失。
@@ -490,6 +509,20 @@ final class AppModel: ObservableObject {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] choice in self?.recognitionChoiceChanged(choice) }
             .store(in: &cancellables)
+        // 语言（2026-11-28）：每次开连接都在 hello 里报（老网关不认这个字段，照旧中文）。
+        client.helloLang = { [weak self] in
+            guard let self else { return nil }
+            self.gatewayLanguage = nil
+            return self.settings.voiceLanguage.wire
+        }
+        speech.language = settings.voiceLanguage
+        VoiceLanguageHint.current = settings.voiceLanguage
+        settings.$languagePreference
+            .dropFirst()
+            .removeDuplicates()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.voiceLanguageChanged() }
+            .store(in: &cancellables)
         wireClientSpeech()
         // 系统通知和 CallKit 是同一件事的两个外壳：接听 = report_accept，
         // 拒接 = report_decline。两条路打到同一对方法，行为不许分叉。
@@ -521,7 +554,7 @@ final class AppModel: ObservableObject {
         calls.onContinuousEnded = { [weak self] why in self?.continuousEnded(why: why) }
         calls.onOutgoingFailed = { [weak self] why in
             guard let self else { return }
-            self.serverError = "打给 Mac 没打出去：\(why)"
+            self.serverError = String(localized: "打给 Mac 没打出去：\(why)")
             self.continuousEnded(why: "外呼失败：\(why)")
         }
         calls.onDigits = { [weak self] digits in self?.handleDtmf(digits) }
@@ -543,7 +576,7 @@ final class AppModel: ObservableObject {
                     // 改用普通播放重放这一句了，这通电话留着也出不了声，挂掉。
                     if self.inCall {
                         AppLog.warn("持续通话里播不出声（\(why)），挂断改用普通播放")
-                        self.serverError = "通话里播不出声，已挂断。可以先用「按住说话」。"
+                        self.serverError = String(localized: "通话里播不出声，已挂断。可以先用「按住说话」。")
                         self.hangUpCall(why: "通话内播放失败：\(why)")
                     }
                     return
@@ -600,6 +633,8 @@ final class AppModel: ObservableObject {
             gatewayCapabilities = nil
             clientASRRequested = false
             setClientASRActive(false)
+            // 英文提示是这条连接上的事：重连时 hello 再报语言，网关要提示会再发一次。
+            languageSpeechNotice = nil
         case .connected, .connecting, .idle:
             break
         }
@@ -707,6 +742,10 @@ final class AppModel: ObservableObject {
         network.start()
         #if os(macOS)
         watchGatewayInBackground()
+        accessWatcher.start { [weak self] in
+            guard let self else { return nil }
+            return ConsoleAPI(baseURL: self.taskServerBaseURL(), repoRoot: self.settings.repoRoot)
+        }
         #endif
         #if DEBUG
         scheduleAutoAcceptIfNeeded()
@@ -991,6 +1030,11 @@ final class AppModel: ObservableObject {
     /// 控制台「AI 接口」那一页直连 task-server 用（2026-11-05）。
     func taskServerBaseURL() -> String { taskServerURL() }
 
+    #if os(macOS)
+    /// 控制台「允许的文件夹」和访问申请直连 task-server 用（要 `X-Console-Token`，见 `ConsoleAPI`）。
+    func consoleAPI() -> ConsoleAPI { ConsoleAPI(baseURL: taskServerURL(), repoRoot: settings.repoRoot) }
+    #endif
+
     private func taskServerURL() -> String {
         if let cache = taskServerURLCache, cache.repoRoot == settings.repoRoot { return cache.url }
         let env = PairingSource.readEnv(repoRoot: settings.repoRoot, keys: ["TASK_SERVER_URL"])
@@ -1035,7 +1079,7 @@ final class AppModel: ObservableObject {
             AppLog.info("gatewayctl \(action.rawValue) iroh 退出码 \(outcome.exitCode)：\(tail)")
             if outcome.exitCode != 0 {
                 let last = tail.split(separator: "\n").last.map(String.init) ?? ""
-                self.irohNote = "远程服务\(action.label)失败（退出码 \(outcome.exitCode)）\(last.isEmpty ? "" : "：\(last)")"
+                self.irohNote = action.remoteFailedText(exitCode: outcome.exitCode) + (last.isEmpty ? "" : String(localized: "：\(last)"))
             } else if action != .stop {
                 // 上线（拿到中继）要 1–4 秒：等一下再读状态，免得刚启动就显示「正在上线」。
                 try? await Task.sleep(for: .seconds(4))
@@ -1055,7 +1099,7 @@ final class AppModel: ObservableObject {
         case .success(let value):
             AppLog.info("中转地址已写入 .env：\(value.isEmpty ? "公共中继" : RelayAddress.host(of: value))")
             refreshIrohRemote()
-            var message = "已保存。改完要用手机重新扫一次配对码。"
+            var message = String(localized: "已保存。改完要用手机重新扫一次配对码。")
             // 只在它跑着时重启；没在跑就不偷偷打开它，下次启动自然读新值。
             let running: Bool
             switch PairingSource.irohRemote() {
@@ -1069,7 +1113,7 @@ final class AppModel: ObservableObject {
                 if outcome.exitCode == 0 {
                     try? await Task.sleep(for: .seconds(4))
                 } else {
-                    message = "已保存，但远程服务没能重启（退出码 \(outcome.exitCode)），在「…」菜单里停止再启动一次。"
+                    message = String(localized: "已保存，但远程服务没能重启（退出码 \(outcome.exitCode)），在「…」菜单里停止再启动一次。")
                 }
                 irohBusy = false
                 refreshIrohRemote()
@@ -1142,7 +1186,8 @@ final class AppModel: ObservableObject {
         let isNew = sessionID == "new"
         client.send(.sessionOpen(sessionID: sessionID, afterSeq: lastSeq, workdir: desiredWorkdir,
                                  provider: isNew ? desiredProvider : nil,
-                                 model: isNew ? desiredModel : nil, effort: isNew ? desiredEffort : nil))
+                                 model: isNew ? desiredModel : nil, effort: isNew ? desiredEffort : nil,
+                                 projectID: isNew ? desiredProjectID : nil))
     }
 
     /// 问一次新建会话页能选哪几家 AI 接口（2026-11-05）。连上时问一次、打开「新会话」时再问一次
@@ -1165,7 +1210,7 @@ final class AppModel: ObservableObject {
     /// 会话里换模型 / 强度（2026-11-14）。**整份**：nil = 回到默认。正在跑的那一轮不受影响。
     func changeModel(sessionID: String, model: String?, effort: String?) {
         guard connection == .connected, client.send(.sessionModel(sessionID: sessionID, model: model, effort: effort)) else {
-            showModelNotice("没连上 Mac，换不了")
+            showModelNotice(String(localized: "没连上 Mac，换不了"))
             return
         }
         AppLog.info("会话 \(sessionID) 换模型 / 强度：\(model ?? "默认") / \(effort ?? "默认")")
@@ -1190,14 +1235,17 @@ final class AppModel: ObservableObject {
     /// 新建会话。`workdir` 留空 = 服务端自己选（它的当前项目目录）。
     /// `provider`（2026-11-05）：钉哪家 AI 接口；nil = 服务端的默认那家。
     /// `model` / `effort`（2026-11-14）：选的模型和强度；nil = 那家的默认。
-    func openNew(workdir: String, provider: String? = nil, model: String? = nil, effort: String? = nil) {
+    /// `projectID`（2026-11-28，选项目）：选的项目，优先于 `workdir`。手输的路径**原样发**——
+    /// `~` 是那台 Mac 的主目录，由服务端展开，手机不再自己展开。
+    func openNew(workdir: String, projectID: String? = nil, provider: String? = nil, model: String? = nil,
+                 effort: String? = nil) {
         let dir = workdir.trimmingCharacters(in: .whitespaces)
-        enterSession(id: "new", workdir: dir.isEmpty ? nil : (dir as NSString).expandingTildeInPath,
-                     resetTranscript: true, provider: provider, model: model, effort: effort)
+        enterSession(id: "new", workdir: dir.isEmpty ? nil : dir,
+                     resetTranscript: true, provider: provider, model: model, effort: effort, projectID: projectID)
     }
 
     private func enterSession(id: String, workdir: String?, resetTranscript: Bool, provider: String? = nil,
-                              model: String? = nil, effort: String? = nil) {
+                              model: String? = nil, effort: String? = nil, projectID: String? = nil) {
         if resetTranscript {
             items.removeAll()
             renderer.reset()
@@ -1210,12 +1258,77 @@ final class AppModel: ObservableObject {
         desiredProvider = id == "new" ? provider : nil
         desiredModel = id == "new" ? model : nil
         desiredEffort = id == "new" ? effort : nil
+        desiredProjectID = id == "new" ? projectID : nil
+        projectStore.mutate { $0.denial = nil }
         // 装麦克风要停一次引擎，所以放在发 session_open **之前**：服务端要
         // 等绑定成功才开始合成「你好，我在」，几百毫秒的 TTS 首包足够让这次
         // 重启落定，问候语不会被拦腰截断。
         audio.startInput()
         client.send(.sessionOpen(sessionID: id, afterSeq: lastSeq, workdir: workdir, provider: desiredProvider,
-                                 model: desiredModel, effort: desiredEffort))
+                                 model: desiredModel, effort: desiredEffort, projectID: desiredProjectID))
+    }
+
+    // ── 选项目（2026-11-28）──
+
+    /// 问一次项目列表。`refresh` = 强制重扫（下拉刷新）。老网关不认，不问。
+    func requestProjects(refresh: Bool = false) {
+        guard client.isOpen, projectStore.state.supported != false else { return }
+        client.send(.projectsFetch(refresh: refresh))
+    }
+
+    /// 打开新会话页：选上默认（上次用的）、拉一份新的列表。
+    func prepareProjectPicker() {
+        projectStore.mutate { $0.prepareForNewSession() }
+        requestProjects()
+    }
+
+    func toggleProjectFavorite(id: String, on: Bool) {
+        projectStore.mutate { $0.setFavoriteLocally(id, on: on) }
+        client.send(.projectFavorite(id: id, on: on))
+    }
+
+    /// 「申请在 Mac 上允许」。手机只能申请；批不批在 Mac 上点。
+    func requestProjectAccess(id: String) {
+        guard client.isOpen else {
+            projectStore.mutate { state in
+                _ = state.access.begin(projectID: id)
+                state.access.fail(String(localized: "没连上 Mac，连上之后再申请"))
+            }
+            return
+        }
+        var begun = false
+        projectStore.mutate { begun = $0.access.begin(projectID: id) }
+        guard begun else { return }
+        AppLog.info("申请在 Mac 上允许一个项目")
+        client.send(.projectAccessRequest(id: id, path: nil))
+    }
+
+    /// 建会话被拒之后申请到了：自动再发一次 `session_open`（还停在「新会话」上才发）。
+    private func retryNewSessionIfPending() {
+        guard desiredSessionID == "new" else { return }
+        AppLog.info("申请通过，重新建会话")
+        client.send(.sessionOpen(sessionID: "new", afterSeq: lastSeq, workdir: desiredWorkdir,
+                                 provider: desiredProvider, model: desiredModel, effort: desiredEffort,
+                                 projectID: desiredProjectID))
+    }
+
+    private func handle(projects list: ProjectList) {
+        projectStore.mutate { $0.receive(list: list) }
+        AppLog.info("项目列表：\(list.items.count) 个")
+    }
+
+    private func handle(projectAccess access: ProjectAccess) {
+        let retry = projectStore.state.denial?.projectID == access.projectID
+        projectStore.mutate { $0.receive(access: access) }
+        AppLog.info("申请结果：\(access.state?.rawValue ?? "?")")
+        if retry, case .granted = projectStore.state.access.phase { retryNewSessionIfPending() }
+    }
+
+    private func handle(projectError error: ProjectError) {
+        projectStore.mutate { $0.receive(error: error) }
+        AppLog.warn("目录没过：\(error.code)")
+        // 列表过期了（服务端不认这个 id）：重拉一份。
+        if error.code == ProjectError.unknownProject { requestProjects(refresh: true) }
     }
 
     /// 退出会话页。**不断连接**：连接是 App 级的，断了就收不到别的会话的
@@ -1228,7 +1341,7 @@ final class AppModel: ObservableObject {
     func loadDiff(_ diffID: String, sessionID: String?) {
         if case .loaded = diffLoads[diffID] { return }
         guard connection == .connected else {
-            diffLoads[diffID] = .failed("没连上 Mac，连上之后再点一次")
+            diffLoads[diffID] = .failed(String(localized: "没连上 Mac，连上之后再点一次"))
             return
         }
         diffLoads[diffID] = .loading
@@ -1236,7 +1349,7 @@ final class AppModel: ObservableObject {
         Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: 15_000_000_000)
             guard let self, self.diffLoads[diffID] == .loading else { return }
-            self.diffLoads[diffID] = .failed("等了 15 秒没取到，稍后再试")
+            self.diffLoads[diffID] = .failed(String(localized: "等了 15 秒没取到，稍后再试"))
         }
     }
 
@@ -1256,6 +1369,8 @@ final class AppModel: ObservableObject {
         desiredProvider = nil
         desiredModel = nil
         desiredEffort = nil
+        desiredProjectID = nil
+        projectStore.mutate { $0.denial = nil }
         modelNotice = nil
         // 托盘只在会话页上有意义；待发的图还在服务端挂着，回来时 `image_pending` 会再带回来。
         tray.bind(nil)
@@ -1272,11 +1387,11 @@ final class AppModel: ObservableObject {
     func addImages(_ items: [Data]) {
         guard let sessionID = boundSession?.id else { return }
         guard imagesSupported else {
-            showTrayNotice("Mac 上的网关版本旧，不认图片：在 Mac 控制台重启一下网关")
+            showTrayNotice(String(localized: "Mac 上的网关版本旧，不认图片：在 Mac 控制台重启一下网关"))
             return
         }
         let room = tray.remaining
-        if items.count > room { showTrayNotice("一次最多带 \(PendingTray.limit) 张图") }
+        if items.count > room { showTrayNotice(String(localized: "一次最多带 \(PendingTray.limit) 张图")) }
         for raw in items.prefix(room) {
             Task.detached(priority: .userInitiated) { [weak self] in
                 let result: Result<ImagePrep.Prepared, ImagePrep.Failure>
@@ -1317,7 +1432,7 @@ final class AppModel: ObservableObject {
             width: prepared.width, height: prepared.height
         ))
         guard sent else {
-            tray.fail(uploadID: uploadID, message: "没连上 Mac，图片没传出去")
+            tray.fail(uploadID: uploadID, message: String(localized: "没连上 Mac，图片没传出去"))
             trayNoticeChanged()
             return
         }
@@ -1339,7 +1454,7 @@ final class AppModel: ObservableObject {
         let prepared = uploadsInFlight.removeValue(forKey: uploadID)
         guard ok, let image else {
             AppLog.warn("图片 \(uploadID) 没传上去：\(message ?? "")")
-            tray.fail(uploadID: uploadID, message: message ?? "图片没传上去")
+            tray.fail(uploadID: uploadID, message: message ?? String(localized: "图片没传上去"))
             trayNoticeChanged()
             return
         }
@@ -1427,7 +1542,7 @@ final class AppModel: ObservableObject {
         refreshAttention()
         let sent = connection == .connected && client.send(.sessionOp(op, sessionID: sessionID))
         AppLog.info("会话操作 \(op.wire) \(sessionID)（发出去了=\(sent)）")
-        if !sent, let notice = book.finish(op: op.wire, sessionID: sessionID, ok: false, message: "没连上 Mac") {
+        if !sent, let notice = book.finish(op: op.wire, sessionID: sessionID, ok: false, message: String(localized: "没连上 Mac")) {
             rolledBack(op: op.wire, sessionID: sessionID, notice: notice)
             refreshAttention()
             return false
@@ -2092,7 +2207,7 @@ final class AppModel: ObservableObject {
             try? await Task.sleep(for: .seconds(5))
             guard !Task.isCancelled, let self, self.inCall, !self.callStartSent else { return }
             AppLog.warn("外呼 5 秒了系统还没交出音频会话（didActivate 没来），挂断")
-            self.serverError = "系统没把麦克风和听筒交给我们，通话已挂断。"
+            self.serverError = String(localized: "系统没把麦克风和听筒交给我们，通话已挂断。")
             self.hangUpCall(why: "等不到 didActivate")
         }
     }
@@ -2119,14 +2234,14 @@ final class AppModel: ObservableObject {
                 self.callCaptureVerified = true
                 AppLog.info("持续通话体检（第 \(round) 次）：\(tally.meterText)，采集是通的")
             case .noFrames, .digitalSilence:
-                let what = tally.frames == 0 ? "麦克风一帧都没送出去" : "送出的 \(tally.frames) 帧全是静音"
+                let what = tally.frames == 0 ? String(localized: "麦克风一帧都没送出去") : String(localized: "送出的 \(String(tally.frames)) 帧全是静音")
                 if round == 1 {
                     AppLog.warn("持续通话 5 秒\(what)（采集活着=\(self.captureAlive)），把采集重起一次再看")
                     self.audio.restartCapture(reason: "持续通话 5 秒\(what)")
                     self.armCallCaptureCheck(round: 2)
                 } else {
                     AppLog.warn("持续通话：重起采集之后 5 秒还是\(what)——通话里的采集是断的")
-                    let message = "通话里收不到你的声音（\(what)）。先挂断，用「按住说话」。"
+                    let message = String(localized: "通话里收不到你的声音（\(what)）。先挂断，用「按住说话」。")
                     self.serverError = message
                     self.callUplinkAlarm = message
                 }
@@ -2504,7 +2619,7 @@ final class AppModel: ObservableObject {
     #endif
 
     private func title(of sessionID: String) -> String {
-        sessions.first { $0.id == sessionID }?.displayTitle ?? "会话"
+        sessions.first { $0.id == sessionID }?.displayTitle ?? String(localized: "会话")
     }
 
     // ── 手机本机识别（2026-10-20）──────────────────────
@@ -2535,7 +2650,7 @@ final class AppModel: ObservableObject {
         }
         if onDeviceStatus.isReady && !force { return }
         if case .downloading = onDeviceStatus, !force { return }
-        recognition.prepare()
+        recognition.prepare(language: settings.voiceLanguage)
         #else
         onDeviceStatus = .unavailable(.notOnThisPlatform)
         #endif
@@ -2595,6 +2710,7 @@ final class AppModel: ObservableObject {
             ? "本机识别开始用：手机不再送音频，送识别好的字"
             : "本机识别不用了（或连接换了）：回到火山，手机送音频")
         updateRecognitionGate()
+        noteClientSpeechForLanguage()
     }
 
     /// 识别器跑坏了：这次启动里退回火山（设置页写原因、可以点重试）。
@@ -2607,6 +2723,64 @@ final class AppModel: ObservableObject {
         clientASRRequested = false
         setClientASRActive(false)
         recognition.shutdown(reason: "出错：\(why)")
+    }
+
+    // ── 语言（2026-11-28，`docs/2026-11-28-英文支持.md`）──────────
+
+    /// 设置页「语言」改了：语音这一侧马上换（识别器换语种、系统语音换一门、告诉网关）；
+    /// 界面字等下次启动（`AppSettings.languagePreference`）。
+    private func voiceLanguageChanged() {
+        let lang = settings.voiceLanguage
+        AppLog.info("设置：语言改成 \(settings.languagePreference.rawValue)，语音用 \(lang.wire)（界面这次是 \(AppLanguage.ui.wire)）")
+        speech.language = lang
+        VoiceLanguageHint.current = lang
+        // 播报：换一门语言的语音（用户在那门语言里选过的那个）。
+        clientSpeech.system.setLanguage(lang, preferredVoice: settings.systemVoiceID(for: lang))
+        refreshSystemVoices()
+        // 识别：识别器是按语种起的，换语言 = 先回到火山（别让网关等着一个正在重起的识别器），
+        // 收摊、按新语种重新准备；准备好了 `onDeviceStatusChanged` 会再请求本机识别。
+        #if os(iOS)
+        if settings.recognition == .onDevice {
+            if clientASRActive || clientASRRequested {
+                client.send(.asrMode(client: false))
+            }
+            clientASRRequested = false
+            setClientASRActive(false)
+            recognition.shutdown(reason: "换语言")
+            onDeviceStatus = .checking
+            prepareRecognitionIfWanted(force: true)
+        }
+        #endif
+        // 网关：认 `lang_en` 才发（老网关不认这一帧）；没连上就等下次 hello 报。
+        languageSpeechNotice = nil
+        sendLanguageIfSupported()
+    }
+
+    private func sendLanguageIfSupported() {
+        guard connection == .connected, GatewayLanguageCapability.sendsSetLanguage(gatewayCapabilities) else { return }
+        client.send(.setLanguage(lang: settings.voiceLanguage.wire))
+        AppLog.info("告诉网关换语言：\(settings.voiceLanguage.wire)")
+    }
+
+    /// 横幅上「开启本机语音」：识别、播报都改成手机本机。之后两样都真用上了（网关回了
+    /// `asr_mode` / `tts_mode client`），`noteClientSpeechForLanguage` 再报一次语言，横幅撤掉。
+    func enableClientSpeechForLanguage() {
+        AppLog.info("横幅：为英文打开本机识别 + 本机播报")
+        if settings.recognition != .onDevice { settings.recognition = .onDevice }
+        if settings.speechOutput != .onDevice { settings.speechOutput = .onDevice }
+    }
+
+    /// 横幅上那个按钮有没有用：手机上、识别或播报还有一样没选本机。都选了还在提示，
+    /// 是本机那条路此刻用不了（模型在下载 / 装不上）——按钮帮不上，设置页写着原因。
+    var canEnableClientSpeech: Bool {
+        Self.isPhone && (settings.recognition != .onDevice || settings.speechOutput != .onDevice)
+    }
+
+    /// 本机识别 / 播报的开关变了：英文横幅挂着、两样都用上了，就再报一次语言（网关重新判断，不再提示）。
+    private func noteClientSpeechForLanguage() {
+        guard languageSpeechNotice != nil, clientASRActive, clientTTSActive else { return }
+        languageSpeechNotice = nil
+        sendLanguageIfSupported()
     }
 
     /// 持续通话里手机该不该听：网关说「在听」、没静音、不是按着按住打断（那一句走按住那条）。
@@ -2713,7 +2887,9 @@ final class AppModel: ObservableObject {
         #endif
     }
 
-    private var hasChineseVoice: Bool { !SystemVoicePicker.chineseVoices(systemVoices).isEmpty }
+    /// 有没有这门语言的系统语音（名字是老的：2026-11-28 起看的是 `settings.voiceLanguage`，
+    /// `systemVoices` 本来就只装着这门语言的）。
+    private var hasChineseVoice: Bool { !systemVoices.isEmpty }
 
     /// 接线：合成器 → 下行播放队列 → 硬件播完 → `say_ack`。只在 init 里调一次。
     private func wireClientSpeech() {
@@ -2750,7 +2926,7 @@ final class AppModel: ObservableObject {
         let secrets = self.secrets
         speech.volcano.credentials = { VolcanoTTSCredentials.load(from: secrets) }
         speech.volcano.setVoice(settings.cloudVoice)
-        speech.system.setPreferredVoice(settings.systemVoiceID)
+        speech.system.setLanguage(settings.voiceLanguage, preferredVoice: settings.systemVoiceID(for: settings.voiceLanguage))
         refreshCloudKeyState()
         refreshSystemVoices()
         // 每次开连接：hello 里要不要带 `tts: client`。新连接，网关的确认要重新听。
@@ -2769,9 +2945,20 @@ final class AppModel: ObservableObject {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] choice in self?.speechOutputChoiceChanged(choice) }
             .store(in: &cancellables)
+        // 两门语言各存一个选择（2026-11-28）：只有此刻那门语言的那个生效。
         settings.$systemVoiceID
             .removeDuplicates()
-            .sink { [weak speech] id in speech?.system.setPreferredVoice(id) }
+            .sink { [weak self, weak speech] id in
+                guard let self, self.settings.voiceLanguage == .zh else { return }
+                speech?.system.setPreferredVoice(id)
+            }
+            .store(in: &cancellables)
+        settings.$systemVoiceIDEn
+            .removeDuplicates()
+            .sink { [weak self, weak speech] id in
+                guard let self, self.settings.voiceLanguage == .en else { return }
+                speech?.system.setPreferredVoice(id)
+            }
             .store(in: &cancellables)
         settings.$cloudVoice
             .removeDuplicates()
@@ -2808,24 +2995,27 @@ final class AppModel: ObservableObject {
     }
 
     /// 设置页那句「只有标准语音」提示：系统里只装了标准质量的中文语音。
-    var onlyStandardVoices: Bool { SystemVoicePicker.onlyStandard(systemVoices) }
+    var onlyStandardVoices: Bool { SystemVoicePicker.onlyStandard(systemVoices, language: settings.voiceLanguage) }
 
     /// 自动挑中的 / 用户选的那个系统语音。
     var activeSystemVoice: SystemVoiceInfo? {
-        SystemVoicePicker.pick(systemVoices, preferred: settings.systemVoiceID.isEmpty ? nil : settings.systemVoiceID)
+        let preferred = settings.systemVoiceID(for: settings.voiceLanguage)
+        return SystemVoicePicker.pick(systemVoices, preferred: preferred.isEmpty ? nil : preferred, language: settings.voiceLanguage)
     }
 
     /// 重新读一遍装着的系统语音（用户可能刚去系统设置里下载了增强 / 高级语音）。
     /// 列一遍要 55–80 毫秒（Mac 实测），不在主线程上做。
     func refreshSystemVoices() {
         clientSpeech.system.invalidateVoiceCache()
+        let language = settings.voiceLanguage
         Task.detached(priority: .utility) { [weak self] in
-            let voices = SystemVoicePicker.chineseVoices(SystemSpeechProvider.installedVoices())
+            let voices = SystemVoicePicker.voices(SystemSpeechProvider.installedVoices(), language: language)
             await MainActor.run {
-                guard let self else { return }
+                // 读的时候语言又换了：作废，换语言那一下自己会再读一遍。
+                guard let self, language == self.settings.voiceLanguage else { return }
                 self.systemVoices = voices
                 let picked = self.activeSystemVoice.map { "\($0.label)（\($0.id)）" } ?? "没有"
-                AppLog.info("系统中文语音 \(voices.count) 个，用：\(picked)")
+                AppLog.info("系统语音（\(language.wire)）\(voices.count) 个，用：\(picked)")
                 // 连上网关时语音列表还没读完（hello 没带 tts）：读完了再补请求一次。
                 self.maybeRequestClientTTS()
             }
@@ -2880,6 +3070,7 @@ final class AppModel: ObservableObject {
         AppLog.info(on
             ? "本机播报开始用：网关只送字，手机自己合成（\(settings.speechEngine.label)）"
             : "本机播报不用了（或连接换了）：回到网关合成、推音频")
+        noteClientSpeechForLanguage()
     }
 
     private func speechOutputChoiceChanged(_ choice: SpeechOutputChoice) {
@@ -2921,13 +3112,17 @@ final class AppModel: ObservableObject {
     func previewSpeech() {
         #if os(iOS)
         guard !inCall else {
-            serverError = "通话中不能试听，挂断后再试。"
+            serverError = String(localized: "通话中不能试听，挂断后再试。")
             return
         }
         #endif
         previewCount += 1
-        let text = "你好，我是你的编程助手。任务做完了，测试全部通过。"
-        let request = SayRequest(speechID: "preview-\(previewCount)", text: text, kind: "preview", fixed: true)
+        // 试听念语音这门语言的（2026-11-28）：界面可能还是上次启动的语言。
+        let english = settings.voiceLanguage == .en
+        let text = english
+            ? "Hi, I'm your coding assistant. The task is done, and all tests passed."
+            : "你好，我是你的编程助手。任务做完了，测试全部通过。"
+        let request = SayRequest(speechID: "preview-\(previewCount)", text: text, kind: "preview", fixed: !english)
         let plan = SpeechProviderPlanner.plan(
             engine: settings.speechEngine, hasCloudKey: hasCloudKey,
             cap: settings.cloudCapToday, chars: text.count
@@ -2993,6 +3188,8 @@ final class AppModel: ObservableObject {
             AppLog.info("网关能力：\(list.joined(separator: ", "))")
             maybeRequestClientASR()
             maybeRequestClientTTS()
+            // 选项目：能力一到就拉一份列表（新会话页打开时再拉一次）。
+            if GatewayProjectsCapability.supports(Set(list)) == true { client.send(.projectsFetch()) }
         case .ttsMode(let client):
             AppLog.info("网关确认播报方式：\(client ? "手机本机" : "网关合成（火山）")")
             if !client { clientTTSRequested = false }
@@ -3104,10 +3301,10 @@ final class AppModel: ObservableObject {
             // （session_event 也会来一份）。
             if ok, let session {
                 if boundSession?.id == session.id { boundSession = session }
-                showModelNotice("下一句起用 \(session.modelChipText ?? "新的设置")")
+                showModelNotice(session.modelChipText.map { String(localized: "下一句起用 \($0)") } ?? String(localized: "下一句起用新的设置"))
                 AppLog.info("会话 \(sessionID) 换好了：\(session.modelChipText ?? "-")")
             } else {
-                showModelNotice(message ?? "没换成")
+                showModelNotice(message ?? String(localized: "没换成"))
                 AppLog.warn("会话 \(sessionID) 换模型没成：\(message ?? "-")")
             }
         case .sessionOp(let op, let sessionID, let ok, let session, let message):
@@ -3118,9 +3315,34 @@ final class AppModel: ObservableObject {
                 AppLog.info("会话操作 \(op) \(sessionID) 成功")
             }
             refreshAttention()
+        case .language(let lang, let required):
+            gatewayLanguage = lang
+            AppLog.info("网关确认语言：\(lang.wire)（要手机本机语音=\(required)）")
+            if !required { languageSpeechNotice = nil }
+        case .projects(let list):
+            handle(projects: list)
+        case .projectAccess(let access):
+            handle(projectAccess: access)
+        case .projectError(let error):
+            handle(projectError: error)
         case .error(let message, let code):
+            // 申请被限流 / 冷却 / 不让申请（`access_too_many` 等）：说在申请那一行，不挂红横幅。
+            if let code, code.hasPrefix("access_") || code == "project_access_failed" {
+                projectStore.mutate { $0.receiveAccessFailure(message) }
+                AppLog.warn("申请没成：\(code)")
+                return
+            }
             if ServerFrame.isHandshakeFailure(message: message, code: code) {
                 AppLog.warn("这条连接没握上手（\(message)），等重连")
+                return
+            }
+            if code == GatewayLanguageCapability.needsClientSpeechCode {
+                // 英文要手机本机识别 + 播报（2026-11-28）。网关照常干活，这条只是提示：单独一条横幅，
+                // 带「开启本机语音」；两样都用上了自己撤（`noteClientSpeechForLanguage`）。
+                AppLog.warn("网关提示：这门语言要手机本机识别和播报（\(message)）")
+                languageSpeechNotice = message.isEmpty
+                    ? String(localized: "英文要用手机本机识别和播报，Mac 上的火山语音只会说中文。")
+                    : message
                 return
             }
             serverError = message
@@ -3185,6 +3407,8 @@ final class AppModel: ObservableObject {
         desiredProvider = nil
         desiredModel = nil
         desiredEffort = nil
+        desiredProjectID = nil
+        projectStore.mutate { $0.denial = nil; $0.access.reset() }
         AppLog.info("已绑定会话 \(session.id) \(session.displayTitle) \(session.workdir)")
         claimPendingRequests()
         #if DEBUG

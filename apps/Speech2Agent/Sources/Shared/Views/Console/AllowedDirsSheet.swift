@@ -1,0 +1,151 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+#if os(macOS)
+import AppKit
+import SwiftUI
+import UniformTypeIdentifiers
+
+/// 控制台「…」›「允许的文件夹…」弹出来的这一页（2026-11-28，选项目）。
+///
+/// 会话只能在这里列出的文件夹里干活（安全边界）。点「添加文件夹…」选，或者把文件夹拖进来，
+/// **立刻生效，不用改 `.env`、不用重启**。`.env` 里 `ALLOWED_DIRS` 写的是初始名单，这里标「来自 .env」、只读。
+/// 系统目录、主目录、密钥目录会被拒绝（原因照服务端说的原样显示）；`~/code` 这类范围很大的会先问一句。
+struct AllowedDirsSheet: View {
+    @EnvironmentObject private var model: AppModel
+    @Environment(\.dismiss) private var dismiss
+    @StateObject private var console = AllowedDirsConsole()
+    @State private var dropTargeted = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Theme.Space.l) {
+            SheetHeader(title: String(localized: "允许的文件夹"),
+                        detail: String(localized: "手机上的会话只能在这些文件夹里读写。添加后立刻生效；移除后，里面已有的会话下一句话起就不能再用。"))
+
+            if let error = console.loadError {
+                Label(error, systemImage: "exclamationmark.triangle.fill")
+                    .font(.callout).foregroundStyle(StatusTone.waiting.color)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else if let board = console.board {
+                if board.locked {
+                    Label("还没有允许的文件夹：手机现在建不了会话。先添加一个。", systemImage: "lock.fill")
+                        .font(.callout).foregroundStyle(StatusTone.waiting.color)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                list(board)
+            } else {
+                HStack(spacing: Theme.Space.m) {
+                    ProgressView().controlSize(.small)
+                    Text("正在读名单…").font(.callout).foregroundStyle(.secondary)
+                }
+            }
+
+            if let error = console.actionError {
+                Label(error, systemImage: "xmark.octagon.fill")
+                    .font(.callout).foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            HStack {
+                Button { chooseFolder() } label: { Label("添加文件夹…", systemImage: "plus") }
+                    .disabled(console.busy || console.loadError != nil)
+                Text("或把文件夹拖进来").font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                Button("关闭") { dismiss() }.keyboardShortcut(.cancelAction)
+            }
+        }
+        .padding(Theme.Space.xl)
+        .frame(minWidth: 460, idealWidth: 520, minHeight: 320)
+        .overlay {
+            if dropTargeted {
+                RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous)
+                    .strokeBorder(Color.accentColor, style: StrokeStyle(lineWidth: 2, dash: [6]))
+                    .padding(Theme.Space.s)
+                    .allowsHitTesting(false)
+            }
+        }
+        .dropDestination(for: URL.self) { urls, _ in
+            let folders = urls.filter { $0.isFileURL && isDirectory($0) }
+            guard !folders.isEmpty else {
+                return false
+            }
+            Task { for url in folders { await console.add(path: url.path) } }
+            return true
+        } isTargeted: { dropTargeted = $0 }
+        .task { await console.load(model.consoleAPI()) }
+        // 名单在别处变了也跟上（2026-11-28 真机：在申请小窗里点了「加入名单」，这一页过一会才出现）：
+        // 小窗处理完会发通知，立刻重拉；另外开着的时候每 3 秒拉一次（改 .env、别的窗口加的也算）。
+        .onReceive(NotificationCenter.default.publisher(for: .allowedDirsChanged)) { _ in
+            Task { await console.reload() }
+        }
+        .task {
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(3))
+                if !console.busy { await console.reload() }
+            }
+        }
+        .alert(
+            "范围很大",
+            isPresented: Binding(get: { console.confirmBroad != nil }, set: { if !$0 { console.confirmBroad = nil } }),
+            presenting: console.confirmBroad
+        ) { _ in
+            Button("取消", role: .cancel) { console.confirmBroad = nil }
+            Button("仍然允许", role: .destructive) { Task { await console.confirmBroadAdd() } }
+        } message: { pending in
+            Text(pending.message)
+        }
+    }
+
+    private func list(_ board: AllowedDirsBoard) -> some View {
+        VStack(spacing: 0) {
+            ForEach(board.dirs) { dir in
+                row(dir)
+                if dir.id != board.dirs.last?.id { Divider() }
+            }
+            if board.dirs.isEmpty {
+                Text("（空）").font(.callout).foregroundStyle(.secondary).padding(Theme.Space.l)
+            }
+        }
+        .padding(.horizontal, Theme.Space.l)
+        .cardBackground()
+    }
+
+    private func row(_ dir: AllowedDir) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: Theme.Space.m) {
+            Image(systemName: dir.exists ? "folder.fill" : "folder.badge.questionmark")
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: Theme.Space.xxs) {
+                Text(dir.display).font(.body).lineLimit(1).truncationMode(.middle)
+                if dir.source == .env {
+                    Text("来自 .env").font(.caption).foregroundStyle(.secondary)
+                } else if !dir.exists {
+                    Text("这个文件夹找不到了").font(.caption).foregroundStyle(StatusTone.waiting.color)
+                }
+            }
+            Spacer(minLength: Theme.Space.s)
+            if dir.removable {
+                Button("移除") { Task { await console.remove(dir) } }
+                    .disabled(console.busy)
+            }
+        }
+        .padding(.vertical, Theme.Space.m)
+        .accessibilityElement(children: .combine)
+    }
+
+    private func chooseFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = true
+        panel.canCreateDirectories = false
+        panel.prompt = String(localized: "允许")
+        panel.message = String(localized: "选要让手机上的会话读写的文件夹")
+        guard panel.runModal() == .OK else { return }
+        let urls = panel.urls
+        Task { for url in urls { await console.add(path: url.path) } }
+    }
+
+    private func isDirectory(_ url: URL) -> Bool {
+        (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true
+    }
+}
+#endif

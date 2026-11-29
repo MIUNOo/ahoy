@@ -27,6 +27,8 @@ struct ConsoleView: View {
     @State private var showRemote = false
     /// 「…」▸「AI 接口…」那一页开着没有（2026-11-05，多接口）。
     @State private var showProviders = false
+    /// 「…」▸「允许的文件夹…」那一页开着没有（2026-11-28，选项目）。
+    @State private var showAllowedDirs = false
 
     var body: some View {
         ScrollView {
@@ -73,6 +75,7 @@ struct ConsoleView: View {
         }
         .sheet(isPresented: $showRemote) { RemoteConnectionSheet() }
         .sheet(isPresented: $showProviders) { AIProvidersSheet() }
+        .sheet(isPresented: $showAllowedDirs) { AllowedDirsSheet() }
         // ── 配对码什么时候收（规则在 `PairingCodeGuard`，单测钉着）──
         .onDisappear { hidePairing(.disappeared) }
         .onChange(of: navigation.section) { _, section in hidePairing(.sectionChanged(to: section)) }
@@ -157,6 +160,8 @@ struct ConsoleView: View {
             Divider()
             // AI 接口（2026-11-05）：DeepSeek / Kimi / 智谱… 的 Key 和模型名。Key 只进这台 Mac 的钥匙串。
             Button("AI 接口…") { showProviders = true }
+            // 允许的文件夹（2026-11-28）：手机上的会话能在哪些文件夹里干活，加 / 删立刻生效。
+            Button("允许的文件夹…") { showAllowedDirs = true }
             Divider()
             // 远程连接（2026-10-30）：状态两行 + 启停 + 改中转地址。细节只在这里，首页不放。
             Section("远程连接") {
@@ -212,7 +217,7 @@ struct ConsoleView: View {
             link: ConsoleLink.from(model.connection)
         )
         return VStack(alignment: .leading, spacing: Theme.Space.m) {
-            sectionTitle("手机")
+            sectionTitle(String(localized: "手机"))
             Label {
                 Text(phone.headline)
             } icon: {
@@ -243,9 +248,12 @@ struct ConsoleView: View {
         .cardBackground()
     }
 
+    /// 「地址」「任务服务」那一列标签的宽度：英文（「Speech Recognition」）比中文长一截，不放宽就被截成省略号。
+    private static var labelWidth: CGFloat { AppLanguage.ui == .en ? 140 : 64 }
+
     private var addressRow: some View {
         HStack(alignment: .firstTextBaseline, spacing: Theme.Space.m) {
-            Text("地址").foregroundStyle(.secondary).frame(width: 64, alignment: .leading)
+            Text("地址").foregroundStyle(.secondary).frame(width: Self.labelWidth, alignment: .leading)
             switch address {
             case nil:
                 Text("查询中…").foregroundStyle(.secondary)
@@ -266,18 +274,18 @@ struct ConsoleView: View {
 
     private var servicesSection: some View {
         VStack(alignment: .leading, spacing: Theme.Space.m) {
-            sectionTitle("服务状态")
-            serviceRow("任务服务", taskServerHealth)
+            sectionTitle(String(localized: "服务状态"))
+            serviceRow(String(localized: "任务服务"), taskServerHealth)
             serviceRow(
-                "语音识别",
+                String(localized: "语音识别"),
                 ServiceHealth.asr(model.gatewayStatus?.asr, gateway: model.console.switchState)
             )
             serviceRow(
-                "语音合成",
+                String(localized: "语音合成"),
                 ServiceHealth.tts(model.gatewayStatus?.tts, gateway: model.console.switchState)
             )
             serviceRow(
-                "今日花费",
+                String(localized: "今日花费"),
                 ServiceHealth.spend(model.gatewayStatus?.usage, gateway: model.console.switchState)
             )
         }
@@ -290,7 +298,7 @@ struct ConsoleView: View {
     /// 把结果写在下面。
     private var taskServerHealth: ServiceHealth {
         if model.taskServerRestarting {
-            return ServiceHealth(tone: .unknown, label: "重启中…")
+            return ServiceHealth(tone: .unknown, label: String(localized: "重启中…"))
         }
         var health = ServiceHealth.taskServer(model.taskServerProbe)
         if let note = model.taskServerRestartNote {
@@ -301,7 +309,7 @@ struct ConsoleView: View {
 
     private func serviceRow(_ name: String, _ health: ServiceHealth) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: Theme.Space.m) {
-            Text(name).foregroundStyle(.secondary).frame(width: 64, alignment: .leading)
+            Text(name).foregroundStyle(.secondary).frame(width: Self.labelWidth, alignment: .leading)
             StatusDot(tone: tone(health.tone))
                 .alignmentGuide(.firstTextBaseline) { $0[.bottom] - 1 }
             VStack(alignment: .leading, spacing: Theme.Space.xxs) {
@@ -336,7 +344,7 @@ struct ConsoleView: View {
         switch row.platform {
         case "ios": return "iPhone"
         case "macos": return "Mac"
-        default: return row.isLoopback ? "本机" : "?"
+        default: return row.isLoopback ? String(localized: "本机") : "?"
         }
     }
 

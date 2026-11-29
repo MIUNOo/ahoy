@@ -28,12 +28,12 @@ enum CallPhase: String, Equatable, Sendable {
 
     var label: String {
         switch self {
-        case .connecting: return "正在接通…"
-        case .listening: return "在听你说"
-        case .thinking: return "在想"
-        case .speaking: return "agent 在说"
-        case .working: return "agent 在干活 · 语音已关"
-        case .waiting: return "等你批准 · 按 1 批准 2 拒绝"
+        case .connecting: return String(localized: "正在接通…")
+        case .listening: return String(localized: "在听你说")
+        case .thinking: return String(localized: "在想")
+        case .speaking: return String(localized: "agent 在说")
+        case .working: return String(localized: "agent 在干活 · 语音已关")
+        case .waiting: return String(localized: "等你批准 · 按 1 批准 2 拒绝")
         }
     }
 
@@ -100,7 +100,7 @@ enum CallBar {
     /// 的时候用户最想知道「它会不会自己就过了」。服务端没报（老网关、查不到）
     /// 就不显示，不编一个值。
     static func autoBadge(_ autoApprove: Bool?) -> String? {
-        autoApprove == true ? "自动批准已开" : nil
+        autoApprove == true ? String(localized: "自动批准已开") : nil
     }
 
     /// 状态栏上的当前音频路由（2026-10-06）：「🎧 Bose QC Headphones」「扬声器」「听筒」。
@@ -114,8 +114,8 @@ enum CallBar {
     /// 后台慢慢自动重试，用户不用点「重试」，但该知道还有一条退路。
     static func captureDeadText(inCall: Bool) -> String {
         inCall
-            ? "麦克风没接上，正在自动重试…也可以挂断改用按住说话"
-            : "麦克风没能启动，只能听不能说"
+            ? String(localized: "麦克风没接上，正在自动重试…也可以挂断改用按住说话")
+            : String(localized: "麦克风没能启动，只能听不能说")
     }
 }
 
@@ -181,22 +181,22 @@ enum CallButtons {
     ) -> TalkButtonState {
         let interrupts = agent == .working || agent == .waiting
         if isTalking {
-            return TalkButtonState(label: "松开结束", enabled: true, tint: .talking, interrupts: interrupts)
+            return TalkButtonState(label: String(localized: "松开结束"), enabled: true, tint: .talking, interrupts: interrupts)
         }
         if inCall && muted {
             return TalkButtonState(label: CallMuteState.talkLabel, enabled: false, tint: .off, interrupts: false)
         }
         guard canTalk else {
-            let label = inCall ? "通话中" : (authorized ? "麦克风未启动" : "麦克风未授权")
+            let label = inCall ? String(localized: "通话中") : (authorized ? String(localized: "麦克风未启动") : String(localized: "麦克风未授权"))
             return TalkButtonState(label: label, enabled: false, tint: .off, interrupts: false)
         }
         if interrupts {
-            return TalkButtonState(label: "按住打断", enabled: true, tint: .interrupt, interrupts: true)
+            return TalkButtonState(label: String(localized: "按住打断"), enabled: true, tint: .interrupt, interrupts: true)
         }
         if inCall {
-            return TalkButtonState(label: "通话中", enabled: false, tint: .off, interrupts: false)
+            return TalkButtonState(label: String(localized: "通话中"), enabled: false, tint: .off, interrupts: false)
         }
-        return TalkButtonState(label: "按住说话", enabled: true, tint: .normal, interrupts: false)
+        return TalkButtonState(label: String(localized: "按住说话"), enabled: true, tint: .normal, interrupts: false)
     }
 
     /// 「按住说话」能不能按（老接口，等价于 `talkButton(...).enabled`）。
@@ -218,7 +218,7 @@ enum CallButtons {
     }
 
     static func callLabel(inCall: Bool) -> String {
-        inCall ? "挂断" : "通话派活"
+        inCall ? String(localized: "挂断") : String(localized: "通话派活")
     }
 }
 

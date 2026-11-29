@@ -16,8 +16,8 @@ enum SpeechOutputChoice: String, CaseIterable, Sendable {
 
     var label: String {
         switch self {
-        case .onDevice: return "手机本机"
-        case .mac: return "火山（Mac）"
+        case .onDevice: return String(localized: "手机本机")
+        case .mac: return String(localized: "火山（Mac）")
         }
     }
 
@@ -33,8 +33,8 @@ enum SpeechEngineChoice: String, CaseIterable, Sendable {
 
     var label: String {
         switch self {
-        case .system: return "系统语音"
-        case .volcano: return "火山（手机直连）"
+        case .system: return String(localized: "系统语音")
+        case .volcano: return String(localized: "火山（手机直连）")
         }
     }
 
@@ -63,13 +63,15 @@ enum SpeechFallback: Equatable, Sendable {
 
     var reason: String {
         switch self {
-        case .gatewayTooOld: return "Mac 上的网关是旧版本，不认本机播报（重启网关）"
-        case .notOnThisPlatform: return "Mac 上只用网关合成"
-        case .noChineseVoice: return "系统里没有中文语音"
-        case .cloudNoKey: return "没填火山的 App ID / Access Token"
-        case .cloudFailed(let why): return "火山直连出错：\(why)"
-        case .cloudTimeout: return "火山直连首包超时"
-        case .cloudCapReached(let cap): return "今天火山直连已经用到上限 \(cap) 字"
+        case .gatewayTooOld: return String(localized: "Mac 上的网关是旧版本，不认本机播报（重启网关）")
+        case .notOnThisPlatform: return String(localized: "Mac 上只用网关合成")
+        case .noChineseVoice:
+            return VoiceLanguageHint.current == .en
+                ? String(localized: "系统里没有英文语音") : String(localized: "系统里没有中文语音")
+        case .cloudNoKey: return String(localized: "没填火山的 App ID / Access Token")
+        case .cloudFailed(let why): return String(localized: "火山直连出错：\(why)")
+        case .cloudTimeout: return String(localized: "火山直连首包超时")
+        case .cloudCapReached(let cap): return String(localized: "今天火山直连已经用到上限 \(String(cap)) 字")
         }
     }
 }
@@ -101,7 +103,7 @@ enum SpeechOutputSelector {
         switch gatewaySupportsClientTTS {
         case true?: return .onDevice
         case false?: return .mac(reason: SpeechFallback.gatewayTooOld.reason)
-        case nil: return .mac(reason: "还没连上 Mac 的网关")
+        case nil: return .mac(reason: String(localized: "还没连上 Mac 的网关"))
         }
     }
 
@@ -123,22 +125,22 @@ enum SpeechOutputSelector {
         hasCloudKey: Bool,
         lastFallback: SpeechFallback?
     ) -> String {
-        guard choice == .onDevice else { return "用 Mac 上的网关合成（火山）" }
-        guard isPhone else { return "不可用，已改用网关合成：\(SpeechFallback.notOnThisPlatform.reason)" }
-        guard hasChineseVoice else { return "不可用，已改用网关合成：\(SpeechFallback.noChineseVoice.reason)" }
+        guard choice == .onDevice else { return String(localized: "用 Mac 上的网关合成（火山）") }
+        guard isPhone else { return String(localized: "不可用，已改用网关合成：\(SpeechFallback.notOnThisPlatform.reason)") }
+        guard hasChineseVoice else { return String(localized: "不可用，已改用网关合成：\(SpeechFallback.noChineseVoice.reason)") }
         if !active {
             switch gatewaySupportsClientTTS {
-            case false?: return "不可用，已改用网关合成：\(SpeechFallback.gatewayTooOld.reason)"
-            case true?, nil: return "本机播报就绪（等连上网关就切过去）"
+            case false?: return String(localized: "不可用，已改用网关合成：\(SpeechFallback.gatewayTooOld.reason)")
+            case true?, nil: return String(localized: "本机播报就绪（等连上网关就切过去）")
             }
         }
         switch engine {
         case .system:
-            return "本机播报就绪：系统语音"
+            return String(localized: "本机播报就绪：系统语音")
         case .volcano:
-            guard hasCloudKey else { return "本机播报就绪：系统语音（\(SpeechFallback.cloudNoKey.reason)）" }
-            if let lastFallback { return "火山直连没用上，这句改用系统语音：\(lastFallback.reason)" }
-            return "本机播报就绪：火山（手机直连）"
+            guard hasCloudKey else { return String(localized: "本机播报就绪：系统语音（\(SpeechFallback.cloudNoKey.reason)）") }
+            if let lastFallback { return String(localized: "火山直连没用上，这句改用系统语音：\(lastFallback.reason)") }
+            return String(localized: "本机播报就绪：火山（手机直连）")
         }
     }
 }
@@ -221,9 +223,9 @@ struct SystemVoiceInfo: Equatable, Sendable, Identifiable {
 
         var label: String {
             switch self {
-            case .standard: return "标准"
-            case .enhanced: return "增强"
-            case .premium: return "高级"
+            case .standard: return String(localized: "标准")
+            case .enhanced: return String(localized: "增强")
+            case .premium: return String(localized: "高级")
             }
         }
     }
@@ -240,28 +242,57 @@ struct SystemVoiceInfo: Equatable, Sendable, Identifiable {
 enum SystemVoicePicker {
     /// 中文普通话（zh-CN）的语音，按质量从高到低、同质量按名字排。
     static func chineseVoices(_ all: [SystemVoiceInfo]) -> [SystemVoiceInfo] {
-        all.filter { $0.language.replacingOccurrences(of: "_", with: "-").lowercased() == "zh-cn" }
-            .sorted { $0.quality != $1.quality ? $0.quality > $1.quality : $0.name < $1.name }
+        voices(all, language: .zh)
+    }
+
+    /// 这门语言的语音（2026-11-28）：中文只要 zh-CN；英文要所有 en-*（en-US 排最前，
+    /// 再按质量、名字），设置页的列表就是它。
+    static func voices(_ all: [SystemVoiceInfo], language: AppLanguage) -> [SystemVoiceInfo] {
+        let wanted = language.speechLocaleID.lowercased()
+        func code(_ v: SystemVoiceInfo) -> String { v.language.replacingOccurrences(of: "_", with: "-").lowercased() }
+        switch language {
+        case .zh:
+            return all.filter { code($0) == wanted }
+                .sorted { $0.quality != $1.quality ? $0.quality > $1.quality : $0.name < $1.name }
+        case .en:
+            return all.filter { code($0) == "en" || code($0).hasPrefix("en-") }
+                .sorted { a, b in
+                    let aUS = code(a) == wanted, bUS = code(b) == wanted
+                    if aUS != bUS { return aUS }
+                    return a.quality != b.quality ? a.quality > b.quality : a.name < b.name
+                }
+        }
     }
 
     /// 用哪个：用户在设置里选过、并且还装着就用它；否则挑质量最高的（高级 > 增强 > 标准）。
     /// eloquence 那一族（Eddy / Flo / Grandma……，iOS 的「趣味」语音）质量同为标准时排在
-    /// 普通的 Tingting 后面——它们念中文很怪。
-    static func pick(_ all: [SystemVoiceInfo], preferred: String?) -> SystemVoiceInfo? {
-        let voices = chineseVoices(all)
+    /// 普通的 Tingting 后面——它们念中文很怪。英文另外还有 macOS 的「新奇」语音
+    /// （`speech.synthesis.voice.*`：Bells、Zarvox……），一样往后排；en-US 优先于别的口音。
+    static func pick(_ all: [SystemVoiceInfo], preferred: String?, language: AppLanguage = .zh) -> SystemVoiceInfo? {
+        let voices = voices(all, language: language)
         if let preferred, let chosen = voices.first(where: { $0.id == preferred }) { return chosen }
+        let us = language.speechLocaleID.lowercased()
         return voices.min { a, b in
+            if language == .en {
+                let aUS = a.language.replacingOccurrences(of: "_", with: "-").lowercased() == us
+                let bUS = b.language.replacingOccurrences(of: "_", with: "-").lowercased() == us
+                if aUS != bUS { return aUS }
+            }
             if a.quality != b.quality { return a.quality > b.quality }
-            let aFun = a.id.contains(".eloquence."), bFun = b.id.contains(".eloquence.")
+            let aFun = isNovelty(a), bFun = isNovelty(b)
             if aFun != bFun { return !aFun }
             return a.name < b.name
         }
     }
 
     /// 只有标准质量的：设置页提示去系统里下载「增强 / 高级」语音。
-    static func onlyStandard(_ all: [SystemVoiceInfo]) -> Bool {
-        let voices = chineseVoices(all)
+    static func onlyStandard(_ all: [SystemVoiceInfo], language: AppLanguage = .zh) -> Bool {
+        let voices = voices(all, language: language)
         return !voices.isEmpty && voices.allSatisfy { $0.quality == .standard }
+    }
+
+    private static func isNovelty(_ v: SystemVoiceInfo) -> Bool {
+        v.id.contains(".eloquence.") || v.id.contains("speech.synthesis.voice.")
     }
 }
 
@@ -287,7 +318,7 @@ enum SpeechRateMapping {
     }
 
     static func label(_ multiplier: Double) -> String {
-        String(format: "%.1f 倍", multiplier)
+        String(format: String(localized: "%.1f 倍"), multiplier)
     }
 }
 

@@ -66,14 +66,14 @@ struct AgentSessionInfo: Identifiable, Equatable, Sendable {
         return time.isEmpty ? providerName : "\(providerName) · \(time)"
     }
 
-    var displayTitle: String { title.isEmpty ? "（未命名）" : title }
+    var displayTitle: String { title.isEmpty ? String(localized: "（未命名）") : title }
 
     /// 列表页那一列中文状态。服务端的枚举是 idle / running / waiting。
     var statusLabel: String {
         switch status {
-        case "running": return "在跑"
-        case "waiting": return "等你批准"
-        case "idle": return "空闲"
+        case "running": return String(localized: "在跑")
+        case "waiting": return String(localized: "等你批准")
+        case "idle": return String(localized: "空闲")
         default: return status
         }
     }
@@ -204,7 +204,7 @@ struct IncomingReport: Identifiable, Equatable, Sendable {
         kind == "needs_confirm" || kind == "needs_plan" || kind == "needs_choice"
     }
 
-    var title: String { needsDecision ? "需要你批准" : "任务完成" }
+    var title: String { needsDecision ? String(localized: "需要你批准") : String(localized: "任务完成") }
 
     /// 通知正文：播报稿前 60 字。通知栏本来也放不下更多，而全文接听后会念。
     var preview: String {

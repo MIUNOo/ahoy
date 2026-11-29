@@ -35,11 +35,11 @@ final class ReportAlerts: NSObject, ObservableObject {
                 identifier: Self.category,
                 actions: [
                     UNNotificationAction(
-                        identifier: Self.acceptAction, title: "接听",
+                        identifier: Self.acceptAction, title: String(localized: "接听"),
                         options: [.foreground]
                     ),
                     UNNotificationAction(
-                        identifier: Self.declineAction, title: "稍后", options: []
+                        identifier: Self.declineAction, title: String(localized: "稍后"), options: []
                     ),
                 ],
                 intentIdentifiers: [],

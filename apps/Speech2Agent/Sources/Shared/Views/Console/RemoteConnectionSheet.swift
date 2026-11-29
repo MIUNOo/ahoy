@@ -18,8 +18,8 @@ struct RemoteConnectionSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Space.l) {
-            SheetHeader(title: "远程连接",
-                        detail: "手机不在同一个 Wi-Fi 时，经这台 Mac 上的远程服务（iroh）连进来：能打洞就直连，打不通走中转。")
+            SheetHeader(title: String(localized: "远程连接"),
+                        detail: String(localized: "手机不在同一个 Wi-Fi 时，经这台 Mac 上的远程服务（iroh）连进来：能打洞就直连，打不通走中转。"))
 
             let remote = model.irohRemote ?? .absent
             VStack(alignment: .leading, spacing: Theme.Space.xs) {

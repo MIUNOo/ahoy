@@ -35,6 +35,8 @@ final class AppSettings: ObservableObject {
         static let speechOutput = "speechOutput"
         static let speechEngine = "speechEngine"
         static let systemVoiceID = "systemVoiceID"
+        static let systemVoiceIDEn = "systemVoiceIDEn"
+        static let language = "appLanguage"
         static let speechRate = "speechRate"
         static let cloudVoice = "cloudTTSVoice"
         static let cloudDailyCap = "cloudTTSDailyCap"
@@ -81,7 +83,7 @@ final class AppSettings: ObservableObject {
     /// ATS 拦掉、连接静默失败，得用 MagicDNS 主机名。
     static var gatewayURLPlaceholder: String {
         #if os(iOS)
-        "ws://192.168.x.x:8092 或 Tailscale 的 ws://你的Mac名.tailXXXX.ts.net:8092"
+        String(localized: "ws://192.168.x.x:8092 或 Tailscale 的 ws://你的Mac名.tailXXXX.ts.net:8092")
         #else
         defaultGatewayURL
         #endif
@@ -147,9 +149,37 @@ final class AppSettings: ObservableObject {
     }
 
     /// 用户在语音列表里选的那个系统语音（`AVSpeechSynthesisVoice.identifier`）。空 = 自动挑最好的。
+    /// 这是**中文**那一个（键名是老的）；英文另存一个（`systemVoiceIDEn`，2026-11-28），切语言不互相冲掉。
     @Published var systemVoiceID: String {
         didSet { defaults.set(systemVoiceID, forKey: Key.systemVoiceID) }
     }
+
+    /// 英文的系统语音（2026-11-28）。空 = 自动挑最好的 en-US。
+    @Published var systemVoiceIDEn: String {
+        didSet { defaults.set(systemVoiceIDEn, forKey: Key.systemVoiceIDEn) }
+    }
+
+    /// 这门语言选的系统语音。
+    func systemVoiceID(for language: AppLanguage) -> String {
+        language == .en ? systemVoiceIDEn : systemVoiceID
+    }
+
+    /// 设置页「语言」（2026-11-28）：跟随系统 / 中文 / English。语音（识别、播报、报给网关的
+    /// `lang`）马上跟着换；界面字要下次启动（改的同时写 `AppleLanguages`，系统按它挑字符串表）。
+    @Published var languagePreference: AppLanguagePreference {
+        didSet {
+            defaults.set(languagePreference.rawValue, forKey: Key.language)
+            // 只在用户真动了这个选项时写：iOS「设置 › Ahoy › 语言」也写同一个键，跟随系统时不去碰它。
+            if let languages = languagePreference.appleLanguages {
+                defaults.set(languages, forKey: "AppleLanguages")
+            } else {
+                defaults.removeObject(forKey: "AppleLanguages")
+            }
+        }
+    }
+
+    /// 语音此刻用的语言（识别、播报、网关）。
+    var voiceLanguage: AppLanguage { languagePreference.effective(ui: AppLanguage.ui) }
 
     /// 语速倍数（0.5…2，1 = 正常），系统语音和火山直连共用（`SpeechRateMapping`）。
     @Published var speechRate: Double {
@@ -233,6 +263,9 @@ final class AppSettings: ObservableObject {
         speechEngine = defaults.string(forKey: Key.speechEngine).flatMap(SpeechEngineChoice.init(rawValue:))
             ?? SpeechEngineChoice.default
         systemVoiceID = defaults.string(forKey: Key.systemVoiceID) ?? ""
+        systemVoiceIDEn = defaults.string(forKey: Key.systemVoiceIDEn) ?? ""
+        languagePreference = defaults.string(forKey: Key.language).flatMap(AppLanguagePreference.init(rawValue:))
+            ?? AppLanguagePreference.default
         let rate = defaults.object(forKey: Key.speechRate) as? Double ?? SpeechRateMapping.default
         speechRate = min(max(rate, SpeechRateMapping.range.lowerBound), SpeechRateMapping.range.upperBound)
         cloudVoice = defaults.string(forKey: Key.cloudVoice).flatMap { $0.isEmpty ? nil : $0 } ?? VolcTTS.defaultVoice
@@ -327,7 +360,7 @@ enum GatewayCtl {
         } catch {
             return Outcome(
                 exitCode: -1,
-                output: "起不来 \(script)：\(error.localizedDescription)（去设置页确认仓库路径）"
+                output: String(localized: "起不来 \(script)：\(error.localizedDescription)（去设置页确认仓库路径）")
             )
         }
         // **先读干净，再等它退出。** 反过来的话：管道缓冲区（64KB）满了脚本

@@ -83,6 +83,14 @@ final class SystemSpeechProvider: NSObject, SpeechSynthesizerProvider, @unchecke
     /// 挑好的那个语音的 identifier（缓存）：`AVSpeechSynthesisVoice.speechVoices()` 一次要
     /// 55–80 毫秒（Mac 实测，180 个语音），每句都列一遍就白白加在首包上。设置一改就清。
     private let resolvedVoice = OSAllocatedUnfairLock<String?>(initialState: nil)
+    /// 念哪门语言（2026-11-28）：挑语音按它（zh-CN / en-US）。主线程设、合成队列读。
+    private let language = OSAllocatedUnfairLock<AppLanguage>(initialState: .zh)
+
+    /// 换语言：同时换用户在这门语言里选过的语音。
+    func setLanguage(_ lang: AppLanguage, preferredVoice id: String?) {
+        language.withLock { $0 = lang }
+        setPreferredVoice(id)
+    }
 
     func setPreferredVoice(_ id: String?) {
         preferredVoice.withLock { $0 = (id?.isEmpty ?? true) ? nil : id }
@@ -98,7 +106,7 @@ final class SystemSpeechProvider: NSObject, SpeechSynthesizerProvider, @unchecke
         if let id = resolvedVoice.withLock({ $0 }), let voice = AVSpeechSynthesisVoice(identifier: id) {
             return voice
         }
-        let voice = Self.resolveVoice(preferred: preferredVoice.withLock { $0 })
+        let voice = Self.resolveVoice(preferred: preferredVoice.withLock { $0 }, language: language.withLock { $0 })
         resolvedVoice.withLock { $0 = voice?.identifier }
         return voice
     }
@@ -128,17 +136,19 @@ final class SystemSpeechProvider: NSObject, SpeechSynthesizerProvider, @unchecke
         }
     }
 
-    static func resolveVoice(preferred: String?) -> AVSpeechSynthesisVoice? {
-        if let picked = SystemVoicePicker.pick(installedVoices(), preferred: preferred),
+    static func resolveVoice(preferred: String?, language: AppLanguage = .zh) -> AVSpeechSynthesisVoice? {
+        if let picked = SystemVoicePicker.pick(installedVoices(), preferred: preferred, language: language),
            let voice = AVSpeechSynthesisVoice(identifier: picked.id) {
             return voice
         }
-        return AVSpeechSynthesisVoice(language: "zh-CN")
+        return AVSpeechSynthesisVoice(language: language.speechLocaleID)
     }
 
     /// 空合成一句，把语音模型先加载起来（冷启动那 300 毫秒不落在第一句话上）。
     func prewarm() {
-        let request = SynthesisRequest(id: "prewarm", text: "嗯。", fixed: false, rate: 1)
+        // 热身那一句只是把语音模型加载起来，念不出声（`write` 不出声）；按语言挑一个最短的。
+        let text = language.withLock { $0 } == .en ? "Hm." : "嗯。"
+        let request = SynthesisRequest(id: "prewarm", text: text, fixed: false, rate: 1)
         let handle = start(request) { _ in }
         queue.asyncAfter(deadline: .now() + 3) { handle.cancel() }
     }
@@ -150,7 +160,7 @@ final class SystemSpeechProvider: NSObject, SpeechSynthesizerProvider, @unchecke
         utterance.rate = SpeechRateMapping.systemRate(request.rate)
         job.utterance = utterance
         guard utterance.voice != nil else {
-            queue.async { job.fail("系统里没有中文语音") }
+            queue.async { job.fail("系统里没有这门语言的语音") }
             return job
         }
         job.synthesizer = synthesizer
@@ -418,7 +428,7 @@ final class VolcanoSpeechProvider: SpeechSynthesizerProvider, @unchecked Sendabl
             socket.cancel(with: .goingAway, reason: nil)
         } catch VolcFailure.timeout {
             socket.cancel(with: .goingAway, reason: nil)
-            job.emit(.failed(gotAudio ? "火山直连中途卡住了" : SpeechFallback.cloudTimeout.reason, timeout: !gotAudio))
+            job.emit(.failed(gotAudio ? String(localized: "火山直连中途卡住了") : SpeechFallback.cloudTimeout.reason, timeout: !gotAudio))
         } catch {
             socket.cancel(with: .goingAway, reason: nil)
             job.emit(.failed(Self.describe(error), timeout: false))
@@ -435,7 +445,7 @@ final class VolcanoSpeechProvider: SpeechSynthesizerProvider, @unchecked Sendabl
         switch error {
         case VolcFailure.server(let text):
             // 服务端的原话可能带请求 id 之类，不带凭据；截短。
-            if VolcTTS.isPermanent(text) { return "额度用完或鉴权不过（\(text.prefix(80))）" }
+            if VolcTTS.isPermanent(text) { return String(localized: "额度用完或鉴权不过（\(String(text.prefix(80)))）") }
             return String(text.prefix(120))
         case VolcFailure.unexpected(let text):
             return text

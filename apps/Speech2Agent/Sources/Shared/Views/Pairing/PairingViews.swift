@@ -32,9 +32,9 @@ struct PairingGuideView: View {
                             .font(.footnote.italic()).foregroundStyle(.tertiary)
                     }
                     VStack(alignment: .leading, spacing: Theme.Space.l) {
-                        step(1, "在 Mac 菜单栏点 Ahoy 图标")
-                        step(2, "点「显示配对码」")
-                        step(3, "用 iPhone 自带的相机扫那个码")
+                        step(1, String(localized: "在 Mac 菜单栏点 Ahoy 图标"))
+                        step(2, String(localized: "点「显示配对码」"))
+                        step(3, String(localized: "用 iPhone 自带的相机扫那个码"))
                     }
                     .padding(Theme.Space.xl)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -100,7 +100,7 @@ struct PairingPrompts: ViewModifier {
                 // **写明要连哪台 Mac**：`speech2agent://` 谁都能调，确认框是最后一道。
                 // 带了远程 id 的码（2026-10-30）把 id 也写出来：iroh 不受 host 白名单约束，
                 // 一条恶意链接换掉的可能正是这个 id，得让人看得见。
-                let remote = link.irohID.map { "\n远程：\(IrohEndpointID.short($0))" } ?? ""
+                let remote = link.irohID.map { String(localized: "\n远程：\(IrohEndpointID.short($0))") } ?? ""
                 if let suffix = link.domainSuffix {
                     Text("\(link.shortName)\n(\(suffix))\(remote)")
                 } else {
@@ -160,10 +160,10 @@ struct ConnectionStatusCard: View {
             box(
                 icon: "link.badge.plus",
                 tone: .unread,
-                title: "还没和 Mac 配对",
-                detail: "在 Mac 菜单栏点 Ahoy 图标，再点「显示配对码」，用相机扫一下。",
+                title: String(localized: "还没和 Mac 配对"),
+                detail: String(localized: "在 Mac 菜单栏点 Ahoy 图标，再点「显示配对码」，用相机扫一下。"),
                 footer: nil,
-                button: ("怎么配对", onPair)
+                button: (String(localized: "怎么配对"), onPair)
             )
         case .failed(let failure, let name, let retrying):
             box(
@@ -171,8 +171,8 @@ struct ConnectionStatusCard: View {
                 tone: .waiting,
                 title: failure.title,
                 detail: failure.detail(macName: name),
-                footer: retrying ? "正在等 \(name)…" : "已停止自动重试",
-                button: failure.action == .repair ? ("重新配对", onPair) : ("立即重试", onRetry)
+                footer: retrying ? String(localized: "正在等 \(name)…") : String(localized: "已停止自动重试"),
+                button: failure.action == .repair ? (String(localized: "重新配对"), onPair) : (String(localized: "立即重试"), onRetry)
             )
         }
     }

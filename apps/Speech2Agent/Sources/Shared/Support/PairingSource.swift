@@ -65,9 +65,9 @@ enum PairingSource {
 
         var message: String {
             switch self {
-            case .invalid: return "中转地址要写成 https://你的中继地址（不带空格和引号），留空就用公共中继。"
-            case .noEnvFile: return "仓库根目录下没有 .env，先照 README 建好再来改。"
-            case .writeFailed(let why): return "写不进 .env：\(why)"
+            case .invalid: return String(localized: "中转地址要写成 https://你的中继地址（不带空格和引号），留空就用公共中继。")
+            case .noEnvFile: return String(localized: "仓库根目录下没有 .env，先照 README 建好再来改。")
+            case .writeFailed(let why): return String(localized: "写不进 .env：\(why)")
             }
         }
     }
@@ -168,7 +168,7 @@ enum PairingSource {
         do {
             try process.run()
         } catch {
-            return .failed("跑不起来 Tailscale 命令行：\(error.localizedDescription)")
+            return .failed(String(localized: "跑不起来 Tailscale 命令行：\(error.localizedDescription)"))
         }
         // Tailscale 后台卡住时别让面板永远转圈：5 秒不回就掐掉。
         let watchdog = DispatchWorkItem { if process.isRunning { process.terminate() } }
@@ -177,7 +177,7 @@ enum PairingSource {
         process.waitUntilExit()
         watchdog.cancel()
         guard let status = TailscaleSelf.parse(data) else {
-            return .failed("Tailscale 没给出能读的状态（退出码 \(process.terminationStatus)），确认它在运行。")
+            return .failed(String(localized: "Tailscale 没给出能读的状态（退出码 \(process.terminationStatus)），确认它在运行。"))
         }
         return .status(status)
     }

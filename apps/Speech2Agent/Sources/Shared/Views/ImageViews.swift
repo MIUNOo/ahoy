@@ -105,7 +105,7 @@ struct UserImagesRow: View {
     let sessionID: String
     let refs: [ImageRef]
     var leading: CGFloat = 18
-    var accessibilityText = "你发的图片，点开看大图"
+    var accessibilityText = String(localized: "你发的图片，点开看大图")
     var onOpen: (ImageViewerTarget) -> Void
 
     var body: some View {
@@ -355,17 +355,17 @@ enum ImageSaving {
     static func saveToPhotos(_ data: Data) async -> String? {
         let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
         guard status == .authorized || status == .limited else {
-            return "没有相册权限：到「设置 › Ahoy › 照片」里允许「仅添加照片」"
+            return String(localized: "没有相册权限：到「设置 › Ahoy › 照片」里允许「仅添加照片」")
         }
         do {
             try await PHPhotoLibrary.shared().performChanges {
                 PHAssetCreationRequest.forAsset().addResource(with: .photo, data: data, options: nil)
             }
             AppLog.info("看大图：存到相册了（\(data.count) 字节）")
-            return "已存到相册"
+            return String(localized: "已存到相册")
         } catch {
             AppLog.warn("看大图：存相册失败 \(error.localizedDescription)")
-            return "没存上：\(error.localizedDescription)"
+            return String(localized: "没存上：\(error.localizedDescription)")
         }
     }
     #else
@@ -380,10 +380,10 @@ enum ImageSaving {
         do {
             try data.write(to: url, options: .atomic)
             AppLog.info("看大图：存到 \(url.lastPathComponent)")
-            return "已存好"
+            return String(localized: "已存好")
         } catch {
             AppLog.warn("看大图：存储失败 \(error.localizedDescription)")
-            return "没存上：\(error.localizedDescription)"
+            return String(localized: "没存上：\(error.localizedDescription)")
         }
     }
     #endif

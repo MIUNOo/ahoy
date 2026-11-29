@@ -20,7 +20,9 @@ enum ClientFrame: Equatable {
     /// `asr_mode {mode: "client"}`，App 收到才停送音频；老网关不认这个字段，照旧收音频。
     /// `tts`（2026-10-21）：`"client"` = 想用手机本机播报（iPhone、选了本机、有中文语音才带）。
     /// 网关认就回 `tts_mode {mode: "client"}`，App 收到才自己合成；老网关不认，照旧推音频。
-    case hello(token: String?, deviceToken: String?, openReport: String? = nil, platform: String? = nil, asr: String? = nil, tts: String? = nil)
+    /// `lang`（2026-11-28）：`"zh"` / `"en"`，这条连接说哪门语言。带了网关才回 `language`；
+    /// 老网关不认这个字段，照旧说中文（界面字照样跟着系统走）。
+    case hello(token: String?, deviceToken: String?, openReport: String? = nil, platform: String? = nil, asr: String? = nil, tts: String? = nil, lang: String? = nil)
     /// 按住说话按下。服务端据此打断当前播报。
     case talkStart
     /// 松开。服务端把攒着的尾巴补一帧再判端点。
@@ -39,8 +41,17 @@ enum ClientFrame: Equatable {
     /// 绑定这条连接的当前 agent 会话。`sessionID` 可以是具体 id、`"new"`、`"latest"`。
     /// `provider`（2026-11-05）：`"new"` 时新会话钉哪家 AI 接口；nil = 不带（服务端用默认那家）。
     /// `model` / `effort`（2026-11-14）：`"new"` 时选的模型和强度；nil = 那家的默认。
+    /// `projectID`（2026-11-28，选项目）：`"new"` 时选的项目，优先于 `workdir`；网关只认 `p_<16位十六进制>`。
+    /// `workdir` 手输的路径**原样发**（`~/code/foo` 不在手机上展开，由 Mac 上的服务端展开）。
     case sessionOpen(sessionID: String, afterSeq: Int, workdir: String?, provider: String? = nil,
-                     model: String? = nil, effort: String? = nil)
+                     model: String? = nil, effort: String? = nil, projectID: String? = nil)
+    /// 要选项目的列表（2026-11-28）。网关回 `projects`；`refresh` = 强制重扫（下拉刷新）。老网关不认，不回。
+    case projectsFetch(refresh: Bool = false)
+    /// 收藏 / 取消收藏一个项目（2026-11-28）。网关成功后回一帧最新的 `projects`。
+    case projectFavorite(id: String, on: Bool)
+    /// 申请在 Mac 上允许一个白名单之外的项目（2026-11-28）：给 `id`（列表里的）或 `path`（手输的）。
+    /// 网关立刻回 `project_access {pending}`，Mac 上点了之后再推最终结果。**手机只能申请，不能批。**
+    case projectAccessRequest(id: String?, path: String?)
     /// 问一句新建会话页能选哪几家 AI 接口（2026-11-05）。网关回 `providers`；老网关不认，不回。
     case providersFetch
     /// 问一句这家有哪些模型、每个有哪几档强度（2026-11-14）。网关回 `models`；老网关不认，不回。
@@ -109,6 +120,8 @@ enum ClientFrame: Equatable {
     case imageDiscard(sessionID: String, imageID: String)
     /// 取一张图（缩略图 / 原图）。网关回 `image`。
     case imageFetch(sessionID: String, imageID: String, variant: ImageVariant)
+    /// 换这条连接的语言（2026-11-28）：`zh` / `en`。网关回 `language`。只在网关报过 `lang_en` 时发。
+    case setLanguage(lang: String)
     case bye
 
     /// 日志里认得出是哪一种帧。**不带任何字段值**——token 和工作目录都在
@@ -131,7 +144,7 @@ enum ClientFrame: Equatable {
 
     var payload: [String: JSONValue] {
         switch self {
-        case .hello(let token, let deviceToken, let openReport, let platform, let asr, let tts):
+        case .hello(let token, let deviceToken, let openReport, let platform, let asr, let tts, let lang):
             var fields: [String: JSONValue] = ["type": .string("hello")]
             if let token, !token.isEmpty { fields["token"] = .string(token) }
             if let deviceToken, !deviceToken.isEmpty {
@@ -143,6 +156,7 @@ enum ClientFrame: Equatable {
             if let platform, !platform.isEmpty { fields["platform"] = .string(platform) }
             if let asr, !asr.isEmpty { fields["asr"] = .string(asr) }
             if let tts, !tts.isEmpty { fields["tts"] = .string(tts) }
+            if let lang, !lang.isEmpty { fields["lang"] = .string(lang) }
             return fields
         case .talkStart:
             return ["type": .string("talk_start")]
@@ -154,7 +168,7 @@ enum ClientFrame: Equatable {
             return ["type": .string("talk_interrupt")]
         case .hotkey(let key):
             return ["type": .string("hotkey"), "key": .string(key)]
-        case .sessionOpen(let sessionID, let afterSeq, let workdir, let provider, let model, let effort):
+        case .sessionOpen(let sessionID, let afterSeq, let workdir, let provider, let model, let effort, let projectID):
             var fields: [String: JSONValue] = [
                 "type": .string("session_open"),
                 "session_id": .string(sessionID),
@@ -164,6 +178,18 @@ enum ClientFrame: Equatable {
             if let provider, !provider.isEmpty { fields["provider"] = .string(provider) }
             if let model, !model.isEmpty { fields["model"] = .string(model) }
             if let effort, !effort.isEmpty { fields["effort"] = .string(effort) }
+            if let projectID, !projectID.isEmpty { fields["project_id"] = .string(projectID) }
+            return fields
+        case .projectsFetch(let refresh):
+            var fields: [String: JSONValue] = ["type": .string("projects_fetch")]
+            if refresh { fields["refresh"] = .bool(true) }
+            return fields
+        case .projectFavorite(let id, let on):
+            return ["type": .string("project_favorite"), "id": .string(id), "on": .bool(on)]
+        case .projectAccessRequest(let id, let path):
+            var fields: [String: JSONValue] = ["type": .string("project_access_request")]
+            if let id, !id.isEmpty { fields["id"] = .string(id) }
+            if let path, !path.isEmpty { fields["path"] = .string(path) }
             return fields
         case .providersFetch:
             return ["type": .string("providers_fetch")]
@@ -258,6 +284,8 @@ enum ClientFrame: Equatable {
                 "type": .string("image_fetch"), "session_id": .string(sessionID),
                 "image_id": .string(imageID), "variant": .string(variant.rawValue),
             ]
+        case .setLanguage(let lang):
+            return ["type": .string("set_language"), "lang": .string(lang)]
         case .bye:
             return ["type": .string("bye")]
         }
@@ -283,9 +311,9 @@ enum PermissionDecision: String, CaseIterable, Sendable {
     /// 按钮上的字。顺序照 ws-client 的 y / n / a。
     var label: String {
         switch self {
-        case .allow: return "允许"
-        case .deny: return "拒绝"
-        case .allowAlways: return "本会话总是"
+        case .allow: return String(localized: "允许")
+        case .deny: return String(localized: "拒绝")
+        case .allowAlways: return String(localized: "本会话总是")
         }
     }
 }
@@ -300,11 +328,11 @@ enum Hotkey: String, CaseIterable, Sendable {
 
     var label: String {
         switch self {
-        case .approve: return "批准"
-        case .deny: return "否决"
-        case .status: return "进度"
-        case .auto: return "自动"
-        case .repeatLast: return "重听"
+        case .approve: return String(localized: "批准")
+        case .deny: return String(localized: "否决")
+        case .status: return String(localized: "进度")
+        case .auto: return String(localized: "自动")
+        case .repeatLast: return String(localized: "重听")
         }
     }
 }

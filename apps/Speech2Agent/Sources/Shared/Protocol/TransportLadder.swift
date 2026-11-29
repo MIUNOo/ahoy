@@ -77,18 +77,18 @@ enum TransportPath: Equatable, Sendable {
 
     var label: String {
         switch self {
-        case .lan: return "直连（局域网）"
-        case .tailnet: return "直连（Tailscale）"
-        case .irohDirect: return "直连（iroh）"
-        case .irohRelay(let host): return host.isEmpty ? "中转" : "中转（\(host)）"
+        case .lan: return String(localized: "直连（局域网）")
+        case .tailnet: return String(localized: "直连（Tailscale）")
+        case .irohDirect: return String(localized: "直连（iroh）")
+        case .irohRelay(let host): return host.isEmpty ? String(localized: "中转") : String(localized: "中转（\(host)）")
         }
     }
 
     /// 整行：`当前路径：直连（局域网）· 延迟 5 ms`。没连上就是「未连接」。
     static func line(_ path: TransportPath?, rttMs: Int?) -> String {
-        guard let path else { return "当前路径：未连接" }
-        var text = "当前路径：\(path.label)"
-        if let rttMs, rttMs >= 0 { text += " · 延迟 \(rttMs) ms" }
+        guard let path else { return String(localized: "当前路径：未连接") }
+        var text = String(localized: "当前路径：\(path.label)")
+        if let rttMs, rttMs >= 0 { text += String(localized: " · 延迟 \(String(rttMs)) ms") }
         return text
     }
 }

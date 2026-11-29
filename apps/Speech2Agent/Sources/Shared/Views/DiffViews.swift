@@ -123,12 +123,12 @@ struct DiffCounts: View {
     var body: some View {
         text
             .font(font)
-            .accessibilityLabel("新增 \(added) 行，删除 \(removed) 行")
+            .accessibilityLabel("新增 \(String(added)) 行，删除 \(String(removed)) 行")
     }
 
     private var text: Text {
-        let plus = Text("+\(added)").foregroundColor(DiffPalette.addedInk)
-        let minus = Text("−\(removed)").foregroundColor(DiffPalette.removedInk)
+        let plus = Text("+\(String(added))").foregroundColor(DiffPalette.addedInk)
+        let minus = Text("−\(String(removed))").foregroundColor(DiffPalette.removedInk)
         if compact && added == 0 && removed > 0 { return minus }
         if compact && removed == 0 && added > 0 { return plus }
         return plus + Text(" ") + minus
@@ -339,9 +339,9 @@ struct FileDiffRowView: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel(diff.bulk?.title
-                                ?? "\(DiffText.action(change: diff.change))文件 \(diff.path)")
-            .accessibilityValue(diff.note ?? "新增 \(diff.added) 行，删除 \(diff.removed) 行")
-            .accessibilityHint(expandable ? (expanded ? "收起预览" : "展开预览") : "")
+                                ?? String(localized: "\(DiffText.action(change: diff.change))文件 \(diff.path)"))
+            .accessibilityValue(diff.note ?? String(localized: "新增 \(String(diff.added)) 行，删除 \(String(diff.removed)) 行"))
+            .accessibilityHint(expandable ? (expanded ? String(localized: "收起预览") : String(localized: "展开预览")) : "")
 
             if expanded {
                 if let bulk = diff.bulk { bulkList(bulk) } else { preview }

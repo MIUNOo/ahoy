@@ -48,10 +48,10 @@ enum SessionOp: Equatable, Sendable {
     /// 失败时说哪件事没成。
     var failureLabel: String {
         switch self {
-        case .pin: return "置顶"
-        case .unpin: return "取消置顶"
-        case .archive: return "归档"
-        case .unarchive: return "恢复"
+        case .pin: return String(localized: "置顶")
+        case .unpin: return String(localized: "取消置顶")
+        case .archive: return String(localized: "归档")
+        case .unarchive: return String(localized: "恢复")
         }
     }
 }
@@ -153,8 +153,8 @@ struct SessionBook: Equatable, Sendable {
             }
             sessions[index] = row
         }
-        let reason = (message?.isEmpty == false) ? message! : "没连上 Mac"
-        return "\(entry.op.failureLabel)没成功：\(reason)"
+        let reason = (message?.isEmpty == false) ? message! : String(localized: "没连上 Mac")
+        return String(localized: "\(entry.op.failureLabel)没成功：\(reason)")
     }
 
     private func overlay(_ session: AgentSessionInfo) -> AgentSessionInfo {
@@ -196,24 +196,24 @@ enum ArchiveGuard {
         var lines: [String] = []
         if waiting > 0 {
             lines.append(waiting > 1
-                ? "有 \(waiting) 件事在等你批准，归档会按拒绝处理并停掉任务。"
-                : "有一件事在等你批准，归档会按拒绝处理并停掉任务。")
+                ? String(localized: "有 \(waiting) 件事在等你批准，归档会按拒绝处理并停掉任务。")
+                : String(localized: "有一件事在等你批准，归档会按拒绝处理并停掉任务。"))
         } else if running {
-            lines.append("任务还在跑，归档会先让它停在当前这一步，不会在后台接着跑。")
+            lines.append(String(localized: "任务还在跑，归档会先让它停在当前这一步，不会在后台接着跑。"))
         }
         if inCall {
-            lines.append("你正在这个会话的通话里，归档会先挂断。")
+            lines.append(String(localized: "你正在这个会话的通话里，归档会先挂断。"))
         }
-        lines.append("对话记录都留着，在「已归档的会话」里能恢复。")
+        lines.append(String(localized: "对话记录都留着，在「已归档的会话」里能恢复。"))
         let stops = waiting > 0 || running
         let label: String
         switch (stops, inCall) {
-        case (true, true): label = "挂断、停止并归档"
-        case (true, false): label = "停止并归档"
-        default: label = "挂断并归档"
+        case (true, true): label = String(localized: "挂断、停止并归档")
+        case (true, false): label = String(localized: "停止并归档")
+        default: label = String(localized: "挂断并归档")
         }
         return .confirm(Confirmation(
-            title: "归档「\(session.displayTitle)」？",
+            title: String(localized: "归档「\(session.displayTitle)」？"),
             message: lines.joined(separator: "\n"),
             confirmLabel: label,
             stopsTasks: stops,
@@ -232,7 +232,7 @@ struct ArchiveUndo: Equatable, Sendable {
     var stoppedTasks: Bool
     var shownAt: Date
 
-    var text: String { stoppedTasks ? "已归档，任务已停" : "已归档「\(title)」" }
+    var text: String { stoppedTasks ? String(localized: "已归档，任务已停") : String(localized: "已归档「\(title)」") }
 
     func expired(at now: Date) -> Bool { now.timeIntervalSince(shownAt) >= Self.duration }
 }

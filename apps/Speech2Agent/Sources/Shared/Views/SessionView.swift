@@ -47,6 +47,10 @@ struct SessionView: View {
             // 按住说话的地方——这条挂在列表页的状态栏里等于没有，他正盯着
             // 的是这一屏。
             ServerErrorBanner(message: model.serverError)
+            // 建会话被 Mac 拒了（目录不在允许的文件夹里）：给「申请」，不是死胡同（2026-11-28）。
+            ProjectDenialBanner(model: model, store: model.projectStore)
+            LanguageSpeechBanner(message: model.languageSpeechNotice, canEnable: model.canEnableClientSpeech,
+                                 onEnable: { model.enableClientSpeechForLanguage() })
             // 换了模型 / 强度之后那一句（2026-11-14）：「下一句起用 …」或者没换成的原因。
             if let notice = model.modelNotice {
                 Label(notice, systemImage: "cpu")
@@ -73,7 +77,7 @@ struct SessionView: View {
             DiffScreen(target: target, model: model)
         }
         #endif
-        .navigationTitle(model.boundSession?.displayTitle ?? "会话")
+        .navigationTitle(model.boundSession?.displayTitle ?? String(localized: "会话"))
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
@@ -575,7 +579,7 @@ enum TalkButtonFace {
                 .contentTransition(.symbolEffect(.replace))
             Text(state.label).font(.headline)
                 .lineLimit(1)
-                .minimumScaleFactor(0.8)
+                .minimumScaleFactor(0.6)
         }
     }
 }
@@ -604,7 +608,7 @@ struct CallButtonFace: View {
             Text(CallButtons.callLabel(inCall: inCall))
                 .font(.headline)
                 .lineLimit(1)
-                .minimumScaleFactor(0.8)
+                .minimumScaleFactor(0.6)
                 .contentTransition(.opacity)
         }
         .frame(maxWidth: .infinity, minHeight: Theme.Size.bigButton)
@@ -754,13 +758,13 @@ struct CallRowDemoView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
-                    section("不在通话", inCall: false, muted: false)
-                    section("通话中", inCall: true, muted: false)
-                    section("静音", inCall: true, muted: true)
+                    section(String(localized: "不在通话"), inCall: false, muted: false)
+                    section(String(localized: "通话中"), inCall: true, muted: false)
+                    section(String(localized: "静音"), inCall: true, muted: true)
                     Divider()
                     let pinned = Self.pinnedStep
                     let current = Self.steps[pinned ?? step % Self.steps.count]
-                    section(pinned == nil ? "动画（自动循环）" : "动画（停住）",
+                    section(pinned == nil ? String(localized: "动画（自动循环）") : String(localized: "动画（停住）"),
                             inCall: current.inCall, muted: current.muted)
                 }
                 .padding(16)
@@ -818,19 +822,30 @@ struct CallRouteLabel: View {
     let text: String
 
     var body: some View {
-        Label(name, systemImage: symbol)
+        Label(shownName, systemImage: symbol)
             .labelStyle(.titleAndIcon)
             .font(.caption2)
             .lineLimit(1)
             .truncationMode(.tail)
             .foregroundStyle(.secondary)
-            .accessibilityLabel("声音从\(name)出")
+            .accessibilityLabel("声音从\(shownName)出")
     }
 
     private static let headsetPrefix = "🎧 "
 
     private var name: String {
         text.hasPrefix(Self.headsetPrefix) ? String(text.dropFirst(Self.headsetPrefix.count)) : text
+    }
+
+    /// 「扬声器」「听筒」是 `AudioRoutePolicy.label` 给的中文原文（上面 `symbol` 拿它比较），
+    /// 显示时才换成界面语言（2026-11-28）；设备名原样。
+    private var shownName: String {
+        switch name {
+        case "扬声器": return String(localized: "扬声器")
+        case "听筒": return String(localized: "听筒")
+        case "没有输出": return String(localized: "没有输出")
+        default: return name
+        }
     }
 
     private var symbol: String {
@@ -946,12 +961,12 @@ private struct ModelPickerForm: View {
                         }
                     }
                     ForEach(menu?.models ?? []) { choice in
-                        row(choice.id == menu?.defaultModel ? "\(choice.name)（默认）" : choice.name,
+                        row(choice.id == menu?.defaultModel ? String(localized: "\(choice.name)（默认）") : choice.name,
                             checked: selection == choice.id) { choose(choice.id) }
                     }
-                    row("自定义…", checked: selection == ModelMenu.customTag) { choose(ModelMenu.customTag) }
+                    row(String(localized: "自定义…"), checked: selection == ModelMenu.customTag) { choose(ModelMenu.customTag) }
                     if selection == ModelMenu.customTag {
-                        TextField("\(seed.providerName ?? "这家") 的模型名", text: $customName)
+                        TextField(seed.providerName.map { String(localized: "\($0) 的模型名") } ?? String(localized: "这家的模型名"), text: $customName)
                             .font(.body.monospaced())
                             #if os(iOS)
                             .textInputAutocapitalization(.never)

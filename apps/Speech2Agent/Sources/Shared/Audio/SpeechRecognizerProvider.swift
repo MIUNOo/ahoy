@@ -39,10 +39,11 @@ extension OnDeviceFallback: Error {}
 
 /// 当前平台 / 系统上能用的 provider。没有就给出为什么。
 enum SpeechRecognizerFactory {
-    static func make() -> Result<SpeechRecognizerProvider, OnDeviceFallback> {
+    /// `language`（2026-11-28）：识别哪门语言（zh-CN / en-US，`AppLanguage.speechLocale`）。
+    static func make(language: AppLanguage = .zh) -> Result<SpeechRecognizerProvider, OnDeviceFallback> {
         #if os(iOS) && canImport(Speech)
         if #available(iOS 26.0, *) {
-            return .success(AppleSpeechProvider())
+            return .success(AppleSpeechProvider(language: language))
         }
         return .failure(.systemTooOld)
         #else
@@ -53,7 +54,11 @@ enum SpeechRecognizerFactory {
 }
 
 #if canImport(Speech)
-/// iOS 26 的 `SpeechAnalyzer` + `SpeechTranscriber`（zh-CN），外加 `SpeechDetector`。
+/// iOS 26 的 `SpeechAnalyzer` + `SpeechTranscriber`（zh-CN；英文时 en-US，2026-11-28），外加 `SpeechDetector`。
+///
+/// 英文模型和中文一样走 `AssetInventory`：第一次切到英文时现下（设置页显示下载进度）；下不下来
+/// （没网、空间不够、语言名额满了）就是 `.assetsUnavailable`，照旧退回火山，设置页能点「重试」——
+/// 网关那边会因为英文没开本机识别再提示一次（`lang_needs_client_speech`）。
 ///
 /// API 以 Xcode 26.6 / iOS 26.5 SDK 的 `Speech.swiftinterface` 为准（不是凭记忆）：
 ///
@@ -70,8 +75,13 @@ enum SpeechRecognizerFactory {
 ///   SpeechAnalyzer 的转写模块不把声音送到 Apple 服务器。麦克风权限照旧。
 @available(iOS 26.0, macOS 26.0, *)
 final class AppleSpeechProvider: SpeechRecognizerProvider, @unchecked Sendable {
-    let name = "Apple SpeechAnalyzer（zh-CN）"
-    static let wantedLocale = Locale(identifier: "zh-CN")
+    let language: AppLanguage
+    var name: String { "Apple SpeechAnalyzer（\(language.speechLocaleID)）" }
+    var wantedLocale: Locale { language.speechLocale }
+
+    init(language: AppLanguage = .zh) {
+        self.language = language
+    }
 
     var onEvent: ((RecognizerEvent) -> Void)?
 
@@ -87,7 +97,7 @@ final class AppleSpeechProvider: SpeechRecognizerProvider, @unchecked Sendable {
     func prepare(onStatus: @escaping (OnDeviceASRStatus) -> Void) async -> OnDeviceASRStatus {
         onStatus(.checking)
         guard SpeechTranscriber.isAvailable else { return .unavailable(.deviceUnsupported) }
-        guard let locale = await SpeechTranscriber.supportedLocale(equivalentTo: Self.wantedLocale) else {
+        guard let locale = await SpeechTranscriber.supportedLocale(equivalentTo: wantedLocale) else {
             return .unavailable(.localeUnsupported)
         }
         let transcriber = SpeechTranscriber(
@@ -138,14 +148,14 @@ final class AppleSpeechProvider: SpeechRecognizerProvider, @unchecked Sendable {
                 return .unavailable(.assetsUnavailable(Self.describe(error)))
             }
             guard await AssetInventory.status(forModules: modules) == .installed else {
-                return .unavailable(.assetsUnavailable("装完了系统还说没装好"))
+                return .unavailable(.assetsUnavailable(String(localized: "装完了系统还说没装好")))
             }
         @unknown default:
             break
         }
 
         guard let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: modules) else {
-            return .unavailable(.engineFailed("识别器没有可用的音频格式"))
+            return .unavailable(.engineFailed(String(localized: "识别器没有可用的音频格式")))
         }
         let (stream, continuation) = AsyncStream.makeStream(of: AnalyzerInput.self)
         let analyzer = SpeechAnalyzer(
@@ -154,7 +164,7 @@ final class AppleSpeechProvider: SpeechRecognizerProvider, @unchecked Sendable {
             options: SpeechAnalyzer.Options(priority: .userInitiated, modelRetention: .lingering)
         )
         let context = AnalysisContext()
-        context.contextualStrings[.general] = CodingVocabulary.terms
+        context.contextualStrings[.general] = CodingVocabulary.terms(for: language)
         do {
             try await analyzer.setContext(context)
         } catch {

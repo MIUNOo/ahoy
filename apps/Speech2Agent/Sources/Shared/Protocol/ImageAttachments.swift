@@ -124,9 +124,9 @@ struct PendingTray: Equatable {
     /// 「下一句话会带上这 N 张图」——只数已经传好的；还在传的另说。
     var caption: String {
         let ready = entries.count - uploadingCount
-        if ready == 0 { return uploadingCount > 0 ? "图片上传中…" : "" }
-        let base = "下一句话会带上这 \(ready) 张图"
-        return uploadingCount > 0 ? base + "（还有 \(uploadingCount) 张在传）" : base
+        if ready == 0 { return uploadingCount > 0 ? String(localized: "图片上传中…") : "" }
+        let base = String(localized: "下一句话会带上这 \(ready) 张图")
+        return uploadingCount > 0 ? base + String(localized: "（还有 \(uploadingCount) 张在传）") : base
     }
 
     /// 换到另一个会话（或离开会话页）：托盘清空，等那个会话的 `image_pending`。
@@ -141,7 +141,7 @@ struct PendingTray: Equatable {
     @discardableResult
     mutating func beginUpload(uploadID: String, width: Int, height: Int, thumb: Data?, now: Double) -> Bool {
         guard entries.count < Self.limit else {
-            notice = "一次最多带 \(Self.limit) 张图"
+            notice = String(localized: "一次最多带 \(Self.limit) 张图")
             return false
         }
         entries.append(Entry(id: uploadID, imageID: nil, width: width, height: height,
@@ -174,7 +174,7 @@ struct PendingTray: Equatable {
         let stale = entries.filter { $0.uploading && now - $0.startedAt > Self.uploadTimeout }.map(\.id)
         guard !stale.isEmpty else { return [] }
         entries.removeAll { stale.contains($0.id) }
-        notice = "有图片没传上去，再选一次试试"
+        notice = String(localized: "有图片没传上去，再选一次试试")
         return stale
     }
 
@@ -242,7 +242,7 @@ struct AttachMenuState: Equatable {
 
     /// 读屏念的那句：满了就说满了，不然说能干什么。
     var accessibilityLabel: String {
-        if enabled { return "加图片，跟下一句话一起发" }
-        return remaining == 0 ? "图片已经带满 \(PendingTray.limit) 张了" : "加图片（现在不可用）"
+        if enabled { return String(localized: "加图片，跟下一句话一起发") }
+        return remaining == 0 ? String(localized: "图片已经带满 \(PendingTray.limit) 张了") : String(localized: "加图片（现在不可用）")
     }
 }

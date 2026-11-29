@@ -39,7 +39,7 @@ final class ProviderConsole: ObservableObject {
                 apply(board)
                 loadError = nil
             } else {
-                loadError = "任务服务的回复看不懂"
+                loadError = String(localized: "任务服务的回复看不懂")
             }
         case .failure(let problem):
             loadError = problem.message(oldServerHint: true)
@@ -84,7 +84,7 @@ final class ProviderConsole: ObservableObject {
     // ── 本机登录的两家：连接 / 取消 / 重新检测（2026-11-15）──
 
     func noteCopied(_ id: String) {
-        notes[id] = (true, "已复制，粘到终端里运行")
+        notes[id] = (true, String(localized: "已复制，粘到终端里运行"))
     }
 
     /// 「连接」：task-server 起官方登录命令，它自己开浏览器。马上回来，进度靠轮询。
@@ -110,7 +110,7 @@ final class ProviderConsole: ObservableObject {
         switch await request("DELETE", "providers/\(id)/login") {
         case .success(let data):
             if let board = ProviderBoard(body: data) { apply(board) }
-            notes[id] = (true, "已取消")
+            notes[id] = (true, String(localized: "已取消"))
         case .failure(let problem):
             notes[id] = (false, problem.message(oldServerHint: false))
         }
@@ -125,9 +125,9 @@ final class ProviderConsole: ObservableObject {
             if let board = ProviderBoard(body: data) { apply(board) }
             let row = board?.rows.first { $0.id == id }
             if row?.local?.state == .missing {
-                notes[id] = (false, "还是没找到")
+                notes[id] = (false, String(localized: "还是没找到"))
             } else {
-                notes[id] = (true, "找到了：\(row?.local?.whereText ?? "")")
+                notes[id] = (true, String(localized: "找到了：\(row?.local?.whereText ?? "")"))
             }
         case .failure(let problem):
             notes[id] = (false, problem.message(oldServerHint: true))
@@ -146,7 +146,7 @@ final class ProviderConsole: ObservableObject {
             }
             let stored = await Self.storeKey(providerID: row.id, key: trimmedKey)
             guard stored else {
-                notes[row.id] = (false, "Key 没存进钥匙串（钥匙串锁着？）")
+                notes[row.id] = (false, String(localized: "Key 没存进钥匙串（钥匙串锁着？）"))
                 AppLog.warn("AI 接口 \(row.id)：Key 没存进钥匙串")
                 return
             }
@@ -170,7 +170,7 @@ final class ProviderConsole: ObservableObject {
         if board?.rows.first(where: { $0.id == row.id })?.configured == true {
             await runTest(row.id)
         } else {
-            notes[row.id] = (true, "已保存")
+            notes[row.id] = (true, String(localized: "已保存"))
         }
     }
 
@@ -188,12 +188,12 @@ final class ProviderConsole: ObservableObject {
     }
 
     private func runTest(_ id: String) async {
-        notes[id] = (true, "测试中…")
+        notes[id] = (true, String(localized: "测试中…"))
         switch await request("POST", "providers/\(id)/test", timeout: 30) {
         case .success(let data):
             let object = (try? JSONDecoder().decode(JSONValue.self, from: data))?.objectValue ?? [:]
             let ok = object["ok"]?.boolValue ?? false
-            let text = object["message"]?.stringValue ?? (ok ? "通" : "不通")
+            let text = object["message"]?.stringValue ?? (ok ? String(localized: "通") : String(localized: "不通"))
             notes[id] = (ok, text)
             AppLog.info("AI 接口 \(id) 测试：\(ok ? "通" : "不通")")
         case .failure(let problem):
@@ -208,7 +208,7 @@ final class ProviderConsole: ObservableObject {
         await Self.deleteKey(providerID: id)
         AppLog.info("AI 接口 \(id)：Key 已从钥匙串删掉")
         _ = await request("PUT", "providers/\(id)", body: [:])
-        notes[id] = (true, "Key 已删除")
+        notes[id] = (true, String(localized: "Key 已删除"))
         await reload()
     }
 
@@ -230,9 +230,9 @@ final class ProviderConsole: ObservableObject {
 
         func message(oldServerHint: Bool) -> String {
             switch self {
-            case .unreachable: return "连不上任务服务（它在跑吗？）"
+            case .unreachable: return String(localized: "连不上任务服务（它在跑吗？）")
             case .notFound:
-                return oldServerHint ? "任务服务是旧版，没有 AI 接口：在「…」菜单里重启任务服务" : "没有这个接口"
+                return oldServerHint ? String(localized: "任务服务是旧版，没有 AI 接口：在「…」菜单里重启任务服务") : String(localized: "没有这个接口")
             case .rejected(let text): return text
             }
         }
@@ -254,7 +254,7 @@ final class ProviderConsole: ObservableObject {
             if status == 200 { return .success(data) }
             if status == 404 { return .failure(.notFound) }
             let detail = (try? JSONDecoder().decode(JSONValue.self, from: data))?.objectValue?["detail"]?.stringValue
-            return .failure(.rejected(detail ?? "任务服务出错了（HTTP \(status)）"))
+            return .failure(.rejected(detail ?? String(localized: "任务服务出错了（HTTP \(status)）")))
         } catch {
             return .failure(.unreachable)
         }

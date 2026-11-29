@@ -166,7 +166,7 @@ final class ClientSpeech: @unchecked Sendable {
             if let tail = chunker.flush() { deliver(tail, id: id) }
             if usingCloud, (state.current?.audioMs ?? 0) == 0 {
                 // 云端说合成完了、却一块音频都没给：这一句改用系统语音再来一遍（先别封口）。
-                fallBack(.cloudFailed("合成出来是空的"))
+                fallBack(.cloudFailed(String(localized: "合成出来是空的")))
                 return
             }
             let (acks, deadline) = state.sealed(id, now: now)

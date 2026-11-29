@@ -45,12 +45,13 @@ final class ClientRecognition: @unchecked Sendable {
     /// 查支持、装模型、起识别器。幂等：正在准备 / 已经就绪就不再来一遍。
     /// `using`：指定 provider（本机联调脚本在 Mac 上直接塞 `AppleSpeechProvider`）；
     /// 平时 nil = 按平台挑（`SpeechRecognizerFactory`）。
-    func prepare(using override: SpeechRecognizerProvider? = nil) {
+    /// `language`（2026-11-28）：识别哪门语言。换语言 = `shutdown` 再 `prepare`（`AppModel.voiceLanguageChanged`）。
+    func prepare(using override: SpeechRecognizerProvider? = nil, language: AppLanguage = .zh) {
         queue.async { [self] in
             guard !preparing, provider == nil else { return }
             preparing = true
             failed = false
-            switch override.map({ .success($0) }) ?? SpeechRecognizerFactory.make() {
+            switch override.map({ .success($0) }) ?? SpeechRecognizerFactory.make(language: language) {
             case .failure(let why):
                 preparing = false
                 report(status: .unavailable(why))

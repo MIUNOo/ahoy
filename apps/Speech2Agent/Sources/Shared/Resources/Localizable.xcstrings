@@ -1,0 +1,7775 @@
+{
+  "sourceLanguage" : "zh-Hans",
+  "strings" : {
+    "" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : ""
+          }
+        }
+      }
+    },
+    "\n远程：%@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "\nRemote: %@"
+          }
+        }
+      }
+    },
+    " " : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : " "
+          }
+        }
+      }
+    },
+    " · 延迟 %@ ms" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : " · latency %@ ms"
+          }
+        }
+      }
+    },
+    "，再点一次显示配对码" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : ", then show the pairing code again"
+          }
+        }
+      }
+    },
+    "：%@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : ": %@"
+          }
+        }
+      }
+    },
+    "… 后面太长没有显示" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "… the rest is too long to show"
+          }
+        }
+      }
+    },
+    "… 还有 %@ 行太长没有显示" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "… more lines too long to show: %@"
+          }
+        }
+      }
+    },
+    "… 还有 %@ 行改动" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "… more changed lines: %@"
+          }
+        }
+      }
+    },
+    "… 还有 %lld 个" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "… %lld more"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "… %lld more"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    ".env 里的 WS_PORT 不对" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "WS_PORT in .env is wrong"
+          }
+        }
+      }
+    },
+    "。日志在 ~/Library/Logs/speech2agent/" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : ". Logs are in ~/Library/Logs/speech2agent/"
+          }
+        }
+      }
+    },
+    "· %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "· %@"
+          }
+        }
+      }
+    },
+    "（%@）" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "(%@)"
+          }
+        }
+      }
+    },
+    "（未命名）" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "(Untitled)"
+          }
+        }
+      }
+    },
+    "（码不用重扫）" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "(no need to scan again)"
+          }
+        }
+      }
+    },
+    "（空）" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "(empty)"
+          }
+        }
+      }
+    },
+    "（还有 %lld 张在传）" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "(%lld more uploading)"
+          }
+        }
+      }
+    },
+    "「%@」范围很大，里面什么都有。手机上的会话能读写这里的所有文件。确定要允许吗？" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“%@” is very broad and holds everything. Sessions started from your phone could read and write all of it. Allow it anyway?"
+          }
+        }
+      }
+    },
+    "%.1f 倍" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%.1fx"
+          }
+        }
+      }
+    },
+    "%@\n(%@)%@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@\n(%2$@)%3$@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@\n(%2$@)%3$@"
+          }
+        }
+      }
+    },
+    "%@ %@　连了 %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ %2$@ connected to %3$@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ %2$@　连了 %3$@"
+          }
+        }
+      }
+    },
+    "%@ 可能睡着了、断网了，或 Mac 上的 Tailscale 没开。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ may be asleep, offline, or Tailscale on the Mac is off."
+          }
+        }
+      }
+    },
+    "%@ 字节" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ bytes"
+          }
+        }
+      }
+    },
+    "%@ 的模型名" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ model name"
+          }
+        }
+      }
+    },
+    "%@，也没连局域网" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@, and not on the local network either"
+          }
+        }
+      }
+    },
+    "%@，只能出局域网码，可网关没在这台 Mac 的局域网地址 %@ 上听。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@, but the pairing code can only be a local-network one, and the gateway isn't listening on this Mac's LAN address %2$@."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@，只能出局域网码，可网关没在这台 Mac 的局域网地址 %2$@ 上听。"
+          }
+        }
+      }
+    },
+    "%@，这个码只在同一个 Wi-Fi 下能用（在家里）。要在外面也能用，%@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@, this code only works on the same Wi-Fi (at home). To use it away from home, %2$@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@，这个码只在同一个 Wi-Fi 下能用（在家里）。要在外面也能用，%2$@"
+          }
+        }
+      }
+    },
+    "%@，这台 Mac 也没连局域网" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@, and this Mac isn't on a local network either"
+          }
+        }
+      }
+    },
+    "%@（默认）" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ (default)"
+          }
+        }
+      }
+    },
+    "%@文件 %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ file %2$@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@文件 %2$@"
+          }
+        }
+      }
+    },
+    "%@没成功：%@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ failed: %2$@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@没成功：%2$@"
+          }
+        }
+      }
+    },
+    "%lld" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld"
+          }
+        }
+      }
+    },
+    "%lld 个会话等你批准" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld session waiting for your approval"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld sessions waiting for your approval"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld 个客户端连着" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld client connected"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld clients connected"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld 分" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld min"
+          }
+        }
+      }
+    },
+    "%lld 分 %lld 秒" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$lld min %2$lld s"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$lld 分 %2$lld 秒"
+          }
+        }
+      }
+    },
+    "%lld 分钟" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld minute"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld minutes"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld 天" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld day"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld days"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld 天 %lld 小时" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$lld d %2$lld h"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$lld 天 %2$lld 小时"
+          }
+        }
+      }
+    },
+    "%lld 小时" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld hour"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld hours"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld 小时 %lld 分" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$lld h %2$lld min"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$lld 小时 %2$lld 分"
+          }
+        }
+      }
+    },
+    "%lld 小时 %lld 分钟" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$lld h %2$lld min"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$lld 小时 %2$lld 分钟"
+          }
+        }
+      }
+    },
+    "%lld 条新汇报没看" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld new report unread"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld new reports unread"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld 条汇报还没看" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld report not yet read"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld reports not yet read"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld 秒" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld s"
+          }
+        }
+      }
+    },
+    "%lld 秒没拨通" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Not answered after %lld s"
+          }
+        }
+      }
+    },
+    "%lld. %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$lld. %2$@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$lld. %2$@"
+          }
+        }
+      }
+    },
+    "+%@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "+%@"
+          }
+        }
+      }
+    },
+    "~/code/foo" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "~/code/foo"
+          }
+        }
+      }
+    },
+    "−%@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "−%@"
+          }
+        }
+      }
+    },
+    "⋯ 第 %@ 行 ⋯" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "⋯ line %@ ⋯"
+          }
+        }
+      }
+    },
+    "✓ 已连接" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "✓ Connected"
+          }
+        }
+      }
+    },
+    "agent 发来的图片，点开看大图" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Image from the agent, tap to view full size"
+          }
+        }
+      }
+    },
+    "agent 在干活 · 语音已关" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The agent is working · voice is off"
+          }
+        }
+      }
+    },
+    "agent 在说" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Agent is speaking"
+          }
+        }
+      }
+    },
+    "agent：%@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Agent: %@"
+          }
+        }
+      }
+    },
+    "Ahoy" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ahoy"
+          }
+        }
+      }
+    },
+    "Ahoy! Your agent is calling you." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ahoy! Your agent is calling you."
+          }
+        }
+      }
+    },
+    "AI" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "AI"
+          }
+        }
+      }
+    },
+    "AI 建好之后不能换；模型和强度在会话里也能改。Key 在 Mac 控制台「…」›「AI 接口」里填。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The AI can't be changed once the session is created; the model and effort can still be changed inside the session. Enter keys in the Mac console under \"…\" › \"AI Providers\"."
+          }
+        }
+      }
+    },
+    "AI 接口" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "AI Providers"
+          }
+        }
+      }
+    },
+    "AI 接口…" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "AI Providers…"
+          }
+        }
+      }
+    },
+    "https://example.com/anthropic" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "https://example.com/anthropic"
+          }
+        }
+      }
+    },
+    "iPhone 已连上 · %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iPhone connected · %@"
+          }
+        }
+      }
+    },
+    "iPhone 想在 %@ 工作" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iPhone wants to work in %@"
+          }
+        }
+      }
+    },
+    "Key 在 %@。模型名留空 = 用推荐的那个。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Get a key at %@. Leave the model name empty to use the recommended one."
+          }
+        }
+      }
+    },
+    "Key 太长了，检查一下是不是粘多了" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The key is too long. Check that you didn't paste extra text."
+          }
+        }
+      }
+    },
+    "Key 已删除" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Key deleted"
+          }
+        }
+      }
+    },
+    "Key 是空的" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The key is empty"
+          }
+        }
+      }
+    },
+    "Key 没存进钥匙串（钥匙串锁着？）" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Couldn't save the key to the Keychain (is it locked?)"
+          }
+        }
+      }
+    },
+    "Key 里有不该有的字符（空格、引号、中文？），重新复制一次" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The key contains invalid characters (spaces, quotes, Chinese text?). Copy it again."
+          }
+        }
+      }
+    },
+    "Mac app 自己设置页里的 token 和 .env 不一样，Mac 这边会连不上网关。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The token in the Mac app's own settings differs from .env, so the Mac can't connect to the gateway."
+          }
+        }
+      }
+    },
+    "Mac 上只用火山" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mac uses Volcano only"
+          }
+        }
+      }
+    },
+    "Mac 上只用网关合成" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mac uses gateway synthesis only"
+          }
+        }
+      }
+    },
+    "Mac 上拒绝了这次申请" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Denied on the Mac"
+          }
+        }
+      }
+    },
+    "Mac 上的密钥换过了，在 Mac 菜单栏点「显示配对码」，重新扫一次。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The key on the Mac has changed. Choose \"Show Pairing Code\" in the Mac menu bar and scan again."
+          }
+        }
+      }
+    },
+    "Mac 上的按住说话走网关的火山语音，只会说中文；英文请在 iPhone 上用手机本机识别和播报。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hold-to-talk on the Mac goes through the gateway's Volcano voice, which only speaks Chinese. For English, use on-device recognition and speech on the iPhone."
+          }
+        }
+      }
+    },
+    "Mac 上的网关是旧版本，不认本机播报（重启网关）" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The gateway on the Mac is an old version and doesn't support on-device speech (restart the gateway)"
+          }
+        }
+      }
+    },
+    "Mac 上的网关是旧版本，不认本机识别（重启网关）" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The gateway on the Mac is an old version and doesn't support on-device recognition (restart the gateway)"
+          }
+        }
+      }
+    },
+    "Mac 上的网关版本旧，不认图片：在 Mac 控制台重启一下网关" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The gateway on the Mac is too old to accept images: restart the gateway in the Mac console"
+          }
+        }
+      }
+    },
+    "Mac 上的项目" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Projects on the Mac"
+          }
+        }
+      }
+    },
+    "Mac 上要先装好并打开 Ahoy。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ahoy must be installed and open on the Mac."
+          }
+        }
+      }
+    },
+    "Mac 上还没有允许的文件夹" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No allowed folders on the Mac yet"
+          }
+        }
+      }
+    },
+    "Mac 没响应" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mac didn't respond"
+          }
+        }
+      }
+    },
+    "Mac 现在没有局域网地址（Wi-Fi、网线都没连上），同一个 Wi-Fi 下的码也出不了。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The Mac has no local-network address right now (neither Wi-Fi nor Ethernet is connected), so a same-Wi-Fi code can't be shown either."
+          }
+        }
+      }
+    },
+    "Mac 端没开" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mac app isn't running"
+          }
+        }
+      }
+    },
+    "Mac 这边连不上网关，看不到手机" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The Mac can't reach the gateway, so it can't see the phone"
+          }
+        }
+      }
+    },
+    "Mac：%@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mac: %@"
+          }
+        }
+      }
+    },
+    "Tailscale 报的名字是「%@」，不是 *.ts.net 形式，先在 Tailscale 里看看这台 Mac 的设置。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tailscale reports the name \"%@\", which isn't in *.ts.net form. Check this Mac's settings in Tailscale first."
+          }
+        }
+      }
+    },
+    "Tailscale 没开" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tailscale is off"
+          }
+        }
+      }
+    },
+    "Tailscale 没给出能读的状态（退出码 %d），确认它在运行。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tailscale gave no readable status (exit code %d). Make sure it's running."
+          }
+        }
+      }
+    },
+    "Tailscale 的 MagicDNS 没开" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tailscale MagicDNS is off"
+          }
+        }
+      }
+    },
+    "Token" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Token"
+          }
+        }
+      }
+    },
+    "token 不对，已停止重试" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wrong token, retrying stopped"
+          }
+        }
+      }
+    },
+    "ws://192.168.x.x:8092 或 Tailscale 的 ws://你的Mac名.tailXXXX.ts.net:8092" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ws://192.168.x.x:8092 or Tailscale's ws://your-mac.tailXXXX.ts.net:8092"
+          }
+        }
+      }
+    },
+    "一次最多带 %lld 张图" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Up to %lld image at a time"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Up to %lld images at a time"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "下一句话会带上这 %lld 张图" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "The next message will include this %lld image"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "The next message will include these %lld images"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "下一句起用 %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Use %@ from the next message"
+          }
+        }
+      }
+    },
+    "下一句起用新的设置" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "New settings apply from the next message"
+          }
+        }
+      }
+    },
+    "不到 1 分钟" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Under 1 minute"
+          }
+        }
+      }
+    },
+    "不可用，已改用火山：%@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unavailable, switched to Volcano: %@"
+          }
+        }
+      }
+    },
+    "不可用，已改用网关合成：%@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unavailable, switched to gateway synthesis: %@"
+          }
+        }
+      }
+    },
+    "不在通话" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Not in a call"
+          }
+        }
+      }
+    },
+    "不带这张图" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Don't include this image"
+          }
+        }
+      }
+    },
+    "不思考" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No thinking"
+          }
+        }
+      }
+    },
+    "不知道" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unknown"
+          }
+        }
+      }
+    },
+    "不知道是哪张图" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Can't tell which image"
+          }
+        }
+      }
+    },
+    "不通" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unreachable"
+          }
+        }
+      }
+    },
+    "中" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Medium"
+          }
+        }
+      }
+    },
+    "中文模型装不上：%@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Couldn't install the Chinese model: %@"
+          }
+        }
+      }
+    },
+    "中文模型还在下载" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The Chinese model is still downloading"
+          }
+        }
+      }
+    },
+    "中继：%@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Relay: %@"
+          }
+        }
+      }
+    },
+    "中继：%@（自建）" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Relay: %@ (self-hosted)"
+          }
+        }
+      }
+    },
+    "中继：n0 公共中继" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Relay: n0 public relay"
+          }
+        }
+      }
+    },
+    "中转" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Relay"
+          }
+        }
+      }
+    },
+    "中转（%@）" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Relay (%@)"
+          }
+        }
+      }
+    },
+    "中转地址" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Relay address"
+          }
+        }
+      }
+    },
+    "中转地址…" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Relay address…"
+          }
+        }
+      }
+    },
+    "中转地址要写成 https://你的中继地址（不带空格和引号），留空就用公共中继。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The relay address must be https://your-relay-address (no spaces or quotes). Leave it empty to use the public relay."
+          }
+        }
+      }
+    },
+    "二进制文件" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Binary file"
+          }
+        }
+      }
+    },
+    "仅同一 Wi-Fi" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Same Wi-Fi only"
+          }
+        }
+      }
+    },
+    "今天已用 %@ 字。到了上限当天改用系统语音；固定句（问候、回执、确认）合成一次就存在手机上，之后不再花钱。key 只存在这台 iPhone 的钥匙串里，不写日志、不发给 Mac。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ characters used today. At the limit, the system voice is used for the rest of the day; fixed phrases (greetings, receipts, confirmations) are synthesized once and stored on the phone, so they cost nothing afterward. The key is stored only in this iPhone's Keychain, never logged or sent to the Mac."
+          }
+        }
+      }
+    },
+    "今天火山直连已经用到上限 %@ 字" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Today's direct Volcano usage has reached the limit of %@ characters"
+          }
+        }
+      }
+    },
+    "今日 ≈ ¥%@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Today ≈ ¥%@"
+          }
+        }
+      }
+    },
+    "今日花费" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Spent today"
+          }
+        }
+      }
+    },
+    "仍然允许" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Allow Anyway"
+          }
+        }
+      }
+    },
+    "仓库" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Repo"
+          }
+        }
+      }
+    },
+    "仓库根目录下没有 .env，先照 README 建好再来改。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "There's no .env in the repo root. Create one following the README, then come back."
+          }
+        }
+      }
+    },
+    "仓库路径" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Repo path"
+          }
+        }
+      }
+    },
+    "任务完成" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Task done"
+          }
+        }
+      }
+    },
+    "任务服务" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Task Service"
+          }
+        }
+      }
+    },
+    "任务服务不认这个口令（它是不是换了一份数据目录？）" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The task service rejected the local token (did it switch to a different data folder?)"
+          }
+        }
+      }
+    },
+    "任务服务出错了（HTTP %@）" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The task service hit an error (HTTP %@)"
+          }
+        }
+      }
+    },
+    "任务服务出错了（HTTP %lld）" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Task service error (HTTP %lld)"
+          }
+        }
+      }
+    },
+    "任务服务已重启" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Task service restarted"
+          }
+        }
+      }
+    },
+    "任务服务是旧版，没有 AI 接口：在「…」菜单里重启任务服务" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The task service is an old version without AI Providers: restart it from the \"…\" menu"
+          }
+        }
+      }
+    },
+    "任务服务是旧版，没有「允许的文件夹」：在「…」菜单里重启任务服务" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The task service is an older version without “Allowed Folders”. Restart it from the “…” menu."
+          }
+        }
+      }
+    },
+    "任务服务的回复看不懂" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Couldn't understand the task service's reply"
+          }
+        }
+      }
+    },
+    "任务还在跑，归档会先让它停在当前这一步，不会在后台接着跑。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The task is still running. Archiving stops it at the current step; it won't keep running in the background."
+          }
+        }
+      }
+    },
+    "会话" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Session"
+          }
+        }
+      }
+    },
+    "会话只能在允许的文件夹里干活。先添加一个。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sessions can only work inside allowed folders. Add one first."
+          }
+        }
+      }
+    },
+    "会话固定一个目录，受 task-server 的 ALLOWED_DIRS 约束。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A session is pinned to one directory, limited by task-server's ALLOWED_DIRS."
+          }
+        }
+      }
+    },
+    "会话固定在这个项目里。不在 Mac「允许的文件夹」里的要先申请，Mac 上点了才算。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The session stays in this project. Projects outside the Mac’s allowed folders need a request, and only a click on the Mac approves it."
+          }
+        }
+      }
+    },
+    "会话里还能另选模型和强度；这里是新会话默认用的那个。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "You can also pick a model and effort inside a session; this is the default for new sessions."
+          }
+        }
+      }
+    },
+    "低" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Low"
+          }
+        }
+      }
+    },
+    "你发的图片，点开看大图" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Image you sent, tap to view full size"
+          }
+        }
+      }
+    },
+    "你正在这个会话的通话里，归档会先挂断。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "You're on a call in this session. Archiving will hang up first."
+          }
+        }
+      }
+    },
+    "你说：%@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "You: %@"
+          }
+        }
+      }
+    },
+    "使用这个路径" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Use This Path"
+          }
+        }
+      }
+    },
+    "保存" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Save"
+          }
+        }
+      }
+    },
+    "保存 key 到钥匙串" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Save key to Keychain"
+          }
+        }
+      }
+    },
+    "保存并测试" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Save and Test"
+          }
+        }
+      }
+    },
+    "保存并连接" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Save and Connect"
+          }
+        }
+      }
+    },
+    "修改" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Edit"
+          }
+        }
+      }
+    },
+    "值班：退到后台也保持连接，能接回拨" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "On duty: stay connected in the background to receive callbacks"
+          }
+        }
+      }
+    },
+    "停止" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Stop"
+          }
+        }
+      }
+    },
+    "停止之后一直没能重新连上网关，检查设置页的地址和 token" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Couldn't reconnect to the gateway after stopping. Check the address and token in Settings."
+          }
+        }
+      }
+    },
+    "停止失败（退出码 %d）" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Stop failed (exit code %d)"
+          }
+        }
+      }
+    },
+    "停止并归档" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Stop and Archive"
+          }
+        }
+      }
+    },
+    "停止朗读" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Stop Reading"
+          }
+        }
+      }
+    },
+    "停止远程服务" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Stop Remote Service"
+          }
+        }
+      }
+    },
+    "允许" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Allow"
+          }
+        }
+      }
+    },
+    "允许一次" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Allow Once"
+          }
+        }
+      }
+    },
+    "允许的文件夹" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Allowed Folders"
+          }
+        }
+      }
+    },
+    "允许的文件夹…" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Allowed Folders…"
+          }
+        }
+      }
+    },
+    "先在 Mac 上添加允许的文件夹" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Add an allowed folder on your Mac first"
+          }
+        }
+      }
+    },
+    "先在 Mac 和 iPhone 上都装好 Tailscale、登录同一个账号，再点一次显示配对码。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Install Tailscale on both the Mac and iPhone, sign in with the same account, then show the pairing code again."
+          }
+        }
+      }
+    },
+    "先在菜单栏打开 Tailscale 并登录（现在是 %@），再点一次显示配对码。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Open Tailscale in the menu bar and sign in first (currently %@), then show the pairing code again."
+          }
+        }
+      }
+    },
+    "先看看 Tailscale 怎么了（%@），好了再点一次显示配对码。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Check what's wrong with Tailscale (%@), then show the pairing code again."
+          }
+        }
+      }
+    },
+    "全屏查看" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "View Full Screen"
+          }
+        }
+      }
+    },
+    "全是 0" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "All zeros"
+          }
+        }
+      }
+    },
+    "关掉之后长行不换行，可以左右滑" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "When off, long lines don't wrap; swipe sideways to read them"
+          }
+        }
+      }
+    },
+    "关着" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Off"
+          }
+        }
+      }
+    },
+    "关闭" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Close"
+          }
+        }
+      }
+    },
+    "关闭之后 %lld 秒网关还在运行，没能关掉。日志在 ~/Library/Logs/speech2agent/" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The gateway was still running %lld s after closing and couldn't be shut down. Logs are in ~/Library/Logs/speech2agent/"
+          }
+        }
+      }
+    },
+    "内置列表；Key 填好后会去 %@ 拿最新的" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Built-in list; once a key is set, the latest list is fetched from %@"
+          }
+        }
+      }
+    },
+    "再申请一次" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Request Again"
+          }
+        }
+      }
+    },
+    "最低" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lowest"
+          }
+        }
+      }
+    },
+    "最近" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Recent"
+          }
+        }
+      }
+    },
+    "最近一次合成出了永久性错误" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The last synthesis hit a permanent error"
+          }
+        }
+      }
+    },
+    "最近一次识别出了永久性错误" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The last recognition hit a permanent error"
+          }
+        }
+      }
+    },
+    "最高" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Highest"
+          }
+        }
+      }
+    },
+    "写不进 .env：%@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Couldn't write .env: %@"
+          }
+        }
+      }
+    },
+    "出错 %@：%@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Error %1$@: %2$@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "出错 %1$@：%2$@"
+          }
+        }
+      }
+    },
+    "列表是刚从 %@ 拿的" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "List just fetched from %@"
+          }
+        }
+      }
+    },
+    "创建" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Create"
+          }
+        }
+      }
+    },
+    "删除" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Delete"
+          }
+        }
+      }
+    },
+    "删除 Key" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Delete Key"
+          }
+        }
+      }
+    },
+    "删除，原第 %@ 行：%@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Deleted, was line %1$lld: %2$@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "删除，原第 %1$lld 行：%2$@"
+          }
+        }
+      }
+    },
+    "刷新" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Refresh"
+          }
+        }
+      }
+    },
+    "刷新语音列表" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Refresh Voice List"
+          }
+        }
+      }
+    },
+    "加入名单" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Add to List"
+          }
+        }
+      }
+    },
+    "加图片，跟下一句话一起发" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Add an image to send with your next message"
+          }
+        }
+      }
+    },
+    "加图片（现在不可用）" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Add image (unavailable right now)"
+          }
+        }
+      }
+    },
+    "动画（停住）" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Animation (paused)"
+          }
+        }
+      }
+    },
+    "动画（自动循环）" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Animation (looping)"
+          }
+        }
+      }
+    },
+    "原图没取到：%@（点一下重试）" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Couldn't get the original image: %@ (tap to retry)"
+          }
+        }
+      }
+    },
+    "去 Tailscale 管理后台的 DNS 页打开 MagicDNS，再点一次显示配对码。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Open MagicDNS on the DNS page of the Tailscale admin console, then show the pairing code again."
+          }
+        }
+      }
+    },
+    "去系统设置开启" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Open in System Settings"
+          }
+        }
+      }
+    },
+    "发图" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Send Image"
+          }
+        }
+      }
+    },
+    "取消" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cancel"
+          }
+        }
+      }
+    },
+    "取消收藏" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unfavorite"
+          }
+        }
+      }
+    },
+    "取消置顶" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unpin"
+          }
+        }
+      }
+    },
+    "取消配对" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cancel Pairing"
+          }
+        }
+      }
+    },
+    "取消静音" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unmute"
+          }
+        }
+      }
+    },
+    "另有 %@ 个文件的改动没有逐个列出" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "More files with changes not listed individually: %@"
+          }
+        }
+      }
+    },
+    "只在同一个 Wi-Fi 下能用（%@）" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Only works on the same Wi-Fi (%@)"
+          }
+        }
+      }
+    },
+    "只测探针 A：接听后只播一声 3 秒的 440 Hz 长鸣（现有播放引擎，就是怀疑哑掉的那条路），停 0.5 秒，再用已经证明能出声的那条路补一声 0.4 秒的 880 Hz 短促标记音。听到「长鸣→滴」= 那条路是好的；只听到「滴」= 它确实一帧都没出去。" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Probe A only: after answering, plays one 3-second 440 Hz tone (the current playback engine, the path suspected of being silent), pauses 0.5 s, then plays a 0.4-second 880 Hz beep over the path known to work. \"Long tone → beep\" means that path works; only the \"beep\" means it really sent no frames."
+          }
+        }
+      }
+    },
+    "只测探针 A（440 Hz 长鸣）" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Probe A only (440 Hz tone)"
+          }
+        }
+      }
+    },
+    "可用" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Available"
+          }
+        }
+      }
+    },
+    "可选：OpenAI API Key；留空 = 用本机登录的账号" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Optional: OpenAI API key; leave empty to use the account signed in on this Mac"
+          }
+        }
+      }
+    },
+    "合成" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Speech"
+          }
+        }
+      }
+    },
+    "合成 %@ 字" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Synthesis %@ chars"
+          }
+        }
+      }
+    },
+    "合成出来是空的" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Synthesis came back empty"
+          }
+        }
+      }
+    },
+    "合成已到今日上限，已停用，明天自动恢复" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Synthesis has reached today's limit and is disabled; it resumes tomorrow"
+          }
+        }
+      }
+    },
+    "同一 Wi-Fi 和在外面都能连" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Works on the same Wi-Fi and away from home"
+          }
+        }
+      }
+    },
+    "名字" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Name"
+          }
+        }
+      }
+    },
+    "否决" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rejected"
+          }
+        }
+      }
+    },
+    "听筒" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Earpiece"
+          }
+        }
+      }
+    },
+    "启动" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Start"
+          }
+        }
+      }
+    },
+    "启动之后一直没能重新连上网关，检查设置页的地址和 token" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Couldn't reconnect to the gateway after starting. Check the address and token in Settings."
+          }
+        }
+      }
+    },
+    "启动失败（退出码 %d）" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Start failed (exit code %d)"
+          }
+        }
+      }
+    },
+    "启动远程服务" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Start Remote Service"
+          }
+        }
+      }
+    },
+    "和 Mac 的连接断了，通话已挂断。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The connection to the Mac dropped and the call was hung up."
+          }
+        }
+      }
+    },
+    "回到那个 Wi-Fi 这里会自己连上；要在外面也能用，Mac 和 iPhone 都装上 Tailscale 再重新配对。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "It reconnects by itself once you're back on that Wi-Fi. To use it away from home, install Tailscale on both the Mac and iPhone and pair again."
+          }
+        }
+      }
+    },
+    "回合结束  %.0fs" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Turn ended  %.0fs"
+          }
+        }
+      }
+    },
+    "回拨汇报念完不挂断，接着通话" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Stay on the call after a callback report finishes"
+          }
+        }
+      }
+    },
+    "图片" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Image"
+          }
+        }
+      }
+    },
+    "图片上传中…" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Uploading image…"
+          }
+        }
+      }
+    },
+    "图片已经带满 %lld 张了" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Already %lld image attached"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Already %lld images attached"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "图片数据坏了" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The image data is corrupt"
+          }
+        }
+      }
+    },
+    "图片没传上去" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The image didn't upload"
+          }
+        }
+      }
+    },
+    "图片没取到，点一下重试" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Couldn't get the image, tap to retry"
+          }
+        }
+      }
+    },
+    "在 Mac 菜单栏打开网关，打开后这里会自己连上。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Turn on the gateway in the Mac menu bar; this will connect by itself once it's on."
+          }
+        }
+      }
+    },
+    "在 Mac 菜单栏点 Ahoy 图标" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Click the Ahoy icon in the Mac menu bar"
+          }
+        }
+      }
+    },
+    "在 Mac 菜单栏点 Ahoy 图标，再点「显示配对码」，用相机扫一下。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Click the Ahoy icon in the Mac menu bar, choose \"Show Pairing Code\", and scan it with the camera."
+          }
+        }
+      }
+    },
+    "在「…」菜单里启动远程服务%@；或者%@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Start the remote service from the \"…\" menu%1$@; or %2$@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在「…」菜单里启动远程服务%1$@；或者%2$@"
+          }
+        }
+      }
+    },
+    "在会话列表里左滑一行（Mac 上右键）就能归档。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Swipe left on a row in the session list (right-click on Mac) to archive it."
+          }
+        }
+      }
+    },
+    "在听你说" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Listening"
+          }
+        }
+      }
+    },
+    "在外面要手机开着 Tailscale 才能连（%@）" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Away from home, the phone needs Tailscale on (%@)"
+          }
+        }
+      }
+    },
+    "在弹出的浏览器里登录，登完这里会自己变成「✓ 已连接」。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sign in in the browser that opened; this will change to \"✓ Connected\" when done."
+          }
+        }
+      }
+    },
+    "在想" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Thinking"
+          }
+        }
+      }
+    },
+    "在手机上打开 Ahoy 就会自己连上" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Open Ahoy on your phone and it will connect by itself"
+          }
+        }
+      }
+    },
+    "在跑" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Running"
+          }
+        }
+      }
+    },
+    "在跑的是旧版本（没有打断接口）。点右上角「…」里的「重启任务服务」" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The running service is an old version (no interrupt support). Choose \"Restart Task Service\" under \"…\" at the top right"
+          }
+        }
+      }
+    },
+    "地址" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Address"
+          }
+        }
+      }
+    },
+    "地址+Key" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Address + Key"
+          }
+        }
+      }
+    },
+    "填写" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fill in"
+          }
+        }
+      }
+    },
+    "增强" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Enhanced"
+          }
+        }
+      }
+    },
+    "声音从%@出" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sound plays through %@"
+          }
+        }
+      }
+    },
+    "复制" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Copy"
+          }
+        }
+      }
+    },
+    "复制安装命令" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Copy Install Command"
+          }
+        }
+      }
+    },
+    "复制路径" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Copy Path"
+          }
+        }
+      }
+    },
+    "太多了，没有逐个检查" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Too many, not checked individually"
+          }
+        }
+      }
+    },
+    "好" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "OK"
+          }
+        }
+      }
+    },
+    "存储…" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Storage…"
+          }
+        }
+      }
+    },
+    "存到相册" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Save to Photos"
+          }
+        }
+      }
+    },
+    "它现在不在允许的文件夹里。「允许一次」只管这一个会话（10 分钟内）；「加入名单」以后都不用再问。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "It isn’t in an allowed folder yet. “Allow Once” covers just this one session (within 10 minutes); “Add to List” won’t ask again."
+          }
+        }
+      }
+    },
+    "完成" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Done"
+          }
+        }
+      }
+    },
+    "对应 .env 的 WS_AUTH_TOKEN，留空表示不校验" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Matches WS_AUTH_TOKEN in .env; leave empty to skip the check"
+          }
+        }
+      }
+    },
+    "对话记录都留着，在「已归档的会话」里能恢复。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "All conversation history is kept; restore it from \"Archived Sessions\"."
+          }
+        }
+      }
+    },
+    "展开全文" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Show Full Text"
+          }
+        }
+      }
+    },
+    "展开文件清单" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Show File List"
+          }
+        }
+      }
+    },
+    "展开预览" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Show Preview"
+          }
+        }
+      }
+    },
+    "工具 %@：%@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tool %1$@: %2$@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "工具 %1$@：%2$@"
+          }
+        }
+      }
+    },
+    "已保存" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Saved"
+          }
+        }
+      }
+    },
+    "已保存 key：App ID %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Key saved: App ID %@"
+          }
+        }
+      }
+    },
+    "已保存，但远程服务没能重启（退出码 %d），在「…」菜单里停止再启动一次。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Saved, but the remote service couldn't restart (exit code %d). Stop and start it again from the \"…\" menu."
+          }
+        }
+      }
+    },
+    "已保存。改完要用手机重新扫一次配对码。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Saved. Scan the pairing code again with the phone afterward."
+          }
+        }
+      }
+    },
+    "已停止自动重试" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Stopped retrying"
+          }
+        }
+      }
+    },
+    "已关闭" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Closed"
+          }
+        }
+      }
+    },
+    "已关闭 · 手机连不上，干完活也不会回拨" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Off · the phone can't connect and won't get a callback when work finishes"
+          }
+        }
+      }
+    },
+    "已删除" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Deleted"
+          }
+        }
+      }
+    },
+    "已删除 · 二进制文件" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Deleted · binary file"
+          }
+        }
+      }
+    },
+    "已删除 %@ 行，内容已隐藏" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lines deleted: %@ (content hidden)"
+          }
+        }
+      }
+    },
+    "已删除，内容已隐藏" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Deleted, content hidden"
+          }
+        }
+      }
+    },
+    "已删除（%@）" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Deleted (%@)"
+          }
+        }
+      }
+    },
+    "已取消" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cancelled"
+          }
+        }
+      }
+    },
+    "已复制" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Copied"
+          }
+        }
+      }
+    },
+    "已复制，粘到终端里运行" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Copied, paste it into a terminal and run it"
+          }
+        }
+      }
+    },
+    "已存到相册" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Saved to Photos"
+          }
+        }
+      }
+    },
+    "已存在钥匙串里；留空 = 不改" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Already in the Keychain; leave empty to keep it"
+          }
+        }
+      }
+    },
+    "已存好" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Saved"
+          }
+        }
+      }
+    },
+    "已安装" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Installed"
+          }
+        }
+      }
+    },
+    "已完成" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Completed"
+          }
+        }
+      }
+    },
+    "已开，正在连上…" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "On, connecting…"
+          }
+        }
+      }
+    },
+    "已归档，任务已停" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Archived, task stopped"
+          }
+        }
+      }
+    },
+    "已归档「%@」" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Archived \"%@\""
+          }
+        }
+      }
+    },
+    "已归档的会话" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Archived Sessions"
+          }
+        }
+      }
+    },
+    "已拒绝" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Denied"
+          }
+        }
+      }
+    },
+    "已放行" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Allowed"
+          }
+        }
+      }
+    },
+    "已答复" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Answered"
+          }
+        }
+      }
+    },
+    "已置顶" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pinned"
+          }
+        }
+      }
+    },
+    "已连上 %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Connected to %@"
+          }
+        }
+      }
+    },
+    "已连接" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Connected"
+          }
+        }
+      }
+    },
+    "已送出 %@ 帧 · 此刻 %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$lld frames sent · now %2$@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已送出 %1$lld 帧 · 此刻 %2$@"
+          }
+        }
+      }
+    },
+    "已送出 %@ 帧 · 此刻没有音频进来" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ frames sent · no audio coming in now"
+          }
+        }
+      }
+    },
+    "已送出 0 帧" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "0 frames sent"
+          }
+        }
+      }
+    },
+    "已配对，但现在没连上" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Paired, but not connected right now"
+          }
+        }
+      }
+    },
+    "已配对：%@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Paired: %@"
+          }
+        }
+      }
+    },
+    "已静音" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Muted"
+          }
+        }
+      }
+    },
+    "已静音，麦克风不送音频" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Muted, the microphone sends no audio"
+          }
+        }
+      }
+    },
+    "开启本机语音" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Turn On On-Device Speech"
+          }
+        }
+      }
+    },
+    "开始" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Start"
+          }
+        }
+      }
+    },
+    "开着" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "On"
+          }
+        }
+      }
+    },
+    "开着的时候，接听来电后只依次播 440 / 660 / 880 Hz 三段测试音（各 1.5 秒），不念播报、也不会自动挂断；结果在日志里搜「%@」。平时请关掉。" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "When on, after you answer a call it only plays three test tones in turn (440 / 660 / 880 Hz, 1.5 s each), reads no report and doesn't hang up on its own; search the log for \"%@\" for the result. Keep it off normally."
+          }
+        }
+      }
+    },
+    "开着的话锁屏、切到别的 App 也能响铃接回拨，代价是更耗电；关掉之后退后台不久 App 就会被系统冻住，只能靠 Bark 通知兜底。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "When on, the phone can ring and take callbacks from the lock screen or other apps, at the cost of more battery; when off, the system freezes the app soon after it goes to the background and only Bark notifications remain."
+          }
+        }
+      }
+    },
+    "异常" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Abnormal"
+          }
+        }
+      }
+    },
+    "强度" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Effort"
+          }
+        }
+      }
+    },
+    "归档" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Archive"
+          }
+        }
+      }
+    },
+    "归档「%@」？" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Archive \"%@\"?"
+          }
+        }
+      }
+    },
+    "当前路径：%@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Current path: %@"
+          }
+        }
+      }
+    },
+    "当前路径：未连接" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Current path: not connected"
+          }
+        }
+      }
+    },
+    "忘掉这台 Mac 的地址和密钥？" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Forget this Mac's address and key?"
+          }
+        }
+      }
+    },
+    "念完不挂断：接了回拨、汇报念完之后电话不挂，可以直接说话回应或派新活，想结束自己挂；关掉则念完 2 秒自动挂断。没人说话、agent 也没在干活才算没动静——静音不花钱，自动挂断是防忘挂、省电。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Don't hang up after reading: after you take a callback, the call stays open once the report is read, so you can reply or give new work by voice and hang up yourself; when off, it hangs up 2 s after reading. It only counts as idle when nobody speaks and the agent isn't working. Silence costs nothing; auto hang-up guards against forgotten calls and saves battery."
+          }
+        }
+      }
+    },
+    "怎么配对" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "How to Pair"
+          }
+        }
+      }
+    },
+    "恢复" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Restore"
+          }
+        }
+      }
+    },
+    "恢复「%@」" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Restore \"%@\""
+          }
+        }
+      }
+    },
+    "恢复后 Mac 能听到你说话" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "After restoring, the Mac can hear you"
+          }
+        }
+      }
+    },
+    "恢复默认" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Restore Default"
+          }
+        }
+      }
+    },
+    "或把文件夹拖进来" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "or drag folders in"
+          }
+        }
+      }
+    },
+    "手动填写" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Enter Manually"
+          }
+        }
+      }
+    },
+    "手动填写地址" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Enter Address Manually"
+          }
+        }
+      }
+    },
+    "手动输入路径…" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Enter Path Manually…"
+          }
+        }
+      }
+    },
+    "手机" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Phone"
+          }
+        }
+      }
+    },
+    "手机上的会话只能在这些文件夹里读写。添加后立刻生效；移除后，里面已有的会话下一句话起就不能再用。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sessions from your phone can only read and write inside these folders. Changes apply immediately; after you remove one, existing sessions in it stop working from their next message."
+          }
+        }
+      }
+    },
+    "手机不在同一个 Wi-Fi 时，经这台 Mac 上的远程服务（iroh）连进来：能打洞就直连，打不通走中转。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "When the phone isn't on the same Wi-Fi, it connects through this Mac's remote service (iroh): direct if hole-punching works, otherwise via relay."
+          }
+        }
+      }
+    },
+    "手机从外面连进来必须有 token。在仓库根目录跑：\n%@\n然后在「更多」里重启网关，再点一次显示配对码。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A phone connecting from outside needs a token. Run in the repo root:\n%@\nThen restart the gateway under \"More\" and show the pairing code again."
+          }
+        }
+      }
+    },
+    "手机和 Mac 的「新会话」都按这个预选。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "\"New Session\" on both phone and Mac preselects this."
+          }
+        }
+      }
+    },
+    "手机和干完活的回拨都靠它" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The phone and callbacks after work finishes both depend on it"
+          }
+        }
+      }
+    },
+    "手机本机" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "On This Phone"
+          }
+        }
+      }
+    },
+    "手机本机：Mac 只把要念的字发过来，手机自己合成、自己播，网关不花合成的钱。系统语音免费、不联网；火山（手机直连）用你自己填的 key，花的是你自己的额度，连不上或超时就这一句改用系统语音。网关太旧时自动改回 Mac 合成。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "On this phone: the Mac only sends the text to speak; the phone synthesizes and plays it itself, so the gateway spends nothing on synthesis. The system voice is free and offline; Volcano (direct from phone) uses your own key and your own quota, and if it can't connect or times out, that one sentence falls back to the system voice. If the gateway is too old, it switches back to Mac synthesis automatically."
+          }
+        }
+      }
+    },
+    "手机本机：在 iPhone 上把话识别成字，只把字送给 Mac，不花火山的钱；第一次要下载系统的中文模型。用不了（系统低于 iOS 26、模型装不上、出错、Mac 上的网关太旧）时自动改用火山。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "On this phone: the iPhone recognizes your speech as text and sends only the text to the Mac, costing nothing on Volcano; the first use downloads the system's speech model. If unavailable (system older than iOS 26, model can't install, errors, gateway on the Mac too old), it falls back to Volcano automatically."
+          }
+        }
+      }
+    },
+    "手机没联网" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The phone is offline"
+          }
+        }
+      }
+    },
+    "手机连不上，干完活也不会回拨" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The phone can't connect and won't get a callback when work finishes"
+          }
+        }
+      }
+    },
+    "打开 iPhone 上的 Tailscale，连上之后这里会自己接上。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Open Tailscale on the iPhone; this will connect by itself once it's up."
+          }
+        }
+      }
+    },
+    "打开控制台" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Open Console"
+          }
+        }
+      }
+    },
+    "打开系统设置" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Open System Settings"
+          }
+        }
+      }
+    },
+    "打给 Mac" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Call Mac"
+          }
+        }
+      }
+    },
+    "打给 Mac 没打出去：%@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Couldn't call the Mac: %@"
+          }
+        }
+      }
+    },
+    "扫完会自动回到这里，确认一下就连上了。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "After scanning it returns here automatically; confirm and you're connected."
+          }
+        }
+      }
+    },
+    "扬声器" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Speaker"
+          }
+        }
+      }
+    },
+    "批准" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Approve"
+          }
+        }
+      }
+    },
+    "找不到 Mac" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Can't find the Mac"
+          }
+        }
+      }
+    },
+    "找到了：%@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Found: %@"
+          }
+        }
+      }
+    },
+    "把 .env 里的 WS_HOST 改成 0.0.0.0（或删掉这一行，代码默认就是 0.0.0.0），再在「更多」里重启网关。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Change WS_HOST in .env to 0.0.0.0 (or delete the line; the code defaults to 0.0.0.0), then restart the gateway under \"More\"."
+          }
+        }
+      }
+    },
+    "把 .env 里的 WS_HOST=%@ 改成 WS_HOST=0.0.0.0（或删掉这一行，代码默认就是 0.0.0.0），再在「更多」里重启网关。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Change WS_HOST=%@ in .env to WS_HOST=0.0.0.0 (or delete the line; the code defaults to 0.0.0.0), then restart the gateway under \"More\"."
+          }
+        }
+      }
+    },
+    "把上面的开关打开" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Turn on the switch above"
+          }
+        }
+      }
+    },
+    "报问题时附上这个文件最有用。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Attach this file when reporting a problem."
+          }
+        }
+      }
+    },
+    "拍照" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Take Photo"
+          }
+        }
+      }
+    },
+    "拒绝" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Deny"
+          }
+        }
+      }
+    },
+    "拿不到这台 Mac 的 Tailscale 名字" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Can't get this Mac's Tailscale name"
+          }
+        }
+      }
+    },
+    "挂断" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hang Up"
+          }
+        }
+      }
+    },
+    "挂断、停止并归档" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hang Up, Stop and Archive"
+          }
+        }
+      }
+    },
+    "挂断并归档" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hang Up and Archive"
+          }
+        }
+      }
+    },
+    "按下之后锁屏/全屏来电 UI 会响，接听，然后把手机放在耳边或外放，听「长鸣 → 滴」这两声。" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "After you tap, the lock-screen / full-screen call UI rings. Answer, then hold the phone to your ear or use the speaker and listen for \"long tone → beep\"."
+          }
+        }
+      }
+    },
+    "按下之后锁屏/全屏来电 UI 会响，接听，然后把手机放在耳边或外放听这三段音。" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "After you tap, the lock-screen / full-screen call UI rings. Answer, then hold the phone to your ear or use the speaker to hear the three tones."
+          }
+        }
+      }
+    },
+    "按住打断" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hold to Interrupt"
+          }
+        }
+      }
+    },
+    "按住说话" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hold to Talk"
+          }
+        }
+      }
+    },
+    "按住说话，松开发送" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hold to talk, release to send"
+          }
+        }
+      }
+    },
+    "换一个 Access Token" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Change Access Token"
+          }
+        }
+      }
+    },
+    "换一个 App ID" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Change App ID"
+          }
+        }
+      }
+    },
+    "换模型 / 强度，下一句起生效" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Change the model / effort, effective from the next message"
+          }
+        }
+      }
+    },
+    "换模型和强度，下一句起生效" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Change the model and effort, effective from the next message"
+          }
+        }
+      }
+    },
+    "接听" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Answer"
+          }
+        }
+      }
+    },
+    "接近今日上限（识别 %@ / 合成 %@ 字）" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Near today's limit (recognition %1$@ / synthesis %2$@ chars)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "接近今日上限（识别 %1$@ / 合成 %2$@ 字）"
+          }
+        }
+      }
+    },
+    "控制台" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Console"
+          }
+        }
+      }
+    },
+    "搜索项目" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Search Projects"
+          }
+        }
+      }
+    },
+    "撤销" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Undo"
+          }
+        }
+      }
+    },
+    "播报" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Speech"
+          }
+        }
+      }
+    },
+    "收藏" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Favorites"
+          }
+        }
+      }
+    },
+    "收起" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Collapse"
+          }
+        }
+      }
+    },
+    "收起全文" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Collapse Full Text"
+          }
+        }
+      }
+    },
+    "收起文件清单" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Collapse File List"
+          }
+        }
+      }
+    },
+    "收起预览" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Collapse Preview"
+          }
+        }
+      }
+    },
+    "改 Key / 模型名" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Change Key / Model Name"
+          }
+        }
+      }
+    },
+    "改了 %@ 行，内容已隐藏" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lines changed: %@ (content hidden)"
+          }
+        }
+      }
+    },
+    "改了 %lld 次" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Changed %lld time"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Changed %lld times"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "改了，之前的内容没留住" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Changed, earlier content wasn't kept"
+          }
+        }
+      }
+    },
+    "改了，内容已隐藏" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Changed, content hidden"
+          }
+        }
+      }
+    },
+    "改了模型名、换了 Key，下一句话起就用新的；已有的会话不换接口。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Model name and key changes apply from the next message; existing sessions keep their provider."
+          }
+        }
+      }
+    },
+    "改动没取到" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Couldn't get the changes"
+          }
+        }
+      }
+    },
+    "改完要用手机重新扫一次配对码。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Scan the pairing code again with the phone afterward."
+          }
+        }
+      }
+    },
+    "改模型名" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Change Model Name"
+          }
+        }
+      }
+    },
+    "改模型名 / 填一把 API Key（可选）" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Change model name / enter an API key (optional)"
+          }
+        }
+      }
+    },
+    "文件太大，没有逐行对比" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The file is too large, no line-by-line diff"
+          }
+        }
+      }
+    },
+    "文件太大（%@），没有逐行对比" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The file is too large (%@), no line-by-line diff"
+          }
+        }
+      }
+    },
+    "断线，%llds 后重连（第 %lld 次）" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Disconnected, reconnecting in %1$llds (attempt %2$lld)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "断线，%1$llds 后重连（第 %2$lld 次）"
+          }
+        }
+      }
+    },
+    "新会话" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "New Session"
+          }
+        }
+      }
+    },
+    "新会话（⌘N）" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "New Session (⌘N)"
+          }
+        }
+      }
+    },
+    "新会话默认用" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Default for New Sessions"
+          }
+        }
+      }
+    },
+    "新增 %@ 行，删除 %@ 行" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$lld lines added, %2$lld removed"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "新增 %1$lld 行，删除 %2$lld 行"
+          }
+        }
+      }
+    },
+    "新增，第 %@ 行：%@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Added, line %1$lld: %2$@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "新增，第 %1$lld 行：%2$@"
+          }
+        }
+      }
+    },
+    "新建" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "New"
+          }
+        }
+      }
+    },
+    "新建（空文件）" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "New (empty file)"
+          }
+        }
+      }
+    },
+    "新建会话时选用哪家的模型，会话一旦建好就固定在那家。Claude 和 Codex (GPT) 用这台 Mac 上登录的账号——没登录就点「连接」，在浏览器里登一下；各家兼容接口填 Key。批准、改动、发图照旧。Key 只存在这台 Mac 的钥匙串里，不会到手机上。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Choose which provider's models new sessions use; once created, a session stays with that provider. Claude and Codex (GPT) use the account signed in on this Mac; if you aren't signed in, click \"Connect\" and sign in in the browser. Compatible providers need a key. Approvals, changes and images work as usual. Keys are stored only in this Mac's Keychain, never on the phone."
+          }
+        }
+      }
+    },
+    "日志" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Log"
+          }
+        }
+      }
+    },
+    "明明在同一个 Wi-Fi 下还连不上，看看「设置 › 隐私与安全性 › 本地网络」里 Ahoy 开着没有。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "If it still won't connect on the same Wi-Fi, check that Ahoy is on under Settings › Privacy & Security › Local Network."
+          }
+        }
+      }
+    },
+    "显示配对码" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Show Pairing Code"
+          }
+        }
+      }
+    },
+    "更多" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "More"
+          }
+        }
+      }
+    },
+    "更多：重启、AI 接口、远程连接、连接明细" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "More: restart, AI Providers, remote connection, connection details"
+          }
+        }
+      }
+    },
+    "更自然的声音：iPhone「设置 → 辅助功能 → 朗读内容 → 声音 → 中文」里下载「增强」或「高级」语音（几十到几百 MB），回来点「刷新语音列表」。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "For more natural voices: in iPhone Settings → Accessibility → Spoken Content → Voices → Chinese, download an \"Enhanced\" or \"Premium\" voice (tens to hundreds of MB), then come back and tap \"Refresh Voice List\"."
+          }
+        }
+      }
+    },
+    "更自然的声音：iPhone「设置 → 辅助功能 → 朗读内容 → 声音 → 英语」里下载「增强」或「高级」语音（几十到几百 MB），回来点「刷新语音列表」。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "For more natural voices: in iPhone Settings → Accessibility → Spoken Content → Voices → English, download an \"Enhanced\" or \"Premium\" voice (tens to hundreds of MB), then come back and tap \"Refresh Voice List\"."
+          }
+        }
+      }
+    },
+    "有 %lld 件事在等你批准，归档会按拒绝处理并停掉任务。" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld item is waiting for your approval. Archiving will deny it and stop the task."
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld items are waiting for your approval. Archiving will deny them and stop the task."
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "有一件事在等你批准，归档会按拒绝处理并停掉任务。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "One item is waiting for your approval. Archiving will deny it and stop the task."
+          }
+        }
+      }
+    },
+    "有图片没传上去，再选一次试试" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "An image didn't upload. Pick it again."
+          }
+        }
+      }
+    },
+    "服务状态" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Service Status"
+          }
+        }
+      }
+    },
+    "朗读这一句" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Read This Aloud"
+          }
+        }
+      }
+    },
+    "未填" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Not set"
+          }
+        }
+      }
+    },
+    "未安装" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Not installed"
+          }
+        }
+      }
+    },
+    "未完成" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Not finished"
+          }
+        }
+      }
+    },
+    "未登录" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Not signed in"
+          }
+        }
+      }
+    },
+    "未知" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unknown"
+          }
+        }
+      }
+    },
+    "未知 · %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unknown · %@"
+          }
+        }
+      }
+    },
+    "未连接" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Not connected"
+          }
+        }
+      }
+    },
+    "未连接网关 %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Not connected to gateway %@"
+          }
+        }
+      }
+    },
+    "未连接网关 %@，第 %lld 次重连" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Not connected to gateway %1$@, reconnect attempt %2$lld"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未连接网关 %1$@，第 %2$lld 次重连"
+          }
+        }
+      }
+    },
+    "未连接网关 %@：%@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Not connected to gateway %1$@: %2$@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未连接网关 %1$@：%2$@"
+          }
+        }
+      }
+    },
+    "本会话总是" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Always for This Session"
+          }
+        }
+      }
+    },
+    "本机" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This Device"
+          }
+        }
+      }
+    },
+    "本机播报就绪：火山（手机直连）" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "On-device speech ready: Volcano (direct from phone)"
+          }
+        }
+      }
+    },
+    "本机播报就绪：系统语音" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "On-device speech ready: system voice"
+          }
+        }
+      }
+    },
+    "本机播报就绪：系统语音（%@）" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "On-device speech ready: system voice (%@)"
+          }
+        }
+      }
+    },
+    "本机播报就绪（等连上网关就切过去）" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "On-device speech ready (switches over once the gateway connects)"
+          }
+        }
+      }
+    },
+    "本机登录" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Signed in on this Mac"
+          }
+        }
+      }
+    },
+    "本机登录 ✓" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Signed in on this Mac ✓"
+          }
+        }
+      }
+    },
+    "本机联调用 ws://127.0.0.1:8092；手机走 Tailscale 时换成这台 Mac 的地址。Token 对应 .env 的 WS_AUTH_TOKEN，留空表示不校验。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "For local testing use ws://127.0.0.1:8092; over Tailscale from the phone, use this Mac's address. Token matches WS_AUTH_TOKEN in .env; leave empty to skip the check."
+          }
+        }
+      }
+    },
+    "本机识别就绪" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "On-device recognition ready"
+          }
+        }
+      }
+    },
+    "本机识别就绪（等连上网关就切过去）" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "On-device recognition ready (switches over once the gateway connects)"
+          }
+        }
+      }
+    },
+    "本机识别还在准备" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "On-device recognition is still getting ready"
+          }
+        }
+      }
+    },
+    "本次改了 %@ 个文件" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Files changed: %@"
+          }
+        }
+      }
+    },
+    "来自 .env" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "From .env"
+          }
+        }
+      }
+    },
+    "极高" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Extra high"
+          }
+        }
+      }
+    },
+    "松开结束" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Release to finish"
+          }
+        }
+      }
+    },
+    "松手：图片跟下一句话一起发" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Release: the image is sent with your next message"
+          }
+        }
+      }
+    },
+    "查询中…" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Checking…"
+          }
+        }
+      }
+    },
+    "标准" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Standard"
+          }
+        }
+      }
+    },
+    "检查设置页的地址和 token" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Check the address and token in Settings"
+          }
+        }
+      }
+    },
+    "模型" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Model"
+          }
+        }
+      }
+    },
+    "模型：%@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Model: %@"
+          }
+        }
+      }
+    },
+    "模型名" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Model name"
+          }
+        }
+      }
+    },
+    "模型名，比如 %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Model name, e.g. %@"
+          }
+        }
+      }
+    },
+    "模型和强度" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Model and Effort"
+          }
+        }
+      }
+    },
+    "正在下载中文模型 %lld%%" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Downloading the Chinese model %lld%%"
+          }
+        }
+      }
+    },
+    "正在下载中文模型…" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Downloading the Chinese model…"
+          }
+        }
+      }
+    },
+    "正在下载英文模型 %lld%%" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Downloading the English model %lld%%"
+          }
+        }
+      }
+    },
+    "正在下载英文模型…" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Downloading the English model…"
+          }
+        }
+      }
+    },
+    "正在关…" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Turning off…"
+          }
+        }
+      }
+    },
+    "正在取改动…" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Getting the changes…"
+          }
+        }
+      }
+    },
+    "正在取模型列表…" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Getting the model list…"
+          }
+        }
+      }
+    },
+    "正在开…" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Turning on…"
+          }
+        }
+      }
+    },
+    "正在接通…" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Connecting the call…"
+          }
+        }
+      }
+    },
+    "正在查这台 Mac 的地址…" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Looking up this Mac's address…"
+          }
+        }
+      }
+    },
+    "正在检查本机识别…" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Checking on-device recognition…"
+          }
+        }
+      }
+    },
+    "正在等 %@…" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Waiting for %@…"
+          }
+        }
+      }
+    },
+    "正在识别：%@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Recognizing: %@"
+          }
+        }
+      }
+    },
+    "正在读各家接口的状态…" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reading each provider's status…"
+          }
+        }
+      }
+    },
+    "正在读名单…" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reading the list…"
+          }
+        }
+      }
+    },
+    "正在读项目列表…" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Loading projects…"
+          }
+        }
+      }
+    },
+    "正在连 %@…" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Connecting to %@…"
+          }
+        }
+      }
+    },
+    "正在连接网关…" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Connecting to the gateway…"
+          }
+        }
+      }
+    },
+    "正在重试。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Retrying."
+          }
+        }
+      }
+    },
+    "正在问网关谁连着…" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Asking the gateway who's connected…"
+          }
+        }
+      }
+    },
+    "正常" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Normal"
+          }
+        }
+      }
+    },
+    "每天火山直连不设上限" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No daily limit on direct Volcano usage"
+          }
+        }
+      }
+    },
+    "每天火山直连最多 %@ 字" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Direct Volcano usage is limited to %@ characters a day"
+          }
+        }
+      }
+    },
+    "比如 公司网关" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "e.g. Office Gateway"
+          }
+        }
+      }
+    },
+    "没在跑，网关开着也派不了活" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Not running; the gateway can be on but can't dispatch work"
+          }
+        }
+      }
+    },
+    "没填火山的 App ID / Access Token" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Volcano App ID / Access Token not filled in"
+          }
+        }
+      }
+    },
+    "没存上：%@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Not saved: %@"
+          }
+        }
+      }
+    },
+    "没找到 %@，在终端里装一下（任选一条）：" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Couldn't find %@. Install it in a terminal (either one):"
+          }
+        }
+      }
+    },
+    "没换成" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Not changed"
+          }
+        }
+      }
+    },
+    "没有客户端连着" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No clients connected"
+          }
+        }
+      }
+    },
+    "没有已归档的会话" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No archived sessions"
+          }
+        }
+      }
+    },
+    "没有相册权限：到「设置 › Ahoy › 照片」里允许「仅添加照片」" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No Photos permission: allow \"Add Photos Only\" in Settings › Ahoy › Photos"
+          }
+        }
+      }
+    },
+    "没有输出" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No output"
+          }
+        }
+      }
+    },
+    "没有这个接口" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No such provider"
+          }
+        }
+      }
+    },
+    "没有连接" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No connection"
+          }
+        }
+      }
+    },
+    "没有逐个列出" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Not listed individually"
+          }
+        }
+      }
+    },
+    "没登录的话点这一行的「连接」。模型名留空 = 用推荐的那个；Key 在 %@。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "If you aren't signed in, tap \"Connect\" on this row. Leave the model name empty to use the recommended one; get a key at %@."
+          }
+        }
+      }
+    },
+    "没装 Tailscale" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tailscale isn't installed"
+          }
+        }
+      }
+    },
+    "没连上 Mac" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Not connected to the Mac"
+          }
+        }
+      }
+    },
+    "没连上 Mac，图片没传出去" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Not connected to the Mac, the image wasn't sent"
+          }
+        }
+      }
+    },
+    "没连上 Mac，换不了" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Not connected to the Mac, can't change"
+          }
+        }
+      }
+    },
+    "没连上 Mac，连上之后再点一次" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Not connected to the Mac; try again once connected"
+          }
+        }
+      }
+    },
+    "没连上 Mac，连上之后再申请" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Not connected to the Mac. Request again once connected."
+          }
+        }
+      }
+    },
+    "测试" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Test"
+          }
+        }
+      }
+    },
+    "测试中…" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Testing…"
+          }
+        }
+      }
+    },
+    "浏览器没打开？点这里" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Browser didn't open? Tap here"
+          }
+        }
+      }
+    },
+    "浏览器里登录中…" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Signing in in the browser…"
+          }
+        }
+      }
+    },
+    "添加" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Add"
+          }
+        }
+      }
+    },
+    "添加允许的文件夹…" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Add an Allowed Folder…"
+          }
+        }
+      }
+    },
+    "添加文件夹…" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Add Folder…"
+          }
+        }
+      }
+    },
+    "清除" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Clear"
+          }
+        }
+      }
+    },
+    "火山 Access Token" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Volcano Access Token"
+          }
+        }
+      }
+    },
+    "火山 App ID" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Volcano App ID"
+          }
+        }
+      }
+    },
+    "火山（Mac）" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Volcano (Mac)"
+          }
+        }
+      }
+    },
+    "火山（手机直连）" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Volcano (direct from phone)"
+          }
+        }
+      }
+    },
+    "火山直连中途卡住了" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Direct Volcano got stuck midway"
+          }
+        }
+      }
+    },
+    "火山直连出错：%@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Direct Volcano error: %@"
+          }
+        }
+      }
+    },
+    "火山直连没用上，这句改用系统语音：%@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Direct Volcano wasn't used; this sentence uses the system voice instead: %@"
+          }
+        }
+      }
+    },
+    "火山直连首包超时" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Direct Volcano timed out waiting for the first packet"
+          }
+        }
+      }
+    },
+    "点「显示配对码」" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Choose \"Show Pairing Code\""
+          }
+        }
+      }
+    },
+    "点「显示配对码」，用 iPhone 相机扫" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Choose \"Show Pairing Code\" and scan it with the iPhone camera"
+          }
+        }
+      }
+    },
+    "点右上角的「+」新建一个。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tap \"+\" at the top right to create one."
+          }
+        }
+      }
+    },
+    "现在只有「标准」质量的中文语音，听着比较机械。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Only \"Standard\" quality Chinese voices are installed, which sound rather robotic."
+          }
+        }
+      }
+    },
+    "现在只有「标准」质量的英文语音，听着比较机械。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Only \"Standard\" quality English voices are installed, which sound rather robotic."
+          }
+        }
+      }
+    },
+    "现在是 %@，应该是一个端口号，比如 8092。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "It's currently %@, but it should be a port number, such as 8092."
+          }
+        }
+      }
+    },
+    "现在有 %lld 个任务没做完。重启任务服务会把它们打断（记成「因服务重启中断」），需要的话之后再派一次。" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld task is unfinished. Restarting the task service interrupts it (marked \"interrupted by service restart\"); dispatch it again afterward if needed."
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld tasks are unfinished. Restarting the task service interrupts them (marked \"interrupted by service restart\"); dispatch them again afterward if needed."
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "用 iPhone 相机扫这个码" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Scan this code with the iPhone camera"
+          }
+        }
+      }
+    },
+    "用 iPhone 自带的相机扫那个码" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Scan that code with the iPhone's built-in camera"
+          }
+        }
+      }
+    },
+    "用 Mac 上的网关合成（火山）" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Use the gateway on the Mac to synthesize (Volcano)"
+          }
+        }
+      }
+    },
+    "用火山识别（音频送到 Mac）" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Recognize with Volcano (audio goes to the Mac)"
+          }
+        }
+      }
+    },
+    "用设备本地的语音合成把这行字读出来" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Read this line aloud with the device's speech synthesis"
+          }
+        }
+      }
+    },
+    "申请在 Mac 上允许" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Request Access on the Mac"
+          }
+        }
+      }
+    },
+    "申请超时没人处理，可以再申请一次" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The request timed out unanswered. You can request again."
+          }
+        }
+      }
+    },
+    "界面文字重开 Ahoy 后换过来。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The interface language changes after you reopen Ahoy."
+          }
+        }
+      }
+    },
+    "留空 = n0 公共中继" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Empty = n0 public relay"
+          }
+        }
+      }
+    },
+    "留空 = 服务端的当前项目目录" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Empty = the server's current project directory"
+          }
+        }
+      }
+    },
+    "留空用 n0 的公共中继：海外快、国内慢（实测 400–600 ms）。自己搭了 iroh-relay 就填 https://你的中继地址。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Leave empty to use n0's public relay: fast overseas, slower in China (measured 400–600 ms). If you run your own iroh-relay, enter https://your-relay-address."
+          }
+        }
+      }
+    },
+    "登录没成功" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sign-in didn't succeed"
+          }
+        }
+      }
+    },
+    "直连（iroh）" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Direct (iroh)"
+          }
+        }
+      }
+    },
+    "直连（Tailscale）" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Direct (Tailscale)"
+          }
+        }
+      }
+    },
+    "直连（局域网）" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Direct (local network)"
+          }
+        }
+      }
+    },
+    "相册" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Photos"
+          }
+        }
+      }
+    },
+    "移除" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Remove"
+          }
+        }
+      }
+    },
+    "稍后" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Later"
+          }
+        }
+      }
+    },
+    "空闲" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Idle"
+          }
+        }
+      }
+    },
+    "立即重试" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Retry Now"
+          }
+        }
+      }
+    },
+    "端口：%@ · 已包含连接密钥（不显示）" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Port: %@ · includes the connection key (hidden)"
+          }
+        }
+      }
+    },
+    "第 %@ 行：%@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Line %1$lld: %2$@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "第 %1$lld 行：%2$@"
+          }
+        }
+      }
+    },
+    "第 %lld 步：%@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Step %1$lld: %2$@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "第 %1$lld 步：%2$@"
+          }
+        }
+      }
+    },
+    "第一次用：在仓库根目录跑 ./scripts/install-launchagents.sh iroh（要装 Xcode），之后在「…」菜单里启停。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "First time: run ./scripts/install-launchagents.sh iroh in the repo root (Xcode required), then start and stop it from the \"…\" menu."
+          }
+        }
+      }
+    },
+    "等了 %lld 秒没取到，稍后再试" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Got nothing after %lld s, try again later"
+          }
+        }
+      }
+    },
+    "等了 15 秒没取到，稍后再试" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Got nothing after 15 s, try again later"
+          }
+        }
+      }
+    },
+    "等你批准" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Waiting for your approval"
+          }
+        }
+      }
+    },
+    "等你批准 · 按 1 批准 2 拒绝" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Waiting for your approval · press 1 to approve, 2 to deny"
+          }
+        }
+      }
+    },
+    "等你批准 %lld 件" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld waiting for your approval"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld waiting for your approval"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "等待 Mac 确认…" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Waiting for the Mac…"
+          }
+        }
+      }
+    },
+    "等待麦克风授权…" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Waiting for microphone permission…"
+          }
+        }
+      }
+    },
+    "粘贴 API Key" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Paste API Key"
+          }
+        }
+      }
+    },
+    "系统低于 iOS 26" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "System older than iOS 26"
+          }
+        }
+      }
+    },
+    "系统没把麦克风和听筒交给我们，通话已挂断。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The system didn't give us the microphone and earpiece, so the call was hung up."
+          }
+        }
+      }
+    },
+    "系统的本机识别不支持中文（zh-CN）" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The system's on-device recognition doesn't support Chinese (zh-CN)"
+          }
+        }
+      }
+    },
+    "系统的本机识别不支持英文（en-US）" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The system's on-device recognition doesn't support English (en-US)"
+          }
+        }
+      }
+    },
+    "系统语音" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "System Voice"
+          }
+        }
+      }
+    },
+    "系统里没有中文语音" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No Chinese voice on the system"
+          }
+        }
+      }
+    },
+    "系统里没有英文语音" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No English voice on the system"
+          }
+        }
+      }
+    },
+    "结果 %@：%@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Result %1$@: %2$@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "结果 %1$@：%2$@"
+          }
+        }
+      }
+    },
+    "编辑 %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Edit %@"
+          }
+        }
+      }
+    },
+    "网关" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gateway"
+          }
+        }
+      }
+    },
+    "网关 · %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gateway · %@"
+          }
+        }
+      }
+    },
+    "网关 · 查询中…" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gateway · checking…"
+          }
+        }
+      }
+    },
+    "网关：已停止" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gateway: stopped"
+          }
+        }
+      }
+    },
+    "网关：查询中…" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gateway: checking…"
+          }
+        }
+      }
+    },
+    "网关：运行中" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gateway: running"
+          }
+        }
+      }
+    },
+    "网关停止中，稍等" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The gateway is stopping, please wait"
+          }
+        }
+      }
+    },
+    "网关关着" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gateway is off"
+          }
+        }
+      }
+    },
+    "网关关着，手机连不上" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The gateway is off, so the phone can't connect"
+          }
+        }
+      }
+    },
+    "网关只监听 %@，同一个 Wi-Fi 下的手机连不上" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The gateway only listens on %@, so phones on the same Wi-Fi can't connect"
+          }
+        }
+      }
+    },
+    "网关只监听本机，手机连不上" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The gateway only listens locally, so the phone can't connect"
+          }
+        }
+      }
+    },
+    "网关启动中，稍等" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The gateway is starting, please wait"
+          }
+        }
+      }
+    },
+    "网关启动后还没合成过" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No synthesis since the gateway started"
+          }
+        }
+      }
+    },
+    "网关启动后还没识别过" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No recognition since the gateway started"
+          }
+        }
+      }
+    },
+    "网关回的图片是空的" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The image the gateway returned is empty"
+          }
+        }
+      }
+    },
+    "网关地址" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gateway address"
+          }
+        }
+      }
+    },
+    "网关地址填 Mac 的地址，如 ws://192.168.x.x:8092 或 Tailscale 的 ws://你的Mac名.tailXXXX.ts.net:8092（MagicDNS 主机名，别填裸 IP，ATS 不放行）。Token 对应 .env 的 WS_AUTH_TOKEN，留空表示不校验。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "For the gateway address enter the Mac's address, such as ws://192.168.x.x:8092 or Tailscale's ws://your-mac.tailXXXX.ts.net:8092 (the MagicDNS hostname, not a bare IP; ATS won't allow it). Token matches WS_AUTH_TOKEN in .env; leave empty to skip the check."
+          }
+        }
+      }
+    },
+    "网关已停止，正在重新连接…" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The gateway stopped, reconnecting…"
+          }
+        }
+      }
+    },
+    "网关已关闭" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gateway closed"
+          }
+        }
+      }
+    },
+    "网关已启动，正在重新连接…" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The gateway started, reconnecting…"
+          }
+        }
+      }
+    },
+    "网关已重启，正在重新连接…" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The gateway restarted, reconnecting…"
+          }
+        }
+      }
+    },
+    "网关开关" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gateway switch"
+          }
+        }
+      }
+    },
+    "网关拒绝了 token（配对已失效），已停止重试" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The gateway rejected the token (pairing is no longer valid), retrying stopped"
+          }
+        }
+      }
+    },
+    "网关没设连接密钥" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The gateway has no connection key set"
+          }
+        }
+      }
+    },
+    "网关运行中 · iPhone 已连上" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gateway running · iPhone connected"
+          }
+        }
+      }
+    },
+    "网关运行中 · Mac 连不上" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gateway running · the Mac can't reach it"
+          }
+        }
+      }
+    },
+    "网关运行中 · 手机没连上" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gateway running · phone not connected"
+          }
+        }
+      }
+    },
+    "网关运行中 · 手机状态未知" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gateway running · phone status unknown"
+          }
+        }
+      }
+    },
+    "网关运行中 · 正在连接…" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gateway running · connecting…"
+          }
+        }
+      }
+    },
+    "网关重启中，稍等" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The gateway is restarting, please wait"
+          }
+        }
+      }
+    },
+    "网络恢复后这里会自己连上。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This will connect by itself once the network is back."
+          }
+        }
+      }
+    },
+    "置顶" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pin"
+          }
+        }
+      }
+    },
+    "自动" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Auto"
+          }
+        }
+      }
+    },
+    "自动 · 开" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Auto · on"
+          }
+        }
+      }
+    },
+    "自动（%@）" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Auto (%@)"
+          }
+        }
+      }
+    },
+    "自动（无）" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Auto (none)"
+          }
+        }
+      }
+    },
+    "自动批准，已关" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Auto-approve, off"
+          }
+        }
+      }
+    },
+    "自动批准，已开" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Auto-approve, on"
+          }
+        }
+      }
+    },
+    "自动批准已开" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Auto-approve is on"
+          }
+        }
+      }
+    },
+    "自动批准没切换成功，现在仍是关着。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Auto-approve didn't switch; it's still off."
+          }
+        }
+      }
+    },
+    "自动批准没切换成功，现在仍是开着。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Auto-approve didn't switch; it's still on."
+          }
+        }
+      }
+    },
+    "自动批准的切换没收到网关回执（现在按服务端最后一次说的：%@）。网关可能需要重启。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The gateway didn't confirm the auto-approve switch (going by the server's last report: %@). The gateway may need a restart."
+          }
+        }
+      }
+    },
+    "自动换行" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wrap Lines"
+          }
+        }
+      }
+    },
+    "自定义…" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Custom…"
+          }
+        }
+      }
+    },
+    "自定义（在左边输入）" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Custom (type on the left)"
+          }
+        }
+      }
+    },
+    "英文模型装不上：%@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Couldn't install the English model: %@"
+          }
+        }
+      }
+    },
+    "英文模型还在下载" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The English model is still downloading"
+          }
+        }
+      }
+    },
+    "英文要用手机本机识别和播报，Mac 上的火山语音只会说中文。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "English needs on-device recognition and speech on the phone; the Volcano voice on the Mac only speaks Chinese."
+          }
+        }
+      }
+    },
+    "范围很大" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Very Broad Folder"
+          }
+        }
+      }
+    },
+    "菜单栏里启停网关要用它拼出 scripts/gatewayctl.sh 的绝对路径。填错了按钮会报「起不来」。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The menu bar uses it to build the absolute path of scripts/gatewayctl.sh for starting and stopping the gateway. If it's wrong, the button reports \"couldn't start\"."
+          }
+        }
+      }
+    },
+    "装好后点右边的「重新检测」。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "After installing, click \"Check Again\" on the right."
+          }
+        }
+      }
+    },
+    "装完了系统还说没装好" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Installed, but the system still says it isn't"
+          }
+        }
+      }
+    },
+    "要给 agent 看图：点「+」、把图片拖进这个窗口，或者 ⌘V 粘贴截图" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "To show the agent an image: click \"+\", drag the image into this window, or paste a screenshot with ⌘V"
+          }
+        }
+      }
+    },
+    "触发一通自检来电" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trigger a Self-Test Call"
+          }
+        }
+      }
+    },
+    "设置" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Settings"
+          }
+        }
+      }
+    },
+    "设置（⌘,）" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Settings (⌘,)"
+          }
+        }
+      }
+    },
+    "识别" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Recognition"
+          }
+        }
+      }
+    },
+    "识别 %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Recognition %@"
+          }
+        }
+      }
+    },
+    "识别、合成已到今日上限，已停用，明天自动恢复" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Recognition and synthesis have reached today's limit and are disabled; they resume tomorrow"
+          }
+        }
+      }
+    },
+    "识别、播报和 agent 说的话马上换。英文要用手机本机识别和播报（下面两节选「手机本机」），第一次要下载系统的英文模型。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Recognition, speech and what the agent says switch right away. English needs on-device recognition and speech (choose \"On This Phone\" in the two sections below); the first use downloads the system's English model."
+          }
+        }
+      }
+    },
+    "识别器没有可用的音频格式" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The recognizer has no usable audio format"
+          }
+        }
+      }
+    },
+    "识别已到今日上限，已停用，明天自动恢复" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Recognition has reached today's limit and is disabled; it resumes tomorrow"
+          }
+        }
+      }
+    },
+    "识别引擎出错：%@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Recognition engine error: %@"
+          }
+        }
+      }
+    },
+    "试听" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Preview"
+          }
+        }
+      }
+    },
+    "语言" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Language"
+          }
+        }
+      }
+    },
+    "语速" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Speaking Rate"
+          }
+        }
+      }
+    },
+    "语速 %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Speaking rate %@"
+          }
+        }
+      }
+    },
+    "语音合成" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Speech Synthesis"
+          }
+        }
+      }
+    },
+    "语音识别" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Speech Recognition"
+          }
+        }
+      }
+    },
+    "读不到 Tailscale 的状态" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Can't read Tailscale's status"
+          }
+        }
+      }
+    },
+    "读不到本机口令（data/console_token）" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Can’t read the local token (data/console_token)"
+          }
+        }
+      }
+    },
+    "读不到本机口令（data/console_token）。任务服务启动过一次才会生成；数据目录改过的话检查「仓库路径」。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Can’t read the local token (data/console_token). It’s created the first time the task service starts; if you moved the data folder, check “Repository Path”."
+          }
+        }
+      }
+    },
+    "调试" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Debug"
+          }
+        }
+      }
+    },
+    "起不来 %@：%@（去设置页确认仓库路径）" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Couldn't start %1$@: %2$@ (check the repo path in Settings)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "起不来 %1$@：%2$@（去设置页确认仓库路径）"
+          }
+        }
+      }
+    },
+    "超高" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Max"
+          }
+        }
+      }
+    },
+    "越高想得越久、越贵；一般干活「中」或「高」就够。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Higher means longer thinking and higher cost; \"Medium\" or \"High\" is usually enough for work."
+          }
+        }
+      }
+    },
+    "跑不起来 Tailscale 命令行：%@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Couldn't run the Tailscale command line: %@"
+          }
+        }
+      }
+    },
+    "跟随系统" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Follow System"
+          }
+        }
+      }
+    },
+    "路径要在 Mac 允许的文件夹里；~ 指的是那台 Mac 的主目录。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The path must be inside an allowed folder on the Mac; ~ means that Mac’s home folder."
+          }
+        }
+      }
+    },
+    "运行中" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Running"
+          }
+        }
+      }
+    },
+    "运行中 · 已运行 %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Running · up %@"
+          }
+        }
+      }
+    },
+    "运行中 · 手机和回拨都靠它" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Running · the phone and callbacks both depend on it"
+          }
+        }
+      }
+    },
+    "还是没找到" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Still not found"
+          }
+        }
+      }
+    },
+    "还有 %lld 条等着处理" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld more waiting"
+          }
+        }
+      }
+    },
+    "还没和 Mac 配对" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Not paired with a Mac yet"
+          }
+        }
+      }
+    },
+    "还没有会话" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No sessions yet"
+          }
+        }
+      }
+    },
+    "还没有允许的文件夹：手机现在建不了会话。先添加一个。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No allowed folders yet, so your phone can’t start sessions. Add one first."
+          }
+        }
+      }
+    },
+    "还没连上 Mac 的网关" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Not connected to the Mac's gateway yet"
+          }
+        }
+      }
+    },
+    "还没配过对" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Never paired"
+          }
+        }
+      }
+    },
+    "这一步改动了 %@ 个文件" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Files changed in this step: %@"
+          }
+        }
+      }
+    },
+    "这一步改动了很多文件" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This step changed many files"
+          }
+        }
+      }
+    },
+    "这不是 Ahoy 的配对码" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This isn't an Ahoy pairing code"
+          }
+        }
+      }
+    },
+    "这个文件夹找不到了" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This folder can’t be found any more"
+          }
+        }
+      }
+    },
+    "这个文件夹范围很大，里面什么都有。手机上的会话能读写这里的所有文件。确定要允许吗？" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This folder is very broad and holds everything. Sessions started from your phone could read and write all of it. Allow it anyway?"
+          }
+        }
+      }
+    },
+    "这个模型看得了图片" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This model can see images"
+          }
+        }
+      }
+    },
+    "这个码能给 Claude Code 派活，别截图外传。\n2 分钟后、切到别处或窗口失焦时自动收起。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This code lets someone dispatch work to Claude Code; don't share a screenshot of it.\nIt hides itself after 2 minutes, when you switch away, or when the window loses focus."
+          }
+        }
+      }
+    },
+    "这个配对码不能用" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This pairing code can't be used"
+          }
+        }
+      }
+    },
+    "这个配对码只能在同一个 Wi-Fi 下用：手机和 %@ 连的是同一个 Wi-Fi 吗？" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This pairing code only works on the same Wi-Fi: are the phone and %@ on the same Wi-Fi?"
+          }
+        }
+      }
+    },
+    "这个项目不在 Mac 允许的文件夹里，点开选择器申请" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This project isn’t in the Mac’s allowed folders. Open the picker to request access."
+          }
+        }
+      }
+    },
+    "这台设备不支持系统的本机识别" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This device doesn't support the system's on-device recognition"
+          }
+        }
+      }
+    },
+    "这家的模型名" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This provider's model name"
+          }
+        }
+      }
+    },
+    "这张图压缩之后还是太大，换一张试试" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The image is still too large after compression. Try another one."
+          }
+        }
+      }
+    },
+    "这张图打不开（不是图片，或者格式不认识）" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Can't open this image (not an image, or an unknown format)"
+          }
+        }
+      }
+    },
+    "进度" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Progress"
+          }
+        }
+      }
+    },
+    "远程服务：已上线 · %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Remote service: online · %@"
+          }
+        }
+      }
+    },
+    "远程服务：正在上线… · %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Remote service: coming online… · %@"
+          }
+        }
+      }
+    },
+    "远程服务：没在跑" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Remote service: not running"
+          }
+        }
+      }
+    },
+    "远程服务：没装" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Remote service: not installed"
+          }
+        }
+      }
+    },
+    "远程服务停止失败（退出码 %d）" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Remote service failed to stop (exit code %d)"
+          }
+        }
+      }
+    },
+    "远程服务启动失败（退出码 %d）" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Remote service failed to start (exit code %d)"
+          }
+        }
+      }
+    },
+    "远程服务正在上线" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Remote service is coming online"
+          }
+        }
+      }
+    },
+    "远程服务没在跑" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Remote service isn't running"
+          }
+        }
+      }
+    },
+    "远程服务没装" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Remote service isn't installed"
+          }
+        }
+      }
+    },
+    "远程服务重启失败（退出码 %d）" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Remote service failed to restart (exit code %d)"
+          }
+        }
+      }
+    },
+    "远程连接" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Remote Connection"
+          }
+        }
+      }
+    },
+    "连上 Mac 上的网关之后，会话会出现在这里。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Once connected to the gateway on your Mac, sessions appear here."
+          }
+        }
+      }
+    },
+    "连上你的 Mac" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Connect to Your Mac"
+          }
+        }
+      }
+    },
+    "连上和 iPhone 同一个 Wi-Fi 再点一次显示配对码；要在外面也能用，%@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Connect to the same Wi-Fi as the iPhone and show the pairing code again; to use it away from home, %@"
+          }
+        }
+      }
+    },
+    "连不上 Mac" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Can't reach the Mac"
+          }
+        }
+      }
+    },
+    "连不上任务服务（它在跑吗？）" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Can't reach the task service (is it running?)"
+          }
+        }
+      }
+    },
+    "连接" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Connect"
+          }
+        }
+      }
+    },
+    "连接中…" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Connecting…"
+          }
+        }
+      }
+    },
+    "连接到这台 Mac？" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Connect to this Mac?"
+          }
+        }
+      }
+    },
+    "连接失败：%@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Connection failed: %@"
+          }
+        }
+      }
+    },
+    "连接明细" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Connection Details"
+          }
+        }
+      }
+    },
+    "连接设置" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Connection Settings"
+          }
+        }
+      }
+    },
+    "退出 Ahoy" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Quit Ahoy"
+          }
+        }
+      }
+    },
+    "退出 Ahoy（网关照常运行）" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Quit Ahoy (gateway keeps running)"
+          }
+        }
+      }
+    },
+    "送出的 %@ 帧全是静音" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Frames sent, all silent: %@"
+          }
+        }
+      }
+    },
+    "选…" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Choose…"
+          }
+        }
+      }
+    },
+    "选择图片…" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Choose Image…"
+          }
+        }
+      }
+    },
+    "选择项目" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Choose a Project"
+          }
+        }
+      }
+    },
+    "选要让手机上的会话读写的文件夹" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Choose folders your phone’s sessions may read and write"
+          }
+        }
+      }
+    },
+    "通" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reachable"
+          }
+        }
+      }
+    },
+    "通知未授权，任务完成时不会响铃" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Notifications aren't allowed, so there's no alert when a task finishes"
+          }
+        }
+      }
+    },
+    "通话" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Call"
+          }
+        }
+      }
+    },
+    "通话中" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "On a call"
+          }
+        }
+      }
+    },
+    "通话中不能试听，挂断后再试。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Can't preview during a call. Hang up and try again."
+          }
+        }
+      }
+    },
+    "通话内发声自检（调试）" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "In-Call Sound Self-Test (Debug)"
+          }
+        }
+      }
+    },
+    "通话按钮" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Call button"
+          }
+        }
+      }
+    },
+    "通话派活" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dispatch by Call"
+          }
+        }
+      }
+    },
+    "通话里 %lld 分钟没动静就自动挂断" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hang up automatically after %lld minutes of silence on a call"
+          }
+        }
+      }
+    },
+    "通话里播不出声，已挂断。可以先用「按住说话」。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Can't play sound on the call, so it was hung up. Use \"Hold to Talk\" instead."
+          }
+        }
+      }
+    },
+    "通话里收不到你的声音（%@）。先挂断，用「按住说话」。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Can't receive your voice on the call (%@). Hang up and use \"Hold to Talk\"."
+          }
+        }
+      }
+    },
+    "通话里没动静也不自动挂断" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Don't hang up automatically when the call is silent"
+          }
+        }
+      }
+    },
+    "配对已失效" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pairing is no longer valid"
+          }
+        }
+      }
+    },
+    "配对码不完整，重新在 Mac 上点一次「显示配对码」" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The pairing code is incomplete. Choose \"Show Pairing Code\" on the Mac again."
+          }
+        }
+      }
+    },
+    "配对码的版本太新，先把 App 更新一下" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The pairing code is from a newer version. Update the app first."
+          }
+        }
+      }
+    },
+    "配对码里没有连接密钥" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The pairing code has no connection key"
+          }
+        }
+      }
+    },
+    "配对码里的地址 %@ 不是 Tailscale 或局域网地址，不接受" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The address %@ in the pairing code isn't a Tailscale or local-network address, so it's not accepted"
+          }
+        }
+      }
+    },
+    "配对码里的端口不对" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The port in the pairing code is wrong"
+          }
+        }
+      }
+    },
+    "配对码里的远程 id 不对" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The remote id in the pairing code is wrong"
+          }
+        }
+      }
+    },
+    "重听" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Replay"
+          }
+        }
+      }
+    },
+    "重启" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Restart"
+          }
+        }
+      }
+    },
+    "重启中…" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Restarting…"
+          }
+        }
+      }
+    },
+    "重启之后一直没能重新连上网关，检查设置页的地址和 token" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Couldn't reconnect to the gateway after restarting. Check the address and token in Settings."
+          }
+        }
+      }
+    },
+    "重启任务服务" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Restart Task Service"
+          }
+        }
+      }
+    },
+    "重启任务服务？" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Restart the task service?"
+          }
+        }
+      }
+    },
+    "重启任务服务失败（退出码 %d），日志在 ~/Library/Logs/speech2agent/" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Failed to restart the task service (exit code %d). Logs are in ~/Library/Logs/speech2agent/"
+          }
+        }
+      }
+    },
+    "重启失败（退出码 %d）" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Restart failed (exit code %d)"
+          }
+        }
+      }
+    },
+    "重启并打断" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Restart and Interrupt"
+          }
+        }
+      }
+    },
+    "重启网关" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Restart Gateway"
+          }
+        }
+      }
+    },
+    "重命名" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rename"
+          }
+        }
+      }
+    },
+    "重命名，内容没变" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Renamed, content unchanged"
+          }
+        }
+      }
+    },
+    "重新检测" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Check Again"
+          }
+        }
+      }
+    },
+    "重新配对" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pair Again"
+          }
+        }
+      }
+    },
+    "重新配对：在 Mac 菜单栏点「显示配对码」，用 iPhone 相机再扫一次，新的会替掉旧的。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "To pair again: choose \"Show Pairing Code\" in the Mac menu bar and scan it again with the iPhone camera; the new one replaces the old."
+          }
+        }
+      }
+    },
+    "重试" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Retry"
+          }
+        }
+      }
+    },
+    "长行折到下一行" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wrap long lines onto the next line"
+          }
+        }
+      }
+    },
+    "需要你批准" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Needs your approval"
+          }
+        }
+      }
+    },
+    "需要你选一个" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Needs your choice"
+          }
+        }
+      }
+    },
+    "需要授权：%@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Authorization needed: %@"
+          }
+        }
+      }
+    },
+    "需要重启才能用打断" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Restart needed to use interrupt"
+          }
+        }
+      }
+    },
+    "静音" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mute"
+          }
+        }
+      }
+    },
+    "静音后不送麦克风音频" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "When muted, no microphone audio is sent"
+          }
+        }
+      }
+    },
+    "音色" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Voice"
+          }
+        }
+      }
+    },
+    "项目" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Project"
+          }
+        }
+      }
+    },
+    "项目目录" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Project Directory"
+          }
+        }
+      }
+    },
+    "项目目录 %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Project directory %@"
+          }
+        }
+      }
+    },
+    "额度用完或鉴权不过（%@）" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Out of quota or authentication failed (%@)"
+          }
+        }
+      }
+    },
+    "高" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "High"
+          }
+        }
+      }
+    },
+    "高级" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Premium"
+          }
+        }
+      }
+    },
+    "麦克风一帧都没送出去" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The microphone sent no frames at all"
+          }
+        }
+      }
+    },
+    "麦克风已静音 · 不送音频" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Microphone muted · no audio sent"
+          }
+        }
+      }
+    },
+    "麦克风开着" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Microphone on"
+          }
+        }
+      }
+    },
+    "麦克风未启动" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Microphone not started"
+          }
+        }
+      }
+    },
+    "麦克风未授权" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Microphone not authorized"
+          }
+        }
+      }
+    },
+    "麦克风未授权，只能听不能说" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Microphone not authorized, listen-only"
+          }
+        }
+      }
+    },
+    "麦克风没接上，正在自动重试…也可以挂断改用按住说话" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The microphone isn't connected, retrying automatically… or hang up and use Hold to Talk"
+          }
+        }
+      }
+    },
+    "麦克风没能启动，只能听不能说" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The microphone couldn't start, listen-only"
+          }
+        }
+      }
+    },
+    "默认" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Default"
+          }
+        }
+      }
+    }
+  },
+  "version" : "1.0"
+}

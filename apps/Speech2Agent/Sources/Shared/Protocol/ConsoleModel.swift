@@ -25,8 +25,8 @@ enum ConsoleSection: String, CaseIterable, Identifiable, Sendable {
 
     var title: String {
         switch self {
-        case .console: return "控制台"
-        case .sessions: return "会话"
+        case .console: return String(localized: "控制台")
+        case .sessions: return String(localized: "会话")
         }
     }
 
@@ -43,45 +43,52 @@ enum ConsoleText {
     /// 就不再报分钟。
     static func duration(seconds: Int) -> String {
         let s = max(0, seconds)
-        if s < 60 { return "不到 1 分钟" }
-        if s < 3600 { return "\(s / 60) 分钟" }
+        if s < 60 { return String(localized: "不到 1 分钟") }
+        if s < 3600 { return String(localized: "\(s / 60) 分钟") }
         if s < 86_400 {
             let hours = s / 3600, minutes = s % 3600 / 60
-            return minutes == 0 ? "\(hours) 小时" : "\(hours) 小时 \(minutes) 分钟"
+            return minutes == 0 ? String(localized: "\(hours) 小时") : String(localized: "\(hours) 小时 \(minutes) 分钟")
         }
         let days = s / 86_400, hours = s % 86_400 / 3600
-        return hours == 0 ? "\(days) 天" : "\(days) 天 \(hours) 小时"
+        return hours == 0 ? String(localized: "\(days) 天") : String(localized: "\(days) 天 \(hours) 小时")
     }
 
     /// 大开关下面那一行：状态 + 已运行多久。时长拿不到（老网关、Mac 自己那条
     /// WS 还没连上）就只说「运行中」，不编一个数。
     static func gatewayLine(_ state: GatewayConsole.SwitchState, uptimeSeconds: Int?) -> String {
         switch state {
-        case .unknown: return "查询中…"
-        case .off: return "已关闭"
+        case .unknown: return String(localized: "查询中…")
+        case .off: return String(localized: "已关闭")
         case .busy(let text): return text
         case .on:
-            guard let uptimeSeconds else { return "运行中" }
-            return "运行中 · 已运行 \(duration(seconds: uptimeSeconds))"
+            guard let uptimeSeconds else { return String(localized: "运行中") }
+            return String(localized: "运行中 · 已运行 \(duration(seconds: uptimeSeconds))")
         }
     }
 
     /// 状态行下面那句小字：**把关掉的代价写在开关旁边**。
     static func gatewayCost(_ state: GatewayConsole.SwitchState) -> String? {
         switch state {
-        case .on: return "手机和干完活的回拨都靠它"
-        case .off: return "手机连不上，干完活也不会回拨"
+        case .on: return String(localized: "手机和干完活的回拨都靠它")
+        case .off: return String(localized: "手机连不上，干完活也不会回拨")
         case .unknown, .busy: return nil
         }
     }
 
-    /// 出错时刻：今天的只报几点几分，更早的带上日期。
-    static func clock(_ date: Date, now: Date, calendar: Calendar = .current) -> String {
+    /// 出错时刻：今天的只报几点几分，更早的带上日期。中文写死「M月d日 HH:mm」（老样子，
+    /// 单测钉着）；英文按 en_US 的习惯排「Nov 28, 14:05」（2026-11-28）。
+    static func clock(_ date: Date, now: Date, calendar: Calendar = .current, language: AppLanguage = .ui) -> String {
         let formatter = DateFormatter()
         formatter.calendar = calendar
         formatter.timeZone = calendar.timeZone
-        formatter.locale = Locale(identifier: "zh_CN")
-        formatter.dateFormat = calendar.isDate(date, inSameDayAs: now) ? "HH:mm" : "M月d日 HH:mm"
+        formatter.locale = language.formattingLocale
+        let today = calendar.isDate(date, inSameDayAs: now)
+        switch language {
+        case .zh:
+            formatter.dateFormat = today ? "HH:mm" : "M月d日 HH:mm"
+        case .en:
+            if today { formatter.dateFormat = "HH:mm" } else { formatter.setLocalizedDateFormatFromTemplate("MMMd HH:mm") }
+        }
         return formatter.string(from: date)
     }
 }
@@ -103,9 +110,9 @@ struct ServiceHealth: Equatable, Sendable {
     /// task-server：`GET /health`。nil = 还没查过。
     static func taskServer(healthy: Bool?) -> ServiceHealth {
         switch healthy {
-        case true?: return ServiceHealth(tone: .ok, label: "正常")
-        case false?: return ServiceHealth(tone: .bad, label: "异常", detail: "没在跑，网关开着也派不了活")
-        case nil: return ServiceHealth(tone: .unknown, label: "未知")
+        case true?: return ServiceHealth(tone: .ok, label: String(localized: "正常"))
+        case false?: return ServiceHealth(tone: .bad, label: String(localized: "异常"), detail: String(localized: "没在跑，网关开着也派不了活"))
+        case nil: return ServiceHealth(tone: .unknown, label: String(localized: "未知"))
         }
     }
 
@@ -117,7 +124,7 @@ struct ServiceHealth: Equatable, Sendable {
         now: Date = Date(),
         calendar: Calendar = .current
     ) -> ServiceHealth {
-        speech(report, gateway: gateway, idle: "网关启动后还没识别过", fallbackError: "最近一次识别出了永久性错误", now: now, calendar: calendar)
+        speech(report, gateway: gateway, idle: String(localized: "网关启动后还没识别过"), fallbackError: String(localized: "最近一次识别出了永久性错误"), now: now, calendar: calendar)
     }
 
     /// 语音合成（2026-10-03）：看网关 `status` 帧里的 `tts`，判法和语音识别一样。
@@ -127,7 +134,7 @@ struct ServiceHealth: Equatable, Sendable {
         now: Date = Date(),
         calendar: Calendar = .current
     ) -> ServiceHealth {
-        speech(report, gateway: gateway, idle: "网关启动后还没合成过", fallbackError: "最近一次合成出了永久性错误", now: now, calendar: calendar)
+        speech(report, gateway: gateway, idle: String(localized: "网关启动后还没合成过"), fallbackError: String(localized: "最近一次合成出了永久性错误"), now: now, calendar: calendar)
     }
 
     private static func speech(
@@ -139,27 +146,27 @@ struct ServiceHealth: Equatable, Sendable {
         calendar: Calendar
     ) -> ServiceHealth {
         guard gateway == .on else {
-            return ServiceHealth(tone: .unknown, label: "未知", detail: gateway == .off ? "网关关着" : nil)
+            return ServiceHealth(tone: .unknown, label: String(localized: "未知"), detail: gateway == .off ? String(localized: "网关关着") : nil)
         }
-        guard let report else { return ServiceHealth(tone: .unknown, label: "未知") }
+        guard let report else { return ServiceHealth(tone: .unknown, label: String(localized: "未知")) }
         let provider = report.provider
         switch report.state {
         case .ok:
-            return ServiceHealth(tone: .ok, label: "正常", detail: provider)
+            return ServiceHealth(tone: .ok, label: String(localized: "正常"), detail: provider)
         case .unknown:
             return ServiceHealth(
                 tone: .unknown,
-                label: "未知",
+                label: String(localized: "未知"),
                 detail: [provider, idle].compactMap { $0 }.joined(separator: " · ")
             )
         case .error:
             var why = report.error ?? fallbackError
             if let at = report.errorAt {
-                why += "（\(ConsoleText.clock(at, now: now, calendar: calendar))）"
+                why += String(localized: "（\(ConsoleText.clock(at, now: now, calendar: calendar))）")
             }
             return ServiceHealth(
                 tone: .bad,
-                label: "异常",
+                label: String(localized: "异常"),
                 detail: [provider, why].compactMap { $0 }.joined(separator: " · ")
             )
         }
@@ -173,23 +180,24 @@ extension ServiceHealth {
     /// 到了上限说「已停用」。网关没开 / 老网关不报 → 「未知」，不编一个 ¥0。
     static func spend(_ usage: UsageReport?, gateway: GatewayConsole.SwitchState) -> ServiceHealth {
         guard gateway == .on else {
-            return ServiceHealth(tone: .unknown, label: "未知", detail: gateway == .off ? "网关关着" : nil)
+            return ServiceHealth(tone: .unknown, label: String(localized: "未知"), detail: gateway == .off ? String(localized: "网关关着") : nil)
         }
-        guard let usage else { return ServiceHealth(tone: .unknown, label: "未知") }
-        let label = "今日 ≈ ¥" + String(format: "%.2f", usage.estimatedYuan)
+        guard let usage else { return ServiceHealth(tone: .unknown, label: String(localized: "未知")) }
+        let label = String(localized: "今日 ≈ ¥\(String(format: "%.2f", usage.estimatedYuan))")
         var parts = [
-            "识别 \(ConsoleText.speechDuration(seconds: usage.asrSeconds))",
-            "合成 \(usage.ttsChars) 字",
+            String(localized: "识别 \(ConsoleText.speechDuration(seconds: usage.asrSeconds))"),
+            String(localized: "合成 \(String(usage.ttsChars)) 字"),
         ]
         if usage.asrBlocked || usage.ttsBlocked {
-            var blocked: [String] = []
-            if usage.asrBlocked { blocked.append("识别") }
-            if usage.ttsBlocked { blocked.append("合成") }
-            parts.append("\(blocked.joined(separator: "、"))已到今日上限，已停用，明天自动恢复")
+            switch (usage.asrBlocked, usage.ttsBlocked) {
+            case (true, true): parts.append(String(localized: "识别、合成已到今日上限，已停用，明天自动恢复"))
+            case (true, false): parts.append(String(localized: "识别已到今日上限，已停用，明天自动恢复"))
+            default: parts.append(String(localized: "合成已到今日上限，已停用，明天自动恢复"))
+            }
             return ServiceHealth(tone: .bad, label: label, detail: parts.joined(separator: " · "))
         }
         if usage.nearCap {
-            parts.append("接近今日上限（识别 \(ConsoleText.speechDuration(seconds: usage.asrCapSeconds)) / 合成 \(usage.ttsCapChars) 字）")
+            parts.append(String(localized: "接近今日上限（识别 \(ConsoleText.speechDuration(seconds: usage.asrCapSeconds)) / 合成 \(String(usage.ttsCapChars)) 字）"))
             return ServiceHealth(tone: .bad, label: label, detail: parts.joined(separator: " · "))
         }
         return ServiceHealth(tone: .ok, label: label, detail: parts.joined(separator: " · "))
@@ -201,13 +209,13 @@ extension ConsoleText {
     /// 精确到秒。
     static func speechDuration(seconds: Int) -> String {
         let s = max(0, seconds)
-        if s < 60 { return "\(s) 秒" }
+        if s < 60 { return String(localized: "\(s) 秒") }
         if s < 3600 {
             let m = s / 60, r = s % 60
-            return r == 0 ? "\(m) 分" : "\(m) 分 \(r) 秒"
+            return r == 0 ? String(localized: "\(m) 分") : String(localized: "\(m) 分 \(r) 秒")
         }
         let h = s / 3600, m = s % 3600 / 60
-        return m == 0 ? "\(h) 小时" : "\(h) 小时 \(m) 分"
+        return m == 0 ? String(localized: "\(h) 小时") : String(localized: "\(h) 小时 \(m) 分")
     }
 }
 
@@ -251,9 +259,9 @@ struct PhoneSummary: Equatable, Sendable {
     ) -> PhoneSummary {
         switch gateway {
         case .off:
-            return PhoneSummary(tone: .disconnected, headline: "网关关着，手机连不上", hint: "把上面的开关打开")
+            return PhoneSummary(tone: .disconnected, headline: String(localized: "网关关着，手机连不上"), hint: String(localized: "把上面的开关打开"))
         case .unknown, .busy:
-            return PhoneSummary(tone: .unknown, headline: "查询中…")
+            return PhoneSummary(tone: .unknown, headline: String(localized: "查询中…"))
         case .on:
             break
         }
@@ -262,34 +270,34 @@ struct PhoneSummary: Equatable, Sendable {
             switch link {
             case .connected:
                 // 连上了，`status` 那一帧还没回来（下一轮刷新就有）。
-                return PhoneSummary(tone: .unknown, headline: "正在问网关谁连着…")
+                return PhoneSummary(tone: .unknown, headline: String(localized: "正在问网关谁连着…"))
             case .connecting, .waiting, .idle:
-                return PhoneSummary(tone: .unknown, headline: "正在连接网关…")
+                return PhoneSummary(tone: .unknown, headline: String(localized: "正在连接网关…"))
             case .broken:
                 return PhoneSummary(
                     tone: .unknown,
-                    headline: "Mac 这边连不上网关，看不到手机",
-                    hint: "检查设置页的地址和 token"
+                    headline: String(localized: "Mac 这边连不上网关，看不到手机"),
+                    hint: String(localized: "检查设置页的地址和 token")
                 )
             }
         }
         if let longest = status.phones.max(by: { $0.connectedSeconds < $1.connectedSeconds }) {
             return PhoneSummary(
                 tone: .connected,
-                headline: "iPhone 已连上 · \(ConsoleText.duration(seconds: longest.connectedSeconds))"
+                headline: String(localized: "iPhone 已连上 · \(ConsoleText.duration(seconds: longest.connectedSeconds))")
             )
         }
         if phoneEverSeen {
             return PhoneSummary(
                 tone: .disconnected,
-                headline: "已配对，但现在没连上",
-                hint: "在手机上打开 Ahoy 就会自己连上"
+                headline: String(localized: "已配对，但现在没连上"),
+                hint: String(localized: "在手机上打开 Ahoy 就会自己连上")
             )
         }
         return PhoneSummary(
             tone: .disconnected,
-            headline: "还没配过对",
-            hint: "点「显示配对码」，用 iPhone 相机扫"
+            headline: String(localized: "还没配过对"),
+            hint: String(localized: "点「显示配对码」，用 iPhone 相机扫")
         )
     }
 }
@@ -323,18 +331,18 @@ enum PairingCodeGuard {
 enum MenuBarSummary {
     static func line(gateway: GatewayConsole.SwitchState, status: GatewayStatus?, link: ConsoleLink = .connected) -> String {
         switch gateway {
-        case .unknown: return "网关 · 查询中…"
-        case .off: return "网关已关闭"
-        case .busy(let text): return "网关 · \(text)"
+        case .unknown: return String(localized: "网关 · 查询中…")
+        case .off: return String(localized: "网关已关闭")
+        case .busy(let text): return String(localized: "网关 · \(text)")
         case .on:
             guard let status else {
                 switch link {
-                case .connected: return "网关运行中 · 手机状态未知"
-                case .connecting, .waiting, .idle: return "网关运行中 · 正在连接…"
-                case .broken: return "网关运行中 · Mac 连不上"
+                case .connected: return String(localized: "网关运行中 · 手机状态未知")
+                case .connecting, .waiting, .idle: return String(localized: "网关运行中 · 正在连接…")
+                case .broken: return String(localized: "网关运行中 · Mac 连不上")
                 }
             }
-            return status.phones.isEmpty ? "网关运行中 · 手机没连上" : "网关运行中 · iPhone 已连上"
+            return status.phones.isEmpty ? String(localized: "网关运行中 · 手机没连上") : String(localized: "网关运行中 · iPhone 已连上")
         }
     }
 }

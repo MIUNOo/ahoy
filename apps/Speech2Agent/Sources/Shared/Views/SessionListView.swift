@@ -41,6 +41,9 @@ struct SessionListView: View {
             )
             NotificationPermissionBanner(authorized: model.alerts.authorized)
             #endif
+            // 英文要手机本机语音（2026-11-28）：列表页也挂，切了语言回到列表就看得到。
+            LanguageSpeechBanner(message: model.languageSpeechNotice, canEnable: model.canEnableClientSpeech,
+                                 onEnable: { model.enableClientSpeechForLanguage() })
             list
         }
         .navigationTitle("会话")
@@ -115,7 +118,8 @@ struct SessionListView: View {
         // 新会话页只吃值、套 `.equatable()`（2026-11-14）：通话还挂着时（离开会话页不挂断）
         // 这一页每 0.25 秒重画，不隔开的话打开着的「AI」/「模型」/「强度」下拉会跟着闪。
         .sheet(isPresented: $showNewSession) {
-            NewSessionSheet(model: model, store: model.modelStore, providerMenu: model.providerMenu,
+            NewSessionSheet(model: model, store: model.modelStore, projects: model.projectStore,
+                            providerMenu: model.providerMenu,
                             isPresented: $showNewSession, workdir: $newWorkdir, provider: $newProvider,
                             modelPick: $newModel, customModel: $newCustomModel, effort: $newEffort,
                             openedSessionID: $openedSessionID)
@@ -384,6 +388,7 @@ struct SessionListView: View {
 private struct NewSessionSheet: View, Equatable {
     let model: AppModel
     let store: ModelMenuStore
+    let projects: ProjectStore
     let providerMenu: ProviderMenu?
     @Binding var isPresented: Bool
     @Binding var workdir: String
@@ -394,14 +399,14 @@ private struct NewSessionSheet: View, Equatable {
     @Binding var openedSessionID: String?
 
     nonisolated static func == (lhs: NewSessionSheet, rhs: NewSessionSheet) -> Bool {
-        lhs.model === rhs.model && lhs.store === rhs.store && lhs.providerMenu == rhs.providerMenu
+        lhs.model === rhs.model && lhs.store === rhs.store && lhs.projects === rhs.projects && lhs.providerMenu == rhs.providerMenu
             && lhs.isPresented == rhs.isPresented && lhs.workdir == rhs.workdir && lhs.provider == rhs.provider
             && lhs.modelPick == rhs.modelPick && lhs.customModel == rhs.customModel && lhs.effort == rhs.effort
             && lhs.openedSessionID == rhs.openedSessionID
     }
 
     var body: some View {
-        NewSessionForm(model: model, store: store, providerMenu: providerMenu, isPresented: $isPresented,
+        NewSessionForm(model: model, store: store, projects: projects, providerMenu: providerMenu, isPresented: $isPresented,
                        workdir: $workdir, provider: $provider, modelPick: $modelPick, customModel: $customModel,
                        effort: $effort, openedSessionID: $openedSessionID)
     }
@@ -412,6 +417,8 @@ private struct NewSessionSheet: View, Equatable {
 private struct NewSessionForm: View {
     let model: AppModel
     @ObservedObject var store: ModelMenuStore
+    /// 选项目的盒子（2026-11-28）：页面只盯它，不盯 `AppModel`。
+    @ObservedObject var projects: ProjectStore
     let providerMenu: ProviderMenu?
     @Binding var isPresented: Bool
     @Binding var workdir: String
@@ -436,16 +443,27 @@ private struct NewSessionForm: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section {
-                    TextField("留空 = 服务端的当前项目目录", text: $workdir)
-                        #if os(iOS)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        #endif
-                } header: {
-                    Text("项目目录")
-                } footer: {
-                    Text("会话固定一个目录，受 task-server 的 ALLOWED_DIRS 约束。")
+                if projects.state.usesPicker {
+                    // 选项目（2026-11-28）：点着选，不再手输绝对路径。
+                    Section {
+                        ProjectField(model: model, store: projects)
+                        ProjectFieldNote(store: projects)
+                    } footer: {
+                        Text("会话固定在这个项目里。不在 Mac「允许的文件夹」里的要先申请，Mac 上点了才算。")
+                    }
+                } else {
+                    // 老网关（没有 `projects` 能力）：照旧手输。
+                    Section {
+                        TextField("留空 = 服务端的当前项目目录", text: $workdir)
+                            #if os(iOS)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            #endif
+                    } header: {
+                        Text("项目目录")
+                    } footer: {
+                        Text("会话固定一个目录，受 task-server 的 ALLOWED_DIRS 约束。")
+                    }
                 }
                 // 选 AI 接口（2026-11-05）：只列 Mac 上填好了 Key 的。只有 Claude 一家时不出来。
                 if let menu = providerMenu, menu.showsPicker {
@@ -480,13 +498,15 @@ private struct NewSessionForm: View {
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
+            .onAppear { model.prepareProjectPicker() }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("取消") { isPresented = false }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("创建") { create() }
+                    Button("开始") { create() }
                         .keyboardShortcut(.defaultAction)
+                        .disabled(projects.state.usesPicker && !projects.state.canStart)
                 }
             }
         }
@@ -498,7 +518,8 @@ private struct NewSessionForm: View {
     private func create() {
         let menu = store.menus[chosenProvider]
         let modelID = modelPick == ModelMenu.customTag ? customModel : modelPick
-        model.openNew(workdir: workdir,
+        let target = projects.state.usesPicker ? projects.state.openTarget : (projectID: nil, workdir: workdir)
+        model.openNew(workdir: target.workdir, projectID: target.projectID,
                       provider: providerMenu?.providerToSend(selected: provider),
                       model: ModelPick.modelToSend(menu: menu, selected: modelPick, custom: customModel),
                       effort: ModelPick.effortToSend(menu: menu, modelID: modelID, selected: effort))
@@ -586,7 +607,7 @@ struct ModelEffortFields: View {
             Section("模型") {
                 Picker("模型", selection: $model) {
                     ForEach(menu.models) { choice in
-                        Text(choice.id == menu.defaultModel ? "\(choice.name)（默认）" : choice.name).tag(choice.id)
+                        Text(choice.id == menu.defaultModel ? String(localized: "\(choice.name)（默认）") : choice.name).tag(choice.id)
                     }
                     Text("自定义…").tag(ModelMenu.customTag)
                 }

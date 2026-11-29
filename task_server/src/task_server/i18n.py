@@ -265,6 +265,81 @@ MESSAGES: dict[str, dict[str, str]] = {
     # ── 第三方接口出错（providers.py）──────────────────────
     "provider_failed": {"zh": "{name} 出错了：{reason}", "en": "{name} failed: {reason}"},
     "provider_bad_model": {"zh": "它不认模型名 {model}", "en": "it doesn't recognise the model name {model}"},
+    # ── 选项目（2026-11-28，docs/2026-11-28-选项目.md）──────
+    "proj_not_allowed": {
+        "zh": "{name} 不在允许的文件夹里。可以点「申请」，让 Mac 上的你决定要不要放行。",
+        "en": "{name} isn't in the allowed folders. Tap \"Request access\" and the Mac will ask you to approve it.",
+    },
+    "proj_missing": {
+        "zh": "找不到这个项目：{name}（可能已经移走或删掉了）",
+        "en": "Can't find this project: {name} (it may have been moved or deleted).",
+    },
+    "proj_not_dir": {"zh": "{name} 不是一个文件夹", "en": "{name} isn't a folder"},
+    "proj_unknown_id": {
+        "zh": "这个项目不在列表里了，请刷新项目列表再选",
+        "en": "That project isn't in the list any more. Refresh the project list and pick again.",
+    },
+    "proj_no_allowed_dirs": {
+        "zh": "这台 Mac 上还没有任何允许的文件夹。请在 Mac 控制台的「允许的文件夹」里添加一个。",
+        "en": "No folders are allowed on this Mac yet. Add one in the Mac console under \"Allowed folders\".",
+    },
+    "proj_not_absolute": {
+        "zh": "工作目录要写完整路径（以 / 或 ~ 开头）：{name}",
+        "en": "The working directory must be a full path (starting with / or ~): {name}",
+    },
+    "access_forbidden": {
+        "zh": "这个位置太敏感（系统目录、主目录本身、密钥目录等），不能申请",
+        "en": "That location is too sensitive (system folders, the home folder itself, key folders…) and can't be requested.",
+    },
+    "access_too_many": {
+        "zh": "已经有好几个申请在等 Mac 上的你处理了，先别再申请",
+        "en": "Several requests are already waiting for you on the Mac. Please wait.",
+    },
+    "access_cooldown": {
+        "zh": "刚被拒绝过，过一会儿再申请 {name}",
+        "en": "That was just denied. Try requesting {name} again in a moment.",
+    },
+    "access_rate": {"zh": "申请太频繁了，稍后再试", "en": "Too many requests — try again shortly."},
+    "access_pending": {
+        "zh": "已经通知 Mac，等你在 Mac 上点「允许」",
+        "en": "The Mac has been notified. Waiting for you to approve it there.",
+    },
+    "access_already": {"zh": "{name} 已经在允许的文件夹里", "en": "{name} is already in the allowed folders."},
+    "access_allowed_once": {
+        "zh": "已允许在 {name} 工作一次",
+        "en": "Allowed to work in {name} once.",
+    },
+    "access_added": {"zh": "已把 {name} 加入允许的文件夹", "en": "{name} was added to the allowed folders."},
+    "access_denied": {"zh": "Mac 上拒绝了对 {name} 的访问", "en": "Access to {name} was denied on the Mac."},
+    "access_expired": {
+        "zh": "对 {name} 的申请超时了，没人处理",
+        "en": "The request for {name} timed out with no answer.",
+    },
+    "allow_path_missing": {"zh": "这个文件夹不存在：{name}", "en": "That folder doesn't exist: {name}"},
+    "allow_path_not_dir": {"zh": "这不是一个文件夹：{name}", "en": "That isn't a folder: {name}"},
+    "allow_path_root": {"zh": "不能把根目录 / 加进来", "en": "The root folder / can't be added."},
+    "allow_path_home": {
+        "zh": "不能把主目录本身（或它的上层）加进来，请选里面的某个项目文件夹",
+        "en": "The home folder itself (or anything above it) can't be added. Pick a project folder inside it.",
+    },
+    "allow_path_system": {"zh": "系统目录不能加：{name}", "en": "System folders can't be added: {name}"},
+    "allow_path_sensitive": {
+        "zh": "这里放着密钥或系统数据，不能加：{name}",
+        "en": "This holds keys or system data and can't be added: {name}",
+    },
+    "allow_path_broad": {
+        "zh": "{name} 范围很大，里面什么都有。确认要整个放开吗？",
+        "en": "{name} is very broad and contains everything. Are you sure you want to allow all of it?",
+    },
+    "allow_from_env": {
+        "zh": "{name} 是在 .env 里配的，只能改 .env 再重启",
+        "en": "{name} comes from .env and can only be changed there (then restart).",
+    },
+    "allow_not_listed": {"zh": "{name} 不在名单里", "en": "{name} isn't in the list."},
+    "console_forbidden": {
+        "zh": "这个操作只能在这台 Mac 的控制台上做",
+        "en": "This can only be done from the console on this Mac.",
+    },
 }
 
 

@@ -27,9 +27,14 @@ log = structlog.get_logger(__name__)
 class TaskServerError(Exception):
     """task-server 调用失败。``status_code`` 是 HTTP 状态码；连不上时是 None。"""
 
-    def __init__(self, message: str, *, status_code: int | None = None) -> None:
+    def __init__(
+        self, message: str, *, status_code: int | None = None, body: dict | None = None
+    ) -> None:
         super().__init__(message)
         self.status_code = status_code
+        # 4xx 响应体解析出来的 JSON（选项目，2026-11-28）：task-server 的错误体是
+        # ``{detail, code, ...}``，``str(exc)`` 里的文本只留 200 字，带 code 的字段靠这个拿。
+        self.body = body
 
 
 # 按住打断停任务失败时给 App 横幅的人话（2026-09-28 晚）。
@@ -50,6 +55,14 @@ def interrupt_failure_message(exc: BaseException, lang: str = LANG_ZH) -> str:
         if exc.status_code is None:
             return t("interrupt_unreachable", lang)
     return t("interrupt_failed", lang)
+
+
+def _error_body(response: httpx.Response) -> dict | None:
+    try:
+        body = response.json()
+    except ValueError:
+        return None
+    return body if isinstance(body, dict) else None
 
 
 def _json(text: str) -> dict:
@@ -285,6 +298,7 @@ class TaskClient:
             raise TaskServerError(
                 f"POST {path} 返回 {response.status_code}：{response.text[:200]}",
                 status_code=response.status_code,
+                body=_error_body(response),
             )
         return response.json()
 
@@ -297,6 +311,7 @@ class TaskClient:
             raise TaskServerError(
                 f"GET {path} 返回 {response.status_code}：{response.text[:200]}",
                 status_code=response.status_code,
+                body=_error_body(response),
             )
         return response.json()
 
@@ -309,6 +324,7 @@ class TaskClient:
             raise TaskServerError(
                 f"PATCH {path} 返回 {response.status_code}：{response.text[:200]}",
                 status_code=response.status_code,
+                body=_error_body(response),
             )
         return response.json()
 
@@ -321,6 +337,7 @@ class TaskClient:
             raise TaskServerError(
                 f"PUT {path} 返回 {response.status_code}：{response.text[:200]}",
                 status_code=response.status_code,
+                body=_error_body(response),
             )
         return response.json()
 
@@ -333,6 +350,7 @@ class TaskClient:
             raise TaskServerError(
                 f"DELETE {path} 返回 {response.status_code}：{response.text[:200]}",
                 status_code=response.status_code,
+                body=_error_body(response),
             )
         return response.json()
 
@@ -388,13 +406,19 @@ class TaskClient:
         provider: str | None = None,
         model: str | None = None,
         effort: str | None = None,
+        project_id: str | None = None,
     ) -> AgentSession:
-        """``provider``（2026-11-05）：新会话钉哪家 AI 接口；不带 = task-server 的默认那家。
+        """``project_id``（2026-11-28，选项目）：从 ``projects`` 列表里选的项目，task-server 自己反查路径；
+        带了就不看 ``workdir``。
+
+        ``provider``（2026-11-05）：新会话钉哪家 AI 接口；不带 = task-server 的默认那家。
         没填好 Key 的 task-server 回 422，``detail`` 是一句中文。
 
         ``model`` / ``effort``（2026-11-14）：选的模型和强度，不带 = 那家的默认。"""
         payload: dict[str, Any] = {"title": title}
-        if workdir:
+        if project_id:
+            payload["project_id"] = project_id
+        elif workdir:
             payload["workdir"] = workdir
         if provider:
             payload["provider"] = provider
@@ -403,6 +427,40 @@ class TaskClient:
         if effort:
             payload["effort"] = effort
         return AgentSession.of(await self._post("/sessions", json=payload))
+
+    # ── 选项目（2026-11-28，docs/2026-11-28-选项目.md）──────────────
+    # 注意：这里**只有**手机该有的三样——看列表、收藏、申请。改「允许的文件夹」和批准申请的
+    # 本机接口故意不在网关里留任何入口（也没有 Mac 控制台口令），
+    # test_project_access 的对账测试会盯着这一点。
+
+    async def list_projects(self, refresh: bool = False) -> dict:
+        """``GET /projects``：``{items, default_id}``。老 task-server（404）= 空列表。"""
+        path = "/projects?refresh=true" if refresh else "/projects"
+        try:
+            data = await self._get(path)
+        except TaskServerError as exc:
+            if exc.status_code == 404:
+                return {"items": [], "default_id": None}
+            raise
+        items = data.get("items") if isinstance(data, dict) else None
+        return {
+            "items": [i for i in (items or []) if isinstance(i, dict)],
+            "default_id": data.get("default_id") if isinstance(data, dict) else None,
+        }
+
+    async def set_project_favorite(self, project_id: str, on: bool) -> dict:
+        return await self._put(f"/projects/{project_id}/favorite", json={"on": bool(on)})
+
+    async def request_project_access(
+        self, project_id: str | None = None, path: str | None = None
+    ) -> dict:
+        """``POST /projects/access-requests``：只建申请，批不批在 Mac 上。"""
+        payload: dict[str, Any] = {}
+        if project_id:
+            payload["project_id"] = project_id
+        elif path:
+            payload["path"] = path
+        return await self._post("/projects/access-requests", json=payload)
 
     async def available_providers(self) -> dict:
         """新建会话页能选的 AI 接口（``GET /providers?available=true``，2026-11-05）。

@@ -178,6 +178,19 @@ MESSAGES: dict[str, dict[str, str]] = {
     "agent_image_one": {"zh": "发来一张图", "en": "Sent you an image"},
     "agent_image_many": {"zh": "发来{count}张图", "en": "Sent you {count} images"},
     "agent_image_some": {"zh": "发来几张图", "en": "Sent you some images"},
+    # 选项目（2026-11-28）
+    "project_bad_id": {
+        "zh": "这个项目不在列表里了，请刷新再选",
+        "en": "That project isn't in the list any more. Refresh and pick again.",
+    },
+    "project_access_failed": {
+        "zh": "申请没发出去，稍后再试",
+        "en": "The request couldn't be sent. Try again shortly.",
+    },
+    "project_open_failed": {
+        "zh": "这个项目现在打不开",
+        "en": "That project can't be opened right now.",
+    },
     # 英文要手机本机语音（2026-11-28）：网关这边的火山识别 / 合成是中文优先的。
     "lang_needs_client_speech": {
         "zh": "英文需要用手机本机的语音识别和播报，网关这边的火山语音是中文的。",

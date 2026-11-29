@@ -13,21 +13,54 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+import hmac
+import os
 import time
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
 
 import structlog
-from fastapi import Depends, FastAPI, Header, HTTPException
-from fastapi.responses import StreamingResponse
+from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
+from .access_requests import (
+    DECISIONS,
+    STATE_ADDED,
+    STATE_ALLOWED_ONCE,
+    AccessRequestError,
+    AccessRequests,
+    RequestNotFound,
+)
+from .allowlist import (
+    CODE_BROAD,
+    CODE_FROM_ENV,
+    CODE_HOME,
+    CODE_NOT_DIR,
+    CODE_NOT_FOUND,
+    CODE_NOT_LISTED,
+    CODE_ROOT,
+    CODE_SENSITIVE,
+    CODE_SYSTEM,
+    AllowList,
+    AllowlistError,
+    abbreviate,
+    check_addable,
+)
 from .config import settings
 from .events import EVENT_IMAGES, EVENT_MODE, EVENT_SESSION, sse_frame
 from .executor import TaskExecutor
 from .i18n import LANG_HEADER, LANG_ZH, is_en, localize_detail, normalize_lang, t
-from .policy import PolicyViolation, resolve_workdir
+from .policy import (
+    CODE_NO_ALLOWED_DIRS,
+    CODE_WORKDIR_MISSING,
+    CODE_WORKDIR_NOT_ALLOWED,
+    CODE_WORKDIR_NOT_DIR,
+    PolicyViolation,
+    resolve_workdir,
+)
+from .projects import ProjectIndex, project_id
 from .store import (
     SOURCE_USER,
     Session,
@@ -103,6 +136,11 @@ CAPABILITIES: tuple[str, ...] = (
     # 英文支持（2026-11-28，docs/2026-11-28-英文支持.md）：认请求头 X-Speech-Lang: en（回话、
     # 进度说英文）和 POST /tasks 的 lang（播报稿、权限描述、模型的总结要求都按任务的语言）。
     "lang_en",
+    # 选项目（2026-11-28，docs/2026-11-28-选项目.md）：GET /projects、PUT /projects/{id}/favorite、
+    # POST /projects/access-requests、POST /sessions 带 project_id（错误体带 code）、
+    # 本机管理接口 /allowed-dirs 和 /projects/access-requests/{id}/resolve（要 X-Console-Token）、
+    # 事件 access_request / project_access。
+    "projects",
 )
 
 # 进程启动时刻（墙钟）。和 CAPABILITIES 一起回答「这个进程是什么时候的代码」。
@@ -120,17 +158,25 @@ class ActiveProject:
     换项目不等于放宽边界。
     """
 
-    def __init__(self, state_file: Path | None = None) -> None:
+    def __init__(self, state_file: Path | None = None, allowlist: AllowList | None = None) -> None:
         self._state_file = state_file
         self._path: Path | None = None
+        # 不给就按 .env 的 ALLOWED_DIRS 现读（老调用方、测试）；create_app 会把活名单接上来。
+        self._explicit_allow = allowlist is not None
+        self._allow = allowlist or AllowList(None)
         self._load()
+
+    def bind_allowlist(self, allowlist: AllowList) -> None:
+        """create_app 把活的白名单接进来（没显式给过才接）。"""
+        if not self._explicit_allow:
+            self._allow = allowlist
 
     @property
     def path(self) -> Path | None:
         return self._path
 
     def set(self, requested: str) -> Path:
-        resolved = resolve_workdir(requested, settings.allowed_dir_list)
+        resolved = resolve_workdir(requested, self._allow.dirs())
         self._path = resolved
         self._save(resolved)
         log.info("切换工作项目", path=str(resolved))
@@ -155,7 +201,7 @@ class ActiveProject:
         if not remembered:
             return
         try:
-            self._path = resolve_workdir(remembered, settings.allowed_dir_list)
+            self._path = resolve_workdir(remembered, self._allow.dirs())
             log.info("恢复上次的工作项目", path=str(self._path))
         except PolicyViolation as exc:
             log.warning("上次的工作项目已不在白名单内，忽略", path=remembered, reason=str(exc))
@@ -197,6 +243,9 @@ class UploadImage(BaseModel):
 
 
 class CreateSession(BaseModel):
+    # 选项目（2026-11-28）：优先用 project_id（来自 GET /projects，服务端自己反查路径）；
+    # 没有才看 workdir（手动输入的后备，原样发 ``~/code/foo``，不要在手机上展开 ~）。
+    project_id: str | None = None
     workdir: str | None = None
     title: str = ""
     # 钉哪家 AI 接口（2026-11-05）。不传 = 默认那家（控制台设的，没设就是 Claude）。
@@ -392,14 +441,29 @@ class SpokenReply(BaseModel):
     images: list[dict[str, Any]] = Field(default_factory=list)
 
 
-def default_workdir(active: ActiveProject | None = None) -> str:
+class ApiError(HTTPException):
+    """带机器可读 ``code`` 的错误（2026-11-28，选项目）。响应体 ``{detail, code, ...extra}``：
+    ``detail`` 是按请求语言写好的一句人话，App 直接显示；``code`` 给程序判断（比如
+    ``workdir_not_allowed`` → 给「申请」按钮）。"""
+
+    def __init__(self, status_code: int, detail: str, code: str, **extra: Any) -> None:
+        super().__init__(status_code=status_code, detail=detail)
+        self.code = code
+        self.extra = extra
+
+
+def default_workdir(
+    active: ActiveProject | None = None,
+    allowlist: AllowList | None = None,
+    lang: str = LANG_ZH,
+) -> str:
     """派活时不指定目录就用这个：优先当前项目，否则白名单第一个。"""
     if active is not None and active.path is not None:
         return str(active.path)
-    dirs = settings.allowed_dir_list
+    dirs = (allowlist or AllowList(None)).dirs()
     if not dirs:
-        raise HTTPException(
-            status_code=500, detail="未配置 ALLOWED_DIRS，拒绝执行任何任务"
+        raise ApiError(
+            403, t("proj_no_allowed_dirs", lang), CODE_NO_ALLOWED_DIRS
         )
     return str(dirs[0])
 
@@ -482,10 +546,73 @@ _DECISION_KIND: dict[TaskStatus, str] = {
 }
 
 
+class FavoriteBody(BaseModel):
+    on: bool = True
+
+
+class AccessRequestBody(BaseModel):
+    project_id: str | None = None
+    path: str | None = Field(default=None, max_length=4096)
+
+
+class AllowDirBody(BaseModel):
+    path: str = Field(min_length=1, max_length=4096)
+    confirm_broad: bool = False
+
+
+class ResolveBody(BaseModel):
+    decision: str
+
+
+LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "::ffff:127.0.0.1"})
+CONSOLE_TOKEN_HEADER = "X-Console-Token"
+
+
+def load_console_token(path: Path) -> str:
+    """Mac 控制台的本机口令：``data/console_token``（0600），没有就生成。
+
+    只有 Mac app 去读这个文件；网关**从来不读**。管理接口（改允许的文件夹、批准手机的申请）
+    要在请求头里带它——这样即使手机那一侧（经网关）能发出任意请求，也到不了这些接口；网页里的
+    恶意脚本（CSRF / DNS rebinding）同样不行，它拿不到这个文件。
+    """
+    import secrets
+
+    try:
+        token = path.read_text(encoding="utf-8").strip()
+        if len(token) >= 32:
+            return token
+    except OSError:
+        pass
+    token = secrets.token_urlsafe(32)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(token)
+    os.chmod(path, 0o600)
+    return token
+
+
 def create_app(
-    store: TaskStore, executor: TaskExecutor, active: ActiveProject | None = None
+    store: TaskStore,
+    executor: TaskExecutor,
+    active: ActiveProject | None = None,
+    *,
+    allowlist: AllowList | None = None,
+    projects: ProjectIndex | None = None,
+    access: AccessRequests | None = None,
+    console_token: str | None = None,
 ) -> FastAPI:
     active = active or ActiveProject()
+    # 活的目录白名单（2026-11-28）：不给就用执行器手上那份——两边必须是同一份，
+    # 「允许一次」建会话时记下的会话授权，执行器每轮才看得见。
+    allowlist = allowlist or executor.allowlist
+    active.bind_allowlist(allowlist)
+    projects = projects or ProjectIndex(store, allowlist)
+    access = access or AccessRequests(allowlist, executor.bus)
+    # 没给口令（单测）= 随机一个、不落盘：管理接口谁也调不通，测试要用就从 app.state 里拿。
+    import secrets as _secrets
+
+    console_token = console_token or _secrets.token_urlsafe(32)
     claims = AnnounceClaims()
     @contextlib.asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
@@ -496,11 +623,17 @@ def create_app(
         for session in store.list_sessions(include_archived=True):
             if session.status is not SessionStatus.IDLE:
                 store.update_session(session.id, status=SessionStatus.IDLE)
+        # 会话没了，它名下的「允许一次」授权也一起扔掉。
+        allowlist.prune_sessions(s.id for s in store.list_sessions(include_archived=True))
         worker = asyncio.create_task(executor.run_forever(), name="task-executor")
+        sweeper = asyncio.create_task(_sweep_access_requests(), name="access-sweeper")
         log.info("task-server 已启动", db=str(store.db_path))
         try:
             yield
         finally:
+            sweeper.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await sweeper
             # 先把挂着的权限请求掐掉，否则 run_task 会一直悬在 await 上，
             # worker.cancel() 之后那次 SDK 调用也收不干净。
             await executor.shutdown()
@@ -514,7 +647,51 @@ def create_app(
                 await worker
             store.close()
 
+    async def _sweep_access_requests() -> None:
+        """过期的访问申请要主动推一条 expired 给手机，不能等谁来问。"""
+        while True:
+            await asyncio.sleep(5)
+            with contextlib.suppress(Exception):
+                access.sweep()
+
     app = FastAPI(title="Speech2agent task-server", lifespan=lifespan)
+    app.state.console_token = console_token
+    app.state.allowlist = allowlist
+    app.state.projects = projects
+    app.state.access = access
+
+    @app.exception_handler(ApiError)
+    async def _api_error(_request: Request, exc: ApiError) -> JSONResponse:
+        return JSONResponse(
+            status_code=exc.status_code,
+            content={"detail": exc.detail, "code": exc.code, **exc.extra},
+        )
+
+    def require_console(
+        request: Request,
+        x_console_token: str | None = Header(default=None, alias=CONSOLE_TOKEN_HEADER),
+        lang: str = Depends(request_lang),
+    ) -> None:
+        """只给这台 Mac 的控制台：本机回环 + 口令 + 没有浏览器 / 代理的痕迹。
+
+        手机的请求是 App → 网关（WS 帧）→ task-server；网关里没有任何一处会带这个口令、
+        也没有任何一个帧会转发到这些接口。这一层是**纵深防御**：就算以后有人给网关加了个
+        「万能转发」，或者 task-server 被误绑到 0.0.0.0，也过不了这一关。
+        """
+        host = request.client.host if request.client else ""
+        headers = request.headers
+        proxied = any(h in headers for h in ("x-forwarded-for", "forwarded", "x-real-ip"))
+        browser = "origin" in headers or "sec-fetch-site" in headers
+        ok = (
+            host in LOOPBACK_HOSTS
+            and not proxied
+            and not browser
+            and bool(x_console_token)
+            and hmac.compare_digest(x_console_token.encode(), console_token.encode())
+        )
+        if not ok:
+            log.warning("管理接口被拒：不是本机控制台", host=host, path=request.url.path)
+            raise ApiError(403, t("console_forbidden", lang), "console_only")
 
     def _get(task_id: str, lang: str = LANG_ZH) -> Task:
         try:
@@ -548,7 +725,9 @@ def create_app(
             provider = executor.providers.resolve_for_new_session(None)
         except ProviderError:
             provider = None
-        return store.create_session(workdir or default_workdir(active), provider=provider)
+        return store.create_session(
+            workdir or default_workdir(active, allowlist), provider=provider
+        )
 
     @app.get("/health")
     async def health() -> dict[str, Any]:
@@ -566,6 +745,8 @@ def create_app(
             "sessions": len(store.list_sessions()),
             "running_sessions": executor.active_sessions,
             "project": str(active.path) if active.path else None,
+            # 允许的文件夹有几个；0 = 锁着，什么会话都建不了（选项目，2026-11-28）。
+            "allowed_dirs": len(allowlist.entries()),
         }
 
     # ── 会话 ────────────────────────────────────────────
@@ -580,17 +761,60 @@ def create_app(
             )
         ]
 
-    @app.post("/sessions", response_model=SessionView)
-    async def create_session(payload: CreateSession) -> SessionView:
-        """新开一个会话。不传 workdir 就用「当前项目」。
+    def _violation_error(exc: PolicyViolation, requested: str, lang: str, pid: str | None = None):
+        """目录校验没过 → 带 code 的可读错误（2026-11-28）。``workdir_not_allowed`` 时 App 可以给「申请」。"""
+        shown = abbreviate(exc.path) if exc.path else (requested if len(requested) < 200 else requested[:200])
+        name = (exc.path.name if exc.path else Path(requested).name) or shown
+        if exc.code == CODE_WORKDIR_NOT_ALLOWED:
+            extra: dict[str, Any] = {"can_request": True}
+            if pid or exc.path:
+                extra["project_id"] = pid or project_id(exc.path)
+            return ApiError(403, t("proj_not_allowed", lang, name=shown), exc.code, **extra)
+        if exc.code == CODE_NO_ALLOWED_DIRS:
+            return ApiError(403, t("proj_no_allowed_dirs", lang), exc.code)
+        if exc.code == CODE_WORKDIR_MISSING:
+            return ApiError(404, t("proj_missing", lang, name=shown), exc.code)
+        if exc.code == CODE_WORKDIR_NOT_DIR:
+            return ApiError(400, t("proj_not_dir", lang, name=name), exc.code)
+        return ApiError(403, str(exc), exc.code)
 
-        目录走和执行时同一套校验：新开会话不等于放宽边界。
+    def _check_absolute(requested: str, lang: str) -> None:
+        # ``~`` 在**这里**展开成这台 Mac 的主目录（手机上的 ~ 没有意义）；其余必须是绝对路径。
+        if not os.path.isabs(os.path.expanduser(requested)):
+            raise ApiError(400, t("proj_not_absolute", lang, name=requested[:200]), "workdir_not_absolute")
+
+    @app.post("/sessions", response_model=SessionView)
+    async def create_session(
+        payload: CreateSession, lang: str = Depends(request_lang)
+    ) -> SessionView:
+        """新开一个会话。``project_id``（优先）或 ``workdir``；都不传就用「当前项目」。
+
+        目录走和执行时同一套校验：新开会话不等于放宽边界。校验没过回带 ``code`` 的错误体：
+        ``workdir_not_allowed``（403，带 ``project_id`` 和 ``can_request``）、``workdir_missing``（404）、
+        ``workdir_not_dir``（400）、``no_allowed_dirs``（403）、``project_unknown``（404）。
+        Mac 上点了「允许一次」的路径这里放行**一次**，并把授权记在新会话名下。
         """
-        requested = payload.workdir or default_workdir(active)
+        pid: str | None = None
+        if payload.project_id:
+            found = await asyncio.to_thread(projects.path_for_id, payload.project_id)
+            if found is None:
+                raise ApiError(404, t("proj_unknown_id", lang), "project_unknown")
+            requested, pid = str(found), payload.project_id
+        else:
+            requested = payload.workdir or default_workdir(active, allowlist, lang)
+            _check_absolute(requested, lang)
+        once_path: Path | None = None
         try:
-            workdir = resolve_workdir(requested, settings.allowed_dir_list)
+            workdir = resolve_workdir(requested, allowlist.dirs())
         except PolicyViolation as exc:
-            raise HTTPException(status_code=403, detail=str(exc))
+            if (
+                exc.code == CODE_WORKDIR_NOT_ALLOWED
+                and exc.path is not None
+                and allowlist.has_once(exc.path)
+            ):
+                workdir = once_path = exc.path
+            else:
+                raise _violation_error(exc, requested, lang, pid)
         # 接口在建的这一刻钉死（2026-11-05）。没填好 Key 的不让建：建出来第一句话就失败。
         try:
             provider = await asyncio.to_thread(
@@ -601,9 +825,18 @@ def create_app(
             )
         except ProviderError as exc:
             raise HTTPException(status_code=422, detail=str(exc))
+        if once_path is not None and not allowlist.consume_once(once_path):
+            # 检查和消耗之间票过期了（或被另一次建会话抢先用掉了）。
+            raise ApiError(
+                403, t("proj_not_allowed", lang, name=abbreviate(once_path)),
+                CODE_WORKDIR_NOT_ALLOWED, can_request=True, project_id=project_id(once_path),
+            )
         session = store.create_session(
             str(workdir), payload.title, provider=provider, model=model, effort=effort
         )
+        if once_path is not None:
+            # 这个会话以后每一轮都要重新过目录校验：把「允许一次」记在它名下（落盘，重启不丢）。
+            allowlist.bind_session(session.id, once_path)
         executor.bus.publish(EVENT_SESSION, executor.session_payload(session))
         return SessionView(**executor.session_payload(session))
 
@@ -957,8 +1190,8 @@ def create_app(
     async def get_project() -> dict[str, Any]:
         return {
             "path": str(active.path) if active.path else None,
-            "fallback": default_workdir(active),
-            "allowed": [str(p) for p in settings.allowed_dir_list],
+            "fallback": default_workdir(active, allowlist),
+            "allowed": [str(p) for p in allowlist.dirs()],
         }
 
     @app.post("/project", response_model=SpokenReply)
@@ -972,6 +1205,181 @@ def create_app(
         except PolicyViolation as exc:
             raise HTTPException(status_code=403, detail=str(exc))
         return SpokenReply(spoken=t("project_switched", lang, name=path.name))
+
+    # ── 选项目（2026-11-28，docs/2026-11-28-选项目.md）─────────────────────
+
+    @app.get("/projects")
+    async def list_projects(refresh: bool = False) -> dict[str, Any]:
+        """手机「选项目」那张列表：合并去重、最近使用在前。路径一律缩写成 ``~/…``。
+
+        ``refresh=true`` 才重扫磁盘（claude / codex 历史和白名单里的 git 仓库）；
+        不带就用 5 分钟内的缓存，会话和收藏每次现算。
+        """
+        items, default_id = await asyncio.to_thread(projects.build, refresh)
+        return {"items": items, "default_id": default_id}
+
+    @app.put("/projects/{pid}/favorite")
+    async def set_favorite(
+        pid: str, payload: FavoriteBody, lang: str = Depends(request_lang)
+    ) -> dict[str, Any]:
+        path = await asyncio.to_thread(projects.path_for_id, pid)
+        if path is None:
+            raise ApiError(404, t("proj_unknown_id", lang), "project_unknown")
+        projects.favorites.set(path, payload.on)
+        return {"id": pid, "favorite": payload.on}
+
+    @app.post("/projects/access-requests")
+    async def create_access_request(
+        payload: AccessRequestBody, lang: str = Depends(request_lang)
+    ) -> dict[str, Any]:
+        """手机申请一个白名单之外的项目。**只建申请**——批不批只有 Mac 上的点击说了算。
+
+        回 ``{request_id, id, state, message}``：``pending`` 等 Mac 上处理（结果走事件
+        ``project_access``）；已经在名单里就直接 ``added``，有「允许一次」的票就 ``allowed_once``。
+        """
+        if payload.project_id:
+            path = await asyncio.to_thread(projects.path_for_id, payload.project_id)
+            if path is None:
+                raise ApiError(404, t("proj_unknown_id", lang), "project_unknown")
+        elif payload.path:
+            _check_absolute(payload.path, lang)
+            try:
+                path = Path(payload.path).expanduser().resolve(strict=True)
+            except (OSError, RuntimeError):
+                raise ApiError(
+                    404, t("proj_missing", lang, name=Path(payload.path).name or "?"), CODE_WORKDIR_MISSING
+                )
+            if not path.is_dir():
+                raise ApiError(400, t("proj_not_dir", lang, name=path.name), CODE_WORKDIR_NOT_DIR)
+        else:
+            raise ApiError(422, t("proj_unknown_id", lang), "project_unknown")
+        try:
+            check_addable(path)  # 系统目录 / 主目录本身 / 密钥目录：连申请都不让发
+        except AllowlistError as exc:
+            if exc.code in (CODE_NOT_FOUND, CODE_NOT_DIR):
+                raise ApiError(404, t("proj_missing", lang, name=path.name), CODE_WORKDIR_MISSING)
+            raise ApiError(403, t("access_forbidden", lang), "access_forbidden")
+        pid = project_id(path)
+        if allowlist.allows(path):
+            return {
+                "request_id": None, "id": pid, "state": STATE_ADDED,
+                "message": t("access_already", lang, name=path.name),
+            }
+        if allowlist.has_once(path):
+            return {
+                "request_id": None, "id": pid, "state": STATE_ALLOWED_ONCE,
+                "message": t("access_allowed_once", lang, name=path.name),
+            }
+        try:
+            req = access.create(path, pid, lang)
+        except AccessRequestError as exc:
+            raise ApiError(exc.http, str(exc), exc.code)
+        return access.phone_view(req)
+
+    # ── 本机管理接口：只有 Mac 控制台能调（loopback + X-Console-Token）──────
+
+    def _allow_entry_view(e) -> dict[str, Any]:
+        p = e.path.expanduser()
+        try:
+            real = p.resolve(strict=True)
+            exists = real.is_dir()
+        except (OSError, RuntimeError):
+            real, exists = p, False
+        broad = False
+        if exists:
+            try:
+                _, warnings = check_addable(real)
+                broad = "broad" in warnings
+            except AllowlistError:
+                broad = True
+        return {
+            "path": str(real),
+            "display": abbreviate(real),
+            "name": real.name or str(real),
+            "source": e.source,
+            "removable": e.removable,
+            "exists": exists,
+            "added_at": e.added_at,
+            "broad": broad,
+        }
+
+    def _allow_view() -> dict[str, Any]:
+        rows = [_allow_entry_view(e) for e in allowlist.entries()]
+        return {"dirs": rows, "count": len(rows), "locked": not rows}
+
+    def _allow_error(exc: AllowlistError, lang: str) -> ApiError:
+        name = exc.path or "?"
+        table = {
+            CODE_NOT_FOUND: (404, "allow_path_missing"),
+            CODE_NOT_DIR: (400, "allow_path_not_dir"),
+            CODE_ROOT: (403, "allow_path_root"),
+            CODE_HOME: (403, "allow_path_home"),
+            CODE_SYSTEM: (403, "allow_path_system"),
+            CODE_SENSITIVE: (403, "allow_path_sensitive"),
+            CODE_BROAD: (409, "allow_path_broad"),
+            CODE_FROM_ENV: (409, "allow_from_env"),
+            CODE_NOT_LISTED: (404, "allow_not_listed"),
+        }
+        status, key = table.get(exc.code, (400, "allow_path_missing"))
+        extra = {"needs_confirm": True} if exc.code == CODE_BROAD else {}
+        return ApiError(status, t(key, lang, name=abbreviate(name)), exc.code, **extra)
+
+    @app.get("/allowed-dirs", dependencies=[Depends(require_console)])
+    async def get_allowed_dirs() -> dict[str, Any]:
+        """允许的文件夹：env 的（``source="env"``，不能删）+ Mac 上加的（``managed``）。
+        ``locked=true`` = 一个都没有，任何会话都建不了。"""
+        return _allow_view()
+
+    @app.post("/allowed-dirs/check", dependencies=[Depends(require_console)])
+    async def check_allowed_dir(payload: AllowDirBody, lang: str = Depends(request_lang)) -> dict[str, Any]:
+        """加之前预检：``{ok, path, warnings}``，不行回带 code 的错误。"""
+        try:
+            resolved, warnings = check_addable(payload.path)
+        except AllowlistError as exc:
+            raise _allow_error(exc, lang)
+        return {"ok": True, "path": str(resolved), "display": abbreviate(resolved), "warnings": warnings}
+
+    @app.post("/allowed-dirs", dependencies=[Depends(require_console)])
+    async def add_allowed_dir(payload: AllowDirBody, lang: str = Depends(request_lang)) -> dict[str, Any]:
+        """加一个文件夹（立刻生效，不用重启）。范围很宽的（``~`` 的直接子目录等）要带
+        ``confirm_broad=true`` 才放行，否则 409 + ``needs_confirm``。"""
+        try:
+            allowlist.add(payload.path, confirm_broad=payload.confirm_broad)
+        except AllowlistError as exc:
+            raise _allow_error(exc, lang)
+        return _allow_view()
+
+    @app.delete("/allowed-dirs", dependencies=[Depends(require_console)])
+    async def remove_allowed_dir(path: str, lang: str = Depends(request_lang)) -> dict[str, Any]:
+        """移除 Mac 上加的文件夹（env 的删不了）。已经在里面建好的会话下一轮起就跑不了了——
+        边界收紧是立刻的。"""
+        try:
+            allowlist.remove(path)
+        except AllowlistError as exc:
+            raise _allow_error(exc, lang)
+        return _allow_view()
+
+    @app.get("/projects/access-requests", dependencies=[Depends(require_console)])
+    async def list_access_requests() -> dict[str, Any]:
+        """Mac 控制台轮询 / 启动时补拉：还在等你处理的申请。"""
+        return {"requests": [r.local_view() for r in access.pending()]}
+
+    @app.post(
+        "/projects/access-requests/{request_id}/resolve", dependencies=[Depends(require_console)]
+    )
+    async def resolve_access_request(
+        request_id: str, payload: ResolveBody, lang: str = Depends(request_lang)
+    ) -> dict[str, Any]:
+        """Mac 上点了 [拒绝] / [允许一次] / [加入名单]：``deny`` / ``allow_once`` / ``add_to_list``。"""
+        if payload.decision not in DECISIONS:
+            raise ApiError(422, "decision must be one of " + ", ".join(DECISIONS), "bad_decision")
+        try:
+            req = access.resolve(request_id, payload.decision)
+        except RequestNotFound:
+            raise ApiError(404, t("proj_unknown_id", lang), "request_unknown")
+        except AllowlistError as exc:
+            raise _allow_error(exc, lang)
+        return req.local_view()
 
     @app.post("/tasks", response_model=SpokenReply)
     async def create_task(payload: CreateTask, lang: str = Depends(request_lang)) -> SpokenReply:

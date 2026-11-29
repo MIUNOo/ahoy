@@ -16,6 +16,9 @@
   C→S        ``talk_start`` / ``talk_end {reason?}`` 按住说话按钮按下 / 松开；``reason=forced`` = App 替用户松的手（切后台），这句丢弃不派活
   C→S        ``hotkey {key}``                        1/2/3/5/0 等热键，等价于电话按键
   C→S        ``session_open {session_id, after_seq, workdir?, provider?, model?, effort?}`` 绑定这条连接的当前 agent 会话；``session_id="new"`` 时 ``provider`` 是新会话钉哪家 AI 接口（2026-11-05，不带 = 默认那家），``model`` / ``effort`` 是选的模型和强度（2026-11-14，不带 = 那家的默认）
+  C→S        ``projects_fetch {refresh?}``            要「选项目」的列表（2026-11-28，见 docs/2026-11-28-选项目.md），网关回 ``projects``；``project_favorite {id, on}`` 收藏 / 取消收藏；``project_access_request {id | path}`` 申请访问白名单之外的项目，回 ``project_access {state: pending}``，Mac 上处理后再推一帧最终结果。**没有任何帧能加白名单或批准申请**——那只能在 Mac 控制台上做
+  S→C        ``projects {items, default_id}``         答 ``projects_fetch``：``items`` 每项 ``{id, name, path(~/…缩写), allowed, access, branch, last_used, sources, favorite, pinned}``
+  S→C        ``project_access {request_id, id, state, message}`` 申请的进展 / 结果：state = pending / allowed_once / added / denied / expired；只发给发起申请的那条连接
   C→S        ``providers_fetch``                     问一句新建会话页能选哪几家 AI 接口（2026-11-05），网关回 ``providers``
   C→S        ``models_fetch {provider}``             问一句这家有哪些模型、每个有哪几档强度（2026-11-14），网关回 ``models``
   C→S        ``session_model {session_id, model?, effort?}`` 会话里换模型 / 强度（2026-11-14）：整份，空 = 回到默认；从下一句起生效。网关回 ``session_op {op: "model"}``
@@ -279,6 +282,11 @@ CONTROL_TYPES = frozenset(
         "session_model",
         # 换语言（2026-11-28，英文支持）。
         "set_language",
+        # 选项目（2026-11-28）：列表、收藏、申请访问。**没有**「批准 / 加白名单」帧——
+        # 那些只能在 Mac 控制台上经本机接口做（test_project_access 盯着）。
+        "projects_fetch",
+        "project_favorite",
+        "project_access_request",
     }
 )
 
@@ -338,7 +346,12 @@ IMAGES = "images"
 # ``lang_en``（2026-11-28）：认 ``hello.lang`` / ``set_language``，会回 ``language``；说英文、
 # 认英文意图。App 只在网关报了它时才让用户选英文（老网关收到也不会坏，只是照旧说中文）。
 LANG_EN_CAPABILITY = "lang_en"
-GATEWAY_CAPABILITIES: tuple[str, ...] = ("mute", CLIENT_ASR, CLIENT_TTS, IMAGES, LANG_EN_CAPABILITY)
+# ``projects``（2026-11-28）：认 ``projects_fetch`` / ``project_favorite`` / ``project_access_request``、
+# ``session_open.project_id``，会回 ``projects`` / ``project_access``。App 只在网关报了它时才显示项目选择器。
+PROJECTS = "projects"
+GATEWAY_CAPABILITIES: tuple[str, ...] = (
+    "mute", CLIENT_ASR, CLIENT_TTS, IMAGES, LANG_EN_CAPABILITY, PROJECTS,
+)
 
 # 英文需要手机本机语音时那帧 error 的 code（2026-11-28）。App 据此提示去开本机识别 / 播报。
 ERROR_CODE_LANG_SPEECH = "lang_needs_client_speech"
@@ -440,6 +453,9 @@ def _image_failure(exc: TaskServerError, fallback: str) -> str:
 
 def _task_server_detail(exc: TaskServerError) -> str | None:
     """task-server 4xx 回的 ``detail``（中文）。拿不到就是 None。"""
+    body = getattr(exc, "body", None)
+    if isinstance(body, dict) and isinstance(body.get("detail"), str) and body["detail"]:
+        return body["detail"]
     try:
         detail = json.loads(str(exc).split("：", 1)[1]).get("detail")
     except (IndexError, ValueError, AttributeError):
@@ -460,6 +476,17 @@ def _provider_id(raw: object) -> str | None:
 # 模型名（2026-11-14）：和 task-server 的 providers._MODEL_RE 同一套字符。它进日志、进请求体。
 _MODEL_NAME = re.compile(r"^[A-Za-z0-9._\-/:~\[\]@]{1,128}$")
 _EFFORT_NAME = re.compile(r"^[a-z]{1,16}$")
+
+
+_PROJECT_ID = re.compile(r"^p_[0-9a-f]{16}$")
+
+
+def _project_id(raw: object) -> str | None:
+    """``project_id`` / ``id``：只认服务端发的那种 ``p_<16 位十六进制>``，别的当没带
+    （它会进 URL 路径和日志）。"""
+    if isinstance(raw, str) and _PROJECT_ID.match(raw.strip()):
+        return raw.strip()
+    return None
 
 
 def _model_name(raw: object) -> str | None:
@@ -770,6 +797,8 @@ class AppClient:
         # 不该让一条连着的连接显示成"连了 -3 小时"。
         self.peer = conn.peer
         self.platform = conn.platform
+        # 这条连接发起的访问申请 id（选项目，2026-11-28）：结果只推给发起的那条连接。
+        self._access_requests: set[str] = set()
         self.connected_at = time.monotonic()
         # 响铃与接听的会合点。默认拿进程内那一个 —— 分发器推的就是它。
         self._broker = broker if broker is not None else report_broker()
@@ -1000,6 +1029,19 @@ class AppClient:
                     "image_pending",
                     session_id=self.agent_session_id,
                     images=event.data.get("images") or [],
+                )
+        elif event.type == "project_access":
+            # 访问申请有了结果（选项目，2026-11-28）：只推给发起它的那条连接。
+            # ``access_request``（给 Mac 看的待处理提示）网关**不转发**。
+            rid = event.data.get("request_id")
+            if isinstance(rid, str) and rid in self._access_requests:
+                self._access_requests.discard(rid)
+                await self._conn.send_text(
+                    "project_access",
+                    request_id=rid,
+                    id=event.data.get("id"),
+                    state=event.data.get("state"),
+                    message=event.data.get("message") or "",
                 )
         elif event.type == "mode":
             # 自动批准 / plan 开关切了（谁切的都算，2026-09-30）：App 的「自动」
@@ -1371,6 +1413,12 @@ class AppClient:
                 self._viewing(msg)
             elif kind == "providers_fetch":
                 await self._providers_fetch()
+            elif kind == "projects_fetch":
+                await self._projects_fetch(msg)
+            elif kind == "project_favorite":
+                await self._project_favorite(msg)
+            elif kind == "project_access_request":
+                await self._project_access_request(msg)
             elif kind == "models_fetch":
                 await self._models_fetch(msg)
             elif kind == "session_model":
@@ -1385,7 +1433,12 @@ class AppClient:
             log.warning("控制帧处理失败", type=kind, error=str(exc))
             # 不关连接：这不是握手失败，是一次操作没成功。关掉的话用户会
             # 以为整条链路断了，而其实再按一次就好。
-            await self._conn.send_text("error", message=str(exc))
+            body = getattr(exc, "body", None)
+            if isinstance(body, dict) and body.get("code") and isinstance(body.get("detail"), str):
+                # task-server 给了带 code 的可读错误（选项目，2026-11-28）：显示它那句人话。
+                await self._conn.send_text("error", message=body["detail"], code=str(body["code"]))
+            else:
+                await self._conn.send_text("error", message=str(exc))
 
     @property
     def lang(self) -> str:
@@ -1476,6 +1529,63 @@ class AppClient:
             log.warning("取 AI 接口列表失败", status=exc.status_code)
             data = {"default": "claude", "providers": []}
         await self._conn.send_text("providers", **data)
+
+    async def _projects_fetch(self, msg: dict) -> None:
+        """``projects_fetch {refresh?}`` → ``projects {items, default_id}``（2026-11-28）。
+
+        task-server 连不上 / 是老版本时回空列表：手机退回手输路径，不弹红横幅。路径已经是
+        ``~/…`` 缩写，网关不再加工。
+        """
+        try:
+            data = await self._tasks.list_projects(refresh=bool(msg.get("refresh")))
+        except TaskServerError as exc:
+            log.warning("取项目列表失败", status=exc.status_code)
+            data = {"items": [], "default_id": None}
+        await self._conn.send_text("projects", **data)
+
+    async def _project_favorite(self, msg: dict) -> None:
+        """``project_favorite {id, on}``：收藏 / 取消收藏。成功后回最新的 ``projects``。"""
+        pid = _project_id(msg.get("id"))
+        if pid is None:
+            await self._conn.send_text("error", message=t("project_bad_id", self.lang), code="project_unknown")
+            return
+        await self._tasks.set_project_favorite(pid, bool(msg.get("on", True)))
+        await self._projects_fetch({})
+
+    async def _project_access_request(self, msg: dict) -> None:
+        """``project_access_request {id | path}``：手机申请一个白名单之外的项目。
+
+        **只是申请**：回 ``project_access {state: pending}``，Mac 上点了才有结果（再推一帧）。
+        批准和加白名单没有对应的帧，也不存在转发到 task-server 本机接口的路径。
+        """
+        pid = _project_id(msg.get("id"))
+        path = msg.get("path")
+        path = path.strip() if isinstance(path, str) and path.strip() else None
+        if pid is None and path is None:
+            await self._conn.send_text("error", message=t("project_bad_id", self.lang), code="project_unknown")
+            return
+        try:
+            result = await self._tasks.request_project_access(project_id=pid, path=path)
+        except TaskServerError as exc:
+            log.warning("访问申请失败", status=exc.status_code)
+            message = _task_server_detail(exc) or t("project_access_failed", self.lang)
+            body = exc.body if isinstance(getattr(exc, "body", None), dict) else {}
+            await self._conn.send_text(
+                "error", message=message, code=str(body.get("code") or "project_access_failed")
+            )
+            return
+        rid = result.get("request_id")
+        if isinstance(rid, str) and rid and result.get("state") == "pending":
+            self._access_requests.add(rid)
+            if len(self._access_requests) > 50:  # 一条连接不该攒这么多
+                self._access_requests.pop()
+        await self._conn.send_text(
+            "project_access",
+            request_id=rid,
+            id=result.get("id"),
+            state=result.get("state"),
+            message=result.get("message") or "",
+        )
 
     async def _models_fetch(self, msg: dict) -> None:
         """``models_fetch {provider}`` → ``models {...}``（2026-11-14）。
@@ -1718,9 +1828,13 @@ class AppClient:
         target = str(msg.get("session_id") or "latest")
         after_seq = int(msg.get("after_seq") or 0)
         if target == "new":
+            # 选的项目（2026-11-28）：id 优先，task-server 自己反查路径；老 App 只发 workdir。
+            project_id = _project_id(msg.get("project_id"))
             # 钉哪家 AI 接口（2026-11-05）。只在 App 带了时才传：老 App 不带 = 默认那家。
             provider = _provider_id(msg.get("provider"))
             extra: dict[str, str] = {"provider": provider} if provider else {}
+            if project_id:
+                extra["project_id"] = project_id
             # 选的模型和强度（2026-11-14）。同样只在带了时才传。
             model = _model_name(msg.get("model"))
             effort = _effort_name(msg.get("effort"))
@@ -1733,6 +1847,21 @@ class AppClient:
                     workdir=msg.get("workdir") or None, **extra
                 )
             except TaskServerError as exc:
+                body = exc.body if isinstance(getattr(exc, "body", None), dict) else {}
+                if exc.status_code in (400, 403, 404) and body.get("code"):
+                    # 目录没过校验（选项目，2026-11-28）：带 code 的可读错误。
+                    # ``workdir_not_allowed`` + ``can_request`` = App 可以给「申请」按钮。
+                    log.warning("新建会话失败：目录不行", code=body.get("code"))
+                    extra_fields = {
+                        k: body[k] for k in ("project_id", "can_request") if k in body
+                    }
+                    await self._conn.send_text(
+                        "error",
+                        message=_task_server_detail(exc) or t("project_open_failed", self.lang),
+                        code=str(body["code"]),
+                        **extra_fields,
+                    )
+                    return
                 if exc.status_code != 422:
                     raise
                 # 那家没填好 Key / 已经不在了：task-server 的 detail 就是中文，原样给 App。

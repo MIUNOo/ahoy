@@ -178,7 +178,26 @@ def _path_exceptions() -> tuple[Path, ...]:
 
 
 class PolicyViolation(Exception):
-    """请求越过了安全边界。"""
+    """请求越过了安全边界。
+
+    ``code`` 是机器可读的原因（2026-11-28，选项目）：App 靠它决定要不要给「申请」按钮。
+    ``path`` 是解析出来的真实路径（能解析时），只在服务端内部用，不原样发给手机。
+    """
+
+    code: str = "policy_violation"
+
+    def __init__(self, message: str, *, code: str | None = None, path: Path | None = None) -> None:
+        super().__init__(message)
+        if code:
+            self.code = code
+        self.path = path
+
+
+# PolicyViolation.code 的取值。
+CODE_NO_ALLOWED_DIRS = "no_allowed_dirs"
+CODE_WORKDIR_MISSING = "workdir_missing"
+CODE_WORKDIR_NOT_DIR = "workdir_not_dir"
+CODE_WORKDIR_NOT_ALLOWED = "workdir_not_allowed"
 
 
 def _normalized(path: Path) -> str:
@@ -199,16 +218,26 @@ def resolve_workdir(requested: str | Path, allowed_dirs: list[Path]) -> Path:
     先 ``resolve()`` 再比较，所以 ``..``、符号链接、相对路径都无法逃逸。
     """
     if not allowed_dirs:
-        raise PolicyViolation("未配置 ALLOWED_DIRS，出于安全考虑拒绝执行任何任务")
+        raise PolicyViolation(
+            "未配置任何允许的文件夹（ALLOWED_DIRS 和 Mac 上的「允许的文件夹」都是空的），"
+            "出于安全考虑拒绝执行任何任务",
+            code=CODE_NO_ALLOWED_DIRS,
+        )
 
+    # ``~`` 一律在**这里**（服务端）展开成这台 Mac 的主目录：手机上的 ``~`` 是手机的，
+    # App 必须原样发 ``~/code/foo``，不要自己展开（2026-11-28）。
     candidate = Path(requested).expanduser()
     try:
         resolved = candidate.resolve(strict=True)
     except (OSError, RuntimeError) as exc:
-        raise PolicyViolation(f"工作目录不存在或无法解析：{requested}") from exc
+        raise PolicyViolation(
+            f"工作目录不存在或无法解析：{requested}", code=CODE_WORKDIR_MISSING
+        ) from exc
 
     if not resolved.is_dir():
-        raise PolicyViolation(f"工作目录不是一个目录：{resolved}")
+        raise PolicyViolation(
+            f"工作目录不是一个目录：{resolved}", code=CODE_WORKDIR_NOT_DIR, path=resolved
+        )
 
     for allowed in allowed_dirs:
         try:
@@ -218,7 +247,9 @@ def resolve_workdir(requested: str | Path, allowed_dirs: list[Path]) -> Path:
         if contains(allowed_resolved, resolved):
             return resolved
 
-    raise PolicyViolation(f"{resolved} 不在允许的工作目录白名单内")
+    raise PolicyViolation(
+        f"{resolved} 不在允许的工作目录白名单内", code=CODE_WORKDIR_NOT_ALLOWED, path=resolved
+    )
 
 
 def find_red_lines(text: str) -> list[str]:

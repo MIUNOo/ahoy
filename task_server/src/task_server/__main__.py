@@ -13,11 +13,14 @@ import sys
 import structlog
 import uvicorn
 
-from .api import ActiveProject, create_app
+from .access_requests import AccessRequests
+from .allowlist import AllowList
+from .api import ActiveProject, create_app, load_console_token
 from .config import settings
 from .diffs import SensitiveRules
 from .executor import TaskExecutor
 from .local_cli import LocalAgents
+from .projects import Favorites, ProjectIndex
 from .providers import CodexLogin, KeychainKeys, ProviderRegistry
 from .runtime_state import build_switches
 from .store import TaskStore
@@ -64,10 +67,15 @@ def configure_logging(level: str) -> None:
 def main() -> None:
     configure_logging(settings.log_level)
 
-    allowed = settings.allowed_dir_list
+    data_dir = settings.db_path.parent
+    # 允许的文件夹（2026-11-28，选项目）：.env 的 ALLOWED_DIRS 只是「初始名单」，再加上 Mac 控制台
+    # 管理的 data/allowed_dirs.json，改了立刻生效。两边都空 = **照样启动但锁着**：任何会话都建不了、
+    # 任何任务都被拒，直到在 Mac 控制台里加一个文件夹。不再拒绝启动——否则全新安装永远没法
+    # 打开控制台去加第一个文件夹；边界没有放宽（空名单什么都不放行）。
+    allowlist = AllowList(data_dir / "allowed_dirs.json")
+    allowed = allowlist.dirs()
     if not allowed:
-        log.error("未配置 ALLOWED_DIRS，拒绝启动 —— 不设边界等于把 shell 挂在电话线上")
-        raise SystemExit(1)
+        log.warning("允许的文件夹为空：任务服务锁着，请在 Mac 控制台「允许的文件夹」里添加一个")
 
     store = TaskStore(settings.db_path)
     # 用工厂而不是各自 new 一个：裸接线没法测，互斥就只在单测里成立，
@@ -76,7 +84,7 @@ def main() -> None:
     codex_login = CodexLogin(settings.codex_bin)
     executor = TaskExecutor(
         store,
-        allowed_dirs=allowed,
+        allowed_dirs=allowlist,
         claude_bin=settings.claude_bin,
         codex_bin=settings.codex_bin,
         task_model=settings.task_model,
@@ -103,8 +111,17 @@ def main() -> None:
         # 会话标题用概括出来的那个（2026-11-08，见 titles.py）。
         titles=TitleSources(),
     )
-    active = ActiveProject(settings.db_path.parent / "active_project.txt")
-    app = create_app(store, executor, active)
+    active = ActiveProject(data_dir / "active_project.txt", allowlist)
+    app = create_app(
+        store,
+        executor,
+        active,
+        allowlist=allowlist,
+        projects=ProjectIndex(store, allowlist, Favorites(data_dir / "project_favorites.json")),
+        access=AccessRequests(allowlist, executor.bus),
+        # Mac 控制台读这个文件拿口令（0600）；网关不读。
+        console_token=load_console_token(data_dir / "console_token"),
+    )
 
     log.info(
         "启动 task-server",

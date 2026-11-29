@@ -2029,7 +2029,7 @@ class TestCallFrames:
         notify = ws_server._call_state_notifier(WsConnection(fake))
         await notify(True, "speaking")
         assert fake.text_frames == [
-            {"type": "call_state", "active": True, "phase": "speaking", "capabilities": ["mute", "client_asr", "client_tts", "images", "lang_en"]}
+            {"type": "call_state", "active": True, "phase": "speaking", "capabilities": ["mute", "client_asr", "client_tts", "images", "lang_en", "projects"]}
         ]
 
     async def test_client_reports_in_call_through_the_probe(self):
@@ -2151,7 +2151,7 @@ class TestCallStateCarriesAutoApprove:
                 "type": "call_state",
                 "active": True,
                 "phase": "waiting",
-                "capabilities": ["mute", "client_asr", "client_tts", "images", "lang_en"],
+                "capabilities": ["mute", "client_asr", "client_tts", "images", "lang_en", "projects"],
                 "auto_approve": True,
             }
         ]
@@ -2166,7 +2166,7 @@ class TestCallStateCarriesAutoApprove:
         await notify(True, "listening")
         await notify(False, "listening")
         assert fake.text_frames == [
-            {"type": "call_state", "active": True, "phase": "listening", "capabilities": ["mute", "client_asr", "client_tts", "images", "lang_en"]},
+            {"type": "call_state", "active": True, "phase": "listening", "capabilities": ["mute", "client_asr", "client_tts", "images", "lang_en", "projects"]},
             {"type": "call_state", "active": False, "phase": "listening"},
         ]
 

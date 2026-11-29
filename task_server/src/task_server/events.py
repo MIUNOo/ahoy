@@ -44,6 +44,15 @@ EVENT_MODE = "mode"
 # 是变完之后的整份列表。传上来、点 ✕、跟着一句话发出去都推。网关转成 ``image_pending``
 # 帧给看着这个会话的 App；老网关不认这个类型，直接忽略。
 EVENT_IMAGES = "images"
+# 选项目（2026-11-28，docs/2026-11-28-选项目.md）：
+# ``access_request``：手机申请了一个白名单之外的项目，Mac 控制台该弹提示了
+#   （``{id, state, name, path(~/…), full_path, project_id, requested_at, expires_at}``）。
+#   **网关不转发这一条**——它是给 Mac 看的，不是给手机的。
+# ``project_access``：一条申请有了结果（``{request_id, id(project_id), state, message}``，
+#   state = allowed_once / added / denied / expired）。网关转成 ``project_access`` 帧，
+#   只给发起申请的那条连接。里面没有真实路径。
+EVENT_ACCESS_REQUEST = "access_request"
+EVENT_PROJECT_ACCESS = "project_access"
 # 「你落下的那段已经不在缓冲里了，重新拉一次全量」。不是一种业务事件，
 # 但走同一条流，因为它必须严格排在补发的事件之前。
 EVENT_RESET = "reset"

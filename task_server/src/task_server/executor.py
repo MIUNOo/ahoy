@@ -38,6 +38,7 @@ from pathlib import Path
 
 import structlog
 
+from .allowlist import AllowList
 from .diffs import SensitiveRules
 from .events import (
     EVENT_PERMISSION_REQUEST,
@@ -277,7 +278,7 @@ class TaskExecutor:
         self,
         store: TaskStore,
         *,
-        allowed_dirs: list[Path],
+        allowed_dirs: list[Path] | AllowList,
         claude_bin: str = "claude",
         codex_bin: str = "codex",
         task_model: str = "opus",
@@ -306,7 +307,11 @@ class TaskExecutor:
         self._auto = auto_mode or AutoMode()
         self._plan = plan_mode or PlanMode()
         self._store = store
-        self._allowed_dirs = allowed_dirs
+        # 目录白名单是**活的**（2026-11-28，选项目）：传 AllowList 就每轮现读（Mac 上改了名单立刻
+        # 生效）；传一个 list（老调用方、测试）就包成固定名单。
+        self._allow = (
+            allowed_dirs if isinstance(allowed_dirs, AllowList) else AllowList.static(allowed_dirs)
+        )
         self._claude_bin = claude_bin
         # Codex（2026-11-14）：会话钉在 kind=codex 的接口上时，这一轮走 codex_runner。
         self._codex_bin = codex_bin
@@ -478,7 +483,9 @@ class TaskExecutor:
         self._touch(task, SessionStatus.RUNNING)
 
         try:
-            workdir = resolve_workdir(task.workdir, self._allowed_dirs)
+            # 这个会话自己的「允许一次」目录也算（建会话时记在会话名下，见 allowlist.bind_session）。
+            allowed_now = self._allow.dirs(task.session_id)
+            workdir = resolve_workdir(task.workdir, allowed_now)
         except PolicyViolation as exc:
             bound.warning("拒绝执行：越过安全边界", error=str(exc))
             await self._fail_and_announce(task, t("workdir_rejected", task.lang, reason=exc))
@@ -486,9 +493,7 @@ class TaskExecutor:
 
         policy = ExecutionPolicy(
             workdir=workdir,
-            allowed_dirs=tuple(
-                p.expanduser() for p in (self._allowed_dirs or [workdir])
-            ),
+            allowed_dirs=tuple(p.expanduser() for p in (allowed_now or [workdir])),
         )
 
         if task.id in self._stopping:
@@ -861,6 +866,10 @@ class TaskExecutor:
             if pending.session_id:
                 counts[pending.session_id] = counts.get(pending.session_id, 0) + 1
         return counts
+
+    @property
+    def allowlist(self) -> AllowList:
+        return self._allow
 
     def session_payloads(self, sessions: Iterable[Session]) -> list[dict]:
         """一批会话的线上表示，带上列表页红点要的两个计数。

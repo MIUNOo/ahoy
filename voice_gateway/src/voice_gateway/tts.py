@@ -109,6 +109,22 @@ class TtsSuspended(TtsFatalError):
         Exception.__init__(self, self.detail)
 
 
+class TtsNotConfigured(TtsFatalError):
+    """火山凭据没配（2026-11-29，云端语音是可选的）：这一句不合成，一条连接都不开。
+
+    走 :class:`TtsFatalError` 那条路，上层的处理一行不用改——``CallSession`` 当「只出文字」
+    （文字已经随 ``say_start`` 到了 App，汇报照常销账、不重念），``CachedTts`` 把它交给
+    ``on_fatal``（ws_server 那边接成一条 ``cloud_speech_unavailable`` 横幅）。
+    **不记进** :class:`TtsHealth`：这不是「合成坏了」，是没开。
+    """
+
+    def __init__(self) -> None:
+        self.code = None
+        self.detail = "未配置火山凭据（VOLC_APP_ID / VOLC_ACCESS_TOKEN），云端合成关着"
+        self.user_message = "这台 Mac 没有配置云端语音（火山引擎），文字照常显示。"
+        Exception.__init__(self, self.detail)
+
+
 TTS_QUOTA_MESSAGE = "语音合成的额度用完了，去火山引擎控制台看一下。文字在 App 里能看到。"
 TTS_AUTH_MESSAGE = (
     "语音合成没通过鉴权（或者这个资源没开通），检查一下火山引擎的 App ID、"
@@ -285,7 +301,7 @@ class TtsClient:
         self.abandoned = 0
 
     async def __aenter__(self) -> TtsClient:
-        if self._connect_on_enter:
+        if self._connect_on_enter and self.configured:
             await self.connect()
         return self
 
@@ -350,7 +366,14 @@ class TtsClient:
         log.info("合成被中途放弃，扔掉这条 TTS 连接（下一句新连）", 原因=why, session=session_id[:8])
         self._drop_connection(ws)
 
+    @property
+    def configured(self) -> bool:
+        """火山凭据配齐了没有。False = 一句都不合成、一条连接都不开。"""
+        return bool(getattr(self._creds, "configured", True))
+
     async def connect(self) -> None:
+        if not self.configured:
+            raise TtsNotConfigured()
         request_id = str(uuid.uuid4())
         headers = self._creds.headers(request_id, connect_id=str(uuid.uuid4()))
         log.debug("连接 TTS", request_id=request_id, voice=self._voice)
@@ -392,6 +415,9 @@ class TtsClient:
         """
         if not text.strip():
             return
+        if not self.configured:
+            # 云端合成没配（2026-11-29）：不去握手，当场说「合成不了」。
+            raise TtsNotConfigured()
         if self._health is not None and self._health.suspended():
             # 刚撞过额度用完 / 鉴权失败：冷静期内不去打火山（见 TtsHealth）。
             raise TtsSuspended(self._health)

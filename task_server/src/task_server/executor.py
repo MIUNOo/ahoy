@@ -92,6 +92,7 @@ from .store import (
     workdir_key,
 )
 from .i18n import is_en, t
+from .logredact import said
 from .summarize import build_announcement, to_speech
 from .titles import TitleSources
 
@@ -757,7 +758,7 @@ class TaskExecutor:
                 return changed, generated
             self._store.update_session(session_id, title=title, title_source=SOURCE_AI)
             changed = True
-            log.info("会话标题换成概括的", session=session_id, title=title, 原来=current.title)
+            log.info("会话标题换成概括的", session=session_id, title=said(title), 原来=said(current.title))
             self._publish_session(session_id)
         except SessionNotFound:
             pass
@@ -971,9 +972,9 @@ class TaskExecutor:
         就被挡掉了，auto 也批不掉。目录白名单同理。
         """
         if request.kind == KIND_CHOICE:
-            log.info("自动模式：岔路口交给模型自决", question=request.question[:80])
+            log.info("自动模式：岔路口交给模型自决", question=said(request.question, 80))
             return Decision(allow=False, message=_local(AUTO_CHOICE_MESSAGE, lang))
-        log.info("自动模式：直接放行", tool=request.tool_name, action=request.description[:80])
+        log.info("自动模式：直接放行", tool=request.tool_name, action=said(request.description, 80))
         return Decision(allow=True)
 
     async def _ask_user(self, task: Task, request: ToolRequest) -> Decision:

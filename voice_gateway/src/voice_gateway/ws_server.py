@@ -46,7 +46,7 @@
   C→S        ``set_language {lang}``                 换这条连接的语言（2026-11-28，``zh`` / ``en``）：之后网关说的话、意图规则、给 task-server 的请求头都跟着换。网关回 ``language``。``hello.lang`` 是同一个意思，连上时就定
   C→S        ``bye``                                 主动结束会话
   S→C        ``asr_partial {text}`` / ``asr_final``  实时字幕（只在火山识别时有；本机识别时字幕手机自己就有）
-  S→C        ``capabilities {capabilities}``         握手后一帧：这个网关认哪些能力（2026-10-20，见 :data:`GATEWAY_CAPABILITIES`）。老 App 不认这一帧，忽略
+  S→C        ``capabilities {capabilities}``         握手后一帧：这个网关认哪些能力（2026-10-20，见 :data:`GATEWAY_CAPABILITIES`）。老 App 不认这一帧，忽略。2026-11-29 起还带 ``cloud_speech``（这台 Mac 配没配火山凭据）：``false`` 时网关这边听不了也说不了，只有手机本机识别 + 本机播报有声音；真用到时紧跟一帧 ``error {code: "cloud_speech_unavailable"}``（一条连接只发一次）
   S→C        ``language {lang, client_speech_required}`` 确认这条连接的语言（答 ``hello.lang`` 和 ``set_language``；老 App 没报过语言就不发）。``client_speech_required=true`` = 这门语言网关这边的火山识别 / 合成说不好，要用手机本机的（英文就是），没开的话紧跟一帧 ``error {code: "lang_needs_client_speech"}``
   S→C        ``asr_mode {mode}``                     确认这条连接的识别在哪做（``client`` / ``server``），答 ``hello.asr`` 和 C→S ``asr_mode``
   S→C        ``utterance_drop {utterance_id, reason}`` 本机识别：这一句网关不认 / 作废了（不在听、静音、挂断、切换识别方式），App 撤掉字幕、别再送它的字
@@ -73,6 +73,9 @@
   S→C        ``auto_state {enabled}``               自动批准开关的真实值（2026-09-30）：连上时一帧、每次按 5 之后一帧、task-server 推 ``mode`` 事件（谁切的都算）时一帧。通话内外都有，App「自动」切换按钮照它显示
   S→C        ``error {message, code?}``              出错；``code=unauthorized`` 是 token 不对，紧接着关连接
              （``code=report_unspoken``：一条汇报重念几次都没念出来、放弃了，横幅告诉用户去看文字）
+             （``code=cloud_speech_unavailable``，2026-11-29：.env 里火山凭据空着（或只填了一个），而这条连接
+             要用网关的识别 / 合成——送了音频、开了通话、要念一句。一条连接只发一次，按连接的语言和平台
+             说清楚怎么办；文字、批准、汇报照常到，只是没声音。网关一条火山连接都不开）
   =========  =====================================  ===================================
 
 ``hello`` 还可以带 ``open_report {task_id, session_id?}``：Bark 通知点开、
@@ -174,6 +177,7 @@ from .vad import VoiceActivityDetector
 from .dialog import APP_DECISION_HELP, DialogRouter, decision_confirmation, render_announcement
 from .gate import AGENT_WAITING
 from .i18n import LANG_EN, LANG_ZH, is_en, localize, normalize_lang, t
+from .logredact import said
 from .notifier import (
     BarkNotifier,
     ReportBroker,
@@ -355,6 +359,9 @@ GATEWAY_CAPABILITIES: tuple[str, ...] = (
 
 # 英文需要手机本机语音时那帧 error 的 code（2026-11-28）。App 据此提示去开本机识别 / 播报。
 ERROR_CODE_LANG_SPEECH = "lang_needs_client_speech"
+# 云端语音（火山）没配、这条连接又要用到它时那帧 error 的 code（2026-11-29）。和上面那个同一个
+# 路数：网关照常干活，这条只是提示；App 不认这个 code 也会把 message（已按连接的语言）显示成横幅。
+ERROR_CODE_CLOUD_SPEECH = "cloud_speech_unavailable"
 # 哪些语言网关这边的火山识别 / 合成说不好，要手机本机的（见 docs/2026-11-28-英文支持.md）。
 CLIENT_SPEECH_LANGS = frozenset({LANG_EN})
 
@@ -657,10 +664,10 @@ class WsTransport:
                 msg = json.loads(raw)
             except ValueError:
                 # 大帧多半是图片（base64），一个字都不进日志（2026-11-01），只记长度。
-                log.warning("WS 文本帧不是合法 JSON", raw=raw[:120] if len(raw) <= 2000 else None, length=len(raw))
+                log.warning("WS 文本帧不是合法 JSON", raw=said(raw, 120) if len(raw) <= 2000 else None, length=len(raw))
                 continue
             if not isinstance(msg, dict):
-                log.warning("WS 文本帧不是对象", raw=raw[:120])
+                log.warning("WS 文本帧不是对象", raw=said(raw, 120))
                 continue
 
             kind = msg.get("type")
@@ -1275,7 +1282,7 @@ class AppClient:
             log.info("这条「要你批准」开念之前就已经决定了，不念", task=item.task_id)
         else:
             log.info(
-                "开始合成播报稿", task=item.task_id, 字数=len(script), 稿子=script[:60]
+                "开始合成播报稿", task=item.task_id, 字数=len(script), 稿子=said(script, 60)
             )
         extra: dict = {}
         if topic is not None:
@@ -1883,7 +1890,7 @@ class AppClient:
         log.info(
             "App 绑定会话",
             agent_session=agent_session.id,
-            title=agent_session.title,
+            title=said(agent_session.title),
             after_seq=after_seq,
         )
         await self.bind(agent_session, after_seq)
@@ -2051,6 +2058,7 @@ def gateway_health(now: float | None = None) -> dict:
     - ``asr``：识别服务最近是好是坏，见 :class:`voice_gateway.asr.AsrHealth`。
     - ``tts``：合成服务同一套，见 :class:`voice_gateway.tts.TtsHealth`。
     - ``usage``：今日用量与估算金额，见 :meth:`voice_gateway.usage.UsageLedger.snapshot`。
+    - ``cloud_speech``（2026-11-29）：``{configured, missing}``，火山凭据配没配、缺哪几个（只有名字）。
 
     老客户端不认这两个键，照旧只读 ``count`` / ``clients``。
     """
@@ -2060,6 +2068,9 @@ def gateway_health(now: float | None = None) -> dict:
         "asr": ASR_HEALTH.snapshot(),
         # 语音合成同一套（2026-10-03）：控制台「语音合成」那一行。
         "tts": TTS_HEALTH.snapshot(),
+        # 云端语音配没配（2026-11-29）。没配时 asr / tts 两行照旧是 unknown（从来不会去打火山，
+        # 也就不会记成「异常」；老控制台显示「未知」）；``missing`` 是缺的那几个环境变量**名**，从不带值。
+        "cloud_speech": {"configured": settings.volc_configured, "missing": settings.volc_missing},
         # 今日花费（2026-09-28）。控制台「服务状态」那一行显示它。
         "usage": process_ledger().snapshot(),
         # 这个进程认哪些通话能力（2026-10-13）：控制台据此看出网关是不是老进程。
@@ -2479,6 +2490,29 @@ class BudgetNotice:
         await self._conn.send_text("error", message=message, code=self._code)
 
 
+class CloudSpeechNotice:
+    """「这台 Mac 没配云端语音」的横幅（2026-11-29）：**一条连接只发一次**。
+
+    要用到网关识别 / 合成的地方（按下说话送了音频、开了持续通话、要念一句、手机本机识别
+    退回火山）都会来敲它；第一次发一帧 ``error {code: cloud_speech_unavailable}``，之后一律
+    不响。话按这条连接此刻的语言说，Mac 版和手机各一句（Mac 版没有本机语音可开）。
+    """
+
+    def __init__(self, conn: WsConnection) -> None:
+        self._conn = conn
+        self.sent = False
+
+    async def __call__(self, *_ignored: object) -> None:
+        # ``*_ignored``：CachedTts 的 on_fatal 会递一句人话过来，这里用自己的。
+        if self.sent:
+            return
+        self.sent = True
+        key = "cloud_speech_off_mac" if getattr(self._conn, "platform", None) == "macos" else "cloud_speech_off_phone"
+        lang = getattr(self._conn, "lang", LANG_ZH)
+        log.info("告诉 App：云端语音没配", platform=getattr(self._conn, "platform", None), lang=lang)
+        await self._conn.send_text("error", message=t(key, lang), code=ERROR_CODE_CLOUD_SPEECH)
+
+
 def _make_session(
     conn: WsConnection,
     asr: AsrSession,
@@ -2493,6 +2527,8 @@ def _make_session(
     dtmf_handler=None,
     lazy_digits: frozenset[str] = frozenset(),
     ledger=None,
+    server_asr: bool = True,
+    on_speech_unavailable=None,
 ) -> CallSession:
     on_asr, on_say_start, on_say_end = _notifiers(conn)
     on_asr_mode, on_utterance_drop, on_client_utterance = _client_asr_notifiers(conn, ledger)
@@ -2543,6 +2579,9 @@ def _make_session(
         on_say=on_say,
         on_tts_mode=on_tts_mode,
         on_client_tts_usage=on_client_tts_usage,
+        # 云端识别没配（2026-11-29）：通话里不跑 VAD，要用时说一声。
+        server_asr=server_asr,
+        on_speech_unavailable=on_speech_unavailable,
     )
 
 
@@ -2606,7 +2645,11 @@ async def run_session(conn: WsConnection) -> None:
         # （2026-09-30，以前通话外根本没有这个值）。
         await client.send_auto_state()
         # 这个网关认哪些能力（2026-10-20）：App 据此决定能不能用手机本机识别。
-        await conn.send_text("capabilities", capabilities=list(GATEWAY_CAPABILITIES))
+        # cloud_speech（2026-11-29）：这台 Mac 配没配火山凭据，没配 = 只有手机本机语音有声音。
+        cloud_speech = settings.volc_configured
+        await conn.send_text(
+            "capabilities", capabilities=list(GATEWAY_CAPABILITIES), cloud_speech=cloud_speech
+        )
 
         async def on_asr_fatal(error: AsrFatalError) -> None:
             """ASR 撞上永久性错误（配额没了、鉴权不过）：立刻告诉用户。
@@ -2628,6 +2671,15 @@ async def run_session(conn: WsConnection) -> None:
         # 语音合成额度用完的横幅（2026-10-03）：冷静期里每条汇报都会撞一次，
         # 同一条连接五分钟内只弹一次。
         tts_notice = BudgetNotice(conn, code=TTS_UNAVAILABLE_CODE, interval=300.0)
+        # 云端语音没配（2026-11-29）：识别、合成、通话哪个先用到都敲它，一条连接只响一次。
+        # AsrSession / TtsClient 自己看凭据，一条火山连接都不开。
+        speech_notice = CloudSpeechNotice(conn)
+        if not cloud_speech:
+            clog.info(
+                "云端语音没配：这条连接只有手机本机识别 / 播报有声音",
+                client_asr=conn.client_asr,
+                client_tts=conn.client_tts,
+            )
 
         async with (
             AsrSession(
@@ -2644,6 +2696,7 @@ async def run_session(conn: WsConnection) -> None:
                 on_fatal=on_asr_fatal,
                 usage=ledger,
                 on_budget=budget_notice,
+                on_unconfigured=speech_notice,
             ) as asr,
             TtsClient(
                 tts_credentials(settings),
@@ -2654,7 +2707,8 @@ async def run_session(conn: WsConnection) -> None:
                 # 额度用完 / 鉴权失败记进进程级健康状态，冷静期内不再去合成（2026-10-03）。
                 health=TTS_HEALTH,
                 # 手机本机播报（2026-10-21）：一句都不在这里合成，连接也别先开。
-                connect_on_enter=not conn.client_tts,
+                # 云端语音没配（2026-11-29）：更不开。
+                connect_on_enter=cloud_speech and not conn.client_tts,
             ) as volc_tts,
         ):
             # 固定句走磁盘缓存，命中不花钱（2026-09-28）。
@@ -2665,7 +2719,8 @@ async def run_session(conn: WsConnection) -> None:
                 speed_ratio=settings.volc_tts_speed_ratio,
                 usage=ledger,
                 on_budget=budget_notice,
-                on_fatal=tts_notice,
+                # 没配火山时合成只会撞 TtsNotConfigured：换成那条「云端语音没配」的一次性横幅。
+                on_fatal=tts_notice if cloud_speech else speech_notice,
             )
             # voice_decisions=False：App 这条路上批准 / 否决只认按键和屏幕按钮，
             # 说出口的话不再被当成批准（2026-09-28 晚，见 dialog.DialogRouter）。
@@ -2708,6 +2763,8 @@ async def run_session(conn: WsConnection) -> None:
                 dtmf_handler=handle_dtmf,
                 lazy_digits=PROGRESS_REPEAT_DIGITS,
                 ledger=ledger,
+                server_asr=cloud_speech,
+                on_speech_unavailable=speech_notice,
             )
             if getattr(session, "client_asr", False):
                 # hello 里要了手机本机识别：确认一声，App 收到才停送音频（2026-10-20）。
@@ -3000,10 +3057,34 @@ def _insecure_bind_reason(host: str, token: str) -> str | None:
     )
 
 
+def log_cloud_speech_status() -> bool:
+    """启动时说一句云端语音（火山）开没开（2026-11-29）。返回开没开。
+
+    以前凭据空着网关直接拒绝启动，README 只好教人填个 ``unused`` 占位——那样网关会真去打
+    火山、换回一串看不懂的鉴权错误。现在没配就是一种正常状态：网关照常起，只有开了手机本机
+    识别和本机播报的 iPhone 有声音。只填了一个当没配，并说出缺的是哪个（只报名字，不碰值）。
+    """
+    missing = settings.volc_missing
+    if not missing:
+        log.info("云端语音（火山）已配置")
+        return True
+    if len(missing) == 1:
+        log.warning(
+            f"火山凭据只填了一半，缺 {missing[0]}：按没配处理，云端语音关着——"
+            "只有开了手机本机识别和本机播报的 iPhone 有声音，其余连接只有文字",
+            缺=missing,
+        )
+    else:
+        log.warning(
+            "未配置火山凭据（VOLC_APP_ID / VOLC_ACCESS_TOKEN）：云端语音关着——"
+            "只有开了手机本机识别和本机播报的 iPhone 有声音，其余连接只有文字",
+            缺=missing,
+        )
+    return False
+
+
 async def serve_forever(host: str, port: int) -> None:
-    if not settings.volc_app_id or not settings.volc_access_token:
-        log.error("未配置火山引擎凭据，语音功能不可用")
-        raise SystemExit(1)
+    cloud_speech = log_cloud_speech_status()
 
     hub = event_hub()
     dispatcher = app_dispatcher(hub, TaskClient(settings.task_server_url))
@@ -3023,6 +3104,7 @@ async def serve_forever(host: str, port: int) -> None:
                 port=port,
                 鉴权="on" if settings.ws_auth_token else "off",
                 Bark="on" if settings.bark_key else "off",
+                云端语音="on" if cloud_speech else "off",
             )
             await asyncio.Future()  # 一直跑到进程被取消
     finally:

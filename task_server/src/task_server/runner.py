@@ -75,6 +75,7 @@ from .diffs import (
 )
 from .images import StoredImage, content_blocks
 from .i18n import LANG_ZH, is_en, t
+from .logredact import said
 from .policy import (
     PATH_TOOLS,
     WRITING_TOOLS,
@@ -697,7 +698,7 @@ async def run_task(
         # 只记「是不是第三方」和地址，env 里有 Key，整份绝不进日志。
         base_url=(env or {}).get("ANTHROPIC_BASE_URL") or None,
         plan=plan_mode,
-        instruction=instruction[:120],
+        instruction=said(instruction, 120),
     )
     if on_event is not None:
         instruction_event: dict = {"text": instruction}

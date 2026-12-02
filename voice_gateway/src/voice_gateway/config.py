@@ -51,7 +51,9 @@ class Settings(BaseSettings):
     # 回拨播报时要拨的分机
     sip_user_ext: str = "1000"
 
-    # 火山引擎 豆包语音
+    # 火山引擎 豆包语音（可选，2026-11-29）。两个都填 = 网关这边能听能说（云端识别 /
+    # 合成，中文）；留空（或只填一个）= 云端语音关着：网关照常起、照常干活，只有开了手机
+    # 本机识别和本机播报的 iPhone 有声音，别的连接只有文字（见 :func:`volc_missing`）。
     volc_app_id: str = ""
     volc_access_token: str = ""
     volc_asr_cluster: str = "volcengine_streaming_common"
@@ -122,6 +124,10 @@ class Settings(BaseSettings):
     voice_pin: str = ""
 
     log_level: str = "INFO"
+    # 日志里记不记对话内容（2026-11-30，开源前）：听到的话、念的稿子、派的活、会话标题。
+    # 默认不记，只记长度（`<hidden, 42 chars>`），见 :mod:`voice_gateway.logredact`。
+    # 排查「识别错了 / 念错了」时临时打开（LOG_CONVERSATION=true），用完关掉。
+    log_conversation: bool = False
 
     # ── 花费上限（2026-09-28，见 docs/2026-09-28-持续通话与花费门控.md）──
     # 按本地时区的自然日累计，<= 0 表示不设上限。依据见 .env.example。
@@ -143,6 +149,21 @@ class Settings(BaseSettings):
     call_preroll_ms: int = 1000
     call_hangover_ms: int = 800
     call_unmute_guard_ms: int = 600
+
+    @property
+    def volc_missing(self) -> list[str]:
+        """火山凭据里哪几个是空的（环境变量名）。空列表 = 配齐了。只报名字，从不碰值。"""
+        missing = []
+        if not self.volc_app_id.strip():
+            missing.append("VOLC_APP_ID")
+        if not self.volc_access_token.strip():
+            missing.append("VOLC_ACCESS_TOKEN")
+        return missing
+
+    @property
+    def volc_configured(self) -> bool:
+        """云端语音（火山）能不能用：两个都填了才算。只填一个当没配。"""
+        return not self.volc_missing
 
     @property
     def allowed_callers(self) -> set[str]:

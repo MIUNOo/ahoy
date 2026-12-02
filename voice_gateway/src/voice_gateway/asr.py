@@ -352,7 +352,13 @@ class AsrSession:
         health: AsrHealth | None = None,
         usage: UsageLedger | None = None,
         on_budget: Callable[[str], Awaitable[None]] | None = None,
+        on_unconfigured: Callable[[], Awaitable[None]] | None = None,
     ) -> None:
+        # 火山凭据没配（2026-11-29，云端语音是可选的）：一条连接都不开——按下说话时
+        # 告诉上层一声（ws_server 接成一条 ``cloud_speech_unavailable`` 横幅，一条连接只发一次），
+        # 这一句的音频照收照扔，和被花费上限挡下的那一句同一个走法。
+        self._configured = bool(getattr(credentials, "configured", True))
+        self._on_unconfigured = on_unconfigured
         # 用量账本（2026-09-28）：每送出一片音频记一笔秒数；按下说话前问一句
         # 「今天还能不能花」。None = 不记也不拦（电话路径和单测）。
         self._usage = usage
@@ -447,7 +453,15 @@ class AsrSession:
     async def __aexit__(self, *_exc) -> None:
         await self.aclose()
 
+    @property
+    def configured(self) -> bool:
+        """火山凭据配齐了没有。False = 这个会话一条火山连接都不会开。"""
+        return self._configured
+
     async def connect(self, *, use_spare: bool = True) -> None:
+        if not self._configured:
+            # 兜底：上面几道门（begin_utterance / prewarm）已经拦了，谁绕过来都不许握手。
+            raise AsrError("未配置火山凭据（VOLC_APP_ID / VOLC_ACCESS_TOKEN），云端识别关着")
         request_id = str(uuid.uuid4())
         headers = self._creds.headers(request_id, connect_id=str(uuid.uuid4()))
         log.debug("连接 ASR", request_id=request_id)
@@ -541,7 +555,7 @@ class AsrSession:
         只握手：不发配置包、不送音频，不花钱、不会被 45000081 判超时。已经有一条
         握好的 / 正在握，什么都不做。花费上限到了、撞过永久错误，也不握。
         """
-        if self._finished or self.fatal is not None:
+        if self._finished or self.fatal is not None or not self._configured:
             return
         if self._usage is not None and self._usage.asr_blocked():
             return
@@ -723,6 +737,9 @@ class AsrSession:
         """
         if self._finished or not pcm:
             return
+        if not self._configured:
+            # 云端识别没配（2026-11-29）：一字节都不攒、不送。
+            return
 
         if self._first_audio_at is None:
             self._first_audio_at = time.monotonic()
@@ -819,6 +836,16 @@ class AsrSession:
             request = self.reserve_request()
         self.request_no = request
         self._budget_blocked = False
+        if not self._configured:
+            # 云端识别没配：不开请求，这一句之后 feed() 也不许补开（借花费上限那面旗）。
+            self._budget_blocked = True
+            log.info("未配置火山凭据，这一句不送云端识别", 请求号=request)
+            if self._on_unconfigured is not None:
+                try:
+                    await self._on_unconfigured()
+                except Exception:
+                    log.exception("云端识别未配置的回调失败")
+            return
         if self._usage is not None and self._usage.asr_blocked():
             # 花费上限：新的付费调用一律不开。这一句之后 feed() 也不许补开。
             self._budget_blocked = True

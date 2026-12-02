@@ -20,6 +20,7 @@ from enum import Enum, auto
 import structlog
 
 from .i18n import LANG_ZH, is_en, localize, t
+from .logredact import said
 from .taskclient import PendingAnnouncement, PendingDecision, TaskClient, TaskServerError
 
 log = structlog.get_logger(__name__)
@@ -753,7 +754,7 @@ class DialogRouter:
             # 英文口头开关（2026-11-28）和批准同一道闸：App 这条路上说出口的话不碰开关
             # （打开自动批准等于把挂着的全批了），照中文的老规矩当派活。
             decision = Decision(Intent.DISPATCH, text.strip())
-        log.info("意图", intent=decision.intent.name, text=text[:60], lang=self.lang)
+        log.info("意图", intent=decision.intent.name, text=said(text, 60), lang=self.lang)
         return await self._dispatch(decision)
 
     async def _dispatch(self, decision: Decision) -> str | None:
@@ -935,7 +936,7 @@ class DialogRouter:
             return None
         interrupted, self._interrupted = self._interrupted, False
         if not self._voice_decisions and not interrupted and self._is_awaiting_decision():
-            log.info("任务在等你决定，这句话不派活", text=decision.instruction[:40])
+            log.info("任务在等你决定，这句话不派活", text=said(decision.instruction, 40))
             return t("waiting_ignores_voice", self.lang)
         reply = await self._client.dispatch(
             decision.instruction, self._caller_id, self.agent_session_id

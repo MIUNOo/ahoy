@@ -62,6 +62,7 @@ from .transport import (
     UtteranceStart,
 )
 from .i18n import LANG_ZH, localize, t
+from .logredact import said
 from .taskclient import interrupt_failure_message
 from .tts import TtsClient, TtsError, TtsFatalError
 from .tts_cache import TtsBudgetExceeded, is_fixed
@@ -460,7 +461,16 @@ class CallSession:
         on_say: Callable[[dict], Awaitable[None]] | None = None,
         on_tts_mode: Callable[[bool], Awaitable[None]] | None = None,
         on_client_tts_usage: Callable[[int, str | None], None] | None = None,
+        server_asr: bool = True,
+        on_speech_unavailable: Callable[[], Awaitable[None]] | None = None,
     ) -> None:
+        # ── 云端识别没配（2026-11-29）──────────────────────
+        # ``server_asr=False``：火山凭据空着，网关这边听不了（AsrSession 自己也一条连接都不开）。
+        # 持续通话里音频不喂 VAD（喂了也开不出识别请求，白算），开通话 / 切回火山识别时
+        # 经 ``on_speech_unavailable`` 告诉 App 一声（ws_server 那边一条连接只发一次）。
+        # 手机本机识别那条路不受影响。
+        self._server_asr = bool(server_asr)
+        self._on_speech_unavailable = on_speech_unavailable
         # ── 手机本机播报（2026-10-21，docs/2026-10-21-手机本机播报.md）──────
         # 开着时网关**不调火山 TTS、不推下行音频**：每句话发一帧 ``say``，手机合成、播放，
         # 「念完」以手机回的 ``say_ack done`` 为准。话筒优先级 / 让位、撤回、按 0 / 按 3、
@@ -866,7 +876,7 @@ class CallSession:
                             # 接在这一轮里念的确认句就是决策确认那一档，谁也不打断它。
                             turn.priority = SpeechPriority.CONFIRM
                             self._log.info(
-                                "念决定确认", t=self._t, task=topic.task_id, 稿子=confirmation
+                                "念决定确认", t=self._t, task=topic.task_id, 稿子=said(confirmation)
                             )
                             await self._say_locked(confirmation, turn=turn)
                         # 从这一刻起再撤回它，确认句就没人替它念了（见 retract 的返回值）。
@@ -1163,7 +1173,7 @@ class CallSession:
             # 排着队的时候那通电话挂了（2026-09-30 问题 2）：这句是说给那通电话的
             # （回话、应答、汇报），挂了就不念——念出去会落进 App 的普通播放、甚至
             # 被带进紧跟着重拨的下一通电话里，两路声音叠在一起。
-            self._log.info("这句属于刚挂断的那通电话，不念了", t=self._t, 稿子=text[:30])
+            self._log.info("这句属于刚挂断的那通电话，不念了", t=self._t, 稿子=said(text, 30))
             self._last_say_cut = True
             return True
         spoken = self._recent_speech.started(text)
@@ -1206,7 +1216,7 @@ class CallSession:
         if client:
             source = None
         elif audio is not None:
-            self._log.info("直接回放留着的音频，不合成", t=self._t, 字节=len(audio), 稿子=text[:30])
+            self._log.info("直接回放留着的音频，不合成", t=self._t, 字节=len(audio), 稿子=said(text, 30))
             source = _Tee(replay())
         else:
             source = _Tee(timed())
@@ -1260,7 +1270,7 @@ class CallSession:
                     # 新的一句从头推——字幕照样有一帧 say_start。
                     restart.clear()
                     restarts += 1
-                    self._log.info("按 0：从头重念这一句", t=self._t, 第几次=restarts, 稿子=text[:30])
+                    self._log.info("按 0：从头重念这一句", t=self._t, 第几次=restarts, 稿子=said(text, 30))
                     await self._notify_say_abort("重听，从头念", speech_id=abort_id())
                     self.player.drop_playout()
                     await self._notify_say_end()
@@ -1326,13 +1336,13 @@ class CallSession:
                 self.player.drop_playout()
             elif hung_up:
                 # 挂断了：当场停、App 那边缓冲的也清掉（它已经在收线，这一帧是保险）。
-                self._log.info("挂断了，这句没念完就停", t=self._t, 稿子=text[:30])
+                self._log.info("挂断了，这句没念完就停", t=self._t, 稿子=said(text, 30))
                 await self._notify_say_abort("挂断了", speech_id=abort_id())
                 self.player.drop_playout()
             elif cancelled and result is not PlaybackResult.COMPLETED:
                 # 这句不念了（任务被取消，见上面 cancelled 的注释）：手机那头当场停。
                 # 连接已经断了的话 send_text 是空操作。
-                self._log.info("这句被取消，没念完就停", t=self._t, 稿子=text[:30])
+                self._log.info("这句被取消，没念完就停", t=self._t, 稿子=said(text, 30))
                 await self._notify_say_abort("不念了", speech_id=abort_id())
                 self.player.drop_playout()
             elif preempted:
@@ -1340,7 +1350,7 @@ class CallSession:
                 self._log.info(
                     "有更要紧的话，这句让位",
                     t=self._t,
-                    稿子=text[:30],
+                    稿子=said(text, 30),
                     让给=turn.preempted_by.name if turn and turn.preempted_by else None,
                 )
                 await self._notify_say_abort("让位给更要紧的话", speech_id=abort_id())
@@ -2003,7 +2013,7 @@ class CallSession:
                     # 念的是「在等你批准」、途中决定了：同一把锁里紧跟确认句。
                     topic.generic = False
                     turn.priority = SpeechPriority.CONFIRM
-                    self._log.info("念决定确认", t=self._t, task=topic.task_id, 稿子=topic.confirmation)
+                    self._log.info("念决定确认", t=self._t, task=topic.task_id, 稿子=said(topic.confirmation))
                     await self._say_locked(topic.confirmation, turn=turn)
             finally:
                 self._lazy_current = None
@@ -2172,10 +2182,10 @@ class CallSession:
                     t=self._t,
                     请求号=request,
                     首字毫秒=first_ms,
-                    text=transcript.text[:40],
+                    text=said(transcript.text, 40),
                 )
             else:
-                self._log.debug("中间结果", text=transcript.text[:80])
+                self._log.debug("中间结果", text=said(transcript.text, 80))
             return
 
         self._definite_count += 1
@@ -2190,7 +2200,7 @@ class CallSession:
             # 汇报期间说的话不当指令。实测这时候 ASR 收到的基本都是听筒里
             # 漏回来的回声 —— 把自己念的内容当成新指令派出去过。
             self._log.info(
-                "汇报中，这句话不当指令", t=self._t, text=transcript.text[:40]
+                "汇报中，这句话不当指令", t=self._t, text=said(transcript.text, 40)
             )
             return
         waited = (
@@ -2203,7 +2213,7 @@ class CallSession:
             t=self._t,
             说完后等待=waited,
             来源="手机" if from_client else "火山",
-            text=transcript.text,
+            text=said(transcript.text),
         )
         self._speech_ended_at = None
 
@@ -2233,10 +2243,11 @@ class CallSession:
             echo = self._recent_speech.match(text, onset=onset)
             if echo is not None:
                 self._log.warning(
-                    f"疑似回声，丢弃：{text}",
+                    "疑似回声，丢弃",
+                    text=said(text),
                     t=self._t,
                     规则=echo.rule,
-                    像的是=echo.spoken[:40],
+                    像的是=said(echo.spoken, 40),
                     开口距今=round(time.monotonic() - onset, 2),
                 )
                 await self._notify(ECHO_DROPPED_NOTICE)
@@ -2267,7 +2278,7 @@ class CallSession:
         if not reply:
             await self._publish_call_state()
         if reply and call is not None and call.is_set():
-            self._log.info("挂断之后才派出去，回话不念", t=self._t, 回话=reply[:40])
+            self._log.info("挂断之后才派出去，回话不念", t=self._t, 回话=said(reply, 40))
             await self._publish_call_state()
             return
         if reply:
@@ -2405,7 +2416,7 @@ class CallSession:
                 "旧请求的定稿不用（它的音频已补进新请求），留作兜底",
                 t=self._t,
                 请求号=request,
-                text=transcript.text[:40],
+                text=said(transcript.text, 40),
             )
         return True
 
@@ -2451,7 +2462,7 @@ class CallSession:
             "被丢弃那一句的识别结果，不当指令",
             t=self._t,
             定稿=transcript.definite,
-            text=transcript.text[:40],
+            text=said(transcript.text, 40),
         )
         return True
 
@@ -2665,7 +2676,7 @@ class CallSession:
         if not text and fallback:
             # 前文补进了新请求，新请求却一个字都没回来（超时 / 断线）：别让这句白说。
             self._log.warning(
-                "补进前文的新请求没出字，退回用被替换那几条请求的结果", t=self._t, text=fallback
+                "补进前文的新请求没出字，退回用被替换那几条请求的结果", t=self._t, text=said(fallback)
             )
             # 新请求的定稿要是之后才到，别再派一遍。
             self._dropped_requests.update(self._sentence_requests)
@@ -2739,7 +2750,7 @@ class CallSession:
         self._ptt_flush = None
         text = self._take_ptt_pending()
         if text:
-            self._log.info(f"{self._closed_word}没等到尾巴定稿，用攒下的内容行动", t=self._t, text=text)
+            self._log.info(f"{self._closed_word}没等到尾巴定稿，用攒下的内容行动", t=self._t, text=said(text))
             await self._act_on_heard(text)
         else:
             self._log.info(f"{self._closed_word}没听到内容", t=self._t)
@@ -2780,6 +2791,9 @@ class CallSession:
         else:
             self._client_asr = False
             self._client_open = None
+            if not self._server_asr:
+                # 手机本机识别用不了、退回火山，可火山也没配（2026-11-29）：说一声。
+                await self._speech_unavailable()
             if self._call_active:
                 # 手机这一刻起又开始送音频：门、VAD 从干净状态开始认。
                 if self._gate is not None:
@@ -2795,6 +2809,15 @@ class CallSession:
         )
         await self._ack_asr_mode()
         await self._publish_call_state()
+
+    async def _speech_unavailable(self) -> None:
+        """云端语音没配、这条连接又要用到它：交给 ``on_speech_unavailable``（2026-11-29）。"""
+        if self._on_speech_unavailable is None:
+            return
+        try:
+            await self._on_speech_unavailable()
+        except Exception:
+            self._log.exception("on_speech_unavailable 钩子失败")
 
     async def _ack_asr_mode(self) -> None:
         if self._on_asr_mode is None:
@@ -2920,13 +2943,13 @@ class CallSession:
                 t=self._t,
                 编号=uid,
                 定稿=event.final,
-                text=text[:40],
+                text=said(text, 40),
             )
             return
         self._last_activity = time.monotonic()
         if not event.final:
             if not self._utt_partial and text.strip():
-                self._log.info("手机识别开始出字", t=self._t, 编号=uid, text=text[:40])
+                self._log.info("手机识别开始出字", t=self._t, 编号=uid, text=said(text, 40))
             self._utt_partial = text
             self._partial_count += 1
             return
@@ -3132,6 +3155,9 @@ class CallSession:
         self._log.info(
             "进入持续通话", t=self._t, 应一声=greet, 识别="手机本机" if self._client_asr else "火山"
         )
+        if not self._client_asr and not self._server_asr:
+            self._log.info("云端识别没配，这通电话网关这边听不了（VAD 不跑）", t=self._t)
+            await self._speech_unavailable()
         # 通话里随时会开口：备用 ASR 连接一直握着（只握手、不送音频，见 asr.SPARE_MAX_AGE）。
         self._set_asr_keep_warm(True)
         self.prewarm_asr("通话开始")
@@ -3367,7 +3393,8 @@ class CallSession:
         # 本来就没有声音，对门来说就是「不是人声」。
         digital_silence = pcm_peak(pcm) <= DIGITAL_SILENCE_PEAK
         self._note_zero_run(digital_silence)
-        if not digital_silence:
+        # 云端识别没配（2026-11-29）：VAD 不跑——门永远不会因为人声打开，喂了也是白算。
+        if not digital_silence and self._server_asr:
             for _ in vad.feed(pcm):
                 pass
         if self._call_stats is not None:

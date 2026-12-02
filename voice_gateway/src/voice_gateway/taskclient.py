@@ -20,6 +20,7 @@ import httpx
 import structlog
 
 from .i18n import LANG_EN, LANG_HEADER, LANG_ZH, is_en, normalize_lang, t
+from .logredact import said
 
 log = structlog.get_logger(__name__)
 
@@ -70,7 +71,7 @@ def _json(text: str) -> dict:
     try:
         parsed = json.loads(text)
     except ValueError:
-        log.warning("事件流里有一条不是合法 JSON", raw=text[:120])
+        log.warning("事件流里有一条不是合法 JSON", raw=said(text, 120))
         return {}
     return parsed if isinstance(parsed, dict) else {}
 

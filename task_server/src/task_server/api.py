@@ -654,7 +654,7 @@ def create_app(
             with contextlib.suppress(Exception):
                 access.sweep()
 
-    app = FastAPI(title="Speech2agent task-server", lifespan=lifespan)
+    app = FastAPI(title="Ahoy task-server", lifespan=lifespan)
     app.state.console_token = console_token
     app.state.allowlist = allowlist
     app.state.projects = projects

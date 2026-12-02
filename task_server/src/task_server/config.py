@@ -59,6 +59,10 @@ class Settings(BaseSettings):
     allowed_dirs: str = ""
 
     log_level: str = "INFO"
+    # 日志里记不记对话内容（2026-11-30，开源前）：派给 agent 的指令、会话标题、agent 的提问。
+    # 默认不记，只记长度（`<hidden, 42 chars>`），见 :mod:`task_server.logredact`。
+    # 和网关共用 .env 里同一个 LOG_CONVERSATION。
+    log_conversation: bool = False
 
     # 文件改动展示里的敏感文件规则（2026-10-02，见 diffs.SensitiveRules）。
     # 逗号或分号分隔的 glob：不含 "/" 的比文件名，含 "/" 的比整条路径，不分大小写。

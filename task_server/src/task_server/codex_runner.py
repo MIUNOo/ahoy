@@ -49,6 +49,7 @@ import structlog
 from .agent_images import AgentImageSender, ImageSink
 from .diffs import DiffTracker, FileDiff, SensitiveRules
 from .i18n import LANG_ZH, is_en, t
+from .logredact import said
 from .images import StoredImage
 from .policy import ExecutionPolicy, find_red_lines, path_allowed
 from .providers import CODEX_KEY_ENV, CODEX_MISSING, CODEX_NOT_LOGGED_IN, Launch, resolve_codex_bin
@@ -268,7 +269,7 @@ def launch_args(launch: Launch | None) -> list[str]:
         args += [
             "-c", f'model_provider="{KEY_PROVIDER_ID}"',
             "-c", (
-                f'model_providers.{KEY_PROVIDER_ID}={{name="OpenAI (speech2agent)", '
+                f'model_providers.{KEY_PROVIDER_ID}={{name="OpenAI (Ahoy)", '
                 f'base_url="https://api.openai.com/v1", env_key="{CODEX_KEY_ENV}", '
                 f'wire_api="responses"}}'
             ),
@@ -406,7 +407,7 @@ class CodexClient:
         result = await self.request(
             "initialize",
             {
-                "clientInfo": {"name": "speech2agent", "title": "Speech2Agent", "version": "1"},
+                "clientInfo": {"name": "speech2agent", "title": "Ahoy", "version": "1"},
                 "capabilities": None,
             },
         )
@@ -1095,7 +1096,7 @@ async def run_task(
         effort=effort,
         api_key=bool(launch and launch.env.get(CODEX_KEY_ENV)),
         plan=plan_mode,
-        instruction=instruction[:120],
+        instruction=said(instruction, 120),
     )
     if on_event is not None:
         instruction_event: dict = {"text": instruction}

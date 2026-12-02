@@ -197,6 +197,25 @@ MESSAGES: dict[str, dict[str, str]] = {
         "en": "English needs on-device speech recognition and speech on the phone. The gateway's Volcano "
         "speech is Chinese-first, so turn on on-device speech in Settings for English.",
     },
+    # 云端语音没配（2026-11-29）：.env 里火山凭据空着，网关这边听不了也说不了。
+    # 一条连接只发一次（ws_server.CloudSpeechNotice），手机和 Mac 各一句（Mac 版没有本机语音）。
+    "cloud_speech_off_phone": {
+        "zh": "这台 Mac 没有配置云端语音（火山引擎），网关这边听不了、也念不了，文字照常显示。"
+        "要用语音：在 iPhone 的设置里把「识别」和「播报」都选「手机本机」（本机识别要 iOS 26 以上）；"
+        "或者在 Mac 的 .env 里填上 VOLC_APP_ID 和 VOLC_ACCESS_TOKEN，再重启网关。",
+        "en": "Cloud speech (Volcano Engine) isn't set up on this Mac, so the gateway can't listen or speak; "
+        "text still shows as usual. For voice, set both Recognition and Speech to On This Phone in the "
+        "iPhone's Settings (on-device recognition needs iOS 26 or later), or add VOLC_APP_ID and "
+        "VOLC_ACCESS_TOKEN to .env on the Mac and restart the gateway.",
+    },
+    "cloud_speech_off_mac": {
+        "zh": "这台 Mac 没有配置云端语音（火山引擎），Mac 版这边没有声音，文字照常显示。"
+        "要用语音：在 iPhone 上用 Ahoy，把「识别」和「播报」都选「手机本机」；"
+        "或者在 .env 里填上 VOLC_APP_ID 和 VOLC_ACCESS_TOKEN，再重启网关。",
+        "en": "Cloud speech (Volcano Engine) isn't set up on this Mac, so the Mac app has no voice; "
+        "text still shows as usual. For voice, use Ahoy on an iPhone with Recognition and Speech set to "
+        "On This Phone, or add VOLC_APP_ID and VOLC_ACCESS_TOKEN to .env and restart the gateway.",
+    },
     # ── taskclient.py：按住打断没成功 ─────────────────────
     "interrupt_needs_restart": {
         "zh": "打断没成功：任务服务需要重启（在 Mac 控制台的 … 菜单里）。",

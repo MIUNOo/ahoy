@@ -41,6 +41,7 @@ from pathlib import Path
 import structlog
 
 from .images import MAX_PENDING_IMAGES, ImageRejected, StoredImage
+from .logredact import said
 
 log = structlog.get_logger(__name__)
 
@@ -747,7 +748,7 @@ class TaskStore:
         )
         with self._write() as conn:
             self._insert_session(conn, session)
-        log.info("新建会话", session=session.id, workdir=workdir, title=title,
+        log.info("新建会话", session=session.id, workdir=workdir, title=said(title),
                  provider=session.provider or "claude", model=session.model, effort=session.effort)
         return session
 

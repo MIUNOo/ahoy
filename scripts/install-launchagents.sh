@@ -1,12 +1,17 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-only
-# 把 Asterisk、voice-gateway、ws-gateway、task-server 交给 launchd 托管：
+# 把 ws-gateway、task-server（以及点名时的 Asterisk、SIP 网关、远程服务）交给 launchd 托管：
 # 登录即起、崩了自动重来。
 #
-#   ./scripts/install-launchagents.sh              四个全装上并立即启动
+#   ./scripts/install-launchagents.sh              装 ws + taskserver（App 要的两个）并立即启动
 #   ./scripts/install-launchagents.sh ws           只装其中几个
-#   ./scripts/install-launchagents.sh --uninstall  卸掉（同样可以只点名几个）
+#   ./scripts/install-launchagents.sh --uninstall  卸掉全部五个（同样可以只点名几个）
 #   ./scripts/install-launchagents.sh iroh         装远程服务（2026-10-30，手机不在同一 Wi-Fi 也能连）
+#   ./scripts/install-launchagents.sh --dry-run …  只打印会装 / 卸哪几个，什么都不动
+#
+# **不带参数只装 ws + taskserver**（2026-11-30 由「四个全装」改）：SIP 电话入口已停用，
+# 而 SIP 网关（gateway）没有火山凭据就起不来——launchd 会每 5 秒把它拉起来一次，日志刷个不停。
+# 要 SIP 那条链路就点名：`install-launchagents.sh asterisk gateway`。
 #
 # 为什么能只装几个：全量重装会把正在服务用户的另外几个也 bootout 一次再拉起来，
 # 只为加一个新服务而中断电话链路，不值当。
@@ -14,7 +19,7 @@
 # 服务名：asterisk / gateway（SIP 那条，:8090）/ ws（原生 App 那条，:8092）/
 # taskserver / iroh（远程服务，`apps/IrohBridge`，不占 TCP 端口）。
 #
-# iroh **不在默认的「全装」里**：它要先用 Xcode 的工具链编一次（`swift build -c release`，
+# iroh **不在默认里**：它要先用 Xcode 的工具链编一次（`swift build -c release`，
 # 首次会下载约 40 MB 的 iroh 预编译库），没装 Xcode 的机器上全装会卡在这一步。要用就点名装。
 #
 # 四个都是用户级 LaunchAgent，不是 root 的 LaunchDaemon。理由：task-server 要跑
@@ -54,22 +59,42 @@ label_of() {
     esac
 }
 
-# 不点名就是四个全要 —— 老的调用方式（不带参数）行为不变。
-WANTED="asterisk gateway ws taskserver"
+# 不点名时：装 = App 要的两个（ws + taskserver）；卸 = 可能装过的全部五个
+# （以前默认装过的 asterisk / gateway、点名装的 iroh 都卸得掉）。
+DEFAULT_INSTALL="ws taskserver"
+ALL_SERVICES="asterisk gateway ws taskserver iroh"
 DO_UNINSTALL=0
+DRY_RUN=0
 picked=""
 for a in "$@"; do
     case "$a" in
         --uninstall) DO_UNINSTALL=1 ;;
+        --dry-run) DRY_RUN=1 ;;
         asterisk|gateway|ws|taskserver|iroh) picked="$picked $a" ;;
         *)
             echo "不认识的参数：$a" >&2
-            echo "用法: install-launchagents.sh [--uninstall] [asterisk|gateway|ws|taskserver|iroh ...]" >&2
+            echo "用法: install-launchagents.sh [--dry-run] [--uninstall] [asterisk|gateway|ws|taskserver|iroh ...]" >&2
             exit 1
             ;;
     esac
 done
-[[ -n "$picked" ]] && WANTED="${picked# }"   # 去掉累加时带出来的前导空格
+if [[ -n "$picked" ]]; then
+    WANTED="${picked# }"   # 去掉累加时带出来的前导空格
+elif [[ $DO_UNINSTALL -eq 1 ]]; then
+    WANTED="$ALL_SERVICES"
+else
+    WANTED="$DEFAULT_INSTALL"
+fi
+
+# --dry-run：只说会动哪几个，什么都不碰（不 bootout、不写 plist、不停手工起的进程）。
+if [[ $DRY_RUN -eq 1 ]]; then
+    if [[ $DO_UNINSTALL -eq 1 ]]; then
+        echo "[dry-run] 会卸掉：${WANTED}"
+    else
+        echo "[dry-run] 会装：${WANTED}"
+    fi
+    exit 0
+fi
 
 wants() { [[ " $WANTED " == *" $1 "* ]]; }
 
@@ -175,7 +200,7 @@ install_one() {
     echo "  已装 $label"
 }
 
-echo "== Speech2agent launchd 托管 =="
+echo "== Ahoy launchd 托管 =="
 
 # 手工起的实例占着端口的话，托管起来立刻就是启动失败。
 # 只停要装的那几个：没点名的服务不该被这一趟碰到。
@@ -297,6 +322,6 @@ echo "另外把插电时的自动睡眠关掉（系统设置 → 电池 → 选�
 echo "否则合盖/空闲睡下去就等于服务器失联。"
 echo
 echo "日志：tail -f $LOG_DIR/*.log"
-echo "重启单个：launchctl kickstart -k $GUI/$GATEWAY_LABEL"
-echo "          WS 网关的 label 是 ${WS_LABEL}，或者用 ./scripts/gatewayctl.sh restart ws"
+echo "重启单个：./scripts/gatewayctl.sh restart ws（任务服务是 restart task）"
+echo "          或者 launchctl kickstart -k $GUI/${WS_LABEL}"
 exit $ok

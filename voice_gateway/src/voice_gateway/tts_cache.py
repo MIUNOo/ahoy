@@ -37,6 +37,7 @@ import structlog
 
 from .constants import SAMPLE_RATE
 from .i18n import LANG_ZH, t
+from .logredact import said
 from .tts import TtsFatalError
 from .usage import TTS_CAP_MESSAGE, UsageLedger
 
@@ -286,7 +287,7 @@ class CachedTts:
                 pcm = b""
             if pcm:
                 self.hits += 1
-                log.info("TTS 缓存命中", 字数=len(text), 稿子=text[:20])
+                log.info("TTS 缓存命中", 字数=len(text), 稿子=said(text, 20))
                 for offset in range(0, len(pcm), CHUNK_BYTES):
                     yield pcm[offset : offset + CHUNK_BYTES]
                     await asyncio.sleep(0)
@@ -312,6 +313,6 @@ class CachedTts:
             tmp = path.with_suffix(".tmp")
             tmp.write_bytes(pcm)
             os.replace(tmp, path)
-            log.info("TTS 固定句已缓存", 字数=len(text), 字节=len(pcm), 稿子=text[:20])
+            log.info("TTS 固定句已缓存", 字数=len(text), 字节=len(pcm), 稿子=said(text, 20))
         except OSError as exc:
             log.warning("TTS 缓存写盘失败", path=str(path), error=str(exc))

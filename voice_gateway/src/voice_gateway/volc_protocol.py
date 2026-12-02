@@ -219,6 +219,12 @@ class Credentials:
     access_token: str
     resource_id: str
 
+    @property
+    def configured(self) -> bool:
+        """App ID 和 Access Token 都有（2026-11-29）。缺一个就一条火山连接都不许开：
+        空凭据握手只会换回一串看不懂的 401，还白白记一笔「永久错误」。"""
+        return bool(self.app_id.strip() and self.access_token.strip())
+
     def headers(self, request_id: str, connect_id: str | None = None) -> dict[str, str]:
         headers = {
             "X-Api-App-Key": self.app_id,

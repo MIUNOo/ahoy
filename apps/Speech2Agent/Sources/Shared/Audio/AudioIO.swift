@@ -24,6 +24,9 @@ import os
 /// - 会话没激活时 `inputFormat(forBus:0)` 给的是 `2 ch, 0 Hz`，被当成
 ///   「没有麦克风」一次放弃，tap 永远装不上。
 ///
+/// **（2026-11-28 更新：空闲不占音频——下面「只加不减」的规矩改成了租约制，见 `ownership` / `reconcile`
+/// 和 docs/2026-11-28-空闲不占音频.md；放会话之前先把引擎实例整个丢掉，所以不再有「停了没人拉」。）**
+///
 /// 现在的规矩是：**只加不减**。任何要用引擎的地方先过 `ensureEngineRunning()`，
 /// 出问题就 `repair()`，全文件不再有任何 `setActive(false)`。
 ///
@@ -302,6 +305,37 @@ final class AudioIO: @unchecked Sendable {
     /// 重拨要等它收回去（`CallRedialPolicy`）。
     private let callSessionHeld = OSAllocatedUnfairLock(initialState: false)
 
+    // ── 空闲不占音频（2026-11-28）──────────────────────────
+    //
+    // 用户原话：「应用在没有通话的时候不应该占用扬声器和麦克风」。上面文件头那句「只加不减」
+    // 的前提是引擎一直活着；现在推翻它：**租约账本** `ownership` 说谁在要音频，
+    // `reconcile()` 把硬件摆成账本要的样子——要就起，全还清就整个放掉（停引擎、拆 tap、
+    // 停兜底采集、`setActive(false, .notifyOthersOnDeactivation)`）。
+    //
+    // 「全文件不再有任何 setActive(false)」那条铁律的**理由**是：停了会话会连带停掉引擎，
+    // 而没人负责拉起来。现在放会话之前先把引擎和 tap 整个拆掉（实例丢掉），下一次要用
+    // 一律从租约走（`reconcile` → `repair`），不存在「停了没人拉」的中间态；
+    // **CallKit 通话期间照旧一行会话都不碰**（`callKitOwnsSession` 为真时 `reconcile` 只记账）。
+
+    /// 租约账本。纯值，规矩在 `AudioOwnership`（有单测）。任何线程都能改，改完排一次 `reconcile`。
+    private let ownership = OSAllocatedUnfairLock(initialState: AudioOwnership())
+    /// 已经摆好的硬件。只在 `queue` 上读写。
+    private var appliedPlan = AudioPlan.none
+    #if os(iOS)
+    /// 会话当前配的那一档（只在 `queue` 上读写）：档变了要重配。
+    private var appliedProfile: AudioSessionProfile?
+    #endif
+    /// 上一次申请麦克风的时刻（systemUptime），就绪时算「申请→就绪」耗时打进日志。
+    private let micRequestedAt = OSAllocatedUnfairLock<TimeInterval?>(initialState: nil)
+    /// 播报租约要看的动静：最后一次有音频动静的时刻、这一句有没有收口。
+    private struct PlaybackActivity {
+        var lastAt: TimeInterval = 0
+        var utteranceOpen = false
+    }
+    private let playbackActivity = OSAllocatedUnfairLock(initialState: PlaybackActivity())
+    /// 只在 `queue` 上读写：播报租约的巡查排上了没有。
+    private var playbackWatchArmed = false
+
     #if DEBUG
     /// 联调后门（仅 DEBUG）：`-forceCallKitDegrade YES` = 不管通话内播放是不是
     /// 真的哑了，看门狗一律判失败，走降级重放那条路。
@@ -499,12 +533,217 @@ final class AudioIO: @unchecked Sendable {
     /// 的，输入侧当场被钉成 `2 ch, 0 Hz`，而那个钉子在实例内拆不掉。现在权限
     /// 先问，引擎惰性建（见 `ensureRig`）——权限已经有了的话（第二次以后启动）
     /// 下面那句 `ensureEngineRunning` 当场就把它建出来，没有的话等授权回调。
+    ///
+    /// **2026-11-28 起不再起播放**：空闲时不占扬声器和麦克风。这里只剩装观察者 + 把麦克风
+    /// 授权问掉（问授权不占设备）。要播的时候 `play()` / `beginUtterance()` 自己租播放，
+    /// 要说的时候 `acquire(.talk)`，用完放掉。下行音频先到时走 stash，租约起来就补播，不丢。
     func start() {
         queue.async { [self] in
             installSessionObserversIfNeeded()
-            activateSession(reason: "App 启动")
             requestMicrophoneAccess()
-            ensureEngineRunning(reason: "启动")
+        }
+    }
+
+    // ── 租约 ────────────────────────────────────────────
+
+    /// 租音频。**任何线程都能调**，幂等。真正动硬件的是随后排在 `queue` 上的 `reconcile()`。
+    ///
+    /// `mic`：这张租约要不要麦克风。不传 = 按种类默认（`.talk` 要，其余不要）；
+    /// 持续通话传 `true`，念播报的来电不传。
+    func acquire(_ lease: AudioLease, mic: Bool? = nil, reason: String) {
+        let now = ProcessInfo.processInfo.systemUptime
+        let (newly, micWanted) = ownership.withLock { o -> (Bool, Bool) in
+            let was = o.isHeld(lease)
+            o.acquire(lease, mic: mic)
+            return (!was, o.effectivePlan(now: now).mic)
+        }
+        wantsInput.withLock { $0 = micWanted }
+        if micWanted, micRequestedAt.withLock({ $0 }) == nil, !isCapturing {
+            micRequestedAt.withLock { $0 = now }
+        }
+        if newly { AppLog.info("音频租约 +\(lease.rawValue)（\(reason)）") }
+        queue.async { [self] in
+            if micWanted, !hasInput.withLock({ $0 }) { newMicRound() }
+            reconcile(reason: "租 \(lease.rawValue)·\(reason)", force: newly)
+        }
+    }
+
+    /// 还音频。幂等。还完不一定马上放：麦克风留 0.3 秒、播报由 `playbackWatch` 按队列空了多久来还。
+    func release(_ lease: AudioLease, reason: String) {
+        let now = ProcessInfo.processInfo.systemUptime
+        let (was, micWanted) = ownership.withLock { o -> (Bool, Bool) in
+            let was = o.isHeld(lease)
+            o.release(lease, now: now)
+            return (was, o.effectivePlan(now: now).mic)
+        }
+        wantsInput.withLock { $0 = micWanted }
+        if !micWanted { micRequestedAt.withLock { $0 = nil } }
+        if was { AppLog.info("音频租约 -\(lease.rawValue)（\(reason)）") }
+        queue.async { [self] in reconcile(reason: "还 \(lease.rawValue)·\(reason)") }
+    }
+
+    /// 此刻有没有任何租约（含还没到期的缓冲）。给日志和测试看；任何线程都能读。
+    var isIdle: Bool {
+        let now = ProcessInfo.processInfo.systemUptime
+        return ownership.withLock { $0.isIdle(now: now) }
+    }
+
+    /// 一轮新的麦克风尝试：上一轮的放弃、重试计数、兜底采集的连续重起数全部清零。
+    /// （以前 `startInput()` 干的就是这个。）只在 `queue` 上调。
+    private func newMicRound() {
+        resetInputRetry()
+        #if os(iOS)
+        captureRestartsInARow = 0
+        captureGaveUp = false
+        #endif
+    }
+
+    /// **把硬件摆成账本要的样子。** 只在 `queue` 上调；幂等；租约一变就排一次，缓冲到期自己再排。
+    ///
+    /// `force`：就算「该有的」没变也补一次幂等修复（刚租到、通话收线、CallKit 收回会话之后用）。
+    private func reconcile(reason: String, force: Bool = false) {
+        let now = ProcessInfo.processInfo.systemUptime
+        let (wanted, wake, profile) = ownership.withLock {
+            ($0.effectivePlan(now: now), $0.nextWake(now: now), $0.profile(now: now))
+        }
+        wantsInput.withLock { $0 = wanted.mic }
+        if let wake {
+            queue.asyncAfter(deadline: .now() + max(0.02, wake - now + 0.02)) { [self] in
+                reconcile(reason: "缓冲到期")
+            }
+        }
+        // 通话 / 响铃：会话归系统，只记账，一根手指都不动（CallKit 铁律）。
+        // 收线时 `endCallKitCall` 先清掉归属标记，再 `reconcile(force:)` 才轮到放。
+        if callKitOwnsSession {
+            appliedPlan = wanted
+            return
+        }
+        let action = AudioReconcile.decide(applied: appliedPlan, wanted: wanted)
+        #if os(iOS)
+        let profileChanged = !wanted.isEmpty && appliedProfile != nil && appliedProfile != profile
+        #else
+        let profileChanged = false
+        #endif
+        if action != .keep || force || profileChanged {
+            AppLog.info(
+                "音频对账（\(reason)）：已摆 mic=\(appliedPlan.mic) out=\(appliedPlan.output) → "
+                + "该有 mic=\(wanted.mic) out=\(wanted.output)，动作=\(action)"
+            )
+        }
+        switch action {
+        case .keep:
+            if (force || profileChanged) && !wanted.isEmpty { repair(reason: reason) }
+        case .teardown:
+            teardownAll(reason: reason)
+        case .dropMicKeepOutput:
+            // 不要麦克风了、输出还要（按住说话松开时回复正在播）：先拆 tap / 兜底采集，
+            // 再把引擎换成从不碰 `inputNode` 的纯播放实例——只摘 tap 不够，输入端点亮了就是橙点。
+            dropInput()
+            rebuildEngine(reason: "麦克风放掉，输出还要", pure: true)
+        case .acquireMic:
+            newMicRound()
+            // 手上是纯播放实例（只为念一句话建的）：换成能装 tap 的。采集已判死刑走兜底的机器
+            // `rebuildEngine` 自己会按策略继续给纯播放实例，不用在这里操心。
+            if rig?.neverTouchInput == true, !engineInputHopeless, captureRoute != .captureSession {
+                rebuildEngine(reason: "要麦克风了，纯播放实例换掉", pure: false)
+            }
+            repair(reason: reason)
+        case .acquire:
+            if wanted.mic { newMicRound() }
+            repair(reason: reason)
+        }
+        appliedPlan = wanted
+        #if os(iOS)
+        appliedProfile = wanted.isEmpty ? nil : profile
+        #endif
+    }
+
+    /// **全放掉。** 引擎、tap、兜底采集、会话一个不留；别的 App 的音乐接着放（`notifyOthers`）。
+    /// 只在 `queue` 上调，且不在 CallKit 手里时才调。
+    private func teardownAll(reason: String) {
+        let started = ProcessInfo.processInfo.systemUptime
+        wantsInput.withLock { $0 = false }
+        dropInput()
+        if let old = rig {
+            old.player.stop()
+            #if os(iOS)
+            old.keepAlivePlayer.stop()
+            #endif
+            old.engine.stop()
+            removeEngineObserver()
+            rigLock.withLockUnchecked { $0 = nil }
+            AppLog.info("引擎实例已放掉（第 \(old.generation) 代）")
+        }
+        mainDepth.withLock { $0.reset() }
+        _ = mainPrimer.withLock { $0.discardPending() }
+        sessionActive = false
+        #if os(iOS)
+        deactivateSession(reason: reason, attempt: 0)
+        appliedProfile = nil
+        #endif
+        appliedPlan = .none
+        micRequestedAt.withLock { $0 = nil }
+        let ms = Int((ProcessInfo.processInfo.systemUptime - started) * 1000)
+        AppLog.info("空闲：音频全部放掉（\(reason)，耗时 \(ms) 毫秒）——麦克风、扬声器、会话都不占了")
+    }
+
+    #if os(iOS)
+    /// 放会话，带 `notifyOthersOnDeactivation`（别人的音乐 / 播客据此恢复）。
+    /// 系统还握着会话（CallKit 的 `didDeactivate` 没来）就不碰，等它自己收；
+    /// 失败（`!pla`：还有 I/O 没停干净）隔 0.3 秒再试，最多 3 次，之后只记一行 warn。
+    private func deactivateSession(reason: String, attempt: Int) {
+        guard !callSessionHeld.withLock({ $0 }) else {
+            AppLog.info("系统还握着会话（等 didDeactivate），不自己放（\(reason)）")
+            return
+        }
+        let ok = mutateSession("setActive(false, notifyOthersOnDeactivation)", reason: reason) {
+            try AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        }
+        guard !ok, attempt < 3 else { return }
+        queue.asyncAfter(deadline: .now() + 0.3) { [self] in
+            // 这 0.3 秒里又有人租了，就别放了。
+            guard isIdle else { return }
+            deactivateSession(reason: reason, attempt: attempt + 1)
+        }
+    }
+    #endif
+
+    // ── 播报租约 ────────────────────────────────────────
+
+    /// 有下行音频 / 一句开头：租播报（没租过才租），并记下动静。任何线程都能调。
+    /// 通话里不租（会话归 CallKit，`.call` 租约已经占着）。
+    private func touchPlayback(open: Bool? = nil, reason: String) {
+        guard !callKitOwnsMirror.withLock({ $0 }) else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        playbackActivity.withLock {
+            $0.lastAt = now
+            if let open { $0.utteranceOpen = open }
+        }
+        guard !ownership.withLock({ $0.isHeld(.playback) }) else { return }
+        acquire(.playback, reason: reason)
+        queue.async { [self] in armPlaybackWatch() }
+    }
+
+    /// 只在 `queue` 上调。
+    private func armPlaybackWatch() {
+        guard !playbackWatchArmed else { return }
+        playbackWatchArmed = true
+        queue.asyncAfter(deadline: .now() + 0.25) { [self] in
+            playbackWatchArmed = false
+            guard ownership.withLock({ $0.isHeld(.playback) }) else { return }
+            let now = ProcessInfo.processInfo.systemUptime
+            let activity = playbackActivity.withLock { $0 }
+            let release = PlaybackLingerPolicy.mayRelease(
+                utteranceOpen: activity.utteranceOpen,
+                queuedBytes: mainDepth.withLock { $0.bytes },
+                stashEmpty: stash.withLock { $0.isEmpty },
+                sinceActivity: now - activity.lastAt
+            )
+            if release {
+                self.release(.playback, reason: "队列播空，安静了一阵")
+            } else {
+                armPlaybackWatch()
+            }
         }
     }
 
@@ -556,31 +795,20 @@ final class AudioIO: @unchecked Sendable {
         }
     }
 
-    /// 进会话页时调：装麦克风 tap。
+    /// **重试麦克风**（横幅上的「重试」、按住说话时发现采集没活着）：把上一轮的放弃清掉，重开一轮。
     ///
-    /// **为什么不和播放一起起**：装 tap 会改音频图，引擎必须停一次再起
-    /// （见 `installInput()`），而那一停会把已经排进播放队列的音频丢掉。
-    /// 放在进会话这一刻，它先于问候语的 TTS 首包发生（合成要几百毫秒），
-    /// 不会把「你好，我在」拦腰截断。
-    ///
-    /// 幂等：进出会话页会反复调，装过就不再动音频图。
-    ///
-    /// **每调一次就重开一轮重试**（`resetInputRetry()` 把上一轮的放弃清掉）。
-    /// 所以 `AppModel` 在两个地方调它：进会话页，以及**每一次按住说话时发现
-    /// 采集没活着**。用户按下按钮就是最强的「我现在就要说话」信号，那一刻
-    /// 值得把 5 秒的重试窗口整个再花一遍——上一轮的坑正是「烧完 3 秒就永久
-    /// 放弃，之后再按一百次都没人再试」。
+    /// 2026-11-28 起它**不再是「进会话页就装 tap」**：麦克风是租来的（`acquire(.talk)` /
+    /// 持续通话的 `.call`），没人租的时候这里什么都不动——空闲不占麦克风。
+    /// 以前进会话页预装 tap 是为了让按住说话零延迟，代价是整个会话页期间橙点常亮；
+    /// 现在按下去才申请，等待期间 UI 写「准备中」（见 `AppModel.startTalking`）。
     func startInput() {
-        wantsInput.withLock { $0 = true }
         queue.async { [self] in
-            resetInputRetry()
-            #if os(iOS)
-            // 用户点了「重试」/ 进会话页 / 按下时发现采集没活着：新的一轮，
-            // 「连着重起了几次」那本账清零（见 `CaptureFlowPolicy.maxRestartsInARow`）。
-            captureRestartsInARow = 0
-            captureGaveUp = false
-            #endif
-            installInputIfPossible()
+            guard wantsInput.withLock({ $0 }) else {
+                AppLog.info("重试麦克风：当前没人租麦克风（空闲），不动")
+                return
+            }
+            newMicRound()
+            repair(reason: "重试麦克风")
         }
     }
 
@@ -596,13 +824,29 @@ final class AudioIO: @unchecked Sendable {
     /// （`activateSession` 第一句就 return），报来电时会话根本没配过——而苹果
     /// 的规矩恰恰是「报来电**之前**把 category 配好」。这是整通电话里最后一次
     /// 碰会话，此后直到收线都不再动它。
-    func prepareForCallKitCall() {
+    ///
+    /// `withMic`：这通电话要不要麦克风。持续通话（用户打给 Mac）要，**必须在这之前就租好**
+    /// （`acquire(.call, mic: true)`，AppModel 先等麦克风就绪再来这里——通话里不许装 tap）；
+    /// 念播报的来电不要麦克风（2026-11-28：以前它也顺带占着麦克风）。
+    func prepareForCallKitCall(withMic: Bool = false) {
         #if os(iOS)
         queue.async { [self] in
+            // 租约要在配 category 之前就在账上：`configureSessionCategory` 按账本选档（通话 = voice）。
+            // **这里直接改账、不走 `acquire`**：`acquire` 会排一次 `reconcile`，那时 `callKitPending`
+            // 还没立，会去激活会话、起引擎——响铃前不许碰（苹果的规矩：配好 category 就放手）。
+            let now = ProcessInfo.processInfo.systemUptime
+            let micWanted = ownership.withLock { o -> Bool in
+                o.acquire(.call, mic: withMic)
+                return o.effectivePlan(now: now).mic
+            }
+            wantsInput.withLock { $0 = micWanted }
+            AppLog.info("音频租约 +call（报来电，带麦克风=\(withMic)）")
             AppLog.info("要报来电了：在报之前把音频 category 配好，之后整通电话都不再碰会话")
             configureSessionCategory(reason: "报来电之前（整通电话最后一次碰会话）")
             callKitPending = true
             callKitOwnsMirror.withLock { $0 = callKitOwnsSession }
+            // 归属标记立好之后再对账：`reconcile` 看见 CallKit 握着就只记账。
+            reconcile(reason: "报来电")
             AppLog.info("从这一刻起会话归 CallKit，我们完全放手：\(sessionSnapshot())")
         }
         #endif
@@ -654,14 +898,16 @@ final class AudioIO: @unchecked Sendable {
             // 实例。通话中 `flushStash()` 会把响铃期间攒下的音频送进通话专用
             // 引擎，不送主 rig。
             repair(reason: "CallKit 交出会话")
+            // 通话里不再替它建主 rig（`ensureRig`），`repair` 在那儿提前返回，所以响铃期间攒在
+            // stash 里的音频要在这里明着送进通话专用引擎。
+            flushStash()
         }
     }
 
     /// CallKit 收回音频会话（通话结束、或被别的通话抢走）。
     ///
-    /// **绝不 `setActive(false)`**（全文件的铁律，见文件头）：那一下会连带停掉
-    /// 引擎，而没人负责再把它拉起来。这里只把"会话就绪"的账改回去，让下一次
-    /// `activateSession()` 真的去激活一次。
+    /// **这里仍然不 `setActive(false)`**：会话是系统在收，不是我们放。这里只把"会话就绪"
+    /// 的账改回去，让下一次 `activateSession()` 真的去激活一次；要不要放干净归 `reconcile`。
     func handleCallKitDeactivation() {
         #if os(iOS)
         queue.async { [self] in
@@ -692,20 +938,25 @@ final class AudioIO: @unchecked Sendable {
     func endCallKitCall(reason: String) {
         #if os(iOS)
         queue.async { [self] in
-            guard callKitOwnsSession else { return }
-            callKitPending = false
-            callKitActive = false
-            callKitOwnsMirror.withLock { $0 = false }
-            // 这通电话完了，看门狗那本账也跟着作废：下一句播报要能重新上弦。
-            watchdog.withLock { $0.reset() }
-            AppLog.info("CallKit 通话结束（\(reason)），音频会话的归属交回给我们")
-            // 电话没了，通话专用引擎和兜底文件播放也一起收摊。之后的播报回到
-            // 普通那条路（那条本来就是好的——自动挂断之后能听到完整播报的就是它）。
-            releaseCallPlayback(reason: reason)
-            // 通话期间会话是系统激活的，收回之后要自己激活一次，否则值班保活
-            // 的静音会停在那儿，进程随时被回收。
-            sessionActive = false
-            repair(reason: "CallKit 通话结束")
+            if callKitOwnsSession {
+                callKitPending = false
+                callKitActive = false
+                callKitOwnsMirror.withLock { $0 = false }
+                // 这通电话完了，看门狗那本账也跟着作废：下一句播报要能重新上弦。
+                watchdog.withLock { $0.reset() }
+                AppLog.info("CallKit 通话结束（\(reason)），音频会话的归属交回给我们")
+                // 电话没了，通话专用引擎和兜底文件播放也一起收摊。之后的播报回到
+                // 普通那条路（那条本来就是好的——自动挂断之后能听到完整播报的就是它）。
+                releaseCallPlayback(reason: reason)
+                sessionActive = false
+            }
+            // **租约一定要还**（2026-11-28），不管系统有没有接手过：持续通话在报来电之前就先租了
+            // 麦克风，外呼被拒 / 超时时 CallKit 从没拿过会话，这里不还的话麦克风就永远占着。
+            // 要先清掉上面的归属标记再还：`reconcile` 看见 CallKit 还握着就只记账、不放。
+            release(.call, reason: reason)
+            // 收线后账本空了就整个放掉；值班 / 播报还在要的话，会话是系统激活的、已经被收走，
+            // 要自己补激活一次（以前这里是无条件 `repair`，现在只在有人要时才补）。
+            reconcile(reason: "CallKit 通话结束", force: true)
         }
         #endif
     }
@@ -718,31 +969,26 @@ final class AudioIO: @unchecked Sendable {
     ///
     /// macOS 上是空操作——那边没有后台限制，App 挂着就一直活着，这正是
     /// 「Mac 常驻是保证送达的那条通道」的由来。
+    ///
+    /// **2026-11-28：它是一张租约（`.duty`），不是「永远挂着」**。用户显式打开「值班」设置、
+    /// 且 App 退到后台时才租；回前台就还（`ScenePhasePolicy` 管），租约空了整个会话放掉。
+    /// 设置默认关（`AppSettings.onDuty`）——因为「静音循环 + 活着的音频会话」本身就是在
+    /// 占用输出：别的 App 的音乐会被打断 / 蓝牙耳机会被占住。要后台回拨不被回收就得付这个价。
     func setKeepAlive(_ on: Bool) {
         #if os(iOS)
         queue.async { [self] in
             let already = keepingAlive.withLock { $0 }
             guard already != on else { return }
             keepingAlive.withLock { $0 = on }
-            // 通话中（锁屏接听、通话里切后台）不为保活去起主引擎、挂静音（2026-09-30
-            // 问题 4）：进程有这通电话吊着，不会被回收；主 rig 通话里一根手指都不动。
-            // 只记下意愿，收线时 `endCallKitCall` → `repair()` → `restoreKeepAlive()` 补上。
-            guard CallKitAudioPolicy.mayTouchSession(callKitOwnsSession: callKitOwnsSession) else {
-                AppLog.info("值班保活\(on ? "开" : "关")：通话中不动主引擎，只记下，收线后补上")
-                return
-            }
             if on {
-                // `playbackWanted: true`：保活本来就是「一直播一段静音」，
-                // 它就是个播放需求。不给这个的话，麦克风权限被拒的机器上
-                // 引擎永远不会被建出来，值班开关点了等于没点。
-                guard ensureEngineRunning(reason: "值班保活", playbackWanted: true) else {
-                    AppLog.warn("值班保活挂不上：引擎起不来，退后台后进程随时会被回收")
-                    return
-                }
-                scheduleSilence()
-                AppLog.info("值班保活已开启（静音音频会话挂着）")
+                // 通话中（锁屏接听、通话里切后台）：进程有这通电话吊着，不会被回收；
+                // 租约照租，`reconcile` 看见 CallKit 握着就只记账，收线后 `endCallKitCall`
+                // 的 `reconcile(force:)` → `repair()` → `restoreKeepAlive()` 补上静音。
+                acquire(.duty, reason: "值班保活")
+                AppLog.info("值班保活已开启（退后台期间挂静音，进程不被回收；这期间会占着输出）")
             } else {
                 rig?.keepAlivePlayer.stop()
+                release(.duty, reason: "值班保活关")
                 AppLog.info("值班保活已关闭")
             }
         }
@@ -760,6 +1006,13 @@ final class AudioIO: @unchecked Sendable {
     /// 权限弹窗把问候语丢掉。
     @discardableResult
     private func ensureEngineRunning(reason: String, playbackWanted: Bool = false) -> Bool {
+        // **空闲不起引擎**（2026-11-28）：没有任何租约时，系统打断结束、路由变化、回前台这些
+        // 「自愈」入口都不许把引擎拉起来——它们是用来修「正在用」的东西的，不是用来开机的。
+        // 要用音频的人先 `acquire`，租约一在账上这道闸就放行。
+        guard !isIdle else {
+            AppLog.info("空闲，不起引擎（\(reason)）")
+            return false
+        }
         // **响铃期间一律不启动引擎**（第四轮真机日志定的案，见
         // `CallKitAudioPolicy`）。那几秒会话还归 `callservicesd` 管，这时候
         // 起来的引擎绑的是 CallKit 激活**之前**的 I/O 配置，而 `didActivate`
@@ -810,6 +1063,22 @@ final class AudioIO: @unchecked Sendable {
     @discardableResult
     private func ensureRig(reason: String, playbackWanted: Bool, pure: Bool = false) -> Rig? {
         if let existing = rig { return existing }
+        // **通话里不替它新建主 rig**（2026-11-28）：以前主 rig 从 App 启动就在，通话里「一根手指都不动」；
+        // 现在空闲时它不存在，通话里新建一台等于违反那条铁律。响铃期间攒的音频归通话专用引擎。
+        // （持续通话在报来电之前就租好麦克风、建好了主 rig，不受影响。）
+        guard !callKitOwnsSession else {
+            AppLog.info("通话中、主 rig 不存在：不替它新建（\(reason)），播放归通话专用引擎")
+            return nil
+        }
+        // 只要输出（念一句话 / 值班静音）→ 纯播放实例，**从生到死不碰 `inputNode`**：
+        // 没有输入端就没有橙点、Mac 上不占输入设备、蓝牙耳机不切通话档。
+        // 输入端已判死刑的机器（兜底采集在役）同理，省得先建一台普通的再换。
+        let outputOnly = !ownership.withLock({ $0.effectivePlan(now: ProcessInfo.processInfo.systemUptime).mic })
+        let pure = pure || outputOnly || engineInputHopeless
+        if pure, sessionActive {
+            // 纯播放实例不依赖录音权限（那颗 0Hz 钉子长在输入端）。
+            return makeRig(bornWithoutRecordPermission: false, pure: true, reason: reason)
+        }
         let granted = Self.microphoneAuthorization == .authorized
         switch EngineLifecyclePolicy.birth(
             sessionActive: sessionActive, recordGranted: granted, playbackWanted: playbackWanted
@@ -904,6 +1173,10 @@ final class AudioIO: @unchecked Sendable {
             callKitActive: callKitActive, isDidActivate: false
         ) else {
             AppLog.info("通话中，这次不换引擎实例（\(reason)）——换掉就等于把正在播的这一句扔了")
+            return rig
+        }
+        guard !isIdle else {
+            AppLog.info("空闲，不换引擎实例（\(reason)）")
             return rig
         }
         AppLog.warn("整个重建 AVAudioEngine 实例（\(reason)）——reset() 拆不掉 I/O 单元，换实例才是唯一出路")
@@ -1068,6 +1341,8 @@ final class AudioIO: @unchecked Sendable {
     /// 所以这里只动我们自己的锁（账本、录音副本），要读引擎状态的那行日志扔到
     /// `queue` 上异步打——`async` 不等，死锁就成不了环。
     private func notePlayedBack(frames: Int) {
+        // 硬件还在出声 = 播报租约还不能还（只记时刻，不改「句子开没开」）。
+        playbackActivity.withLock { $0.lastAt = ProcessInfo.processInfo.systemUptime }
         guard playbackTally.withLock({ $0.playedBack(frames: frames) }) else { return }
         // 手机本机播报（2026-10-21）：整句从硬件播完了 = 回网关 `say_ack done`。
         // 只转手，不碰引擎、不等（这里在播放完成回调里，见上面那段死锁的说明）。
@@ -1162,6 +1437,10 @@ final class AudioIO: @unchecked Sendable {
         )
         // 通话这半边全部收摊，别让它们和马上要开始的重放叠在一起。
         releaseCallPlayback(reason: "降到最后一手：结束通话重播")
+        // 重放走普通播放：租一张播报租约，通话租约稍后随 `endCallKitCall` 还掉时账本里还有人要输出。
+        acquire(.playback, reason: "降级重放")
+        playbackActivity.withLock { $0.lastAt = ProcessInfo.processInfo.systemUptime }
+        armPlaybackWatch()
         // 1. 先让上层把这一通 CallKit 通话结束掉。要抢在收回会话之前：通话还
         //    挂着的时候我们自己 setActive 是在和 `callservicesd` 抢，抢输了
         //    只留一行 error（这正是前几轮踩过的坑）。
@@ -1505,6 +1784,10 @@ final class AudioIO: @unchecked Sendable {
     /// `flushStash()` 排在它后面的话，攒下的问候语正好卡在那一下里，永远补
     /// 不出去。用户等的是声音，先给声音。
     private func repair(reason: String) {
+        guard !isIdle else {
+            AppLog.info("空闲，不修复音频（\(reason)）——没有租约就不去占扬声器和麦克风")
+            return
+        }
         activateSession(reason: reason)
         // `playbackWanted` 取「stash 里现在压着东西」这个真值：压着就说明下行
         // 音频已经在等，值得为它先建一个只播放的引擎；没压着就老老实实等录音
@@ -1550,6 +1833,7 @@ final class AudioIO: @unchecked Sendable {
     /// ——在一通活着的 CallKit 通话里 `setCategory` 会把路由拆掉重建，正在播的
     /// 东西当场没了。配置提前到了 `prepareForCallKitCall()`（报来电之前）。
     private func activateSession(reason: String) {
+        guard !isIdle else { return }
         #if os(iOS)
         guard CallKitAudioPolicy.mayTouchSession(callKitOwnsSession: callKitOwnsSession) else {
             AppLog.info(
@@ -1576,7 +1860,7 @@ final class AudioIO: @unchecked Sendable {
             sessionActive = true
             let session = AVAudioSession.sharedInstance()
             AppLog.info(
-                "AVAudioSession 就绪（\(reason)）：playAndRecord / voiceChat，"
+                "AVAudioSession 就绪（\(reason)）：\(appliedSessionProfile().rawValue)档，"
                 + "硬件采样率 \(Int(session.sampleRate))Hz，输入通道 \(session.inputNumberOfChannels)"
             )
         }
@@ -1697,16 +1981,46 @@ final class AudioIO: @unchecked Sendable {
         .defaultToSpeaker, .allowBluetooth, .allowBluetoothA2DP,
     ]
 
-    /// 把 category/mode 配成这条链路要用的那套。已经是对的就一个字都不打。
+    /// 账本此刻要的会话档（要麦克风 / 通话 = voice；只念一句 = speech；只有值班静音 = silent）。
+    private func appliedSessionProfile() -> AudioSessionProfile {
+        let now = ProcessInfo.processInfo.systemUptime
+        return ownership.withLock { $0.profile(now: now) }
+    }
+
+    /// 每一档对应的 category / mode / options。
+    ///
+    /// **speech 档**：`.playback` 没有输入端（没有橙点）、蓝牙耳机留在 A2DP；`.duckOthers` 把
+    /// 别人的音乐压低，`.interruptSpokenAudioAndMixWithOthers` 把播客 / 有声书暂停——放掉会话时
+    /// 带 `notifyOthersOnDeactivation`，它们接着放。
+    /// **silent 档**：`.mixWithOthers`，静音循环不该打断任何人。
+    static func sessionConfig(
+        for profile: AudioSessionProfile
+    ) -> (category: AVAudioSession.Category, mode: AVAudioSession.Mode, options: AVAudioSession.CategoryOptions) {
+        switch profile {
+        case .voice:
+            return (.playAndRecord, .voiceChat, sessionOptions)
+        case .speech:
+            return (.playback, .spokenAudio, [.duckOthers, .interruptSpokenAudioAndMixWithOthers])
+        case .silent:
+            return (.playback, .default, [.mixWithOthers])
+        }
+    }
+
+    /// 把 category/mode 配成账本要的那一档。已经是对的就一个字都不打。
     @discardableResult
     private func configureSessionCategory(reason: String) -> Bool {
         let session = AVAudioSession.sharedInstance()
+        let profile = appliedSessionProfile()
+        let config = Self.sessionConfig(for: profile)
         // **options 也要比**（2026-10-06）：以前只比 category/mode，选项改了也不会生效。
-        guard session.category != .playAndRecord || session.mode != .voiceChat
-            || session.categoryOptions != Self.sessionOptions
+        guard session.category != config.category || session.mode != config.mode
+            || session.categoryOptions != config.options
         else { return true }
-        return mutateSession("setCategory(playAndRecord/voiceChat/\(Self.sessionOptions.rawValue))", reason: reason) {
-            try session.setCategory(.playAndRecord, mode: .voiceChat, options: Self.sessionOptions)
+        return mutateSession(
+            "setCategory(\(profile.rawValue)档：\(config.category.rawValue)/\(config.mode.rawValue)/\(config.options.rawValue))",
+            reason: reason
+        ) {
+            try session.setCategory(config.category, mode: config.mode, options: config.options)
         }
     }
 
@@ -2463,6 +2777,10 @@ final class AudioIO: @unchecked Sendable {
             return true
         }
         guard changed else { return }
+        if alive, let asked = micRequestedAt.withLock({ let v = $0; $0 = nil; return v }) {
+            let ms = Int((ProcessInfo.processInfo.systemUptime - asked) * 1000)
+            AppLog.info("麦克风就绪：从申请到采集活着 \(ms) 毫秒（会话激活 + 起引擎 + 装 tap / 起兜底采集）")
+        }
         onCaptureAliveChanged?(alive)
     }
 
@@ -3188,6 +3506,8 @@ final class AudioIO: @unchecked Sendable {
             return
         }
         #endif
+        // 通话外要出声：租播放（空闲时它起来要几十~一百多毫秒，这一段先进 stash，租约起来就补播）。
+        touchPlayback(reason: "收到下行音频")
         guard let rig, rig.engine.isRunning, rig.player.isPlaying else {
             // 抖动缓冲手里攒着的比这一段早，先挪进 stash，补播时先后才对（2026-10-19）。
             for held in mainPrimer.withLock({ $0.takePending() }) {
@@ -3275,6 +3595,8 @@ final class AudioIO: @unchecked Sendable {
             AppLog.info("上一通电话剩下的 \(dropped) 字节下行音频没播（挂断 / 重拨之后到的），从这一句起照常播")
         }
         playbackTally.withLock { $0.begin(text: text) }
+        // 一句开头就租播放（合成要几百毫秒，会话趁这段时间起来）；这一句收口前不还。
+        touchPlayback(open: true, reason: "一句开念")
         // 新的一句：上一句的副本放掉（内存），看门狗重新上弦。
         recording.withLock { $0.reset() }
         watchdog.withLock { $0.reset() }
@@ -3293,6 +3615,11 @@ final class AudioIO: @unchecked Sendable {
     /// 并排读，打在 `AppModel` 里才和 transcript 那几行挨着，翻日志的人
     /// 不用在两个子系统之间来回跳。
     func utteranceSummary() -> String {
+        // 这一句收口了：播报租约可以按「队列播空 + 安静一阵」还了（不在这里新租）。
+        playbackActivity.withLock {
+            $0.lastAt = ProcessInfo.processInfo.systemUptime
+            $0.utteranceOpen = false
+        }
         #if os(iOS)
         // 整句还不到 400 毫秒的短句，攒着的那点音频等不到死线就没人放它出来；
         // 抖动缓冲攒着的句尾也一样（2026-10-19）。
@@ -3404,6 +3731,11 @@ final class AudioIO: @unchecked Sendable {
     /// 播放引擎排着的、兜底文件播放——**主 rig 一根手指都不动**（通话里它不归
     /// 我们播，`stop()/play()` 或者顺手 `requestRepair` 都可能去碰音频图）。
     func flushPlayback(inCall: Bool = false) {
+        // 用户打断：这一句不会再有了，别让「句子还开着」把播报租约撑满 20 秒。
+        playbackActivity.withLock {
+            $0.lastAt = ProcessInfo.processInfo.systemUptime
+            $0.utteranceOpen = false
+        }
         // 用户开口了，这一句作废：副本放掉、看门狗撤掉。不撤的话 1.5 秒后那个
         // 检查还会醒过来，看见「排了 N 帧、播出 0 帧」就去降级——而这一句本来
         // 就是用户自己打断的，降级纯属添乱（还会白白挂掉一通电话）。

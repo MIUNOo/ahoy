@@ -1038,7 +1038,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = io.github.miunoo.ahoy.ios;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(AHOY_IOS_BUNDLE_ID)";
 				PRODUCT_MODULE_NAME = Speech2Agent_iOS;
 				PRODUCT_NAME = Ahoy;
 				SDKROOT = iphoneos;
@@ -1118,7 +1118,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = io.github.miunoo.ahoy.ios;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(AHOY_IOS_BUNDLE_ID)";
 				PRODUCT_MODULE_NAME = Speech2Agent_iOS;
 				PRODUCT_NAME = Ahoy;
 				SDKROOT = iphoneos;

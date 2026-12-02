@@ -48,6 +48,13 @@ final class UplinkTests: XCTestCase {
         XCTAssertEqual(TalkTally.dbfsText(0), "全是 0")
         XCTAssertEqual(TalkTally.dbfsText(16_384), "-6 dBFS")
         XCTAssertEqual(TalkTally.dbfsText(31_000), "0 dBFS", "别打成「-0」")
+        // 界面那行（诊断信息）：秒和 dB，全 0 写「无声」。
+        XCTAssertEqual(TalkTally.secondsText(frames: 0), "0.0")
+        XCTAssertEqual(TalkTally.secondsText(frames: 123), "2.4")
+        XCTAssertEqual(TalkTally.secondsText(frames: 60_000), "1200.0", "不出千分位")
+        XCTAssertEqual(TalkTally.levelText(0), "无声")
+        XCTAssertEqual(TalkTally.levelText(16_384), "-6 dB")
+        XCTAssertEqual(TalkTally.levelText(31_000), "0 dB")
     }
 
     // ── 此刻音量（2026-09-28）────────────────────────
@@ -59,12 +66,12 @@ final class UplinkTests: XCTestCase {
         tally.add(10, peak: 11, at: 100.00)       // 底噪 ≈ -69 dBFS
         tally.add(10, peak: 1_500, at: 100.20)    // 说话 ≈ -27 dBFS
         XCTAssertEqual(tally.livePeak(now: 100.25), 1_500)
-        XCTAssertEqual(tally.liveMeterText(now: 100.25), "已送出 20 帧 · 此刻 -27 dBFS")
+        XCTAssertEqual(tally.liveMeterText(now: 100.25), "麦克风：已送出 0.4 秒音频 · 音量 -27 dB")
         // 说完了，底噪继续来
         tally.add(10, peak: 12, at: 100.40)
         tally.add(10, peak: 10, at: 100.60)
         XCTAssertEqual(tally.livePeak(now: 100.60), 12, "说话那一块已经滑出 300ms 窗口")
-        XCTAssertEqual(tally.liveMeterText(now: 100.60), "已送出 40 帧 · 此刻 -69 dBFS")
+        XCTAssertEqual(tally.liveMeterText(now: 100.60), "麦克风：已送出 0.8 秒音频 · 音量 -69 dB")
         // 整段峰值照旧留给日志
         XCTAssertEqual(tally.peak, 1_500)
         XCTAssertEqual(tally.meterText, "已送出 40 帧 · 峰值 -27 dBFS")
@@ -74,8 +81,8 @@ final class UplinkTests: XCTestCase {
         var tally = TalkTally()
         tally.add(5, peak: 800, at: 10)
         XCTAssertNil(tally.livePeak(now: 11))
-        XCTAssertEqual(tally.liveMeterText(now: 11), "已送出 5 帧 · 此刻没有音频进来")
-        XCTAssertEqual(TalkTally().liveMeterText(now: 11), "已送出 0 帧")
+        XCTAssertEqual(tally.liveMeterText(now: 11), "麦克风：已送出 0.1 秒音频 · 这会儿没有声音进来")
+        XCTAssertEqual(TalkTally().liveMeterText(now: 11), "麦克风：还没送出音频")
     }
 
     func testLiveWindowIsTrimmedAndClearedOnReset() {

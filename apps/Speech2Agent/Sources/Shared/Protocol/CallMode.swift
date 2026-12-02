@@ -177,9 +177,14 @@ enum CallButtons {
     /// 要说话就取消静音」。静音的主控件是两个大按钮中间那个静音球。
     static func talkButton(
         inCall: Bool, agent: AgentActivity, isTalking: Bool, canTalk: Bool, authorized: Bool,
-        muted: Bool = false
+        muted: Bool = false, preparing: Bool = false
     ) -> TalkButtonState {
         let interrupts = agent == .working || agent == .waiting
+        // 按下了、麦克风还在通电（2026-11-28，空闲不占音频）：红色「准备中」，**保持可按**——
+        // 手指还按在上面，按钮一灰手势就会被系统取消。就绪后自动变成「松开结束」。
+        if preparing && !isTalking {
+            return TalkButtonState(label: String(localized: "准备中…"), enabled: true, tint: .talking, interrupts: false)
+        }
         if isTalking {
             return TalkButtonState(label: String(localized: "松开结束"), enabled: true, tint: .talking, interrupts: interrupts)
         }

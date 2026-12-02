@@ -22,7 +22,9 @@ struct SettingsView: View {
     @State private var cloudAppID = ""
     @State private var cloudToken = ""
     /// 「当前路径：…」那一行（2026-10-30）。页面开着时每两秒现查一次。
-    @State private var pathLine = TransportPath.line(nil, rttMs: nil)
+    /// 「当前路径」那一行：走的哪条路 + 延迟（延迟只在「诊断信息」打开时写，2026-11-30）。
+    @State private var path: TransportPath?
+    @State private var pathRTTms: Int?
     #endif
 
     /// 作为 sheet 弹出来时左上角给一个「取消」（Mac 上按 Esc 也关）。从配对引导页 push 进来时
@@ -39,7 +41,7 @@ struct SettingsView: View {
             Section {
                 Toggle("值班：退到后台也保持连接，能接回拨", isOn: $settings.onDuty)
             } footer: {
-                Text("开着的话锁屏、切到别的 App 也能响铃接回拨，代价是更耗电；关掉之后退后台不久 App 就会被系统冻住，只能靠 Bark 通知兜底。")
+                Text("默认关。开着的话锁屏、切到别的 App 也能响铃接回拨，代价是退到后台期间一直占着扬声器（循环播静音）：会打断别的 App 的音乐、蓝牙耳机会被占住，也更耗电。关掉后 App 平时不占扬声器和麦克风，退后台不久会被系统冻住，回拨靠 Bark 通知兜底，点开通知再接。")
             }
             // 识别在哪做（2026-10-20）：手机本机（iOS 26 的系统识别，默认）/ 火山（Mac）。
             Section {
@@ -91,17 +93,25 @@ struct SettingsView: View {
                 Text("菜单栏里启停网关要用它拼出 scripts/gatewayctl.sh 的绝对路径。填错了按钮会报「起不来」。")
             }
             #endif
-            if let path = AppLog.fileURL?.path {
-                Section {
-                    Text(path)
-                        .font(.caption.monospaced())
-                        .foregroundStyle(.secondary)
-                        .textSelection(.enabled)
-                } header: {
-                    Text("日志")
-                } footer: {
-                    Text("报问题时附上这个文件最有用。")
+            // 诊断信息（2026-11-29，开源前）：排查用的读数默认藏着，打开才出现
+            // （`AppSettings.showDiagnostics`）。日志文件的位置也收在这里。
+            Section {
+                Toggle("诊断信息", isOn: $settings.showDiagnostics)
+                if settings.showDiagnostics, let path = AppLog.fileURL?.path {
+                    VStack(alignment: .leading, spacing: Theme.Space.xs) {
+                        Text("日志文件")
+                        Text(path)
+                            .font(.caption.monospaced())
+                            .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
+                    }
                 }
+            } footer: {
+                #if os(macOS)
+                Text("排查问题时打开：会话页多一行麦克风读数（送出了多少音频、音量多大），控制台「…」菜单里多出连接明细，这里显示日志文件的位置——报问题时附上它最有用。")
+                #else
+                Text("排查问题时打开：会话页多一行麦克风读数（送出了多少音频、音量多大），这里显示日志文件的位置——报问题时附上它最有用。")
+                #endif
             }
         }
         .formStyle(.grouped)
@@ -380,11 +390,11 @@ struct SettingsView: View {
                 Image(systemName: "laptopcomputer").foregroundStyle(.tint)
             }
             // 当前走的哪条路（2026-10-30，用户定的：只在这里显示，别的页面不加东西）。
-            Text(pathLine).font(.caption).foregroundStyle(.secondary)
+            Text(TransportPath.line(path, rttMs: settings.showDiagnostics ? pathRTTms : nil))
+                .font(.caption).foregroundStyle(.secondary)
                 .task {
                     while !Task.isCancelled {
-                        let (path, rtt) = await model.client.currentPath()
-                        pathLine = TransportPath.line(path, rttMs: rtt)
+                        (path, pathRTTms) = await model.client.currentPath()
                         try? await Task.sleep(for: .seconds(2))
                     }
                 }
@@ -411,8 +421,8 @@ struct SettingsView: View {
             .autocorrectionDisabled()
             #endif
         // 用 TextField 而不是 SecureField：这不是密码，是 .env 里的
-        // WS_AUTH_TOKEN，看得见才好核对（默认还是空的）。
-        TextField("Token", text: $settings.token, prompt: Text("对应 .env 的 WS_AUTH_TOKEN，留空表示不校验"))
+        // WS_AUTH_TOKEN，看得见才好核对（默认还是空的）。界面上不提 .env / 变量名（2026-11-30）。
+        TextField("Token", text: $settings.token, prompt: Text("Mac 上设的连接口令，没设就留空"))
             .font(.body.monospaced())
             #if os(iOS)
             .textInputAutocapitalization(.never)
@@ -422,9 +432,9 @@ struct SettingsView: View {
 
     private var manualFooter: some View {
         #if os(iOS)
-        Text("网关地址填 Mac 的地址，如 ws://192.168.x.x:8092 或 Tailscale 的 ws://你的Mac名.tailXXXX.ts.net:8092（MagicDNS 主机名，别填裸 IP，ATS 不放行）。Token 对应 .env 的 WS_AUTH_TOKEN，留空表示不校验。")
+        Text("网关地址填 Mac 的地址：同一个 Wi-Fi 下可以填 ws://192.168.1.20:8092 这样的地址；用 Tailscale 时填 Mac 的名字，以 .ts.net 结尾（ws://你的Mac名.tailXXXX.ts.net:8092），不要填 100. 开头的数字地址，iPhone 会拦下它。Token 是 Mac 上设的连接口令，没设就留空。扫配对码最省事，这两栏会自动填好。")
         #else
-        Text("本机联调用 ws://127.0.0.1:8092；手机走 Tailscale 时换成这台 Mac 的地址。Token 对应 .env 的 WS_AUTH_TOKEN，留空表示不校验。")
+        Text("连这台 Mac 上的网关就填 ws://127.0.0.1:8092。Token 是网关设的连接口令，没设就留空。")
         #endif
     }
 }

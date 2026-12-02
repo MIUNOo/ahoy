@@ -115,7 +115,7 @@ final class CallProvider: NSObject, ObservableObject {
                     AppLog.warn("报来电失败 \(report.taskID)：\(error.localizedDescription)")
                     self.forget(taskID: report.taskID)
                 } else {
-                    AppLog.info("CallKit 已报来电 \(report.taskID) \(title)")
+                    AppLog.info("CallKit 已报来电 \(report.taskID) 标题", content: title)
                 }
             }
         }

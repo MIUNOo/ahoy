@@ -35,9 +35,8 @@ struct RemoteConnectionSheet: View {
                         .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                if let note = model.irohNote {
-                    Label(note, systemImage: "xmark.octagon.fill").font(.caption).foregroundStyle(.red)
-                        .fixedSize(horizontal: false, vertical: true)
+                if let problem = model.irohProblem {
+                    ConsoleProblemLabel(problem: problem, font: .caption)
                 }
             }
             .font(.callout)

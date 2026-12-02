@@ -32,15 +32,25 @@ final class GatewayClient: ObservableObject {
         /// token 不对，**已停止自动重试**。等重新配对（`connect`）或手动重试。
         case unauthorized
 
+        /// 状态栏那行小字（也进日志）。默认是人话；重连倒计时和次数只在 `diagnosticLabel` 里
+        /// （「诊断信息」打开时，2026-11-30）。
         var label: String {
             switch self {
             case .idle: return String(localized: "未连接")
             case .connecting: return String(localized: "连接中…")
             case .connected: return String(localized: "已连接")
-            case .waiting(let attempt, let seconds): return String(localized: "断线，\(seconds)s 后重连（第 \(attempt) 次）")
+            case .waiting: return String(localized: "未连接，正在重连…")
             case .failed(let message): return String(localized: "连接失败：\(message)")
-            case .unauthorized: return String(localized: "token 不对，已停止重试")
+            case .unauthorized: return String(localized: "配对已失效，已停止重试")
             }
+        }
+
+        /// 「诊断信息」打开时状态栏那行：带重连倒计时和第几次。
+        var diagnosticLabel: String {
+            if case .waiting(let attempt, let seconds) = self {
+                return String(localized: "断线，\(seconds)s 后重连（第 \(attempt) 次）")
+            }
+            return label
         }
     }
 
@@ -233,7 +243,7 @@ final class GatewayClient: ObservableObject {
                 if await DirectProbe.reachable(host: host, port: url.port ?? 80, timeout: timeout) {
                     return (url, .direct)
                 }
-                AppLog.info("直连 \(host) 此刻不通，试下一条")
+                AppLog.info("直连 \(LogPrivacy.address(host)) 此刻不通，试下一条")
             case .iroh:
                 do {
                     let port = try await tunnel.open(peer: peer, timeout: timeout)
@@ -272,7 +282,7 @@ final class GatewayClient: ObservableObject {
         status = .connecting
         pendingRoute = route
         // iroh 那条路的地址是本地口，日志里写清楚是经 iroh，别让人以为连的是手机自己。
-        AppLog.info("WS 连接 \(target.absoluteString)\(route == .iroh ? "（经 iroh 到 \(url?.host ?? "?")）" : "")")
+        AppLog.info("WS 连接 \(LogPrivacy.address(target.absoluteString))\(route == .iroh ? "（经 iroh 到 \(LogPrivacy.address(url?.host ?? ""))）" : "")")
         let task = URLSession.shared.webSocketTask(with: target)
         // 单帧上限（2026-11-01，发图片）：系统默认收 1 MiB，点开看大图那一帧（原图 base64）
         // 能到 2–3 MiB，超了 URLSession 直接把连接掐断（错误是一句「Message too long」）。
@@ -462,8 +472,13 @@ final class GatewayClient: ObservableObject {
 
     private func handle(text: String) {
         guard let frame = ServerFrame.decode(text) else {
-            // 大帧多半是图片（base64），一个字都不进日志（2026-11-01），只记长度。
-            AppLog.warn("WS 文本帧解不出来：\(text.count > 2000 ? "（\(text.count) 字符，略）" : String(text.prefix(120)))")
+            // 大帧多半是图片（base64），一个字都不进日志（2026-11-01），只记长度。帧里可能是
+            // transcript：Release 一律只记长度（`LogPrivacy`，2026-11-30）。
+            if text.count > 2000 {
+                AppLog.warn("WS 文本帧解不出来：（\(text.count) 字符，略）")
+            } else {
+                AppLog.warn("WS 文本帧解不出来：", content: String(text.prefix(120)))
+            }
             return
         }
         if case .unknown(let type) = frame {
@@ -591,21 +606,29 @@ extension GatewayClient.Status {
     /// 判断。
     ///
     /// 和 `label` 分开写：`label` 给状态栏那个小字用，字号小、容易被忽略；
-    /// 这里要把网关地址钉在文案里——M4 验收那次网关没起来，用户看着空空
-    /// 的列表页以为是「没有历史会话」，压根没往「连的是哪个地址、连没连上」
-    /// 那个方向想。
-    func banner(gatewayURL: String) -> String? {
+    /// 这里要把「没连上哪台、为什么」钉在文案里——M4 验收那次网关没起来，用户看着空空
+    /// 的列表页以为是「没有历史会话」，压根没往「连没连上」那个方向想。
+    /// 以前钉的是网关地址；2026-11-30 起默认是 Mac 的名字 + 原因，地址和重连次数在
+    /// `bannerDetail` 里（「诊断信息」打开才显示）。字怎么写见 `ConnectionBannerText`。
+    func banner(gatewayURL: String, failure: ConnectionFailure?) -> String? {
+        guard let phase = bannerPhase else { return nil }
+        return ConnectionBannerText.plain(phase, target: ConnectionBannerText.target(gatewayURL: gatewayURL), failure: failure)
+    }
+
+    /// 横幅第二行（「诊断信息」打开时）：地址、第几次重连。已连接时是 nil。
+    func bannerDetail(gatewayURL: String, failure: ConnectionFailure?) -> String? {
+        guard let phase = bannerPhase else { return nil }
+        return ConnectionBannerText.diagnostic(phase, gatewayURL: gatewayURL, failure: failure)
+    }
+
+    private var bannerPhase: ConnectionBannerText.Phase? {
         switch self {
-        case .connected:
-            return nil
-        case .idle, .connecting:
-            return String(localized: "未连接网关 \(gatewayURL)")
-        case .waiting(let attempt, _):
-            return String(localized: "未连接网关 \(gatewayURL)，第 \(attempt) 次重连")
-        case .failed(let message):
-            return String(localized: "未连接网关 \(gatewayURL)：\(message)")
-        case .unauthorized:
-            return String(localized: "网关拒绝了 token（配对已失效），已停止重试")
+        case .connected: return nil
+        case .idle: return .idle
+        case .connecting: return .connecting
+        case .waiting(let attempt, let seconds): return .retrying(attempt: attempt, seconds: seconds)
+        case .failed(let message): return .failed(message)
+        case .unauthorized: return .unauthorized
         }
     }
 }

@@ -68,7 +68,7 @@ struct RootView: View {
             // 演示页不连网关、不弹配对引导。
             if CallRowDemo.enabled { return }
             #endif
-            AppLog.info("首页出现，已配置=\(settings.configured) 地址=\(settings.gatewayURL)")
+            AppLog.info("首页出现，已配置=\(settings.configured) 地址=\(LogPrivacy.address(settings.gatewayURL))")
             if settings.configured {
                 startIfNeeded()
             } else {

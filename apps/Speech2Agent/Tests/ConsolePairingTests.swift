@@ -162,18 +162,56 @@ final class GatewaySwitchTests: XCTestCase {
         XCTAssertEqual(console.switchState, .busy("正在关…"))
         console.observed(exitCode: 0, token: console.token, now: t0.addingTimeInterval(GatewayConsole.stopConfirmSeconds))
         XCTAssertEqual(console.switchState, .on)
-        XCTAssertTrue((console.failure ?? "").contains("没能关掉"))
+        XCTAssertTrue((console.failure?.text ?? "").contains("没能关掉"))
+        XCTAssertFalse((console.failure?.text ?? "").contains("Library/Logs"), "日志路径换成了「打开日志」按钮")
+        XCTAssertTrue((console.failure?.diagnostic ?? "").contains("\(Int(GatewayConsole.stopConfirmSeconds)) 秒"))
+        XCTAssertEqual(console.failure?.log, .gateway)
     }
 
-    /// 脚本自己退非 0（`gatewayctl stop` 等了 10 秒进程还在）：当场回滚，红字带上脚本那句话。
+    /// 脚本自己退非 0（`gatewayctl stop` 等了 10 秒进程还在）：当场回滚。默认一句人话；
+    /// 退出码和脚本那句话在诊断明细里（2026-11-30，「诊断信息」打开才显示）。
     func testAStopScriptFailureRollsBackAndQuotesTheScript() {
         var console = GatewayConsole()
         console.observed(exitCode: 0)
         console.begin(.stop)
         console.finished(exitCode: 1, detail: "WS 网关 没关掉：bootout 之后 10 秒进程还在")
         XCTAssertEqual(console.switchState, .on)
-        XCTAssertTrue((console.failure ?? "").contains("停止失败"))
-        XCTAssertTrue((console.failure ?? "").contains("10 秒进程还在"))
+        XCTAssertEqual(console.failure?.text, "网关没能关掉。稍等再拨一次开关，还不行就看看日志。")
+        XCTAssertFalse((console.failure?.text ?? "").contains("10 秒进程还在"), "脚本原话不进默认那句")
+        XCTAssertTrue((console.failure?.diagnostic ?? "").contains("停止失败（退出码 1）"))
+        XCTAssertTrue((console.failure?.diagnostic ?? "").contains("10 秒进程还在"))
+    }
+
+    /// 脚本根本没跑起来（仓库路径不对）：默认那句说去设置里改路径，打开的是日志文件夹。
+    func testAScriptThatCouldNotRunPointsAtTheRepoPath() {
+        var console = GatewayConsole()
+        console.begin(.start)
+        console.finished(exitCode: ConsoleProblem.scriptNotRunExitCode, detail: "起不来 /nope/scripts/gatewayctl.sh：…")
+        XCTAssertTrue((console.failure?.text ?? "").contains("仓库路径"))
+        XCTAssertEqual(console.failure?.log, .folder)
+        XCTAssertTrue((console.failure?.diagnostic ?? "").contains("/nope/scripts/gatewayctl.sh"))
+    }
+
+    /// 「打开日志」指向哪份：LaunchAgent 的 label 就是文件名；没有对应的就是文件夹。
+    func testOpenLogTargets() {
+        let home = URL(fileURLWithPath: "/Users/someone")
+        XCTAssertEqual(ConsoleProblem.Log.gateway.url(home: home).path,
+                       "/Users/someone/Library/Logs/speech2agent/com.speech2agent.wsgateway.log")
+        XCTAssertEqual(ConsoleProblem.Log.taskServer.url(home: home).lastPathComponent, "com.speech2agent.taskserver.log")
+        XCTAssertEqual(ConsoleProblem.Log.remote.url(home: home).lastPathComponent, "com.speech2agent.irohbridge.log")
+        XCTAssertEqual(ConsoleProblem.Log.folder.url(home: home).path, "/Users/someone/Library/Logs/speech2agent")
+    }
+
+    /// 远程服务那一行同一个形状。
+    func testRemoteServiceFailureIsPlainWithDetailBehindDiagnostics() {
+        let problem = ConsoleProblem.scriptFailed(
+            plain: GatewayConsole.Action.start.remoteFailedPlain,
+            exitText: GatewayConsole.Action.start.remoteFailedText(exitCode: 1),
+            exitCode: 1, detail: "没设 WS_AUTH_TOKEN", log: .remote
+        )
+        XCTAssertEqual(problem.text, "远程服务没能打开。在「…」菜单里再试一次，还不行就看看日志。")
+        XCTAssertEqual(problem.diagnostic, "远程服务启动失败（退出码 1）：没设 WS_AUTH_TOKEN")
+        XCTAssertEqual(problem.log, .remote)
     }
 
     /// 打开同理：按下之前发出的查询（那时还关着）在打开完成之后才回来，不能拨回「关」。

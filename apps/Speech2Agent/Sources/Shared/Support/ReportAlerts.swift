@@ -89,7 +89,7 @@ final class ReportAlerts: NSObject, ObservableObject {
             if let error {
                 AppLog.warn("发通知失败：\(error.localizedDescription)")
             } else {
-                AppLog.info("已发出播报通知 \(report.taskID) \(report.title)")
+                AppLog.info("已发出播报通知 \(report.taskID) 标题", content: report.title)
             }
         }
     }

@@ -118,23 +118,41 @@ struct ServiceHealth: Equatable, Sendable {
 
     /// 语音识别：看网关 `status` 帧里的 `asr`。网关没开 / Mac 这边没连上 /
     /// 老网关不报——都是「未知」。
+    ///
+    /// `cloudSpeech`（2026-11-30）：网关说火山凭据没配（`configured == false`）时，这一行是灰的
+    /// 「未配置（可选）」+ 一句「iPhone 本机语音不用它」，不说「未知 · 网关启动后还没识别过」——
+    /// 那句让人以为是坏了。老网关不报（nil）照旧。
     static func asr(
         _ report: AsrHealthReport?,
         gateway: GatewayConsole.SwitchState,
+        cloudSpeech: CloudSpeechReport? = nil,
         now: Date = Date(),
         calendar: Calendar = .current
     ) -> ServiceHealth {
-        speech(report, gateway: gateway, idle: String(localized: "网关启动后还没识别过"), fallbackError: String(localized: "最近一次识别出了永久性错误"), now: now, calendar: calendar)
+        if let off = notConfigured(cloudSpeech, gateway: gateway) { return off }
+        return speech(report, gateway: gateway, idle: String(localized: "网关启动后还没识别过"), fallbackError: String(localized: "最近一次识别出了永久性错误"), now: now, calendar: calendar)
     }
 
     /// 语音合成（2026-10-03）：看网关 `status` 帧里的 `tts`，判法和语音识别一样。
     static func tts(
         _ report: AsrHealthReport?,
         gateway: GatewayConsole.SwitchState,
+        cloudSpeech: CloudSpeechReport? = nil,
         now: Date = Date(),
         calendar: Calendar = .current
     ) -> ServiceHealth {
-        speech(report, gateway: gateway, idle: String(localized: "网关启动后还没合成过"), fallbackError: String(localized: "最近一次合成出了永久性错误"), now: now, calendar: calendar)
+        if let off = notConfigured(cloudSpeech, gateway: gateway) { return off }
+        return speech(report, gateway: gateway, idle: String(localized: "网关启动后还没合成过"), fallbackError: String(localized: "最近一次合成出了永久性错误"), now: now, calendar: calendar)
+    }
+
+    /// 云端语音没配：中性的灰点，不是故障。网关没开时照旧说「未知 · 网关关着」（那时这份报告是旧的）。
+    private static func notConfigured(_ cloudSpeech: CloudSpeechReport?, gateway: GatewayConsole.SwitchState) -> ServiceHealth? {
+        guard gateway == .on, let cloudSpeech, !cloudSpeech.configured else { return nil }
+        return ServiceHealth(
+            tone: .unknown,
+            label: String(localized: "未配置（可选）"),
+            detail: String(localized: "云端语音没配，iPhone 的本机识别和本机播报不用它")
+        )
     }
 
     private static func speech(

@@ -67,7 +67,14 @@ final class TaskServerProbeTests: XCTestCase {
 
     func testOutcomeWording() {
         XCTAssertEqual(TaskServerRestart.outcome(exitCode: 0), "任务服务已重启")
-        XCTAssertTrue(TaskServerRestart.outcome(exitCode: 1).contains("退出码 1"))
+        XCTAssertNil(TaskServerRestart.problem(exitCode: 0))
+        XCTAssertNil(TaskServerRestart.outcome(exitCode: 1), "失败时看 problem")
+        // 2026-11-30：默认一句人话 +「打开日志」；退出码和脚本输出只在诊断明细里。
+        let problem = TaskServerRestart.problem(exitCode: 1, detail: "launchctl：Service is disabled")
+        XCTAssertEqual(problem?.text, "任务服务没能重启。稍后再试一次，还不行就看看日志。")
+        XCTAssertFalse((problem?.text ?? "").contains("退出码"))
+        XCTAssertEqual(problem?.diagnostic, "退出码 1：launchctl：Service is disabled")
+        XCTAssertEqual(problem?.log, .taskServer)
         XCTAssertEqual(TaskServerRestart.menuLabel, "重启任务服务")
     }
 }

@@ -249,3 +249,35 @@ final class ConsoleAddressTests: XCTestCase {
         XCTAssertEqual(PairingReadiness.address(tailscale: running(), env: ["WS_PORT": "abc"]), .unavailable(".env 里的 WS_PORT 不对"))
     }
 }
+
+/// 云端语音没配（2026-11-30）：语音识别 / 合成两行是中性的「未配置（可选）」，不是「未知 · 还没识别过」。
+final class CloudSpeechHealthTests: XCTestCase {
+    func testNotConfiguredIsANeutralOptionalState() {
+        let off = CloudSpeechReport(configured: false, missing: ["VOLC_APP_ID", "VOLC_ACCESS_TOKEN"])
+        for health in [ServiceHealth.asr(AsrHealthReport(state: .unknown), gateway: .on, cloudSpeech: off),
+                       ServiceHealth.tts(AsrHealthReport(state: .unknown), gateway: .on, cloudSpeech: off)] {
+            XCTAssertEqual(health.tone, .unknown, "灰点，不是红的")
+            XCTAssertEqual(health.label, "未配置（可选）")
+            XCTAssertEqual(health.detail, "云端语音没配，iPhone 的本机识别和本机播报不用它")
+        }
+    }
+
+    func testConfiguredOrOldGatewayBehavesAsBefore() {
+        let on = CloudSpeechReport(configured: true)
+        XCTAssertEqual(ServiceHealth.asr(AsrHealthReport(state: .ok, provider: "豆包 2.0"), gateway: .on, cloudSpeech: on).label, "正常")
+        let old = ServiceHealth.asr(AsrHealthReport(state: .unknown), gateway: .on, cloudSpeech: nil)
+        XCTAssertEqual(old.label, "未知")
+        XCTAssertEqual(old.detail, "网关启动后还没识别过")
+        // 网关关着：报告是旧的，照旧「未知 · 网关关着」。
+        XCTAssertEqual(ServiceHealth.tts(nil, gateway: .off, cloudSpeech: CloudSpeechReport(configured: false)).detail, "网关关着")
+    }
+
+    func testTheStatusFrameDecodesCloudSpeech() throws {
+        let frame = try XCTUnwrap(ServerFrame.decode(#"""
+        {"type":"status","count":0,"clients":[],"cloud_speech":{"configured":false,"missing":["VOLC_ACCESS_TOKEN"]}}
+        """#))
+        guard case .status(let status) = frame else { return XCTFail("\(frame)") }
+        XCTAssertEqual(status.cloudSpeech, CloudSpeechReport(configured: false, missing: ["VOLC_ACCESS_TOKEN"]))
+        XCTAssertNil(GatewayStatus(json: [:]).cloudSpeech, "老网关不带这个键")
+    }
+}

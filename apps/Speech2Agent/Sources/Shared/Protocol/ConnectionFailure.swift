@@ -162,6 +162,94 @@ enum ConnectionCard: Equatable, Sendable {
     }
 }
 
+/// 列表页（Mac）/ 会话页顶上那条「没连上」红横幅的字（2026-11-30，开源前）。
+///
+/// 以前写的是「未连接网关 ws://…:8092，第 3 次重连」：地址钉在字里是有原因的——M4 验收时网关没起来，
+/// 用户看着空列表以为是「没有历史会话」。**这层保护不能丢**：横幅照旧明说「没连上」，并说出为什么
+/// （`ConnectionFailure.title`，状态卡片用的同一句人话）。只是默认不再给人看地址和重连次数——那是
+/// 排查用的，设置里打开「诊断信息」才出现在第二行（`diagnostic`）。
+///
+/// 这一层不读设置：两样都给出来，视图按 `AppSettings.showDiagnostics` 决定显不显示第二行。
+enum ConnectionBannerText {
+    /// `GatewayClient.Status` 去掉「已连接」之后的那几档（那个类型在 Net 目录、不进单测）。
+    enum Phase: Equatable, Sendable {
+        case idle
+        case connecting
+        case retrying(attempt: Int, seconds: Int)
+        case failed(String)
+        case unauthorized
+    }
+
+    /// 横幅上怎么称呼那台 Mac。
+    enum Target: Equatable, Sendable {
+        /// 配对码里的主机名取出来的短名（`your-mac.tail….ts.net` → `your-mac`）。
+        case named(String)
+        /// 只有一个数字地址：不知道它叫什么，就说「Mac」。
+        case unnamed
+        /// 连的是本机回环（Mac App 自己）：说「本机网关」。
+        case local
+    }
+
+    static func target(gatewayURL: String) -> Target {
+        guard let host = URL(string: gatewayURL.trimmingCharacters(in: .whitespaces))?.host, !host.isEmpty else {
+            return .unnamed
+        }
+        if LogPrivacy.hostKind(of: host) == "loopback" { return .local }
+        let name = PairingLink.shortName(ofHost: host)
+        // 数字地址（192.168.x.x、IPv6）不是名字。
+        if name.isEmpty || name.contains(":") || name.allSatisfy({ $0.isNumber || $0 == "." }) { return .unnamed }
+        return .named(name)
+    }
+
+    /// 默认那一行：没连上 + 为什么。
+    static func plain(_ phase: Phase, target: Target, failure: ConnectionFailure?) -> String {
+        let reason: String?
+        switch phase {
+        case .unauthorized:
+            reason = String(localized: "配对已失效，已停止重试")
+        case .failed(let message):
+            reason = failure.map { self.reason($0, target: target) } ?? message
+        case .idle, .connecting, .retrying:
+            reason = failure.map { self.reason($0, target: target) }
+        }
+        if let reason {
+            switch target {
+            case .named(let name): return String(localized: "未连接 \(name)：\(reason)")
+            case .unnamed: return String(localized: "未连接 Mac：\(reason)")
+            case .local: return String(localized: "未连接本机网关：\(reason)")
+            }
+        }
+        if phase == .idle {
+            switch target {
+            case .named(let name): return String(localized: "未连接 \(name)")
+            case .unnamed: return String(localized: "未连接 Mac")
+            case .local: return String(localized: "未连接本机网关")
+            }
+        }
+        switch target {
+        case .named(let name): return String(localized: "未连接 \(name)，正在连接…")
+        case .unnamed: return String(localized: "未连接 Mac，正在连接…")
+        case .local: return String(localized: "未连接本机网关，正在连接…")
+        }
+    }
+
+    /// 「诊断信息」打开时的第二行：连的哪个地址、第几次重连、系统给的原话。
+    static func diagnostic(_ phase: Phase, gatewayURL: String, failure: ConnectionFailure?) -> String {
+        var parts = [gatewayURL]
+        if case .retrying(let attempt, let seconds) = phase {
+            parts.append(String(localized: "第 \(String(attempt)) 次重连，\(String(seconds)) 秒后"))
+        }
+        if case .other(let why)? = failure, !why.isEmpty { parts.append(why) }
+        return parts.joined(separator: " · ")
+    }
+
+    /// 本机网关关着时说「网关关着」，别说「Mac 端没开」（人就坐在这台 Mac 前面）。
+    private static func reason(_ failure: ConnectionFailure, target: Target) -> String {
+        if target == .local, failure == .macGatewayOff { return String(localized: "网关关着") }
+        return failure.title
+    }
+}
+
 /// 断线时挂上的那条红横幅，连接回来时要不要撤（2026-10-19）。
 ///
 /// 通话中 WS 断了会挂「和 Mac 的连接断了，通话已挂断。」——那一刻说的是实话；

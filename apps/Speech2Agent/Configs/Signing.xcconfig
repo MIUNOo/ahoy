@@ -1,3 +1,8 @@
-// 进仓库。只做一件事：可选地引入本机的 Local.xcconfig（不进仓库）。
-// `#include?` 带问号 = 文件不存在就当没这行，新 clone 下来照样能编模拟器。
+// 进仓库。两件事：
+// 1. 给 iPhone App 的 bundle id 一个默认值。bundle id 在所有 Apple 开发团队之间唯一，
+//    默认这个注册在维护者名下；别人自己编真机版时，在 Local.xcconfig 里写一行
+//    AHOY_IOS_BUNDLE_ID = com.yourname.ahoy.ios 盖掉它，不用改 project.yml。
+// 2. 可选地引入本机的 Local.xcconfig（不进仓库）。必须放在默认值后面，后写的才盖得住。
+//    `#include?` 带问号 = 文件不存在就当没这行，新 clone 下来照样能编模拟器。
+AHOY_IOS_BUNDLE_ID = io.github.miunoo.ahoy.ios
 #include? "Local.xcconfig"

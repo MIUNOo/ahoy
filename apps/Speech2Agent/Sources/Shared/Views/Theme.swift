@@ -157,21 +157,43 @@ struct Banner: View {
     var lineLimit: Int? = 3
     var actionTitle: String? = nil
     var action: (() -> Void)? = nil
+    /// 第二行灰色小字（「诊断信息」打开时的地址之类）。nil = 没有。
+    var detail: String? = nil
+    /// 给了就在最右边多一个「×」：点了收起这条（2026-11-30，云端语音提示）。
+    var onDismiss: (() -> Void)? = nil
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: Theme.Space.m) {
             Image(systemName: icon)
                 .foregroundStyle(tone.color)
                 .accessibilityHidden(true)
-            Text(text)
-                .font(.footnote)
-                .lineLimit(lineLimit)
-                .fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: Theme.Space.xxs) {
+                Text(text)
+                    .font(.footnote)
+                    .lineLimit(lineLimit)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let detail {
+                    Text(detail)
+                        .font(.caption2.monospaced())
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                        .textSelection(.enabled)
+                }
+            }
             Spacer(minLength: Theme.Space.s)
             if let actionTitle, let action {
                 Button(actionTitle, action: action)
                     .font(.footnote.weight(.semibold))
                     .buttonStyle(.borderless)
+            }
+            if let onDismiss {
+                Button(action: onDismiss) {
+                    Image(systemName: "xmark")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel(Text("关闭"))
             }
         }
         .padding(.horizontal, Theme.Space.l)

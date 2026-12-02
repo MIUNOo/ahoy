@@ -245,3 +245,75 @@ final class DisconnectBannerTests: XCTestCase {
         XCTAssertFalse(DisconnectBanner.clearsOnReconnect(serverError: nil, raised: nil))
     }
 }
+
+/// 「没连上」横幅（2026-11-30，开源前）：默认是 Mac 的名字 + 原因，地址和重连次数只在诊断明细里。
+/// **还得明说没连上**——M4 那次用户把网关没起来看成了「没有历史会话」。
+final class ConnectionBannerTextTests: XCTestCase {
+    private let tailnet = "ws://your-mac.your-tailnet.ts.net:8092"
+
+    func testWhoTheMacIs() {
+        XCTAssertEqual(ConnectionBannerText.target(gatewayURL: tailnet), .named("your-mac"))
+        XCTAssertEqual(ConnectionBannerText.target(gatewayURL: "ws://studio.local:8092"), .named("studio"))
+        XCTAssertEqual(ConnectionBannerText.target(gatewayURL: "ws://192.168.1.20:8092"), .unnamed, "数字地址不是名字")
+        XCTAssertEqual(ConnectionBannerText.target(gatewayURL: "ws://127.0.0.1:8092"), .local)
+        XCTAssertEqual(ConnectionBannerText.target(gatewayURL: ""), .unnamed)
+    }
+
+    func testPlainLineSaysNotConnectedAndWhy() {
+        let name = ConnectionBannerText.Target.named("your-mac")
+        XCTAssertEqual(ConnectionBannerText.plain(.retrying(attempt: 3, seconds: 5), target: name, failure: .macGatewayOff),
+                       "未连接 your-mac：Mac 端没开")
+        XCTAssertEqual(ConnectionBannerText.plain(.connecting, target: .unnamed, failure: .macNotFound),
+                       "未连接 Mac：找不到 Mac")
+        XCTAssertEqual(ConnectionBannerText.plain(.connecting, target: name, failure: nil), "未连接 your-mac，正在连接…")
+        XCTAssertEqual(ConnectionBannerText.plain(.idle, target: name, failure: nil), "未连接 your-mac")
+        XCTAssertEqual(ConnectionBannerText.plain(.unauthorized, target: name, failure: nil),
+                       "未连接 your-mac：配对已失效，已停止重试")
+        // Mac 自己：网关关着就说网关关着。
+        XCTAssertEqual(ConnectionBannerText.plain(.retrying(attempt: 1, seconds: 1), target: .local, failure: .macGatewayOff),
+                       "未连接本机网关：网关关着")
+    }
+
+    func testThePlainLineCarriesNoAddressOrAttemptCount() {
+        for phase: ConnectionBannerText.Phase in [.idle, .connecting, .retrying(attempt: 7, seconds: 30), .unauthorized] {
+            let text = ConnectionBannerText.plain(phase, target: ConnectionBannerText.target(gatewayURL: tailnet), failure: .macUnreachable)
+            XCTAssertTrue(text.hasPrefix("未连接"), text)
+            XCTAssertFalse(text.contains("ws://"), text)
+            XCTAssertFalse(text.contains("7"), text)
+        }
+    }
+
+    func testDiagnosticLineHasAddressAndAttempt() {
+        XCTAssertEqual(ConnectionBannerText.diagnostic(.retrying(attempt: 3, seconds: 5), gatewayURL: tailnet, failure: .macGatewayOff),
+                       "\(tailnet) · 第 3 次重连，5 秒后")
+        XCTAssertEqual(ConnectionBannerText.diagnostic(.connecting, gatewayURL: tailnet, failure: .other("The request timed out.")),
+                       "\(tailnet) · The request timed out.")
+        XCTAssertEqual(ConnectionBannerText.diagnostic(.idle, gatewayURL: tailnet, failure: nil), tailnet)
+    }
+}
+
+/// 「这台 Mac 没配云端语音」那条提示带不带「开启本机语音」（2026-11-30）。
+final class CloudSpeechNoticeTests: XCTestCase {
+    private func shows(
+        isPhone: Bool = true, system: Bool = true, status: OnDeviceASRStatus = .idle,
+        recognition: RecognitionChoice = .volcano, output: SpeechOutputChoice = .mac
+    ) -> Bool {
+        CloudSpeechNotice.showsEnableButton(isPhone: isPhone, systemSupportsOnDevice: system, status: status,
+                                            recognition: recognition, speechOutput: output)
+    }
+
+    func testButtonOnlyWhenThePhoneCanReallyDoItAndIsNotAlready() {
+        XCTAssertTrue(shows())
+        XCTAssertTrue(shows(status: .ready, recognition: .onDevice, output: .mac), "播报还在网关那边")
+        XCTAssertFalse(shows(isPhone: false), "Mac 上没有本机语音")
+        XCTAssertFalse(shows(system: false), "低于 iOS 26")
+        XCTAssertFalse(shows(status: .unavailable(.deviceUnsupported)))
+        XCTAssertFalse(shows(status: .unavailable(.localeUnsupported)))
+        XCTAssertTrue(shows(status: .unavailable(.assetsUnavailable("没网"))), "模型能再下：按钮还有用")
+        XCTAssertFalse(shows(recognition: .onDevice, output: .onDevice), "两样都选了本机，按钮帮不上")
+    }
+
+    func testCodeMatchesTheGateway() {
+        XCTAssertEqual(CloudSpeechNotice.code, "cloud_speech_unavailable")
+    }
+}

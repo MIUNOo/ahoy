@@ -145,7 +145,7 @@ final class AppleSpeechProvider: SpeechRecognizerProvider, @unchecked Sendable {
                     try await request.downloadAndInstall()
                 }
             } catch {
-                return .unavailable(.assetsUnavailable(Self.describe(error)))
+                return .unavailable(.assetsUnavailable(Self.reason(error, "装模型")))
             }
             guard await AssetInventory.status(forModules: modules) == .installed else {
                 return .unavailable(.assetsUnavailable(String(localized: "装完了系统还说没装好")))
@@ -175,7 +175,7 @@ final class AppleSpeechProvider: SpeechRecognizerProvider, @unchecked Sendable {
             try await analyzer.start(inputSequence: stream)
         } catch {
             continuation.finish()
-            return .unavailable(.engineFailed(Self.describe(error)))
+            return .unavailable(.engineFailed(Self.reason(error, "起识别器")))
         }
 
         installFeed(format: format, continuation: continuation)
@@ -194,7 +194,7 @@ final class AppleSpeechProvider: SpeechRecognizerProvider, @unchecked Sendable {
                     }
                 } catch is CancellationError {
                 } catch {
-                    self?.onEvent?(.failed(Self.describe(error)))
+                    self?.onEvent?(.failed(Self.reason(error, "识别结果流")))
                 }
             },
         ]
@@ -288,7 +288,7 @@ final class AppleSpeechProvider: SpeechRecognizerProvider, @unchecked Sendable {
         do {
             try await analyzer.finalize(through: CMTime(seconds: through, preferredTimescale: 16_000))
         } catch {
-            onEvent?(.failed(Self.describe(error)))
+            onEvent?(.failed(Self.reason(error, "定稿")))
         }
     }
 
@@ -313,6 +313,12 @@ final class AppleSpeechProvider: SpeechRecognizerProvider, @unchecked Sendable {
     static func describe(_ error: Error) -> String {
         let ns = error as NSError
         return "\(ns.localizedDescription)（\(ns.domain) \(ns.code)）"
+    }
+
+    /// 要上设置页那一行的出错原因（2026-11-29）：只给系统那句说明；domain / code 进日志。
+    static func reason(_ error: Error, _ step: String) -> String {
+        AppLog.warn("本机识别：\(step)出错：\(describe(error))")
+        return (error as NSError).localizedDescription
     }
 }
 #endif

@@ -134,6 +134,42 @@ enum GatewayLanguageCapability {
     }
 }
 
+/// 「这台 Mac 没配云端语音」（2026-11-30）：网关 `error {code: cloud_speech_unavailable}`
+/// （`ws_server.ERROR_CODE_CLOUD_SPEECH`，一条连接最多发一次）。
+///
+/// 和 `lang_needs_client_speech` 同一个摆法：橙色提示、不是红色故障。iPhone 上能用本机语音时带
+/// 「开启本机语音」；这台手机用不了本机识别（系统低于 iOS 26、设备 / 语言不支持）、或者两样都已经
+/// 选了本机，按钮帮不上，只留说明。Mac 上没有本机语音，只有说明。可以点「×」收起，这条连接里不再出现。
+enum CloudSpeechNotice {
+    static let code = "cloud_speech_unavailable"
+
+    /// 网关没给话时的兜底（正常都会给，按连接的语言说）。
+    static var fallbackMessage: String {
+        String(localized: "这台 Mac 没有配置云端语音，网关这边听不了、也念不了，文字照常显示。")
+    }
+
+    /// 横幅上带不带「开启本机语音」。
+    ///
+    /// - `systemSupportsOnDevice`：系统够新（iOS 26 起才有本机识别）。
+    /// - `status`：本机识别此刻的状态；明说「这台设备 / 这门语言用不了」就不给按钮。
+    static func showsEnableButton(
+        isPhone: Bool,
+        systemSupportsOnDevice: Bool,
+        status: OnDeviceASRStatus,
+        recognition: RecognitionChoice,
+        speechOutput: SpeechOutputChoice
+    ) -> Bool {
+        guard isPhone, systemSupportsOnDevice else { return false }
+        switch status.fallback {
+        case .systemTooOld?, .deviceUnsupported?, .localeUnsupported?, .notOnThisPlatform?:
+            return false
+        default:
+            break
+        }
+        return recognition != .onDevice || speechOutput != .onDevice
+    }
+}
+
 /// 终端那一行的小喇叭（`LocalSpeech`）念哪门语言（2026-11-28）。
 enum LocalSpeechVoice {
     /// 中文 App：一律 zh-CN（老样子）。英文 App：这一行带汉字就用 zh-CN（agent 用中文回的话、

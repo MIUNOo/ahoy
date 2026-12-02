@@ -133,3 +133,133 @@ final class MainThreadWatchdog: @unchecked Sendable {
         }
     }
 }
+
+// ── 日志里的用户内容与日志文件轮转（2026-11-30，开源前）──────────────
+//
+// 和看门狗放在一个文件里：都是「日志该写什么」的纯判断，只 import Foundation、要进单测
+// （工程由 XcodeGen 生成，加新文件就得重新生成工程，所以不单开文件）。写日志的是
+// `Support/AppLog.swift`，它只经过这里的两样东西：`LogPrivacy`（写什么）和 `LogFileWriter`（写到哪、何时换文件）。
+
+/// 日志里的用户内容怎么记。
+///
+/// `app.log` 是纯文本（报问题时整份附上），OSLog 在 Console.app 里谁都能看。以前 info 级别就写着
+/// 说的话、transcript 前 60 字、念的稿子、会话标题和文件夹、网关地址。现在：
+///
+/// - **对话内容**（用户说的话、transcript、念的稿子、会话 / 播报标题、解不出来的帧）：
+///   Release 只记长度（`<hidden, 42 chars>`），Debug 记原文。调用方不直接拼进句子，交给
+///   `AppLog.info(_:content:)`——那里替它过这一道，OSLog 里还标 `.private`。
+/// - **项目文件夹**：Release 只记最后一段（`…/my-app`），`path(_:)`。
+/// - **网关地址 / 主机**：Release 只记是哪一类（`<LAN>` / `<Tailscale>` / `<loopback>`），`address(_:)`。
+///
+/// 往日志里加一行带用户内容的话，**走这三样之一**，别自己写 `#if DEBUG`。
+enum LogPrivacy {
+    #if DEBUG
+    static let includesContent = true
+    #else
+    static let includesContent = false
+    #endif
+
+    /// 对话内容。`limit`：记原文时折成一行、截到这么多字（nil = 原样）。
+    static func content(_ text: String, limit: Int? = nil, include: Bool = includesContent) -> String {
+        guard include else { return "<hidden, \(text.count) chars>" }
+        guard let limit else { return text }
+        let flat = text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        guard flat.count > limit else { return flat }
+        return String(flat.prefix(limit)) + "…"
+    }
+
+    /// 项目文件夹：Release 只留最后一段。
+    static func path(_ path: String, include: Bool = includesContent) -> String {
+        guard !include else { return path }
+        let trimmed = path.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+        guard let last = trimmed.split(separator: "/").last else { return path.isEmpty ? "" : "/" }
+        return "…/" + last
+    }
+
+    /// 网关地址（`ws://host:port`）或主机名：Release 只说是哪一类。
+    static func address(_ raw: String, include: Bool = includesContent) -> String {
+        guard !include else { return raw }
+        return "<\(hostKind(of: raw))>"
+    }
+
+    /// `address` 用的那个分类。`raw` 可以是整条 URL、`host:port` 或光一个主机名。
+    static func hostKind(of raw: String) -> String {
+        let text = raw.trimmingCharacters(in: .whitespaces)
+        var host = text
+        if text.contains("://"), let parsed = URL(string: text)?.host {
+            host = parsed
+        } else if text.hasPrefix("[") {
+            host = String(text.dropFirst().prefix { $0 != "]" })
+        } else if text.filter({ $0 == ":" }).count == 1, let head = text.split(separator: ":").first {
+            host = String(head)
+        }
+        host = host.lowercased()
+        if host.isEmpty { return "no host" }
+        if host == "localhost" || host.hasPrefix("127.") || host == "::1" { return "loopback" }
+        switch PairingLink.hostKind(host) {
+        case .tailnet?: return "Tailscale"
+        case .lan?: return "LAN"
+        case nil: return "other host"
+        }
+    }
+}
+
+/// `app.log` 的写入和轮转：超过 `limit` 就把当前文件挪成 `app.log.1`（顶掉更早的那份），
+/// 再从空文件写起。**只有一个写入点**：`AppLog` 那条串行队列上的这一个实例，所以挪文件和
+/// 追加之间不会有别人插进来。以前不轮转，「长到碍事手删一次」——开源以后不能指望每个用户手删。
+final class LogFileWriter {
+    /// 5 MB：一天的密集调试大约 1–2 MB，留几天的量；两份加起来最多 10 MB。
+    static let defaultLimit: UInt64 = 5 * 1024 * 1024
+
+    let url: URL
+    let limit: UInt64
+    private let fileManager: FileManager
+    /// 当前文件多大。nil = 还没看过（第一次写之前读一次文件属性，之后自己累加）。
+    private var size: UInt64?
+
+    init(url: URL, limit: UInt64 = LogFileWriter.defaultLimit, fileManager: FileManager = .default) {
+        self.url = url
+        self.limit = limit
+        self.fileManager = fileManager
+    }
+
+    /// 上一份的位置：`app.log` → `app.log.1`。
+    static func previousURL(for url: URL) -> URL {
+        url.deletingLastPathComponent().appendingPathComponent(url.lastPathComponent + ".1")
+    }
+
+    /// 这一行写下去会不会超：空文件永远不换（一行就超过上限也照写，不然永远写不进去）。
+    static func needsRotation(currentSize: UInt64, adding: Int, limit: UInt64) -> Bool {
+        currentSize > 0 && currentSize + UInt64(max(0, adding)) > limit
+    }
+
+    /// 追加一行。必要时先轮转。
+    func append(_ data: Data) {
+        var current = size ?? currentFileSize()
+        if Self.needsRotation(currentSize: current, adding: data.count, limit: limit) {
+            rotate()
+            current = 0
+        }
+        if let handle = try? FileHandle(forWritingTo: url) {
+            defer { try? handle.close() }
+            _ = try? handle.seekToEnd()
+            try? handle.write(contentsOf: data)
+        } else {
+            try? data.write(to: url)
+        }
+        size = current + UInt64(data.count)
+    }
+
+    private func currentFileSize() -> UInt64 {
+        (try? fileManager.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.uint64Value ?? 0
+    }
+
+    private func rotate() {
+        let previous = Self.previousURL(for: url)
+        try? fileManager.removeItem(at: previous)
+        if (try? fileManager.moveItem(at: url, to: previous)) == nil {
+            // 挪不动（权限、文件被占）：至少别让它无限长下去，清空重来。
+            try? Data().write(to: url)
+        }
+    }
+}

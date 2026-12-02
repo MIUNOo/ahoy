@@ -107,6 +107,24 @@ struct AsrHealthReport: Equatable, Sendable {
     }
 }
 
+/// `status` 帧里的 `cloud_speech`（2026-11-29）：这台 Mac 的 `.env` 里火山凭据配没配。
+/// `missing` 是缺的那几个变量**名**（从不带值）。没配时网关照常干活，只有手机本机语音有声音。
+struct CloudSpeechReport: Equatable, Sendable {
+    var configured: Bool
+    var missing: [String]
+
+    init?(json: [String: JSONValue]?) {
+        guard let json, let configured = json["configured"]?.boolValue else { return nil }
+        self.configured = configured
+        missing = (json["missing"]?.arrayValue ?? []).compactMap(\.stringValue)
+    }
+
+    init(configured: Bool, missing: [String] = []) {
+        self.configured = configured
+        self.missing = missing
+    }
+}
+
 /// `status` 帧里的 `usage`：今天（网关所在 Mac 的本地自然日）在火山上用了多少、
 /// 估算花了多少钱（2026-09-28）。计数和上限在服务端 `voice_gateway.usage`。
 struct UsageReport: Equatable, Sendable {
@@ -161,6 +179,9 @@ struct GatewayStatus: Equatable, Sendable {
     var tts: AsrHealthReport?
     /// 今日花费（2026-09-28）。老网关不带就是 nil，控制台显示「未知」。
     var usage: UsageReport?
+    /// 云端语音（火山）配没配（2026-11-29，`cloud_speech: {configured, missing}`）。老网关不带就是 nil，
+    /// 控制台照旧。
+    var cloudSpeech: CloudSpeechReport?
 
     init(json: [String: JSONValue]) {
         let rows = (json["clients"]?.arrayValue ?? []).compactMap(\.objectValue)
@@ -172,11 +193,13 @@ struct GatewayStatus: Equatable, Sendable {
         asr = AsrHealthReport(json: json["asr"]?.objectValue)
         tts = AsrHealthReport(json: json["tts"]?.objectValue)
         usage = UsageReport(json: json["usage"]?.objectValue)
+        cloudSpeech = CloudSpeechReport(json: json["cloud_speech"]?.objectValue)
     }
 
     init(
         count: Int, clients: [GatewayPeer], uptimeSeconds: Int? = nil,
-        asr: AsrHealthReport? = nil, tts: AsrHealthReport? = nil, usage: UsageReport? = nil
+        asr: AsrHealthReport? = nil, tts: AsrHealthReport? = nil, usage: UsageReport? = nil,
+        cloudSpeech: CloudSpeechReport? = nil
     ) {
         self.count = count
         self.clients = clients
@@ -184,6 +207,7 @@ struct GatewayStatus: Equatable, Sendable {
         self.asr = asr
         self.tts = tts
         self.usage = usage
+        self.cloudSpeech = cloudSpeech
     }
 
     var summary: String {
@@ -229,6 +253,62 @@ enum AttentionSummary {
     }
 }
 
+/// 控制台上一条「没办成」（2026-11-30，开源前）：默认一句人话（什么没成、试什么）+「打开日志」按钮；
+/// 退出码和脚本输出只在设置里打开「诊断信息」时出现。
+///
+/// 以前红字是「启动失败（退出码 1）：<脚本最后一行>。日志在 ~/Library/Logs/speech2agent/」——
+/// 对用户来说两样都看不懂，路径还得自己去 Finder 里找。
+struct ConsoleProblem: Equatable, Sendable {
+    /// 「打开日志」打开哪份。文件名就是 LaunchAgent 的 label（`install-launchagents.sh` 定的）。
+    enum Log: Equatable, Sendable {
+        case gateway
+        case taskServer
+        case remote
+        /// 没有对应的那份（比如脚本根本没跑起来）：打开日志文件夹。
+        case folder
+
+        var fileName: String? {
+            switch self {
+            case .gateway: return "com.speech2agent.wsgateway.log"
+            case .taskServer: return "com.speech2agent.taskserver.log"
+            case .remote: return "com.speech2agent.irohbridge.log"
+            case .folder: return nil
+            }
+        }
+
+        /// 日志文件（或文件夹）在哪。`home` 是家目录（单测传临时目录）。
+        func url(home: URL) -> URL {
+            let dir = home.appendingPathComponent("Library/Logs/speech2agent", isDirectory: true)
+            return fileName.map { dir.appendingPathComponent($0) } ?? dir
+        }
+    }
+
+    /// 默认给人看的那一句。
+    var text: String
+    /// 「诊断信息」打开时接在后面的明细：退出码、脚本输出最后一行。
+    var diagnostic: String?
+    var log: Log
+
+    /// `gatewayctl.sh` 根本没跑起来（`GatewayCtl.run` 起进程失败时给的退出码）：多半是仓库路径不对。
+    static let scriptNotRunExitCode: Int32 = -1
+
+    /// 一次 `gatewayctl.sh` 退了非 0。`exitText` 是带退出码的那句（进诊断明细），`detail` 是脚本输出最后一行。
+    static func scriptFailed(plain: String, exitText: String, exitCode: Int32, detail: String?, log: Log) -> ConsoleProblem {
+        var diagnostic = exitText
+        if let detail = detail?.trimmingCharacters(in: .whitespacesAndNewlines), !detail.isEmpty {
+            diagnostic += String(localized: "：\(detail)")
+        }
+        if exitCode == scriptNotRunExitCode {
+            return ConsoleProblem(
+                text: String(localized: "控制脚本没能运行。到设置里确认「仓库路径」填的是 Ahoy 的仓库文件夹。"),
+                diagnostic: diagnostic,
+                log: .folder
+            )
+        }
+        return ConsoleProblem(text: plain, diagnostic: diagnostic, log: log)
+    }
+}
+
 /// Mac 控制台的状态机：网关这个常驻进程在不在跑，以及**我按下的那次启停
 /// 走到哪了**。
 ///
@@ -263,12 +343,31 @@ struct GatewayConsole: Equatable {
         }
 
         /// 拼句子用的几句（2026-11-28）：英文的动词要跟着句子变形，整句各写一份，不拿 `label` 拼。
-        /// 中文和以前逐字一样。
+        /// 中文和以前逐字一样。2026-11-30 起这句带退出码的只进诊断明细（`ConsoleProblem.diagnostic`），
+        /// 默认给人看的是 `failedPlain`。
         func failedText(exitCode: Int32) -> String {
             switch self {
             case .start: return String(localized: "启动失败（退出码 \(exitCode)）")
             case .stop: return String(localized: "停止失败（退出码 \(exitCode)）")
             case .restart: return String(localized: "重启失败（退出码 \(exitCode)）")
+            }
+        }
+
+        /// 网关开关没办成时默认那一句：什么没成 + 试什么。
+        var failedPlain: String {
+            switch self {
+            case .start: return String(localized: "网关没能打开。再拨一次开关试试，还不行就看看日志。")
+            case .stop: return String(localized: "网关没能关掉。稍等再拨一次开关，还不行就看看日志。")
+            case .restart: return String(localized: "网关没能重启。试试先关再开，还不行就看看日志。")
+            }
+        }
+
+        /// 远程服务没办成时默认那一句。
+        var remoteFailedPlain: String {
+            switch self {
+            case .start: return String(localized: "远程服务没能打开。在「…」菜单里再试一次，还不行就看看日志。")
+            case .stop: return String(localized: "远程服务没能停下。在「…」菜单里再试一次，还不行就看看日志。")
+            case .restart: return String(localized: "远程服务没能重启。在「…」菜单里先停止再启动，还不行就看看日志。")
             }
         }
 
@@ -296,7 +395,7 @@ struct GatewayConsole: Equatable {
             }
         }
 
-        /// 远程服务（iroh）那一行的失败说明。
+        /// 远程服务（iroh）那一行的失败说明（诊断明细里那句，带退出码）。
         func remoteFailedText(exitCode: Int32) -> String {
             switch self {
             case .start: return String(localized: "远程服务启动失败（退出码 \(exitCode)）")
@@ -366,8 +465,8 @@ struct GatewayConsole: Equatable {
     static let stopConfirmSeconds: Double = 8
     /// 确认停止期间多久查一次。
     static let stopConfirmInterval: Double = 0.3
-    /// 上一次操作失败了的话，这里是给人看的那句话。
-    private(set) var failure: String?
+    /// 上一次操作失败了的话，这里是给人看的那句话（+ 诊断明细、日志在哪，见 `ConsoleProblem`）。
+    private(set) var failure: ConsoleProblem?
 
     /// 退出码 → 状态。**只看退出码**：`gatewayctl.sh` 打印的是
     /// 「运行中（launchd，登录自启）」这类给人读的中文，脚本改一个字，
@@ -410,7 +509,11 @@ struct GatewayConsole: Equatable {
             phase = .idle
             confirmingSince = nil
             epoch += 1
-            failure = String(localized: "关闭之后 \(Int(Self.stopConfirmSeconds)) 秒网关还在运行，没能关掉。日志在 ~/Library/Logs/speech2agent/")
+            failure = ConsoleProblem(
+                text: String(localized: "关闭之后网关还在运行，没能关掉。再拨一次开关试试，还不行就看看日志。"),
+                diagnostic: String(localized: "等了 \(String(Int(Self.stopConfirmSeconds))) 秒，状态查询仍说在运行"),
+                log: .gateway
+            )
             return true
         case .acting, .waitingForReconnect:
             return false
@@ -428,17 +531,19 @@ struct GatewayConsole: Equatable {
         return true
     }
 
-    /// 脚本跑完了。`detail`：脚本输出的最后一行，失败时接在红字后面（不参与判断）。
+    /// 脚本跑完了。`detail`：脚本输出的最后一行，失败时进诊断明细（不参与判断）。
     mutating func finished(exitCode: Int32, detail: String? = nil, now: Date = Date()) {
         guard case .acting(let action) = phase else { return }
         epoch += 1
         guard exitCode == 0 else {
             phase = .idle
-            var text = action.failedText(exitCode: exitCode)
-            if let detail = detail?.trimmingCharacters(in: .whitespacesAndNewlines), !detail.isEmpty {
-                text += String(localized: "：\(detail)")
-            }
-            failure = text + String(localized: "。日志在 ~/Library/Logs/speech2agent/")
+            failure = ConsoleProblem.scriptFailed(
+                plain: action.failedPlain,
+                exitText: action.failedText(exitCode: exitCode),
+                exitCode: exitCode,
+                detail: detail,
+                log: .gateway
+            )
             return
         }
         failure = nil
@@ -492,7 +597,7 @@ struct GatewayConsole: Equatable {
     mutating func gaveUpWaiting() {
         guard case .waitingForReconnect(let action) = phase else { return }
         phase = .idle
-        failure = action.gaveUpText
+        failure = ConsoleProblem(text: action.gaveUpText, diagnostic: nil, log: .gateway)
     }
 
     var isIdle: Bool { phase == .idle }

@@ -2513,8 +2513,12 @@ final class GatewayConsoleTests: XCTestCase {
         console.finished(exitCode: 1)
         XCTAssertTrue(console.isIdle)
         XCTAssertNil(console.note, "失败了就别再挂着「稍等」")
-        XCTAssertTrue((console.failure ?? "").contains("启动失败"))
-        XCTAssertTrue((console.failure ?? "").contains("1"), "退出码要说出来，不然无从查起")
+        // 2026-11-30：默认一句人话（什么没成、试什么）；退出码挪进诊断明细，照样说得出来。
+        XCTAssertEqual(console.failure?.text, "网关没能打开。再拨一次开关试试，还不行就看看日志。")
+        XCTAssertFalse(console.failure?.text.contains("退出码") ?? true, "默认那句不带退出码")
+        XCTAssertTrue((console.failure?.diagnostic ?? "").contains("启动失败"))
+        XCTAssertTrue((console.failure?.diagnostic ?? "").contains("1"), "退出码要说出来（诊断信息里），不然无从查起")
+        XCTAssertEqual(console.failure?.log, .gateway)
     }
 
     func testASecondPressWhileBusyIsIgnored() {
@@ -2542,7 +2546,7 @@ final class GatewayConsoleTests: XCTestCase {
         console.gaveUpWaiting()
         XCTAssertTrue(console.isIdle)
         XCTAssertNil(console.note)
-        XCTAssertTrue((console.failure ?? "").contains("没能重新连上"))
+        XCTAssertTrue((console.failure?.text ?? "").contains("没能重新连上"))
         // **不改成 stopped**：网关可能好好跑着，连不上的原因在别处（地址、token）。
         XCTAssertEqual(console.run, .running)
     }
@@ -2593,5 +2597,271 @@ final class GatewayConsoleTests: XCTestCase {
             GatewayConsole.Action.allCases.map(\.rawValue),
             ["start", "stop", "restart"]
         )
+    }
+}
+
+// ── 空闲不占音频（2026-11-28）────────────────────────────────
+
+/// 租约账本 / 对账 / 播报还租 / 麦克风申请的纯规则。真正动硬件的 `AudioIO.reconcile` 在 CI 上
+/// 跑不起来（要麦克风和扬声器），所以每一条「什么时候该放」都在这里钉成纯函数。
+final class AudioOwnershipTests: XCTestCase {
+    func testStartsIdleAndNeedsNothing() {
+        let o = AudioOwnership()
+        XCTAssertTrue(o.isIdle(now: 0))
+        XCTAssertEqual(o.phase, .idle)
+        XCTAssertEqual(o.effectivePlan(now: 0), .none)
+        XCTAssertNil(o.nextWake(now: 0))
+    }
+
+    func testTalkNeedsMicAndOutput() {
+        var o = AudioOwnership()
+        o.acquire(.talk)
+        XCTAssertEqual(o.plan, AudioPlan(mic: true, output: true))
+        XCTAssertEqual(o.phase, .talk)
+        XCTAssertEqual(o.profile(now: 0), .voice)
+    }
+
+    func testPlaybackIsOutputOnlyAndNeverMic() {
+        var o = AudioOwnership()
+        o.acquire(.playback)
+        XCTAssertEqual(o.plan, AudioPlan(mic: false, output: true))
+        XCTAssertEqual(o.profile(now: 0), .speech)
+    }
+
+    func testDutyAloneIsSilentMixProfile() {
+        var o = AudioOwnership()
+        o.acquire(.duty)
+        XCTAssertEqual(o.plan, AudioPlan(mic: false, output: true))
+        XCTAssertEqual(o.profile(now: 0), .silent)
+        o.acquire(.playback)
+        XCTAssertEqual(o.profile(now: 0), .speech, "念一句话时要压低 / 暂停别人，比静音保活强")
+    }
+
+    func testReportCallHasNoMicButContinuousCallDoes() {
+        var report = AudioOwnership()
+        report.acquire(.call, mic: false)
+        XCTAssertEqual(report.plan, AudioPlan(mic: false, output: true))
+        XCTAssertEqual(report.profile(now: 0), .voice, "通话一律走 voice 档")
+        var chat = AudioOwnership()
+        chat.acquire(.call, mic: true)
+        XCTAssertEqual(chat.plan, AudioPlan(mic: true, output: true))
+        XCTAssertEqual(chat.phase, .call)
+    }
+
+    func testCallMicOnlyUpgrades() {
+        var o = AudioOwnership()
+        o.acquire(.call, mic: true)
+        o.acquire(.call, mic: false)
+        XCTAssertTrue(o.plan.mic, "后到的念播报来电不能把持续通话的麦克风冲掉")
+    }
+
+    func testPhasePriority() {
+        var o = AudioOwnership()
+        o.acquire(.duty); XCTAssertEqual(o.phase, .duty)
+        o.acquire(.playback); XCTAssertEqual(o.phase, .playback)
+        o.acquire(.talk); XCTAssertEqual(o.phase, .talk)
+        o.acquire(.call); XCTAssertEqual(o.phase, .call)
+    }
+
+    func testReleasingTalkKeepsMicBrieflyThenIdle() {
+        var o = AudioOwnership()
+        o.acquire(.talk)
+        o.release(.talk, now: 100)
+        XCTAssertEqual(o.plan, .none)
+        // 缓冲期内麦克风还在（松开又立刻按不用重新通电）。
+        XCTAssertEqual(o.effectivePlan(now: 100.1), AudioPlan(mic: true, output: true))
+        XCTAssertEqual(o.nextWake(now: 100.1) ?? 0, 100.3, accuracy: 0.0001)
+        XCTAssertFalse(o.isIdle(now: 100.1))
+        // 到期：空闲，别的什么都不再要。
+        XCTAssertTrue(o.isIdle(now: 100.3))
+        XCTAssertNil(o.nextWake(now: 100.3))
+    }
+
+    func testReacquireWithinLingerKeepsMicWithoutGap() {
+        var o = AudioOwnership()
+        o.acquire(.talk)
+        o.release(.talk, now: 10)
+        o.acquire(.talk)
+        XCTAssertEqual(o.plan, AudioPlan(mic: true, output: true))
+        XCTAssertEqual(o.phase, .talk)
+    }
+
+    func testPlaybackAndCallReleaseImmediately() {
+        var o = AudioOwnership()
+        o.acquire(.playback)
+        o.release(.playback, now: 5)
+        XCTAssertTrue(o.isIdle(now: 5), "播报的缓冲由 PlaybackLingerPolicy 管，账本不再叠一层")
+        var c = AudioOwnership()
+        c.acquire(.call, mic: true)
+        c.release(.call, now: 5)
+        XCTAssertTrue(c.isIdle(now: 5), "收线时会话已经在被系统收走，不留缓冲去和 CallKit 抢")
+    }
+
+    func testReleaseUnheldIsNoOp() {
+        var o = AudioOwnership()
+        o.release(.talk, now: 1)
+        XCTAssertEqual(o, AudioOwnership())
+    }
+
+    func testTalkReleasedWhilePlaybackHeldDropsMicAfterLinger() {
+        var o = AudioOwnership()
+        o.acquire(.talk)
+        o.acquire(.playback)
+        o.release(.talk, now: 50)
+        XCTAssertTrue(o.effectivePlan(now: 50.1).mic)
+        let later = o.effectivePlan(now: 50.5)
+        XCTAssertEqual(later, AudioPlan(mic: false, output: true), "回复还在播：只剩输出，橙点要灭")
+        XCTAssertEqual(o.profile(now: 50.5), .speech)
+        XCTAssertEqual(o.profile(now: 50.1), .voice, "缓冲期内档位不降，免得会话来回切")
+    }
+
+    func testBackgroundDutyOffMeansIdle() {
+        var o = AudioOwnership()
+        o.acquire(.duty)
+        o.release(.duty, now: 3)
+        XCTAssertTrue(o.isIdle(now: 3))
+    }
+
+    // ── 对账 ──
+
+    func testReconcileDecisions() {
+        let none = AudioPlan.none
+        let out = AudioPlan(mic: false, output: true)
+        let both = AudioPlan(mic: true, output: true)
+        XCTAssertEqual(AudioReconcile.decide(applied: none, wanted: none), .keep)
+        XCTAssertEqual(AudioReconcile.decide(applied: both, wanted: none), .teardown)
+        XCTAssertEqual(AudioReconcile.decide(applied: out, wanted: none), .teardown)
+        XCTAssertEqual(AudioReconcile.decide(applied: none, wanted: out), .acquire)
+        XCTAssertEqual(AudioReconcile.decide(applied: none, wanted: both), .acquire)
+        XCTAssertEqual(AudioReconcile.decide(applied: both, wanted: out), .dropMicKeepOutput)
+        XCTAssertEqual(AudioReconcile.decide(applied: out, wanted: both), .acquireMic)
+        XCTAssertEqual(AudioReconcile.decide(applied: both, wanted: both), .keep)
+        XCTAssertEqual(AudioReconcile.decide(applied: out, wanted: out), .keep)
+    }
+
+    /// 系统打断结束 / 路由变化 / 回前台这些「自愈」入口在空闲时不许把硬件拉起来：
+    /// 它们看的就是 `isIdle`，空账本必须是空闲。
+    func testIdleLedgerForbidsSelfHealing() {
+        let o = AudioOwnership()
+        XCTAssertTrue(o.isIdle(now: 12345))
+    }
+
+    // ── 一句话的完整生命：租 → 播 → 还 → 空闲 ──
+
+    func testSpeechLifecycle() {
+        var o = AudioOwnership()
+        var applied = AudioPlan.none
+        func step(_ now: TimeInterval) -> AudioReconcile {
+            let wanted = o.effectivePlan(now: now)
+            let action = AudioReconcile.decide(applied: applied, wanted: wanted)
+            applied = wanted
+            return action
+        }
+        o.acquire(.playback)
+        XCTAssertEqual(step(0), .acquire)
+        XCTAssertEqual(step(1), .keep)
+        o.release(.playback, now: 2)
+        XCTAssertEqual(step(2), .teardown)
+        XCTAssertEqual(applied, .none)
+    }
+
+    func testPushToTalkLifecycleWithReplyPlayback() {
+        var o = AudioOwnership()
+        var applied = AudioPlan.none
+        func step(_ now: TimeInterval) -> AudioReconcile {
+            let wanted = o.effectivePlan(now: now)
+            let action = AudioReconcile.decide(applied: applied, wanted: wanted)
+            applied = wanted
+            return action
+        }
+        o.acquire(.talk)
+        XCTAssertEqual(step(0), .acquire)
+        o.release(.talk, now: 3)
+        XCTAssertEqual(step(3.1), .keep, "缓冲期内不拆")
+        XCTAssertEqual(step(3.4), .teardown, "话说完 0.3 秒后全放")
+        o.acquire(.playback)
+        XCTAssertEqual(step(5), .acquire, "回复来了只租输出")
+        XCTAssertFalse(applied.mic)
+        o.acquire(.talk)
+        XCTAssertEqual(step(5.5), .acquireMic, "播放中按住说话（打断）：补上麦克风")
+        o.release(.talk, now: 7)
+        o.release(.playback, now: 7)
+        XCTAssertEqual(step(7.5), .teardown)
+    }
+}
+
+final class PlaybackLingerPolicyTests: XCTestCase {
+    func testDoesNotReleaseWhileAudioQueued() {
+        XCTAssertFalse(PlaybackLingerPolicy.mayRelease(
+            utteranceOpen: false, queuedBytes: 320, stashEmpty: true, sinceActivity: 99))
+    }
+
+    func testDoesNotReleaseWhileStashPending() {
+        XCTAssertFalse(PlaybackLingerPolicy.mayRelease(
+            utteranceOpen: false, queuedBytes: 0, stashEmpty: false, sinceActivity: 99))
+    }
+
+    func testLingersBrieflyAfterQueueDrains() {
+        XCTAssertFalse(PlaybackLingerPolicy.mayRelease(
+            utteranceOpen: false, queuedBytes: 0, stashEmpty: true, sinceActivity: 0.3))
+        XCTAssertTrue(PlaybackLingerPolicy.mayRelease(
+            utteranceOpen: false, queuedBytes: 0, stashEmpty: true,
+            sinceActivity: PlaybackLingerPolicy.linger))
+    }
+
+    func testOpenUtteranceHoldsThroughSynthesisGapsButNotForever() {
+        XCTAssertFalse(PlaybackLingerPolicy.mayRelease(
+            utteranceOpen: true, queuedBytes: 0, stashEmpty: true, sinceActivity: 5))
+        XCTAssertTrue(PlaybackLingerPolicy.mayRelease(
+            utteranceOpen: true, queuedBytes: 0, stashEmpty: true,
+            sinceActivity: PlaybackLingerPolicy.utteranceCap))
+    }
+
+    func testLingerIsBetweenHalfAndOneSecond() {
+        XCTAssertGreaterThanOrEqual(PlaybackLingerPolicy.linger, 0.5)
+        XCTAssertLessThanOrEqual(PlaybackLingerPolicy.linger, 1.0)
+    }
+}
+
+final class MicAcquirePolicyTests: XCTestCase {
+    func testIdleMicCountsAsUsableSoButtonStaysEnabled() {
+        XCTAssertTrue(MicAcquirePolicy.usable(captureAlive: false, micWanted: false, failed: false))
+    }
+
+    func testWantedButDeadIsNotUsable() {
+        XCTAssertFalse(MicAcquirePolicy.usable(captureAlive: false, micWanted: true, failed: false))
+    }
+
+    func testFailureStaysLoudEvenAfterLeaseReturned() {
+        XCTAssertFalse(MicAcquirePolicy.usable(captureAlive: false, micWanted: false, failed: true))
+    }
+
+    func testAliveIsAlwaysUsable() {
+        XCTAssertTrue(MicAcquirePolicy.usable(captureAlive: true, micWanted: true, failed: true))
+    }
+
+    func testBannerDoesNotFlashWhileAcquiring() {
+        XCTAssertTrue(MicAcquirePolicy.bannerAlive(usable: false, preparing: true))
+        XCTAssertFalse(MicAcquirePolicy.bannerAlive(usable: false, preparing: false))
+    }
+
+    func testPreparingButtonStaysPressableAndSaysPreparing() {
+        let state = CallButtons.talkButton(
+            inCall: false, agent: .idle, isTalking: false, canTalk: false, authorized: true, preparing: true
+        )
+        XCTAssertTrue(state.enabled, "手指还按着，按钮一灰手势会被系统取消")
+        XCTAssertEqual(state.tint, .talking)
+        XCTAssertFalse(state.interrupts)
+        // 就绪之后（isTalking）回到「松开结束」。
+        let live = CallButtons.talkButton(
+            inCall: false, agent: .idle, isTalking: true, canTalk: true, authorized: true, preparing: true
+        )
+        XCTAssertEqual(live.tint, .talking)
+        XCTAssertNotEqual(live.label, state.label)
+    }
+
+    func testTimeoutIsLongerThanTheInputRetryWindow() {
+        // 0Hz 那台机器：换两次实例 + 兜底采集，最长约 5 秒。
+        XCTAssertGreaterThan(MicAcquirePolicy.timeout, 5)
     }
 }

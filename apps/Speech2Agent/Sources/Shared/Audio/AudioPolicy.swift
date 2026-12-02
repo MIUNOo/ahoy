@@ -1339,12 +1339,28 @@ struct TalkTally: Equatable {
         frames == 0 ? "已送出 0 帧" : "已送出 \(frames) 帧 · 峰值 \(Self.dbfsText(peak))"
     }
 
-    /// 会话页上那行小字：「已送出 123 帧 · 此刻 -62 dBFS」。静音时回落到
-    /// 底噪，说话时跳起来；这 300ms 一块都没来就直说。
+    /// 会话页上那行小字（设置里开了「诊断信息」才显示）：「麦克风：已送出 2.4 秒音频 · 音量 -62 dB」。
+    /// 静音时回落到底噪，说话时跳起来；这 300ms 一块都没来就直说。
+    ///
+    /// 2026-11-29 改成人话（开源前）：帧数换成秒（一帧 20ms），dBFS 写成 dB、全 0 写「无声」。
+    /// 日志那边照旧是帧数和 dBFS（`meterText` / `summary`），和网关日志同一把尺子。
     func liveMeterText(now: TimeInterval) -> String {
-        guard frames > 0 else { return String(localized: "已送出 0 帧") }
-        guard let live = livePeak(now: now) else { return String(localized: "已送出 \(String(frames)) 帧 · 此刻没有音频进来") }
-        return String(localized: "已送出 \(String(frames)) 帧 · 此刻 \(Self.dbfsText(live))")
+        guard frames > 0 else { return String(localized: "麦克风：还没送出音频") }
+        let sent = Self.secondsText(frames: frames)
+        guard let live = livePeak(now: now) else { return String(localized: "麦克风：已送出 \(sent) 秒音频 · 这会儿没有声音进来") }
+        return String(localized: "麦克风：已送出 \(sent) 秒音频 · 音量 \(Self.levelText(live))")
+    }
+
+    /// 帧数换成秒，一位小数（一帧 20ms = 50 帧一秒）。手拼，不走数字格式化：不出千分位、小数点不随地区变。
+    static func secondsText(frames: Int) -> String {
+        "\(String(frames / 50)).\(String(frames % 50 / 5))"
+    }
+
+    /// 界面上的音量：「-31 dB」，全 0 写「无声」。
+    static func levelText(_ peak: Int) -> String {
+        guard peak > 0 else { return String(localized: "无声") }
+        let db = Int((20 * log10(Double(min(peak, 32767)) / 32767)).rounded())
+        return "\(String(db)) dB"
     }
 
     /// 松开时打的那一行。
@@ -1630,7 +1646,7 @@ struct PlaybackTally: Equatable {
 
     /// 整句的音频从硬件播完那一刻打的那行。**这是判读「有没有声音」的正主。**
     func drainSummary() -> String {
-        "这句「\(TextPreview.short(text, limit: 20))」的音频硬件播完了："
+        "这句「\(LogPrivacy.content(text, limit: 20))」的音频硬件播完了："
             + "实际播出 \(playedFrames) 帧 / 应播 \(scheduledFrames) 帧"
             + "（≈\(Self.ms(scheduled)) 毫秒）" + underrunNote
     }
@@ -1648,7 +1664,7 @@ struct PlaybackTally: Equatable {
     /// 可能同时发生的（引擎停着 → 全进 stash → stash 满了往外挤）。写成
     /// `if/else` 的话后面那条永远打不出来，而它正是"声音永久丢了"的那一条。
     func summary() -> String {
-        let head = "这句「\(TextPreview.short(text, limit: 20))」："
+        let head = "这句「\(LogPrivacy.content(text, limit: 20))」："
             + "收到 \(received) 字节（≈\(Self.ms(received)) 毫秒），"
             + "排进播放队列 \(scheduled)，还压着 \(stashed)，丢弃 \(dropped)，"
             // **这一项才是「有没有声音」的真值**，前面四个都只是「我们做了什么」。
@@ -1672,15 +1688,7 @@ struct PlaybackTally: Equatable {
     }
 }
 
-/// 日志里截一小段文字用的。`TerminalRenderer.short` 在 Protocol 那边，
-/// 音频这半边不该为一行日志去依赖它（也编不进同一个测试目标的同一组文件）。
-enum TextPreview {
-    static func short(_ text: String, limit: Int) -> String {
-        let flat = text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
-        guard flat.count > limit else { return flat }
-        return String(flat.prefix(limit)) + "…"
-    }
-}
+// 日志里截那一小段文字（2026-11-30 起）：`LogPrivacy.content`——Release 只记长度，Debug 才有原文。
 
 // ── 本地「出声」按钮 ────────────────────────────────────
 
@@ -2471,4 +2479,228 @@ enum AudioRoutePolicy {
         default: return first.name
         }
     }
+}
+
+// ── 空闲不占音频：谁在占、占多久（2026-11-28）────────────────────────
+
+/// 用户原话：「应用在没有通话的时候不应该占用扬声器和麦克风」。
+///
+/// 以前的规矩是「只加不减」（见 `AudioIO` 文件头）：App 一启动就激活会话、起引擎，进会话页就装
+/// 麦克风 tap，之后**一直挂着**——iPhone 上是橙点常亮、别的 App 的音乐被抢走/压低、蓝牙耳机切到
+/// 通话档；Mac 上是菜单栏麦克风图标常亮、AirPods 掉到低音质。
+///
+/// 现在每一种「要用音频」的理由是一张**租约**（lease），谁租谁还；全部还清（外加一小段缓冲）才真的
+/// 把会话、引擎、麦克风放掉。这个结构是纯值、不碰硬件，单测能把每一条规矩钉住。
+enum AudioLease: String, CaseIterable, Equatable, Sendable {
+    /// 按住说话：要麦克风（说完的回复另算，见 `.playback`）。
+    case talk
+    /// 播一句话 / 一段播报 / 提示音（通话外）：只要输出，不要麦克风。
+    case playback
+    /// 通话（CallKit）：会话归系统，整通电话占着；持续通话要麦克风，念播报的来电只要输出。
+    case call
+    /// 值班保活（用户显式打开的设置，默认关）：退后台时循环播静音，让进程不被挂起。
+    case duty
+
+    /// 租约放掉之后，还要再占多久才真的释放（防止连着几句 / 连按两次时反复拆装）。
+    ///
+    /// - 播报的缓冲不在这里算：它由 `PlaybackLingerPolicy` 按「队列空了多久」决定什么时候还租约，
+    ///   所以这里是 0，免得叠两次。
+    /// - 麦克风只留 0.3 秒：够吃掉「松开又立刻按」的抖动，橙点多亮 0.3 秒可以接受。
+    /// - 通话不留：收线时会话已经在被系统收走，没有「立刻再来」的抖动，留着只会和 CallKit 抢。
+    var releaseDelay: TimeInterval {
+        switch self {
+        case .talk: return 0.3
+        case .playback, .duty, .call: return 0
+        }
+    }
+}
+
+/// 此刻真正需要的硬件：麦克风、输出。两个都不要 = 空闲。
+struct AudioPlan: Equatable, Sendable {
+    var mic: Bool
+    var output: Bool
+
+    static let none = AudioPlan(mic: false, output: false)
+    var isEmpty: Bool { !mic && !output }
+
+    func union(_ other: AudioPlan) -> AudioPlan {
+        AudioPlan(mic: mic || other.mic, output: output || other.output)
+    }
+}
+
+/// 给人看（日志、测试）的相位。优先级：通话 > 按住说话 > 播报 > 值班保活 > 空闲。
+enum AudioPhase: String, Equatable, Sendable {
+    case idle, duty, playback, talk, call
+}
+
+/// 音频会话该配成哪一档（iOS）。
+enum AudioSessionProfile: String, Equatable, Sendable {
+    /// `.playAndRecord` + `.voiceChat`：要麦克风 / 通话。AEC、蓝牙 HFP 都在这一档（旧行为）。
+    case voice
+    /// `.playback` + `.spokenAudio` + `.interruptSpokenAudioAndMixWithOthers`：只念一句话。
+    /// 没有输入 = 没有橙点、蓝牙耳机留在 A2DP（高音质）；别人的音乐被压低、播客被暂停，
+    /// 放掉会话时带 `notifyOthersOnDeactivation`，它们接着放。
+    case speech
+    /// `.playback` + `.mixWithOthers`：只有值班保活在用，静音循环不该打断任何人。
+    case silent
+}
+
+/// 租约账本。**只在持有它的锁里改**（`AudioIO.ownership`）；全部是纯函数式的小改动。
+struct AudioOwnership: Equatable, Sendable {
+    /// 放掉的租约还要占一小会儿。
+    struct Holdover: Equatable, Sendable {
+        var plan: AudioPlan
+        var profile: AudioSessionProfile
+        var until: TimeInterval
+    }
+
+    /// 租约 → 这张租约要不要麦克风。
+    private(set) var leases: [AudioLease: Bool] = [:]
+    private(set) var holdover: Holdover?
+
+    /// 租。重复租是幂等的；「要麦克风」只升不降（持续通话先租了带麦的，别被后来的报告来电冲掉）。
+    mutating func acquire(_ lease: AudioLease, mic: Bool? = nil) {
+        let wantsMic = mic ?? (lease == .talk)
+        leases[lease] = (leases[lease] ?? false) || wantsMic
+    }
+
+    /// 还。没租过的还是空操作。
+    ///
+    /// 还完之后，如果这一下让需求变小了，就把「还之前的需求」按这张租约的 `releaseDelay` 再占一会儿。
+    mutating func release(_ lease: AudioLease, now: TimeInterval) {
+        guard leases[lease] != nil else { return }
+        let before = plan
+        let beforeProfile = profile(now: now, includingHoldover: false)
+        leases[lease] = nil
+        let delay = lease.releaseDelay
+        guard delay > 0, plan != before else { return }
+        let until = now + delay
+        if let old = holdover, old.until > now {
+            holdover = Holdover(
+                plan: old.plan.union(before), profile: Self.stronger(old.profile, beforeProfile),
+                until: max(old.until, until)
+            )
+        } else {
+            holdover = Holdover(plan: before, profile: beforeProfile, until: until)
+        }
+    }
+
+    func isHeld(_ lease: AudioLease) -> Bool { leases[lease] != nil }
+
+    /// 租约本身要的（不含缓冲）。
+    var plan: AudioPlan {
+        var result = AudioPlan.none
+        for (lease, mic) in leases {
+            switch lease {
+            case .talk: result = result.union(AudioPlan(mic: true, output: true))
+            case .playback, .duty: result = result.union(AudioPlan(mic: false, output: true))
+            case .call: result = result.union(AudioPlan(mic: mic, output: true))
+            }
+        }
+        return result
+    }
+
+    /// 此刻**实际该有**的：租约 + 还没到期的缓冲。AudioIO 照这个把硬件摆成对应的样子。
+    func effectivePlan(now: TimeInterval) -> AudioPlan {
+        guard let hold = holdover, hold.until > now else { return plan }
+        return plan.union(hold.plan)
+    }
+
+    func isIdle(now: TimeInterval) -> Bool { effectivePlan(now: now).isEmpty }
+
+    /// 缓冲什么时候到期（要不要再叫醒一次）。没有缓冲 = nil。
+    func nextWake(now: TimeInterval) -> TimeInterval? {
+        guard let hold = holdover, hold.until > now else { return nil }
+        return hold.until
+    }
+
+    var phase: AudioPhase {
+        if leases[.call] != nil { return .call }
+        if leases[.talk] != nil { return .talk }
+        if leases[.playback] != nil { return .playback }
+        if leases[.duty] != nil { return .duty }
+        return .idle
+    }
+
+    /// 会话该配成哪一档。要麦克风 / 通话 → `.voice`；否则有播报 → `.speech`；只有值班 → `.silent`。
+    func profile(now: TimeInterval, includingHoldover: Bool = true) -> AudioSessionProfile {
+        var result: AudioSessionProfile?
+        if leases[.call] != nil || leases[.talk] != nil {
+            result = .voice
+        } else if leases[.playback] != nil {
+            result = .speech
+        } else if leases[.duty] != nil {
+            result = .silent
+        }
+        if includingHoldover, let hold = holdover, hold.until > now {
+            result = result.map { Self.stronger($0, hold.profile) } ?? hold.profile
+        }
+        return result ?? .silent
+    }
+
+    private static func stronger(_ a: AudioSessionProfile, _ b: AudioSessionProfile) -> AudioSessionProfile {
+        func rank(_ p: AudioSessionProfile) -> Int {
+            switch p { case .voice: return 2; case .speech: return 1; case .silent: return 0 }
+        }
+        return rank(a) >= rank(b) ? a : b
+    }
+}
+
+/// 把「已经摆好的」硬件和「该有的」对比，得出要做什么。纯函数，`AudioIO.reconcile` 照它动手。
+enum AudioReconcile: Equatable, Sendable {
+    /// 一样，不用动（顶多补一次幂等的修复）。
+    case keep
+    /// 全放掉：停引擎、拆 tap、停兜底采集、会话 `setActive(false, notifyOthers)`。
+    case teardown
+    /// 麦克风不要了、输出还要：引擎换成不碰 `inputNode` 的纯播放实例。
+    case dropMicKeepOutput
+    /// 要麦克风了：之前若是纯播放实例，换成能装 tap 的。
+    case acquireMic
+    /// 只是要起来（空 → 有）。
+    case acquire
+
+    static func decide(applied: AudioPlan, wanted: AudioPlan) -> AudioReconcile {
+        if wanted.isEmpty { return applied.isEmpty ? .keep : .teardown }
+        if applied.isEmpty { return .acquire }
+        if applied.mic && !wanted.mic { return .dropMicKeepOutput }
+        if !applied.mic && wanted.mic { return .acquireMic }
+        return .keep
+    }
+}
+
+/// 播报租约什么时候还：**队列播空 + 这一句收了口 + 安静了一阵**。
+///
+/// 一句话里服务端合成的块之间会有空档（网络、合成慢），所以「这一句还开着」期间不还，
+/// 但开着太久没有任何动静（`say_end` 丢了、掉线）也不能一直占着，`utteranceCap` 兜底。
+enum PlaybackLingerPolicy {
+    /// 播空之后再占多久：连着两句之间不拆装（一次拆装 ≈ 一百多毫秒 + 会话切换的杂音）。
+    static let linger: TimeInterval = 0.8
+    /// 句子开着、但这么久没有任何下行音频 / 播出动静，当它丢了。
+    static let utteranceCap: TimeInterval = 20
+
+    static func mayRelease(
+        utteranceOpen: Bool, queuedBytes: Int, stashEmpty: Bool, sinceActivity: TimeInterval
+    ) -> Bool {
+        guard queuedBytes <= 0, stashEmpty else { return false }
+        if utteranceOpen { return sinceActivity >= utteranceCap }
+        return sinceActivity >= linger
+    }
+}
+
+/// 按住说话要不要等麦克风、等多久、界面怎么写。
+enum MicAcquirePolicy {
+    /// 申请麦克风最多等这么久（会话激活 + 起引擎 + 装 tap；0Hz 那台机器还要走兜底采集，最长约 5 秒）。
+    static let timeout: TimeInterval = 6
+
+    /// 此刻麦克风「可用」：已经在采，或者没人要它（空闲——按下去会现申请）而且没失败过。
+    ///
+    /// 空闲时 `captureAlive` 恒为假，旧的 `TalkGate.canTalk(captureAlive:)` 会把按钮永远置灰，
+    /// 所以按钮和通话入口改看这个。失败（申请超时）要继续是响的：`failed` 为真就不可用，
+    /// 横幅挂着，点「重试」才清掉。
+    static func usable(captureAlive: Bool, micWanted: Bool, failed: Bool) -> Bool {
+        captureAlive || (!micWanted && !failed)
+    }
+
+    /// 「麦克风没启动」横幅要看的那个值：申请进行中不算没启动（否则一按下去横幅闪一下）。
+    static func bannerAlive(usable: Bool, preparing: Bool) -> Bool { usable || preparing }
 }

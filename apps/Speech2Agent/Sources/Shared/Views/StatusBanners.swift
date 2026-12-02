@@ -17,6 +17,10 @@ import UIKit
 struct ConnectionBanner: View {
     let status: GatewayClient.Status
     let gatewayURL: String
+    /// 最近一次为什么没连上（`GatewayClient.lastFailure`）：横幅上那句原因。
+    var failure: ConnectionFailure? = nil
+    /// 「诊断信息」打开时第二行写地址和重连次数（2026-11-30）。
+    @EnvironmentObject private var settings: AppSettings
     /// 「这次断线是我自己按出来的」——Mac 控制台按了启停/重启时，`AppModel`
     /// 会把一句话放在这里（`GatewayConsole.note`）。
     ///
@@ -29,13 +33,14 @@ struct ConnectionBanner: View {
         if let text = selfInflicted {
             // 橙色不是红色：这是「稍等一下」，不是「出事了」。
             bar(icon: "arrow.clockwise", text: text, tone: .waiting)
-        } else if let text = status.banner(gatewayURL: gatewayURL) {
-            bar(icon: "wifi.slash", text: text, tone: .error)
+        } else if let text = status.banner(gatewayURL: gatewayURL, failure: failure) {
+            bar(icon: "wifi.slash", text: text, tone: .error,
+                detail: settings.showDiagnostics ? status.bannerDetail(gatewayURL: gatewayURL, failure: failure) : nil)
         }
     }
 
-    private func bar(icon: String, text: String, tone: StatusTone) -> some View {
-        Banner(icon: icon, text: text, tone: tone)
+    private func bar(icon: String, text: String, tone: StatusTone, detail: String? = nil) -> some View {
+        Banner(icon: icon, text: text, tone: tone, detail: detail)
     }
 }
 
@@ -142,16 +147,23 @@ struct ServerErrorBanner: View {
 /// 网关照常干活（火山识别多半还认得英文，播报却是一口中文腔），所以是橙色的「建议」，
 /// 不是红色的故障。按钮把识别、播报都改成手机本机；都已经选了本机还在提示，说明本机那条路
 /// 此刻用不了（英文模型在下载 / 装不上），按钮帮不上，不给——设置页那两行写着原因。
+///
+/// 2026-11-30 起「这台 Mac 没配云端语音」（`CloudSpeechNotice`）也用这一条：换个图标、能点「×」收起。
 struct LanguageSpeechBanner: View {
     let message: String?
     let canEnable: Bool
     let onEnable: () -> Void
+    var icon = "character.bubble"
+    var lineLimit = 4
+    /// 给了就带「×」（收起）。
+    var onDismiss: (() -> Void)? = nil
 
     var body: some View {
         if let message {
-            Banner(icon: "character.bubble", text: message, tone: .waiting, lineLimit: 4,
+            Banner(icon: icon, text: message, tone: .waiting, lineLimit: lineLimit,
                    actionTitle: canEnable ? String(localized: "开启本机语音") : nil,
-                   action: canEnable ? onEnable : nil)
+                   action: canEnable ? onEnable : nil,
+                   onDismiss: onDismiss)
         }
     }
 }

@@ -44,6 +44,7 @@ final class AppSettings: ObservableObject {
         static let irohID = "irohEndpointID"
         static let irohRelay = "irohRelayURL"
         static let lastRoute = "transportLastRoute"
+        static let showDiagnostics = "showDiagnostics"
     }
 
     /// 仓库根目录。Mac 控制台拿它拼出 `scripts/gatewayctl.sh` 的绝对路径。
@@ -108,9 +109,10 @@ final class AppSettings: ObservableObject {
     /// 值班开关（M6）：iOS 上退到后台时是否保持音频会话，好让进程别死、
     /// WS 别断，回拨那声铃才响得出来。
     ///
-    /// **默认开**：不开的话 M6 的核心场景（锁屏响铃）根本不成立，而
-    /// 「为什么不响」对用户来说是不可诊断的。愿意省电就自己关，代价是
-    /// App 被系统回收后只剩 Bark 通知那条路。
+    /// **默认关**（2026-11-28 由「默认开」改）：用户要求「没有通话的时候不应该占用扬声器和
+    /// 麦克风」，而这个开关的实现恰恰是退后台时循环播静音、占着输出（别人的音乐被打断、
+    /// 蓝牙耳机被占）。所以占不占由用户自己说了算；关着时退后台不久 App 被系统冻住，
+    /// 回拨只剩 Bark 通知那条路（点开通知再接）。要锁屏直接响铃就自己打开。
     ///
     /// macOS 上这个开关没有意义（那边没有后台限制），设置页里也不显示。
     @Published var onDuty: Bool {
@@ -232,6 +234,21 @@ final class AppSettings: ObservableObject {
         return IrohPeer(endpointID: id, relayURL: irohRelay.isEmpty ? nil : irohRelay)
     }
 
+    /// 「诊断信息」开关（2026-11-29，开源前）：给排查用的读数——会话页那行麦克风读数、
+    /// 设置页的日志文件位置、Mac 控制台「…」里的连接明细——默认不出现，打开这个开关才有。
+    ///
+    /// **正式包默认关，DEBUG 包默认开**（开发时照旧一直看得见）；用户拨过就按他拨的。
+    /// 只有那几个小视图读它，`AppModel` 不跟着它发布。
+    @Published var showDiagnostics: Bool {
+        didSet { defaults.set(showDiagnostics, forKey: Key.showDiagnostics) }
+    }
+
+    #if DEBUG
+    static let diagnosticsDefault = true
+    #else
+    static let diagnosticsDefault = false
+    #endif
+
     /// 见 `defaultRepoRoot`。设置页里 macOS 才显示这一行。
     @Published var repoRoot: String {
         didSet { defaults.set(repoRoot, forKey: Key.repoRoot) }
@@ -249,9 +266,10 @@ final class AppSettings: ObservableObject {
         gatewayURL = defaults.string(forKey: Key.gatewayURL) ?? Self.defaultGatewayURL
         token = defaults.string(forKey: Key.token) ?? ""
         configured = defaults.bool(forKey: Key.configured)
-        // `bool(forKey:)` 对没写过的键返回 false，而这个开关要默认开。
-        onDuty = defaults.object(forKey: Key.onDuty) as? Bool ?? true
+        // 没写过的键默认关（空闲不占音频）。以前默认开：老用户没动过这个开关的，升级后就变成关。
+        onDuty = defaults.object(forKey: Key.onDuty) as? Bool ?? false
         repoRoot = defaults.string(forKey: Key.repoRoot) ?? Self.defaultRepoRoot
+        showDiagnostics = defaults.object(forKey: Key.showDiagnostics) as? Bool ?? Self.diagnosticsDefault
         irohID = defaults.string(forKey: Key.irohID) ?? ""
         irohRelay = defaults.string(forKey: Key.irohRelay) ?? ""
         continueAfterReport = defaults.object(forKey: Key.continueAfterReport) as? Bool ?? true
@@ -359,7 +377,7 @@ enum GatewayCtl {
             try process.run()
         } catch {
             return Outcome(
-                exitCode: -1,
+                exitCode: ConsoleProblem.scriptNotRunExitCode,
                 output: String(localized: "起不来 \(script)：\(error.localizedDescription)（去设置页确认仓库路径）")
             )
         }

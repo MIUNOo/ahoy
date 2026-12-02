@@ -10,6 +10,13 @@ import OSLog
 /// macOS 上就是 `~/Library/Logs/speech2agent/app.log`（App 没开沙盒，
 /// 这是真的家目录）；iOS 上落在 App 容器的 Library/Logs 里，用
 /// Xcode 的「Download Container」取。
+///
+/// **用户内容怎么记**（2026-11-30，开源前）：说的话、transcript、念的稿子、会话标题这类对话内容
+/// **不拼进 message**，交给 `info(_:content:)` / `warn(_:content:)`——Release 只记长度，Debug 记原文，
+/// OSLog 里那一段标 `.private`。项目文件夹用 `LogPrivacy.path(_:)`、网关地址用
+/// `LogPrivacy.address(_:)`（Release 只记大概）。规矩写在 `LogPrivacy`。
+///
+/// **轮转**：`app.log` 过 5 MB 就挪成 `app.log.1`，从这条队列上唯一的 `LogFileWriter` 写（见那边）。
 enum AppLog {
     private static let logger = Logger(subsystem: "com.speech2agent.app", category: "app")
     private static let queue = DispatchQueue(label: "app-log")
@@ -37,27 +44,38 @@ enum AppLog {
         return dir.appendingPathComponent("app.log")
     }()
 
+    /// 唯一的写入点，只在 `queue` 上用。
+    private static let writer: LogFileWriter? = fileURL.map { LogFileWriter(url: $0) }
+
     static func info(_ message: String) { write("INFO ", message) }
     static func warn(_ message: String) { write("WARN ", message) }
     static func error(_ message: String) { write("ERROR", message) }
 
-    private static func write(_ level: String, _ message: String) {
-        logger.log("\(level, privacy: .public) \(message, privacy: .public)")
-        let line = "\(formatter.string(from: Date())) \(level) \(message)\n"
+    /// 带用户内容的一行：`message` 里不放用户内容，内容放 `content`（接在后面，Release 只记长度）。
+    /// `limit`：Debug 记原文时截到多少字。
+    static func info(_ message: String, content: String, limit: Int? = nil) {
+        write("INFO ", message, content: LogPrivacy.content(content, limit: limit))
+    }
+
+    static func warn(_ message: String, content: String, limit: Int? = nil) {
+        write("WARN ", message, content: LogPrivacy.content(content, limit: limit))
+    }
+
+    private static func write(_ level: String, _ message: String, content: String? = nil) {
+        if let content {
+            logger.log("\(level, privacy: .public) \(message, privacy: .public) \(content, privacy: .private)")
+        } else {
+            logger.log("\(level, privacy: .public) \(message, privacy: .public)")
+        }
+        let body = content.map { "\(message) \($0)" } ?? message
+        let line = "\(formatter.string(from: Date())) \(level) \(body)\n"
         queue.async {
-            guard let url = fileURL, let data = line.data(using: .utf8) else { return }
-            if let handle = try? FileHandle(forWritingTo: url) {
-                defer { try? handle.close() }
-                _ = try? handle.seekToEnd()
-                try? handle.write(contentsOf: data)
-            } else {
-                try? data.write(to: url)
-            }
+            guard let writer, let data = line.data(using: .utf8) else { return }
+            writer.append(data)
         }
     }
 
-    /// 每次启动切一刀，好认「这次运行」从哪开始。不做轮转：自用 App，
-    /// 文件长到碍事的时候手删一次比写一套轮转逻辑划算。
+    /// 每次启动切一刀，好认「这次运行」从哪开始。
     static func startSession(_ note: String) {
         write("INFO ", "──────── 启动 \(note) ────────")
     }

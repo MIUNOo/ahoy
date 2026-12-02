@@ -34,12 +34,14 @@ struct SessionView: View {
             ConnectionBanner(
                 status: model.connection,
                 gatewayURL: model.settings.gatewayURL,
+                failure: model.connectionFailure,
                 selfInflicted: model.gatewayBannerNote
             )
             MicPermissionBanner(status: model.micAuthStatus)
             CaptureDeadBanner(
                 authorized: model.micAuthStatus == .authorized,
-                captureAlive: model.captureAlive,
+                // 空闲时麦克风本来就没开；申请中也不算没启动（`MicAcquirePolicy`）。
+                captureAlive: model.micBannerAlive,
                 inCall: model.inCall,
                 onRetry: { model.retryCapture() }
             )
@@ -51,6 +53,11 @@ struct SessionView: View {
             ProjectDenialBanner(model: model, store: model.projectStore)
             LanguageSpeechBanner(message: model.languageSpeechNotice, canEnable: model.canEnableClientSpeech,
                                  onEnable: { model.enableClientSpeechForLanguage() })
+            // Mac 没配云端语音（2026-11-30）：橙色提示，iPhone 上能开本机语音就带按钮，可以收起。
+            LanguageSpeechBanner(message: model.cloudSpeechNotice, canEnable: model.canEnableClientSpeechForCloud,
+                                 onEnable: { model.enableClientSpeechForCloudNotice() },
+                                 icon: "speaker.slash", lineLimit: 6,
+                                 onDismiss: { model.dismissCloudSpeechNotice() })
             // 换了模型 / 强度之后那一句（2026-11-14）：「下一句起用 …」或者没换成的原因。
             if let notice = model.modelNotice {
                 Label(notice, systemImage: "cpu")
@@ -269,7 +276,8 @@ struct SessionView: View {
             // 麦克风上行的实时账（2026-09-28）：只在按住 / 通话时出现的一行灰色
             // 小字。「已送出 0 帧」或「峰值 全是 0」就是采集断了，不用翻日志。
             // 只有这一行盯着它（2026-11-14）：每 0.25 秒一变，别让整页跟着重画。
-            UplinkMeterLine(meter: model.uplinkMeter)
+            // 2026-11-29：只在设置里开了「诊断信息」时出现（正式包默认关），开关也只有这一行盯。
+            UplinkMeterLine(meter: model.uplinkMeter, settings: model.settings)
             imageTray
             #if os(iOS)
             // 2026-09-28：两个同级按钮左右并排、一样大——「通话派活」和「按住说话」。
@@ -408,7 +416,7 @@ struct SessionView: View {
     /// M7 补上 `captureAlive` 这一半：只看授权的话，tap 装不上时按钮是亮的、
     /// 按得动、什么也不发生——iPhone 15 上「派活收不到输入」就是这个形状。
     private var canTalk: Bool {
-        TalkGate.canTalk(authorized: model.micAuthStatus == .authorized, captureAlive: model.captureAlive)
+        TalkGate.canTalk(authorized: model.micAuthStatus == .authorized, captureAlive: model.micUsable)
     }
 
     /// 右边那个按钮的全部样子（2026-09-28）：通话 / 不在通话 × 空闲 / 干活 / 等你，
@@ -863,9 +871,11 @@ struct CallRouteLabel: View {
 /// 通话时每 0.25 秒一变也只重画这一行。
 struct UplinkMeterLine: View {
     @ObservedObject var meter: UplinkMeterText
+    /// 「诊断信息」开关（`AppSettings.showDiagnostics`）。关着时这一行不出现。
+    @ObservedObject var settings: AppSettings
 
     var body: some View {
-        if !meter.value.isEmpty {
+        if settings.showDiagnostics, !meter.value.isEmpty {
             Text(meter.value)
                 .font(.caption2.monospacedDigit())
                 .foregroundStyle(.secondary)

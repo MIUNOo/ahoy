@@ -139,6 +139,11 @@ final class AppModel: ObservableObject {
     /// 「英文要手机本机识别和播报」那条横幅（2026-11-28，网关 `error {code: lang_needs_client_speech}`）。
     /// 和 `serverError` 分开：它带一个「开启本机语音」的按钮，本机识别 + 播报都用上之后自己撤。
     @Published var languageSpeechNotice: String?
+    /// 「这台 Mac 没配云端语音」那条橙色提示（2026-11-30，网关 `error {code: cloud_speech_unavailable}`）。
+    /// 和英文那条同一个摆法（`CloudSpeechNotice`）；用户点「×」收起后这条连接里不再挂。
+    @Published private(set) var cloudSpeechNotice: String?
+    /// 这条连接里用户收起过云端语音提示。断线清掉（网关下一条连接会再提示一次）。
+    private var cloudSpeechNoticeDismissed = false
     /// 网关确认过的这条连接的语言（`language` 帧）。nil = 还没确认（老网关永远不确认）。
     @Published private(set) var gatewayLanguage: AppLanguage?
     /// `client.status` 的镜像。嵌套的 ObservableObject 变了不会让外层重发
@@ -184,9 +189,34 @@ final class AppModel: ObservableObject {
     /// 没有，界面上零迹象，只有控制台里一闪而过的一行警告。现在它驱动
     /// 会话页顶部那条横幅和说话按钮的置灰。
     ///
-    /// 初值是 false：App 刚起来时 tap 确实还没装（`audio.start()` 只起播放），
-    /// 进会话页 `startInput()` 装上之后回调会把它翻成 true。
+    /// 初值是 false：App 刚起来时 tap 确实还没装。**空闲时它恒为 false 是正常的**
+    /// （2026-11-28 起麦克风按住才租），界面看 `micUsable` / `micBannerAlive`，别直接看它。
     @Published var captureAlive = false
+
+    // ── 麦克风是按住才租的（2026-11-28，空闲不占音频）──────────
+    /// 按下按住说话、麦克风还没就绪：按钮写「准备中」。就绪后才发 `talk_start`，
+    /// 不会对着一只还没通电的麦克风说话；还没就绪就松手 = 这次按下作废，什么都不发。
+    @Published private(set) var talkPreparing = false
+    /// 「重试」按钮触发的探测：租一下麦克风，活了就还，让横幅消掉。
+    @Published private(set) var micProbing = false
+    /// 申请麦克风超时（`MicAcquirePolicy.timeout`）：保持「麦克风未启动」横幅，直到点重试 / 再按一次。
+    @Published private(set) var micAcquireFailed = false
+    /// 持续通话拨出去之前在等麦克风（通话里不许装 tap，所以先等它就绪再报来电）。
+    @Published private(set) var callMicPreparing = false
+    private var micAcquireStartedAt: Date?
+    private var micAcquireTimeout: Task<Void, Never>?
+    private var callMicTask: Task<Void, Never>?
+
+    /// 此刻有没有人（按住 / 通话 / 准备中 / 探测）要麦克风。空闲 = 没人要 = `captureAlive` 为假是正常的。
+    var micWanted: Bool { talkPreparing || isTalking || inCall || micProbing || callMicPreparing }
+    /// 按钮 / 通话入口看的「麦克风可用」：空闲时按下去才申请，所以空闲算可用。
+    var micUsable: Bool {
+        MicAcquirePolicy.usable(captureAlive: captureAlive, micWanted: micWanted, failed: micAcquireFailed)
+    }
+    /// 横幅看的：申请进行中不算没启动。
+    var micBannerAlive: Bool {
+        MicAcquirePolicy.bannerAlive(usable: micUsable, preparing: talkPreparing || micProbing || callMicPreparing)
+    }
 
     // ── Mac 网关控制台（2026-09-16）─────────────────────
     /// 网关这个常驻进程在不在跑，以及我按下的那次启停走到哪了。
@@ -217,9 +247,11 @@ final class AppModel: ObservableObject {
     /// 启停 / 重启远程服务的脚本还在跑。
     @Published private(set) var irohBusy = false
     /// 上一次启停远程服务失败的话，给人看的那句话。
-    @Published private(set) var irohNote: String?
+    @Published private(set) var irohProblem: ConsoleProblem?
     /// 上一次重启任务服务的结果（给人看的那句话）。
     @Published private(set) var taskServerRestartNote: String?
+    /// 重启任务服务没成（2026-11-30）：一句人话 +「打开日志」，退出码只在诊断明细里。
+    @Published private(set) var taskServerRestartProblem: ConsoleProblem?
     /// 见过手机连上来没有（持久化）。面板「手机没连上」下面那句「还没配过对？」
     /// 只在从没见过手机时出现——配过对的人看见它只会觉得啰嗦。
     @Published private(set) var phoneEverSeen = UserDefaults.standard.bool(forKey: "phoneEverSeen")
@@ -472,7 +504,10 @@ final class AppModel: ObservableObject {
         // 跳回 MainActor 再改 @Published —— 不跳的话 SwiftUI 会在后台线程
         // 上收到 objectWillChange，运行时紫色警告起步、偶发崩溃收尾。
         audio.onCaptureAliveChanged = { [weak self] alive in
-            MainThread.run { self?.captureAlive = alive }
+            MainThread.run {
+                self?.captureAlive = alive
+                if alive { self?.micBecameAlive() }
+            }
         }
         // 音频路由变了（连上 / 断开耳机）：通话状态栏跟着写当前从哪出声（2026-10-06）。
         // 回调在 AudioIO 自己的队列上来，跳回主线程再改 @Published。
@@ -635,6 +670,9 @@ final class AppModel: ObservableObject {
             setClientASRActive(false)
             // 英文提示是这条连接上的事：重连时 hello 再报语言，网关要提示会再发一次。
             languageSpeechNotice = nil
+            // 云端语音提示同理（网关一条连接最多发一次）。
+            cloudSpeechNotice = nil
+            cloudSpeechNoticeDismissed = false
         case .connected, .connecting, .idle:
             break
         }
@@ -713,16 +751,21 @@ final class AppModel: ObservableObject {
         //
         // 为什么值得留着：没有鼠标的场景（CLI 验收、将来 M6 的回拨冷启动
         // 直达会话页）都要「不点屏幕也能进会话」这条路。
+        //
+        // 2026-11-29（开源前）：只在 DEBUG 包里认，和 `-autoTalk` 那几个后门一样
+        // （`apps/Speech2Agent/README.md`「DEBUG 启动参数」本来就是这么写的）。
+        #if DEBUG
         if let target = UserDefaults.standard.string(forKey: "autoOpenSession"), !target.isEmpty {
             AppLog.info("启动参数指定会话 \(target)")
             desiredSessionID = target
         }
+        #endif
         // 先连网关。音频起不来（没权限、没设备）也该能看会话列表和 transcript，
         // 而 `audio.start()` 是异步的，不会拖住这一步。
         //
-        // `audio.start()` 只起**播放**那一半：服务端可能在用户还停在列表页时
-        // 就往下推音频（问候语、以后 M6 的播报），引擎没起来那几帧就没了。
-        // 麦克风那一半等进会话页再装，见 `enterSession`。
+        // `audio.start()` 2026-11-28 起**什么都不占**：只装观察者、问麦克风授权。
+        // 服务端在用户还停在列表页时推下来的音频，由 `AudioIO.play()` 自己租播放、先进 stash
+        // 再补播，不丢；麦克风按住说话才租，见 `startTalking`。
         //
         // 音频先起：`-autoOpenSession` 会让 connect() 同步走到 session_open，
         // 那条路上也要 startInput()，而它和这里共用一条串行队列 —— 反过来
@@ -783,7 +826,7 @@ final class AppModel: ObservableObject {
             return
         }
         guard let url = settings.url else {
-            AppLog.error("网关地址不合法：\(settings.gatewayURL)")
+            AppLog.error("网关地址不合法：\(LogPrivacy.address(settings.gatewayURL))")
             return
         }
         client.lastWorkedRoute = settings.lastRoute
@@ -812,7 +855,7 @@ final class AppModel: ObservableObject {
         settings.lastRoute = nil
         settings.configured = true
         let remote = link.irohID.map { "，远程 id \(IrohEndpointID.short($0))" } ?? "，码里没有远程"
-        AppLog.info("已配对 \(link.host):\(link.port)（token 不记）\(remote)")
+        AppLog.info("已配对 \(LogPrivacy.address(link.host)):\(link.port)（token 不记）\(remote)")
         startOrReconnect()
     }
 
@@ -927,6 +970,7 @@ final class AppModel: ObservableObject {
         }
         taskServerRestarting = true
         taskServerRestartNote = nil
+        taskServerRestartProblem = nil
         AppLog.info("控制台：重启任务服务（此刻未完成任务 \(taskServerProbe?.active ?? 0) 个）")
         Task { @MainActor [weak self] in
             guard let self else { return }
@@ -939,6 +983,9 @@ final class AppModel: ObservableObject {
             }
             self.taskServerRestarting = false
             self.taskServerRestartNote = TaskServerRestart.outcome(exitCode: outcome.exitCode)
+            self.taskServerRestartProblem = TaskServerRestart.problem(
+                exitCode: outcome.exitCode, detail: tail.split(separator: "\n").last.map(String.init)
+            )
             await self.refreshGateway()
         }
         #endif
@@ -978,7 +1025,7 @@ final class AppModel: ObservableObject {
             }
             guard let self else { return }
             if let failure = self.console.failure {
-                AppLog.warn("停止网关没生效：\(failure)")
+                AppLog.warn("停止网关没生效：\(failure.text)（\(failure.diagnostic ?? "-")）")
             } else if self.console.run == .stopped {
                 AppLog.info("网关已确认停止")
             }
@@ -1051,7 +1098,7 @@ final class AppModel: ObservableObject {
         switch offer {
         case .ready(let link, let notes):
             let remote = link.irohID.map { "，远程 id \(IrohEndpointID.short($0))\(link.relayURL == nil ? "" : "（自建中继）")" } ?? "，不带远程"
-            AppLog.info("显示配对码：\(link.host):\(link.port)（token 不记）\(remote)，提醒 \(notes.count) 条")
+            AppLog.info("显示配对码：\(LogPrivacy.address(link.host)):\(link.port)（token 不记）\(remote)，提醒 \(notes.count) 条")
         case .blocked(let title, _):
             AppLog.info("配对码不出：\(title)")
         }
@@ -1070,7 +1117,7 @@ final class AppModel: ObservableObject {
     func controlIroh(_ action: GatewayConsole.Action) {
         guard !irohBusy else { return }
         irohBusy = true
-        irohNote = nil
+        irohProblem = nil
         AppLog.info("控制台：远程服务 \(action.rawValue)")
         Task { @MainActor [weak self] in
             guard let self else { return }
@@ -1078,8 +1125,13 @@ final class AppModel: ObservableObject {
             let tail = outcome.output.trimmingCharacters(in: .whitespacesAndNewlines)
             AppLog.info("gatewayctl \(action.rawValue) iroh 退出码 \(outcome.exitCode)：\(tail)")
             if outcome.exitCode != 0 {
-                let last = tail.split(separator: "\n").last.map(String.init) ?? ""
-                self.irohNote = action.remoteFailedText(exitCode: outcome.exitCode) + (last.isEmpty ? "" : String(localized: "：\(last)"))
+                self.irohProblem = ConsoleProblem.scriptFailed(
+                    plain: action.remoteFailedPlain,
+                    exitText: action.remoteFailedText(exitCode: outcome.exitCode),
+                    exitCode: outcome.exitCode,
+                    detail: tail.split(separator: "\n").last.map(String.init),
+                    log: .remote
+                )
             } else if action != .stop {
                 // 上线（拿到中继）要 1–4 秒：等一下再读状态，免得刚启动就显示「正在上线」。
                 try? await Task.sleep(for: .seconds(4))
@@ -1113,7 +1165,8 @@ final class AppModel: ObservableObject {
                 if outcome.exitCode == 0 {
                     try? await Task.sleep(for: .seconds(4))
                 } else {
-                    message = String(localized: "已保存，但远程服务没能重启（退出码 \(outcome.exitCode)），在「…」菜单里停止再启动一次。")
+                    // 退出码进日志（上面那行），不进界面（2026-11-30）。
+                    message = String(localized: "已保存，但远程服务没能重启，在「…」菜单里停止再启动一次。")
                 }
                 irohBusy = false
                 refreshIrohRemote()
@@ -1182,7 +1235,7 @@ final class AppModel: ObservableObject {
         // （只补漏掉的那几条）。
         AppLog.info("绑定会话 \(sessionID)，after_seq=\(lastSeq)")
         // 重连、以及 `-autoOpenSession` 冷启动直达会话，都从这里进会话页。
-        audio.startInput()
+        // （2026-11-28：不再在这里预装麦克风——进会话页不占麦克风，按住说话才申请。）
         let isNew = sessionID == "new"
         client.send(.sessionOpen(sessionID: sessionID, afterSeq: lastSeq, workdir: desiredWorkdir,
                                  provider: isNew ? desiredProvider : nil,
@@ -1260,10 +1313,8 @@ final class AppModel: ObservableObject {
         desiredEffort = id == "new" ? effort : nil
         desiredProjectID = id == "new" ? projectID : nil
         projectStore.mutate { $0.denial = nil }
-        // 装麦克风要停一次引擎，所以放在发 session_open **之前**：服务端要
-        // 等绑定成功才开始合成「你好，我在」，几百毫秒的 TTS 首包足够让这次
-        // 重启落定，问候语不会被拦腰截断。
-        audio.startInput()
+        // （2026-11-28：以前这里先 `audio.startInput()` 预装麦克风 tap，进会话页就橙点常亮；
+        // 现在进会话页不占麦克风，按住说话才申请，见 `startTalking`。）
         client.send(.sessionOpen(sessionID: id, afterSeq: lastSeq, workdir: workdir, provider: desiredProvider,
                                  model: desiredModel, effort: desiredEffort, projectID: desiredProjectID))
     }
@@ -1593,9 +1644,10 @@ final class AppModel: ObservableObject {
     var talkButton: TalkButtonState {
         CallButtons.talkButton(
             inCall: inCall, agent: agentActivity, isTalking: isTalking,
-            canTalk: TalkGate.canTalk(authorized: micAuthStatus == .authorized, captureAlive: captureAlive),
+            canTalk: TalkGate.canTalk(authorized: micAuthStatus == .authorized, captureAlive: micUsable),
             authorized: micAuthStatus == .authorized,
-            muted: inCall && callMute.muted
+            muted: inCall && callMute.muted,
+            preparing: talkPreparing
         )
     }
 
@@ -1607,25 +1659,69 @@ final class AppModel: ObservableObject {
         // 只看授权的话，tap 没装上时按钮照按、日志照打「按住说话」、
         // `talk_start` 照发到服务端，音频一帧没有——服务端等一段永远不来的
         // 音频，用户看到的是「派活收不到输入」，两边日志都「正常」。
-        guard !isTalking else { return }
+        // 准备中（麦克风还在申请）时手指还按着，`onChanged` / 键盘重复会再进来，别重复申请。
+        guard !isTalking, !talkPreparing else { return }
         // 通话中平时是灰的（见 `CallButtons.talkButton`）；只有 agent 在干活时
         // 变成「按住打断」。macOS 的空格键不经过按钮，这里再挡一道。
         if inCall {
             startCallInterrupt()
             return
         }
-        guard TalkGate.canTalk(authorized: micAuthStatus == .authorized, captureAlive: captureAlive) else {
-            // 没授权那半边不吭声：横幅和置灰的按钮已经在说为什么了，
-            // 每按一次刷一行日志只是噪音。
-            guard micAuthStatus == .authorized else { return }
-            // 采集没活这半边必须响，并且**顺手再给它一轮机会**——用户按下
-            // 按钮就是最强的「我现在就要说话」信号，值得把 5 秒的重试窗口
-            // 整个再花一遍。上一轮的坑正是「烧完就永久放弃，再按一百次都
-            // 没人再试」。
-            AppLog.warn("按住说话被挡下：麦克风采集没活着（tap 没装上），不发 talk_start；重开一轮装 tap")
-            retryCapture()
+        // 没授权不吭声：横幅和置灰的按钮已经在说为什么了，每按一次刷一行日志只是噪音。
+        guard micAuthStatus == .authorized else { return }
+        // **麦克风是按下才租的**（2026-11-28，空闲不占音频）。按下这一刻就租，并马上让路：
+        // 本地朗读闭嘴、播放缓冲清掉——这两件不依赖麦克风，不必等它就绪。
+        // 上一次松开不到 0.3 秒又按下时麦克风还没放（`AudioLease.releaseDelay`），
+        // `captureAlive` 仍为真，下面直接开口；否则进「准备中」，就绪（`micBecameAlive`）再开口。
+        micAcquireFailed = false
+        micAcquireStartedAt = Date()
+        audio.acquire(.talk, reason: "按住说话")
+        guard captureAlive else {
+            talkPreparing = true
+            speech.stop()
+            flushPlaybackSoon(inCall: false)
+            AppLog.info("按住说话：麦克风还没通电，先申请（准备中）；就绪前不发 talk_start")
+            armMicAcquireTimeout()
             return
         }
+        beginTalking()
+    }
+
+    /// 麦克风申请等太久（`MicAcquirePolicy.timeout`）：认输，把租约还了，横幅挂着让用户点重试。
+    /// 失败必须是响的——这条路的前身就是「按钮亮着、`talk_start` 发了、音频一帧没有」。
+    private func armMicAcquireTimeout() {
+        micAcquireTimeout?.cancel()
+        micAcquireTimeout = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(MicAcquirePolicy.timeout))
+            guard !Task.isCancelled, let self, self.talkPreparing || self.micProbing else { return }
+            AppLog.warn("麦克风申请了 \(Int(MicAcquirePolicy.timeout)) 秒还没就绪，放弃这次（\(self.audio.isCapturing ? "其实活了" : "采集没活着")）")
+            self.talkPreparing = false
+            self.micProbing = false
+            self.micAcquireFailed = true
+            self.audio.release(.talk, reason: "申请超时")
+        }
+    }
+
+    /// 采集活过来了（`AudioIO.onCaptureAliveChanged(true)`，已在主线程）：
+    /// 等着开口的按住说话就此开口；等着探测的「重试」就此收工。
+    private func micBecameAlive() {
+        micAcquireTimeout?.cancel()
+        micAcquireTimeout = nil
+        micAcquireFailed = false
+        let ms = micAcquireStartedAt.map { Int(Date().timeIntervalSince($0) * 1000) } ?? 0
+        if talkPreparing {
+            talkPreparing = false
+            AppLog.info("麦克风就绪：按下到可以开口 \(ms) 毫秒")
+            beginTalking()
+        } else if micProbing {
+            micProbing = false
+            AppLog.info("麦克风探测成功（\(ms) 毫秒），横幅撤掉，租约还回去")
+            audio.release(.talk, reason: "探测完成")
+        }
+    }
+
+    /// 麦克风已经通电，真正开口：`talk_start` 在这一行之后才发。
+    private func beginTalking() {
         talkStartedAt = Date()
         isTalking = true
         // 本地朗读也得闭嘴：一边念一边收音，念的那句会被自己的麦克风录回去。
@@ -1686,6 +1782,15 @@ final class AppModel: ObservableObject {
     }
 
     func stopTalking(_ release: TalkRelease = .user) {
+        // 麦克风还没就绪就松手了：这次按下作废，没发过 `talk_start`，什么都不用收尾，把租约还掉。
+        if talkPreparing {
+            talkPreparing = false
+            micAcquireTimeout?.cancel()
+            micAcquireTimeout = nil
+            audio.release(.talk, reason: "没等到麦克风就松手了")
+            AppLog.info("按住说话：麦克风还没就绪就松手了，这次作废")
+            return
+        }
         guard isTalking else { return }
         talkWatchdog?.cancel()
         talkWatchdog = nil
@@ -1720,6 +1825,8 @@ final class AppModel: ObservableObject {
             + (clientASRActive ? "（本机识别：帧只在手机上识别，没发给网关）" : ""))
         stopUplinkMeter()
         maybeRequestClientASR()
+        // 话说完了，麦克风还回去（0.3 秒缓冲后橙点熄灭）。回复的播放另算，自己租输出。
+        audio.release(.talk, reason: "松开，这句发完了")
     }
 
     /// 按住 / 通话期间每 0.25 秒把 `audio.talkTally` 的「此刻音量」抄到 `uplinkMeter` 上。
@@ -1757,7 +1864,7 @@ final class AppModel: ObservableObject {
     /// 每一次强行松开都记一行 warn：这条路走到了就说明有个手势没收住，
     /// 沉默地修好等于把下一个 bug 也一起藏了。
     func forceStopTalking(why: String, release: TalkRelease) {
-        guard isTalking else { return }
+        guard isTalking || talkPreparing else { return }
         AppLog.warn("替用户松开「按住说话」：\(why)")
         stopTalking(release)
     }
@@ -1810,8 +1917,19 @@ final class AppModel: ObservableObject {
     /// `startInput()` 是幂等的，并且每调一次就把上一轮的「放弃」清掉重开
     /// 5 秒窗口（见那边的注释）——所以这里不需要任何自己的状态。
     func retryCapture() {
-        AppLog.info("重试装麦克风 tap（已授权=\(micAuthStatus == .authorized)，采集当前=\(captureAlive)）")
-        audio.startInput()
+        AppLog.info("重试麦克风（已授权=\(micAuthStatus == .authorized)，采集当前=\(captureAlive)，在要=\(micWanted)）")
+        guard micAuthStatus == .authorized else { return }
+        if micWanted {
+            // 通话里 / 按住中采集没活：租约在手，只重开一轮。
+            audio.startInput()
+            return
+        }
+        // 空闲：租一下探测，活了就还（`micBecameAlive`）；不活由超时认输，横幅继续挂着。
+        micAcquireFailed = false
+        micProbing = true
+        micAcquireStartedAt = Date()
+        audio.acquire(.talk, reason: "重试探测")
+        armMicAcquireTimeout()
     }
 
     // ── 按钮 ────────────────────────────────────────────
@@ -1908,7 +2026,7 @@ final class AppModel: ObservableObject {
         #if os(iOS)
         MainThread.assertOnMain("startCall")
         guard !inCall else { return }
-        let canTalk = TalkGate.canTalk(authorized: micAuthStatus == .authorized, captureAlive: captureAlive)
+        let canTalk = TalkGate.canTalk(authorized: micAuthStatus == .authorized, captureAlive: micUsable)
         guard CallButtons.callEnabled(
             inCall: false, connected: connection == .connected, canTalk: canTalk, isTalking: isTalking
         ) else {
@@ -1922,7 +2040,7 @@ final class AppModel: ObservableObject {
         audio.prepareForNewCall()
         let busy = audio.callAudioBusy
         guard busy else {
-            placeOutgoingCall()
+            dialWhenMicReady()
             return
         }
         // 刚挂断就重拨：等上一通的音频彻底收干净（系统收回会话）再打。
@@ -1935,11 +2053,11 @@ final class AppModel: ObservableObject {
                 switch CallRedialPolicy.decide(previousCallAudioBusy: self.audio.callAudioBusy, waited: waited) {
                 case .dialNow:
                     AppLog.info("上一通电话的音频收干净了（等了 \(Int(waited * 1000)) 毫秒），开始拨")
-                    self.placeOutgoingCall()
+                    self.dialWhenMicReady()
                     return
                 case .dialAnyway:
                     AppLog.warn("等了 \(CallRedialPolicy.maxWait) 秒上一通的音频还没收干净（系统没给 didDeactivate），照样拨")
-                    self.placeOutgoingCall()
+                    self.dialWhenMicReady()
                     return
                 case .wait:
                     try? await Task.sleep(for: .milliseconds(Int(CallRedialPolicy.pollInterval * 1000)))
@@ -1951,10 +2069,49 @@ final class AppModel: ObservableObject {
     }
 
     #if os(iOS)
-    /// 真的打出去（`startCall` 的后半段，可能等过上一通收干净）。
+    /// **先租麦克风、等它就绪，再拨**（2026-11-28，空闲不占音频）。
+    ///
+    /// 以前麦克风 tap 从进会话页起就一直挂着，通话里（CallKit 握着会话时）不许装 tap
+    /// （动音频图会把正在播的一句拆掉），所以通话从一开始就带着一只活的麦克风。现在空闲时它不在，
+    /// 只能在**报外呼之前**——会话还归我们的时候——把它通上电：租 `.call`（带麦克风）→ 等
+    /// `captureAlive` → 才 `placeOutgoingCall()`。耗时打进日志；超时（`MicAcquirePolicy.timeout`）
+    /// 就不拨了，响着告诉用户，免得打通一通没有麦克风的电话。
+    private func dialWhenMicReady() {
+        audio.acquire(.call, mic: true, reason: "通话派活，先通麦克风")
+        guard !captureAlive else {
+            placeOutgoingCall()
+            return
+        }
+        callMicPreparing = true
+        let startedAt = Date()
+        callMicTask?.cancel()
+        callMicTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                guard let self, self.inCall, !self.callStartSent else { return }
+                let waited = Date().timeIntervalSince(startedAt)
+                if self.captureAlive {
+                    self.callMicPreparing = false
+                    AppLog.info("通话派活：麦克风就绪（等了 \(Int(waited * 1000)) 毫秒），开始拨")
+                    self.placeOutgoingCall()
+                    return
+                }
+                if waited >= MicAcquirePolicy.timeout {
+                    self.callMicPreparing = false
+                    self.micAcquireFailed = true
+                    AppLog.warn("通话派活：麦克风 \(Int(MicAcquirePolicy.timeout)) 秒没就绪，不拨了")
+                    self.serverError = String(localized: "麦克风没能启动，通话没有接通。")
+                    self.continuousEnded(why: "麦克风没能启动")
+                    return
+                }
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+        }
+    }
+
+    /// 真的打出去（`startCall` 的后半段，可能等过上一通收干净、等过麦克风就绪）。
     private func placeOutgoingCall() {
         // 报外呼之前把 category 配好，从这一刻起会话归 CallKit（和报来电同一条规矩）。
-        audio.prepareForCallKitCall()
+        audio.prepareForCallKitCall(withMic: true)
         calls.startOutgoing(title: boundSession?.displayTitle ?? "Mac")
         AppLog.info("通话派活：发起外呼")
         armCallActivationTimeout()
@@ -2188,7 +2345,9 @@ final class AppModel: ObservableObject {
         // 通话外按钮照样要显示它。以前这里清成 nil，挂断后标记就没了。
         callIdle = nil
         updateRecognitionGate()
-        for task in [callIdleTask, callActivationTimeout, callCaptureCheck, redialWait] { task?.cancel() }
+        for task in [callIdleTask, callActivationTimeout, callCaptureCheck, redialWait, callMicTask] { task?.cancel() }
+        callMicTask = nil
+        callMicPreparing = false
         redialWait = nil
         callIdleTask = nil
         callActivationTimeout = nil
@@ -2234,13 +2393,14 @@ final class AppModel: ObservableObject {
                 self.callCaptureVerified = true
                 AppLog.info("持续通话体检（第 \(round) 次）：\(tally.meterText)，采集是通的")
             case .noFrames, .digitalSilence:
-                let what = tally.frames == 0 ? String(localized: "麦克风一帧都没送出去") : String(localized: "送出的 \(String(tally.frames)) 帧全是静音")
+                // 横幅上是人话（2026-11-29）；帧数照旧进日志（`meterText`）。
+                let what = tally.frames == 0 ? String(localized: "麦克风没送出任何声音") : String(localized: "送出去的全是静音")
                 if round == 1 {
-                    AppLog.warn("持续通话 5 秒\(what)（采集活着=\(self.captureAlive)），把采集重起一次再看")
+                    AppLog.warn("持续通话 5 秒\(what)（\(tally.meterText)，采集活着=\(self.captureAlive)），把采集重起一次再看")
                     self.audio.restartCapture(reason: "持续通话 5 秒\(what)")
                     self.armCallCaptureCheck(round: 2)
                 } else {
-                    AppLog.warn("持续通话：重起采集之后 5 秒还是\(what)——通话里的采集是断的")
+                    AppLog.warn("持续通话：重起采集之后 5 秒还是\(what)（\(tally.meterText)）——通话里的采集是断的")
                     let message = String(localized: "通话里收不到你的声音（\(what)）。先挂断，用「按住说话」。")
                     self.serverError = message
                     self.callUplinkAlarm = message
@@ -2776,8 +2936,39 @@ final class AppModel: ObservableObject {
         Self.isPhone && (settings.recognition != .onDevice || settings.speechOutput != .onDevice)
     }
 
+    /// 云端语音提示上的「开启本机语音」：识别、播报都改成手机本机（2026-11-30）。
+    func enableClientSpeechForCloudNotice() {
+        AppLog.info("横幅：Mac 没配云端语音，打开本机识别 + 本机播报")
+        if settings.recognition != .onDevice { settings.recognition = .onDevice }
+        if settings.speechOutput != .onDevice { settings.speechOutput = .onDevice }
+    }
+
+    /// 云端语音提示带不带按钮：这台手机真能用本机识别时才给（`CloudSpeechNotice.showsEnableButton`）。
+    var canEnableClientSpeechForCloud: Bool {
+        var systemSupportsOnDevice = false
+        #if os(iOS)
+        if #available(iOS 26.0, *) { systemSupportsOnDevice = true }
+        #endif
+        return CloudSpeechNotice.showsEnableButton(
+            isPhone: Self.isPhone,
+            systemSupportsOnDevice: systemSupportsOnDevice,
+            status: onDeviceStatus,
+            recognition: settings.recognition,
+            speechOutput: settings.speechOutput
+        )
+    }
+
+    /// 云端语音提示上的「×」：这条连接里不再挂。
+    func dismissCloudSpeechNotice() {
+        AppLog.info("横幅：收起「没配云端语音」")
+        cloudSpeechNotice = nil
+        cloudSpeechNoticeDismissed = true
+    }
+
     /// 本机识别 / 播报的开关变了：英文横幅挂着、两样都用上了，就再报一次语言（网关重新判断，不再提示）。
     private func noteClientSpeechForLanguage() {
+        // 两样都用上了，网关这边不再需要云端语音：那条提示也撤掉（2026-11-30）。
+        if cloudSpeechNotice != nil, clientASRActive, clientTTSActive { cloudSpeechNotice = nil }
         guard languageSpeechNotice != nil, clientASRActive, clientTTSActive else { return }
         languageSpeechNotice = nil
         sendLanguageIfSupported()
@@ -2843,7 +3034,11 @@ final class AppModel: ObservableObject {
             }
             client.send(.transcript(id: id, text: text, final: true, latency: latency))
             asrLatency.add(latency)
-            AppLog.info("本机识别定稿 \(id)：\(text.isEmpty ? "（没听到内容）" : TerminalRenderer.short(text, limit: 60))；\(latency.logText)")
+            if text.isEmpty {
+                AppLog.info("本机识别定稿 \(id)：（没听到内容）；\(latency.logText)")
+            } else {
+                AppLog.info("本机识别定稿 \(id)；\(latency.logText)；内容", content: text, limit: 60)
+            }
             noteCallActivity()
         case .dropped(let id, let reason):
             liveCaption.drop(id: id)
@@ -3230,10 +3425,9 @@ final class AppModel: ObservableObject {
             // 这一句的播放账本从这里清零。规则和读法见 `PlaybackTally`。
             // 和下行音频排在同一条队列上（B1：主线程不碰播放引擎）。
             let audio = self.audio
-            let short = TerminalRenderer.short(text, limit: 40)
             playbackLane.async {
                 audio.beginUtterance(text: text)
-                AppLog.info("服务端开念（\(text.count) 字，引擎在跑=\(audio.isEngineRunning)）：" + short)
+                AppLog.info("服务端开念（\(text.count) 字，引擎在跑=\(audio.isEngineRunning)）：", content: text, limit: 40)
             }
             if handoff.sayStarted() {
                 // 等到了，闹钟撤掉。这一行也是「接听 → 出声」那条路上的最后
@@ -3345,6 +3539,14 @@ final class AppModel: ObservableObject {
                     : message
                 return
             }
+            if code == CloudSpeechNotice.code {
+                // 这台 Mac 没配云端语音（2026-11-30）：不是故障，是提示——橙色横幅，iPhone 上能开本机语音
+                // 就带按钮（`CloudSpeechNotice`）。这条连接里收起过就不再挂。
+                AppLog.warn("网关提示：这台 Mac 没配云端语音（收起过=\(cloudSpeechNoticeDismissed)）")
+                guard !cloudSpeechNoticeDismissed else { return }
+                cloudSpeechNotice = message.isEmpty ? CloudSpeechNotice.fallbackMessage : message
+                return
+            }
             serverError = message
             #if os(iOS)
             // 网关说上行没声音（`code=no_audio`）：记下来，取消静音时撤（`MuteAlarm`）。
@@ -3409,7 +3611,7 @@ final class AppModel: ObservableObject {
         desiredEffort = nil
         desiredProjectID = nil
         projectStore.mutate { $0.denial = nil; $0.access.reset() }
-        AppLog.info("已绑定会话 \(session.id) \(session.displayTitle) \(session.workdir)")
+        AppLog.info("已绑定会话 \(session.id) \(LogPrivacy.path(session.workdir)) 标题", content: session.displayTitle)
         claimPendingRequests()
         #if DEBUG
         scheduleAutoTalkIfNeeded()
@@ -3422,7 +3624,7 @@ final class AppModel: ObservableObject {
         guard let line = renderer.line(for: event) else { return }
         // 每条都记一行。日志噪不噪是次要的 —— 会话页上滚过去的东西，
         // 事后只能从这里回看（ws-client 那边是直接打在终端上的）。
-        AppLog.info("transcript #\(event.seq) \(event.kind) \(line.toolName) \(TerminalRenderer.short(line.text, limit: 60))")
+        AppLog.info("transcript #\(event.seq) \(event.kind) \(line.toolName)", content: line.text, limit: 60)
         if let target = line.replaces,
            let index = items.firstIndex(where: { $0.id == "line-\(target)" }) {
             // 文件改动顶替掉它那一行「· Edit 路径」，位置不变（见 `TerminalLine.replaces`）。

@@ -37,6 +37,7 @@ struct SessionListView: View {
             ConnectionBanner(
                 status: model.connection,
                 gatewayURL: model.settings.gatewayURL,
+                failure: model.connectionFailure,
                 selfInflicted: model.gatewayBannerNote
             )
             NotificationPermissionBanner(authorized: model.alerts.authorized)
@@ -44,6 +45,11 @@ struct SessionListView: View {
             // 英文要手机本机语音（2026-11-28）：列表页也挂，切了语言回到列表就看得到。
             LanguageSpeechBanner(message: model.languageSpeechNotice, canEnable: model.canEnableClientSpeech,
                                  onEnable: { model.enableClientSpeechForLanguage() })
+            // Mac 没配云端语音（2026-11-30）：橙色提示，iPhone 上能开本机语音就带按钮，可以收起。
+            LanguageSpeechBanner(message: model.cloudSpeechNotice, canEnable: model.canEnableClientSpeechForCloud,
+                                 onEnable: { model.enableClientSpeechForCloudNotice() },
+                                 icon: "speaker.slash", lineLimit: 6,
+                                 onDismiss: { model.dismissCloudSpeechNotice() })
             list
         }
         .navigationTitle("会话")
@@ -357,7 +363,9 @@ struct SessionListView: View {
     private var statusBar: some View {
         HStack(spacing: Theme.Space.s) {
             StatusDot(tone: model.connection == .connected ? .ok : .waiting, size: 7)
-            Text(model.connection.label).font(.caption).foregroundStyle(.secondary)
+            // 重连倒计时和次数只在「诊断信息」打开时写（2026-11-30）。
+            Text(settings.showDiagnostics ? model.connection.diagnosticLabel : model.connection.label)
+                .font(.caption).foregroundStyle(.secondary)
             if let error = model.serverError {
                 Text("· \(error)").font(.caption).foregroundStyle(StatusTone.error.color).lineLimit(1)
             }
@@ -462,7 +470,7 @@ private struct NewSessionForm: View {
                     } header: {
                         Text("项目目录")
                     } footer: {
-                        Text("会话固定一个目录，受 task-server 的 ALLOWED_DIRS 约束。")
+                        Text("会话固定在这一个目录里，目录要在 Mac 允许的文件夹里。")
                     }
                 }
                 // 选 AI 接口（2026-11-05）：只列 Mac 上填好了 Key 的。只有 Claude 一家时不出来。

@@ -4,3 +4,7 @@
 // 是一串 10 位字母数字。填完直接编，不用在 Xcode 的 Signing 面板里选 Team。
 // 只有 iOS 真机构建需要它；模拟器和 macOS 不需要。
 DEVELOPMENT_TEAM =
+
+// iPhone App 的 bundle id。必须换成你自己的（全球唯一，默认那个注册在维护者名下），
+// 比如 com.yourname.ahoy.ios。只影响 iOS 真机构建。
+AHOY_IOS_BUNDLE_ID =

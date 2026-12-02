@@ -105,10 +105,20 @@ enum TaskServerRestart {
         return String(localized: "现在有 \(count) 个任务没做完。重启任务服务会把它们打断（记成「因服务重启中断」），需要的话之后再派一次。")
     }
 
-    /// 重启结果给人看的那句话。
-    static func outcome(exitCode: Int32) -> String {
-        exitCode == 0
-            ? String(localized: "任务服务已重启")
-            : String(localized: "重启任务服务失败（退出码 \(exitCode)），日志在 ~/Library/Logs/speech2agent/")
+    /// 重启成功时接在「任务服务」那一行后面的那句话。没成功是 nil（那时看 `problem`）。
+    static func outcome(exitCode: Int32) -> String? {
+        exitCode == 0 ? String(localized: "任务服务已重启") : nil
+    }
+
+    /// 重启没成：一句人话 +「打开日志」；退出码和脚本输出只在「诊断信息」里（2026-11-30）。
+    static func problem(exitCode: Int32, detail: String? = nil) -> ConsoleProblem? {
+        guard exitCode != 0 else { return nil }
+        return ConsoleProblem.scriptFailed(
+            plain: String(localized: "任务服务没能重启。稍后再试一次，还不行就看看日志。"),
+            exitText: String(localized: "退出码 \(String(exitCode))"),
+            exitCode: exitCode,
+            detail: detail,
+            log: .taskServer
+        )
     }
 }

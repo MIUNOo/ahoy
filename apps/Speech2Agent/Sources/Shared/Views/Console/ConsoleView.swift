@@ -109,9 +109,7 @@ struct ConsoleView: View {
                 Text(cost).font(.callout).foregroundStyle(.secondary)
             }
             if let failure = model.console.failure {
-                Label(failure, systemImage: "xmark.octagon.fill")
-                    .font(.callout).foregroundStyle(.red)
-                    .fixedSize(horizontal: false, vertical: true)
+                ConsoleProblemLabel(problem: failure, font: .callout)
             }
         }
         .padding(Theme.Space.xl)
@@ -178,15 +176,18 @@ struct ConsoleView: View {
                         .disabled(model.irohBusy)
                 }
             }
-            Divider()
             // 逐条列，不按设备去重：一台设备可以同时开好几条连接。
-            Section("连接明细") {
-                if let status = model.gatewayStatus, !status.clients.isEmpty {
-                    ForEach(status.clients) { row in
-                        Text("\(platformLabel(row)) \(row.peer)　连了 \(ConsoleText.duration(seconds: row.connectedSeconds))")
+            // 2026-11-29：地址和端口是排查用的，设置里开了「诊断信息」才列（`AppSettings.showDiagnostics`）。
+            if settings.showDiagnostics {
+                Divider()
+                Section("连接明细") {
+                    if let status = model.gatewayStatus, !status.clients.isEmpty {
+                        ForEach(status.clients) { row in
+                            Text("\(platformLabel(row)) \(row.peer)　连了 \(ConsoleText.duration(seconds: row.connectedSeconds))")
+                        }
+                    } else {
+                        Text("没有连接")
                     }
-                } else {
-                    Text("没有连接")
                 }
             }
         } label: {
@@ -196,7 +197,7 @@ struct ConsoleView: View {
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
         .fixedSize()
-        .help("更多：重启、AI 接口、远程连接、连接明细")
+        .help(settings.showDiagnostics ? Text("更多：重启、AI 接口、远程连接、连接明细") : Text("更多：重启、AI 接口、远程连接"))
     }
 
     private var gatewayTone: StatusTone {
@@ -276,13 +277,20 @@ struct ConsoleView: View {
         VStack(alignment: .leading, spacing: Theme.Space.m) {
             sectionTitle(String(localized: "服务状态"))
             serviceRow(String(localized: "任务服务"), taskServerHealth)
+            // 重启任务服务没成（2026-11-30）：就挂在这一行下面，带「打开日志」。
+            if let problem = model.taskServerRestartProblem {
+                ConsoleProblemLabel(problem: problem, font: .caption)
+                    .padding(.leading, Self.labelWidth + Theme.Space.m)
+            }
             serviceRow(
                 String(localized: "语音识别"),
-                ServiceHealth.asr(model.gatewayStatus?.asr, gateway: model.console.switchState)
+                ServiceHealth.asr(model.gatewayStatus?.asr, gateway: model.console.switchState,
+                                  cloudSpeech: model.gatewayStatus?.cloudSpeech)
             )
             serviceRow(
                 String(localized: "语音合成"),
-                ServiceHealth.tts(model.gatewayStatus?.tts, gateway: model.console.switchState)
+                ServiceHealth.tts(model.gatewayStatus?.tts, gateway: model.console.switchState,
+                                  cloudSpeech: model.gatewayStatus?.cloudSpeech)
             )
             serviceRow(
                 String(localized: "今日花费"),
@@ -367,6 +375,47 @@ struct ConsoleView: View {
     private func hidePairing(_ event: PairingCodeGuard.Event) {
         guard pairing != nil, !PairingCodeGuard.keepsShowing(after: event) else { return }
         pairing = nil
+    }
+}
+/// 控制台上一条「没办成」（`ConsoleProblem`，2026-11-30）：红字一句人话，旁边「打开日志」在 Finder 里
+/// 指出那份日志（文件还没有就打开日志文件夹）。退出码和脚本输出只在「诊断信息」打开时接在下面。
+struct ConsoleProblemLabel: View {
+    let problem: ConsoleProblem
+    var font: Font = .callout
+    @EnvironmentObject private var settings: AppSettings
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Theme.Space.xxs) {
+            HStack(alignment: .firstTextBaseline, spacing: Theme.Space.m) {
+                Label(problem.text, systemImage: "xmark.octagon.fill")
+                    .foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: Theme.Space.s)
+                Button("打开日志") { reveal() }
+                    .buttonStyle(.link)
+                    .fixedSize()
+            }
+            if settings.showDiagnostics, let detail = problem.diagnostic {
+                Text(detail)
+                    .font(.caption.monospaced())
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .font(font)
+    }
+
+    private func reveal() {
+        let home = URL(fileURLWithPath: NSHomeDirectory())
+        let target = problem.log.url(home: home)
+        let folder = ConsoleProblem.Log.folder.url(home: home)
+        if FileManager.default.fileExists(atPath: target.path), problem.log.fileName != nil {
+            NSWorkspace.shared.activateFileViewerSelecting([target])
+        } else {
+            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            NSWorkspace.shared.open(folder)
+        }
     }
 }
 #endif

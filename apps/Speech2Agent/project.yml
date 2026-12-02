@@ -234,7 +234,7 @@ targets:
     settings:
       base:
         # 2026-11-28 从 com.speech2agent.ios 换来（老 id 注册在别的 Team 下，新账号用不了）。
-        PRODUCT_BUNDLE_IDENTIFIER: io.github.miunoo.ahoy.ios
+        PRODUCT_BUNDLE_IDENTIFIER: $(AHOY_IOS_BUNDLE_ID)
         # 产物同样叫 Ahoy.app（2026-11-28）；模块名保持原来的 Speech2Agent_iOS 不变。
         PRODUCT_NAME: Ahoy
         PRODUCT_MODULE_NAME: Speech2Agent_iOS

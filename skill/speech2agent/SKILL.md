@@ -19,7 +19,7 @@ description: Use when the user wants to connect their phone to this project ("�
 ~/Projects/speech2agent/scripts/phone.sh on
 ```
 
-**必须在用户的项目目录下运行**，不要 `cd` 到 Speech2agent 去。脚本会把
+**必须在用户的项目目录下运行**，不要 `cd` 到 Ahoy 的仓库去。脚本会把
 **调用时的当前目录**设成 agent 的工作目录 —— 这正是「接到这个项目上」的含义。
 
 脚本是幂等的：已经在跑的服务不会被重启，只会把项目指向切过来。所以用户从

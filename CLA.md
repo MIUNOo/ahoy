@@ -1,4 +1,4 @@
-# Speech2agent Individual Contributor License Agreement
+# Ahoy Individual Contributor License Agreement
 
 Version 1.0 (2026-10-18)
 
@@ -41,7 +41,7 @@ management of such entity, whether by contract or otherwise, or (ii)
 ownership of fifty percent (50%) or more of the outstanding shares, or (iii)
 beneficial ownership of such entity.
 
-"Maintainer" means the copyright holder of the Speech2agent project named in
+"Maintainer" means the copyright holder of the Ahoy project named in
 the project's `NOTICE` file, and any successor or assignee of that person's
 rights in the project.
 

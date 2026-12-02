@@ -1,4 +1,4 @@
-# Speech2Agent App
+# Ahoy 的 App 工程（Xcode 工程 / scheme 名 `Speech2Agent`）
 
 iPhone 和 Mac 两个 App：会话列表、终端式 transcript（含文件 diff）、内联权限按钮、
 按住说话；iPhone 上另有 CallKit「通话派活」和回拨来电；Mac 上主窗口首页是网关控制台。
@@ -32,8 +32,8 @@ Team ID 在 Xcode → Settings → Accounts 里看。**不要**在 Xcode 的 Sig
 模拟器和 Mac 编译不需要这一步。免费 Apple ID 的真机签名 **7 天过期**，到期在 Xcode 里再 Run 一次。
 
 **Mac target 不开沙盒、不开 Hardened Runtime**：控制台要用 `Process()` 跑
-`scripts/gatewayctl.sh`、Tailscale CLI 和读 `.env`。将来为上架改这两项之前，先看
-`docs/2026-09-16-Mac控制台方案.md`。
+`scripts/gatewayctl.sh`、Tailscale CLI 和读 `.env`。将来为上架改这两项之前，先把这三件事
+换成沙盒里能做的办法。
 
 ## 两个 scheme
 
@@ -44,7 +44,7 @@ Team ID 在 Xcode → Settings → Accounts 里看。**不要**在 Xcode 的 Sig
 
 ```sh
 export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer   # xcode-select 可能指着 CommandLineTools
-xcodebuild -scheme Speech2Agent     -destination 'platform=macOS' clean test       # 2026-10-12：486 个全过
+xcodebuild -scheme Speech2Agent     -destination 'platform=macOS' clean test
 xcodebuild -scheme Speech2Agent-iOS -destination 'generic/platform=iOS Simulator' build
 xcodebuild -scheme Speech2Agent-iOS -destination 'generic/platform=iOS' build      # 真机签名构建，要先有 Local.xcconfig
 ```
@@ -53,8 +53,7 @@ xcodebuild -scheme Speech2Agent-iOS -destination 'generic/platform=iOS' build   
 
 - **模拟器没有能用的麦克风**（输入 0Hz，`AVCaptureSession` 也起不来）、**没有 CallKit 来电 UI**
   （报来电一秒多就被 SpringBoard 掐掉）、**没有蓝牙**。所以通话派活、回拨接听后通话里出声、
-  耳机路由、采集自愈这些**只能在 iPhone 真机上验**，各轮的真机步骤写在
-  `docs/2026-09-28-持续通话与花费门控.md` 对应实施记录的「真机怎么验」里。
+  耳机路由、采集自愈这些**只能在 iPhone 真机上验**。
 - Mac 上没有「通话派活」（只有按住说话），侧栏有「控制台」「会话」两项。
 - Mac 每次重新编一次 ad-hoc 签名，麦克风授权可能要重新弹。
 - 下面那些 DEBUG 启动参数就是为了在没有手指、没有麦克风的场景（模拟器、CLI 验收）里把路走通。
@@ -82,8 +81,11 @@ Mac：`open <产物>/Ahoy.app --args -autoOpenSession <会话id>`；模拟器：
 ## 日志与诊断
 
 - App 日志：`~/Library/Logs/speech2agent/app.log`（iPhone 上在 App 容器的 `Library/Logs/speech2agent/app.log`，用 Xcode 的「Download Container」取）。
-  本地时间、没有日期。设置页底部显示路径。
+  本地时间、没有日期。超过 5 MB 换新文件，上一份留作 `app.log.1`。设置里打开「诊断信息」才显示路径。
+  Release 构建不记对话内容（说的话、念的稿子、transcript、会话标题只记长度），文件夹只记最后一段、
+  网关地址只记「局域网 / Tailscale / 本机」；Debug 构建记原文。带用户内容的日志一律走
+  `AppLog.info(_:content:)`（规矩在 `Protocol/LogPrivacy` 那段）。
 - 主线程卡顿：`MainThreadWatchdog` 2 秒没心跳就记「主线程卡住了」，带上卡住前最后一个记号；
   所有构建都开着。
 - 通话内发声自检：设置页最下面两个默认关的调试开关（`CallSelfTest*`），只播三段正弦波验通话里
-  哪条播放路径出声，判读看日志里「[通话自检]」那一行。去留待定，见治理文档。
+  哪条播放路径出声，判读看日志里「[通话自检]」那一行。去留待定。

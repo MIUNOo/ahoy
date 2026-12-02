@@ -1,316 +1,709 @@
-# Speech2agent
+<p align="center">
+  <img src="assets/icon/ahoy-icon-macos-1024.png" alt="Ahoy app icon" width="128" height="128">
+</p>
 
-在 iPhone 上用嘴给 Mac 上的 Claude Code 派活，干完了它用语音汇报，必要时打电话回来。
+<h1 align="center">Ahoy</h1>
 
-- 在 App 里点进一个会话，**打个电话**（CallKit 系统电话，锁屏、贴耳、戴耳机都不断）
-  或者**按住说话**，一句话把活派出去；
-- Mac 上的 Claude Code 在后台干，手机屏幕上是终端式的实时记录：它读了什么、跑了什么命令、
-  改了哪些文件（带 diff）；
-- 要动危险操作时它停下来等你批准——屏幕按钮或拨号键 1 / 2，**不靠听懂「可以」两个字**；
-- 干完了：通话里当场念汇报；没在通话里就 CallKit 来电回拨你，接起来听。
+<p align="center"><em>Ahoy! Your agent is calling you.</em></p>
 
-> 当前状态（2026-10-12）：原生 App（iPhone + Mac）+ Mac 网关这条链路是主力，功能到达
-> 一个完整节点。现状总账、能力清单和统一待办表在
-> [治理文档的「2026-10-12 阶段性节点」](docs/2026-08-31-原生App重构方案.md#2026-10-12-阶段性节点)。
-> 最早的 Zoiper + Asterisk 电话入口已停用，见文末「旧的 SIP 电话入口」。
+<p align="center">
+  <a href="https://github.com/MIUNOo/ahoy/actions/workflows/tests.yml"><img src="https://github.com/MIUNOo/ahoy/actions/workflows/tests.yml/badge.svg" alt="Tests"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0--only-blue" alt="License: AGPL-3.0-only"></a>
+</p>
 
-## 它是怎么搭起来的
+<p align="center">English · <a href="README.zh-CN.md">简体中文</a></p>
 
+Ahoy lets you talk to a coding agent on your Mac from your iPhone. You hold a
+button and say what you want, or start a call and keep talking. Claude Code or
+Codex does the work in a project folder on the Mac, asks you before risky steps,
+and calls you back with a short spoken report when it is done. It is meant for
+developers who want to keep an agent busy while they are away from the keyboard:
+walking, cooking, commuting.
+
+Everything runs on your own Mac. There is no hosted service, no account to
+create, and no App Store build: you build both apps yourself.
+
+<!--
+  SCREENSHOTS / DEMO GIF GO HERE.
+  Planned: iPhone session page during a task, an approval request, the Mac console home,
+  the project picker, and a short GIF of hold-to-talk followed by the spoken callback.
+-->
+
+> **Status.** Ahoy is early software, built by one person for their own use. It
+> works day to day on the author's Mac and iPhone, but setup is manual, rough
+> edges remain, and the protocol, settings and file layout will change without
+> notice. The app text and voice support Chinese and English; the code comments
+> and logs are in Chinese.
+
+## Contents
+
+- [What you can do with it](#what-you-can-do-with-it)
+- [How it works](#how-it-works)
+- [Requirements](#requirements)
+- [Quick start](#quick-start)
+- [Using it day to day](#using-it-day-to-day)
+- [Remote access](#remote-access)
+- [AI providers](#ai-providers)
+- [Language support](#language-support)
+- [Security model](#security-model)
+- [Operations](#operations)
+- [Troubleshooting](#troubleshooting)
+- [Running the tests](#running-the-tests)
+- [Repository layout](#repository-layout)
+- [Contributing](#contributing)
+- [License](#license)
+- [Acknowledgements](#acknowledgements)
+
+## What you can do with it
+
+**Talk to the agent**
+
+- Hold to talk: press, speak, release to send. Works on the iPhone and the Mac.
+- Continuous call on the iPhone: start a system phone call (CallKit) with your
+  Mac and keep talking. It keeps working on the lock screen, at your ear and
+  with headphones. The microphone is gated while the agent speaks or works, so
+  its own voice is not taken as a command.
+- Hold to interrupt: while the agent works, press and hold to stop it and give
+  a new instruction in the same session.
+- Send images with your next sentence: from the photo library or camera on the
+  iPhone, by drag and drop or paste on the Mac. The agent can send images back.
+
+**Stay in control**
+
+- Approvals: before any step that is not on the safe list, the agent stops and
+  asks. You answer with on-screen buttons, or with keys 1 (approve) and 2 (deny)
+  during a call. Spoken words never count as approval. Denying stops the task.
+- Auto-approve per session when you trust what it is doing. A short list of
+  red-line operations is still refused.
+- Allowed folders: the agent works only in folders you added on the Mac. The
+  phone can ask for a new folder, but only a click on the Mac grants it.
+
+**Get results back**
+
+- Callbacks: when a task finishes or needs you, the report is spoken right away
+  if you are in a call. Otherwise the iPhone rings with a CallKit call and reads
+  the report when you answer. If the app is not running, an optional
+  [Bark](https://github.com/Finb/Bark) push notification wakes you instead.
+- A live transcript of what the agent reads, runs and changes, with Markdown
+  rendering, clickable links, and per-file diffs you can open full screen.
+- A session list with generated titles, unread and waiting-for-you dots, pin,
+  archive and restore.
+
+**Choose the brains**
+
+- Claude Code with your local login (the default), Codex with your local login,
+  or third-party models that speak the Anthropic API, run through Claude Code.
+  One-click "Connect" for the Claude and Codex logins.
+- Pick the model and reasoning effort per session, and change them mid-session.
+- A project picker for new sessions, built from your recent Claude Code and
+  Codex projects, git repositories in your allowed folders, and favorites.
+
+**Speech where you want it**
+
+- On the iPhone, speech recognition and synthesis run on the device by default
+  (recognition needs iOS 26). Nothing is billed.
+- Optional cloud speech through Volcengine (Doubao), with a per-day spending cap
+  and silence gating so idle calls cost nothing.
+- Chinese and English, for both the interface and the voice.
+
+## How it works
+
+```mermaid
+flowchart LR
+  subgraph phone["iPhone"]
+    ios["Ahoy app<br/>on-device speech"]
+  end
+  subgraph mac["Your Mac"]
+    macapp["Ahoy app<br/>console + sessions"]
+    gw["voice_gateway<br/>WebSocket :8092"]
+    ts["task_server<br/>HTTP 127.0.0.1:8091"]
+    agent["claude or codex CLI<br/>in an allowed folder"]
+    bridge["IrohBridge<br/>(optional)"]
+  end
+  volc["Volcengine speech<br/>(optional)"]
+  bark["Bark push<br/>(optional)"]
+
+  ios -- "LAN or Tailscale" --> gw
+  ios -. "iroh tunnel" .-> bridge
+  bridge --> gw
+  macapp -- "ws://127.0.0.1:8092" --> gw
+  macapp -- "console endpoints" --> ts
+  gw -- "REST + SSE" --> ts
+  ts --> agent
+  gw -.-> volc
+  gw -.-> bark
 ```
-  iPhone App（iOS 17+）                          Mac App（macOS 14+）
-  会话列表 / 会话页 / 通话派活 / 按住说话        主窗口首页 = 控制台；「会话」同 iPhone
-        │ ws://<Mac 的 MagicDNS 名>:8092                 │ ws://127.0.0.1:8092
-        │ 走 Tailscale ── 免费                           │ 控制台开关 → scripts/gatewayctl.sh
-        └──────────────────┬─────────────────────────────┘
-                           ▼
-  WS 网关   python -m voice_gateway.ws_server   :8092   launchd: com.speech2agent.wsgateway
-    · token 鉴权 · 会话绑定 · transcript / 权限请求 / diff 转推
-    · 持续通话的 VAD 门控（Mac 上判断有人声才开 ASR）· 按住说话 · 拨号键 · 播报优先级
-    · iPhone 26+ 默认在手机上识别（SpeechAnalyzer），只送字，网关不开火山 ASR
-    · iPhone 默认在手机上合成播报（系统语音，可选手机直连火山），网关只送字，不调火山 TTS
-    · 豆包 ASR 2.0 / TTS 2.0 ───────── wss ─────────►  火山引擎（这一段计费）
-    · TTS 固定句缓存 · 每日花费上限 · 回拨分发（WS 直推 → Bark）
-                           │ HTTP 127.0.0.1:8091（REST + SSE）
-                           ▼
-  task-server   python -m task_server   :8091   launchd: com.speech2agent.taskserver
-    · SQLite：会话 / 任务 / transcript / 文件 diff
-    · Claude Agent SDK 驱动本机登录过的 claude；can_use_tool 回调 = 权限按钮
-```
 
-几个值得知道的设计点：
+- **The apps** (`apps/Speech2Agent`) are one SwiftUI codebase for iOS and macOS.
+  The iPhone app is the remote: sessions, transcript, approvals, calls. The Mac
+  app shows the same sessions and is also the control console: it starts and
+  stops the gateway, shows the pairing code, and manages AI providers, allowed
+  folders and remote access.
+- **The voice gateway** (`voice_gateway`) is the only thing the phone talks to.
+  It checks the token, binds each connection to a session, turns speech into
+  instructions and keypad presses into decisions, decides who may speak when,
+  and dispatches callbacks.
+- **The task server** (`task_server`) listens on localhost only. It stores
+  sessions, transcripts and diffs in SQLite, starts the agent through the Claude
+  Agent SDK or `codex app-server`, enforces the folder and tool policy, and
+  turns each permission request into a button on your phone.
+- **One session is one agent conversation** in one project folder. Every new
+  sentence continues the same conversation, so "that file you just changed"
+  means what you expect.
+- Both services run as user LaunchAgents, so they keep running after you close
+  the Mac app, and callbacks still arrive.
 
-- **一个会话 = 一条 Claude 对话。** 同一会话里的每句话都是这条对话的下一轮（SDK `resume`），
-  「刚才那个文件」这种指代是成立的。会话固定一个项目目录。
-- **钱只花在 Mac → 火山这一段。** 手机到 Mac 走 Tailscale 不要钱，所以通话里手机一直往 Mac
-  送麦克风，Mac 用 silero VAD 判断有人声才开一条 ASR 请求。没人说话时 ASR 请求根本不存在——
-  这条是被一次事故逼出来的：早先保活静音空转一夜烧光了 1.0 的终身试用额度。
-  iPhone 上（iOS 26+）默认连这一段都省了：手机自己识别、只把字送给 Mac，门控和半双工照旧在网关上判；
-  用不了时自动退回火山（`docs/2026-10-20-手机本机识别.md`）。播报同理：网关只把要念的字发给手机，手机用系统语音
-  （免费、离线）或用户自己的火山 key 合成；话筒优先级、撤回、半双工这些照旧在网关上判（`docs/2026-10-21-手机本机播报.md`）。
-- **权限是结构化的。** SDK 把工具名和完整入参交到回调手上，进程阻塞在那次调用上等你答；
-  批的就是那一次调用，同一进程从阻塞点继续。**拒绝即终止**：任务当场停，等你说新指令。
-- **网关常驻，App 只是遥控器。** 网关由 launchd 托管，关 App 窗口不影响回拨；要它停，
-  在 Mac 控制台拨开关——关了就一直关到你再打开（跨重启）。
+Where speech runs:
 
-## 安装与首次配置
+| | Recognition | Synthesis |
+|---|---|---|
+| iPhone, iOS 26 or later | On the phone (Apple SpeechAnalyzer). Only text goes to the Mac. | On the phone (system voices, free and offline). Optionally Volcengine, called directly from the phone with your own key. |
+| iPhone, iOS 17.5 to 25 | Volcengine, through the gateway on the Mac. The phone streams audio. | On the phone, as above. |
+| Mac app | Volcengine, through the gateway. | Volcengine, through the gateway. |
 
-### 需要的东西
+If on-device recognition is unavailable or fails, the app falls back to
+Volcengine and says why in its settings.
 
-| 东西 | 用途 |
+Volcengine is optional. Without its credentials the gateway still starts and
+works: an iPhone with on-device recognition and on-device speech has full
+voice, and everything marked "through the gateway" above is text only.
+Transcripts, approvals and reports still appear on screen, and the app says
+once, the first time voice is needed, that cloud speech is not set up.
+
+## Requirements
+
+| What | Notes |
 |---|---|
-| Mac（Apple Silicon 已验证），插电、不睡眠 | 跑网关和 task-server，也是 agent 干活的地方 |
-| Python 3.11+（本机用 3.12） | 两个 Python 包一个 venv |
-| Xcode + [XcodeGen](https://github.com/yonaskolb/XcodeGen)（`brew install xcodegen`） | 编 iPhone / Mac App |
-| 免费 Apple ID | iPhone 真机安装（7 天过期，见下） |
-| [Tailscale](https://tailscale.com)，Mac 装 App 版（`/Applications/Tailscale.app`），手机也登进同一个 tailnet | 手机在外面也能连回 Mac；配对码靠它拿 Mac 的 MagicDNS 名。**可选**：不装的话，装上「远程服务」（`./scripts/install-launchagents.sh iroh`，见 `docs/2026-10-30-远程连接iroh.md`）也能在外面连 |
-| 火山引擎账号，开通**豆包流式语音识别 2.0（小时版）**和**豆包语音合成 2.0** | ASR / TTS |
-| Claude Code（订阅账号） | task-server 用本机的 `claude` 干活。装在哪都行（Homebrew、npm、官方安装脚本、Claude 桌面版自带的），task-server 自己找；没登录就在 Mac 控制台「…」›「AI 接口」里点「连接」 |
+| A Mac that stays on | Runs the gateway, the task server and the agent. macOS 14 or later for the Mac app. Developed and tested on Apple Silicon. Plugged in and set not to sleep, or the phone loses it. |
+| Xcode 26 or later | Builds both apps. The code uses the iOS 26 and macOS 26 SDKs. |
+| Python 3.11 or later | One virtual environment in the repository for both services. |
+| An agent | Claude Code (`claude`) signed in with your account, or the Codex CLI (`codex`) signed in. To use a third-party model you still need Claude Code installed, plus that provider's API key. |
+| iPhone with iOS 17.5 or later | iOS 26 or later for on-device recognition. On older iOS, voice input needs Volcengine. |
+| An Apple ID | You build and sign the iPhone app with your own Apple team. A free Apple ID works, but apps signed with a free account expire after 7 days and must be run from Xcode again. There is no App Store or TestFlight build. |
+| [XcodeGen](https://github.com/yonaskolb/XcodeGen) | Only if you change `project.yml`; not needed to follow this guide. The generated Xcode project is committed. `brew install xcodegen`. |
 
-### 1. Python 环境
+Optional:
+
+| What | For |
+|---|---|
+| [Tailscale](https://tailscale.com) (the Mac app in `/Applications`, and the iPhone app in the same tailnet) | Reaching your Mac from outside your Wi-Fi. |
+| The iroh remote service (built from `apps/IrohBridge`) | Reaching your Mac from outside without Tailscale. |
+| A Volcengine account with Doubao streaming speech recognition 2.0 and Doubao speech synthesis 2.0 enabled | Chinese cloud speech. Needed for voice in the Mac app and on iPhones older than iOS 26; without it those are text only. Billed by Volcengine. |
+| The [Bark](https://github.com/Finb/Bark) iOS app | Push notifications for callbacks while the Ahoy app is not running. |
+
+## Quick start
+
+This takes you from a clone to your first spoken exchange with an iPhone on the
+same Wi-Fi as your Mac. Each step says whether it is optional.
+
+### 1. Clone
+
+Clone the repository to a place **outside** the folders you will let the agent
+work in. The repository holds your `.env` and the `data/` directory, and an
+agent working in a parent folder could read them (see
+[Security model](#security-model)).
 
 ```bash
-python3 -m venv .venv
+git clone https://github.com/MIUNOo/ahoy.git ~/ahoy
+cd ~/ahoy
+```
+
+The Mac app looks for the repository at `~/Projects/speech2agent` by default.
+If you clone somewhere else, you will set the path in the app in step 5.
+
+### 2. Python environment
+
+```bash
+python3 -m venv .venv          # use Python 3.11 or later, e.g. python3.12 -m venv .venv
 .venv/bin/pip install -e 'voice_gateway[dev]' -e 'task_server[dev]' onnxruntime
-.venv/bin/python -m pytest -q        # 地基验掉：2026-10-12 是 1581 passed / 1 skipped
 ```
 
-VAD 实际只用 silero 的 ONNX 模型 + onnxruntime；`silero-vad` 包会顺带装上 torch
-（两个多 GB）。嫌大可以照 `voice_gateway/src/voice_gateway/vad.py` 文件头的说法
-`--no-deps` 装它。
+The LaunchAgents run `.venv/bin/python` from the repository, so keep the
+environment at `.venv`.
 
-### 2. `.env`
+This also pulls in PyTorch (a few GB) as a dependency of `silero-vad`, although
+the gateway only uses the ONNX model file inside that package. To skip PyTorch,
+install `silero-vad` without its dependencies and the rest explicitly, the way
+[the CI workflow](.github/workflows/tests.yml) does.
+
+### 3. Configure `.env`
 
 ```bash
-cp .env.example .env     # .env 不进仓库
+cp .env.example .env
+chmod 600 .env
+python3 -c 'import secrets; print(secrets.token_urlsafe(32))'   # prints a token for WS_AUTH_TOKEN
 ```
 
-`.env.example` 每一项都有注释。App 这条链路真正要填 / 要看的是这些：
+Open `.env` and set at least these keys. Every key in `.env.example` has a
+comment (in Chinese).
 
-| 键 | 含义 |
+| Key | Set it to |
 |---|---|
-| `VOLC_APP_ID` / `VOLC_ACCESS_TOKEN` | 火山控制台里应用的 App ID 和 Access Token。**只写进 `.env`，别贴到任何地方** |
-| `VOLC_TTS_VOICE_TYPE` | 音色，必须是 2.0 音色（`*_uranus_bigtts` 等），默认 `zh_female_xiaohe_uranus_bigtts`。资源 id 按音色自动选，1.0 音色会撞上已用完的老额度 |
-| `WS_HOST` / `WS_PORT` | 网关监听地址，端口 8092。手机要连就不能只绑回环：要么填 `tailscale ip -4` 的地址，要么不写（代码默认 `0.0.0.0`）——**绑非回环地址时必须设 `WS_AUTH_TOKEN`**，否则网关拒绝启动 |
-| `WS_AUTH_TOKEN` | App 握手用的令牌，配对码里会带上它。生成：`python3 -c 'import secrets; print(secrets.token_urlsafe(32))'` |
-| `ALLOWED_DIRS` | agent 只能在这些目录下干活，`;` 分隔。指向你的项目目录 |
-| `CLAUDE_BIN` / `CODEX_BIN` | **不用填**：task-server 会自己找 `claude` / `codex`（见 `.env.example` 的注释）。只有想钉死某一个时才写绝对路径 |
-| `TASK_MODEL` | 钉死模型（默认 `opus`），免得跟着终端里的临时默认漂移 |
-| `ASR_DAILY_SECONDS_CAP` / `TTS_DAILY_CHARS_CAP` | 每日花费上限，默认 3600 秒（≈ ¥4.5）/ 20000 字（≈ ¥10），0 = 不设 |
-| `BARK_URL` / `BARK_KEY` | 可选。App 不在线（被系统杀了）时用 Bark 推通知兜底；不配的话 App 离线期间的汇报只能等 App 下次连上 |
+| `WS_HOST` | `0.0.0.0`, so the phone can reach the gateway. The example file binds to `127.0.0.1`, which only the Mac app can use. |
+| `WS_AUTH_TOKEN` | The token you just generated. The gateway refuses to start on a non-loopback address without one. It goes into the pairing code; treat it like a password. |
+| `ALLOWED_DIRS` | Folders the agent may work in, separated by `;`, for example `/Users/yourname/Projects`. You can also leave it empty and add folders in the Mac app later; until there is at least one, no session can start. |
 
-注意 `VOLC_ASR_WS_URL` / `VOLC_TTS_WS_URL` / `VOLC_ASR_CLUSTER` / `VOLC_TTS_CLUSTER`
-是**死配置**：代码里一处都没用（端点和资源 id 是 `asr.py` / `tts.py` 里的常量），
-排查时别被它们带偏。`ARI_*` / `SIP_*` / `AUDIOSOCKET_*` / `ALLOWED_CALLER_IDS` /
-`VOICE_PIN` 只给已停用的 SIP 链路用。
+Optional keys you may want now or later:
 
-### 3. 交给 launchd
+| Key | Meaning |
+|---|---|
+| `VOLC_APP_ID`, `VOLC_ACCESS_TOKEN` | Your Volcengine app ID and access token, for cloud speech (Chinese) on the Mac. Leave both empty if you do not use Volcengine: the gateway starts normally, and an iPhone with on-device recognition and speech does not need them. Without them, the Mac app and iPhones older than iOS 26 get text only. Setting only one counts as not set; the gateway log names the missing one. Do not use a placeholder value, or the gateway will try to reach Volcengine with it. |
+| `VOLC_TTS_VOICE_TYPE` | Volcengine voice. Must be a 2.0 voice; the default is `zh_female_xiaohe_uranus_bigtts`. |
+| `ASR_DAILY_SECONDS_CAP`, `TTS_DAILY_CHARS_CAP` | Daily Volcengine limits for the gateway. Defaults: 3600 seconds of recognition and 20000 characters of synthesis. `0` means no limit. |
+| `BARK_URL`, `BARK_KEY` | Bark server (`https://api.day.app` for the official one) and your device key. |
+| `IROH_RELAY_URL` | Your own iroh relay. Empty means the public relays run by n0. |
+| `TASK_MODEL` | Pins the model for the local Claude login (default `opus`), so sessions do not drift with your terminal defaults. |
+| `CLAUDE_BIN`, `CODEX_BIN` | Leave unset. The task server finds `claude` and `codex` in the usual install locations. Set an absolute path only to pin one. |
+
+The keys starting with `ARI_`, `SIP_` and `AUDIOSOCKET_`, plus
+`ALLOWED_CALLER_IDS` and `VOICE_PIN`, belong to the retired SIP entry point.
+`VOLC_ASR_WS_URL`, `VOLC_TTS_WS_URL`, `VOLC_ASR_CLUSTER` and `VOLC_TTS_CLUSTER`
+are not read by the current code.
+
+### 4. Start the services
 
 ```bash
 ./scripts/install-launchagents.sh ws taskserver
 ```
 
-**点名装 `ws taskserver` 两个就够了。** 不带参数会装并 `enable` 全部四个，包括已经停用的
-SIP 网关和 Asterisk。都是用户级 LaunchAgent（task-server 要用 `~/.claude` 里的登录态，
-做成 root daemon 不值当），登录即起、崩了自动重来。
+This installs two user LaunchAgents, `com.speech2agent.wsgateway` (port 8092)
+and `com.speech2agent.taskserver` (port 8091), starts them, and waits until both
+answer. They start at login and restart if they crash. Running the script
+without arguments installs the same two; the retired SIP gateway and Asterisk
+are installed only when you name them (`asterisk gateway`).
 
-两件系统设置别漏：
+For a Mac that should keep serving after a reboot, two system settings matter:
 
-- **插电时不睡眠**：`sudo pmset -c sleep 0 disksleep 0`，`pmset -g custom` 确认。Mac 睡着
-  = 服务器失联。
-- **自动登录**（LaunchAgent 登录后才加载）。开着 FileVault 时自动登录不可用：计划内重启用
-  `sudo fdesetup authrestart`，意外断电后得有人去输一次密码。
+- Do not sleep on power: `sudo pmset -c sleep 0 disksleep 0`, then check with
+  `pmset -g custom`.
+- Log in automatically (LaunchAgents start only after login). With FileVault
+  on, automatic login is not available; use `sudo fdesetup authrestart` for
+  planned restarts.
 
-### 4. 编 App
+### 5. Build and run the Mac app
 
 ```bash
-cd apps/Speech2Agent
-cp Configs/Local.xcconfig.example Configs/Local.xcconfig   # 填 DEVELOPMENT_TEAM（iOS 真机才要）
-xcodegen generate
-open Speech2Agent.xcodeproj
+open apps/Speech2Agent/Speech2Agent.xcodeproj
 ```
 
-- **Mac App**：scheme `Speech2Agent`，Run（产物叫 `Ahoy.app`）。建议拷到 `/Applications/Ahoy.app`（系统通知要这样才有权限）。
-  首次打开在设置里确认「仓库路径」（默认 `~/Projects/speech2agent`）——控制台靠它找 `scripts/gatewayctl.sh` 和 `.env`。
-- **iPhone App**：scheme `Speech2Agent-iOS`，选你的 iPhone，Run。Team 只写在
-  `Configs/Local.xcconfig`（不进仓库，**永远别提交它**），不要在 Xcode 的 Signing 面板里选。
-- **免费账号签名 7 天过期**：到期 App 打不开，插线（或无线调试）在 Xcode 里再 Run 一次即可。
-  Mac 版是 ad-hoc 签名，没有这个问题。
+In Xcode, pick the `Speech2Agent` scheme and "My Mac", then Run. The app is
+called Ahoy and is signed ad hoc, so no Apple team is needed. You can copy
+`Ahoy.app` from Xcode's Products folder to `/Applications` so you do not need
+Xcode to start it.
 
-细节（两个 scheme、模拟器的局限、DEBUG 启动参数）见 [`apps/Speech2Agent/README.md`](apps/Speech2Agent/README.md)。
+On first launch:
 
-## 日常使用
+1. If you cloned somewhere other than `~/Projects/speech2agent`, open the app's
+   settings and set **Repo path** to your clone. The console uses it to find
+   `scripts/gatewayctl.sh` and `.env`.
+2. On the console (the home page of the main window), turn the **Gateway**
+   switch on and wait for it to show running.
+3. Open **…** > **AI Providers…**. If the Claude row says you are not signed in,
+   click **Connect** and finish the login in the browser that opens. Use the
+   Codex row the same way if you prefer Codex.
+4. Open **Allowed Folders…** and add the folder that holds your projects, unless
+   you already set `ALLOWED_DIRS`. The root, your home folder itself, system
+   folders and credential folders are refused.
 
-1. **打开 Mac App**，首页就是控制台。网关开关拨到「开」，等「运行中」。「服务状态」里任务服务、
-   语音识别、语音合成应该是正常或「未知」（还没用过）。
-2. **手机配对（只做一次）**：控制台点「显示配对码」，用 iPhone **系统相机**扫，点「在
-   Speech2Agent 中打开」→ 确认。之后每次打开 App 自动连；Mac 关着时显示「Mac 端没开」，Mac
-   一开几秒内自己连上。码 2 分钟、切走或窗口失焦就自动收起——它能给 Claude Code 派活，别截图外传。
-3. **派活**：会话列表右上「新会话」（可填项目目录，留空用服务端当前项目；在 Mac 上填过别家的 Key 的话，
-   还能选这个会话用哪家 AI，见下面第 11 条），或点进已有会话。
-   底部两个按钮：
-   - **通话派活**：打一通系统电话给 Mac，之后一句接一句直接说。agent 说话时、干活时语音门
-     关着（不把回声当指令，也不为回声花钱）；没人说话、agent 也闲着 10 分钟自动挂断（设置里可调）。
-   - **按住说话**：按住才算，松手即发。嘈杂环境用它。Mac 上只有这个。
-4. **拨号键**（通话里按系统拨号盘，和屏幕上那排按钮是同一条路）：
+### 6. Build the iPhone app
 
-   | 键 | 作用 |
-   |---|---|
-   | 1 | 批准等着的那条请求 |
-   | 2 | 拒绝——**任务当场终止**，等你说新指令 |
-   | 3 | 听这个会话的进度（现查） |
-   | 5 | 开关自动批准 |
-   | 0 | 重听上一条（汇报原样回放，不花钱） |
-   | 1–4 | 有选择题挂着时，选第几个选项（只占真有的那几个） |
+1. Find your Team ID in Xcode > Settings > Accounts (a 10-character code such as
+   `ABCDE12345`), and put it in a local, untracked config file:
 
-   4 和 `*` 不接（挂断用红键）。**等批准时说出口的话不算批准**，只认按键。
-5. **自动模式**：会话页「自动」按钮（或按 5）。开着时灰区工具一律放行，红线（磁盘级操作、
-   关机、发包、白名单目录外的路径）照样拦。
-6. **打断**：agent 干活时右边按钮变橙色「按住打断」——按下停任务、停念，说新指令，同一会话接着聊。
-7. **回拨**：活干完了，在通话里就当场念；不在通话里，iPhone 弹 CallKit 来电，接起来念汇报，
-   默认念完不挂、直接转成通话（设置里可关）。正开着那个会话页看的话不响铃，文字就在眼前。
-   iOS 设置里「值班」开着，App 退后台也保持连接、能接回拨（更耗电）。
-8. **红点**：蓝点 = 没看的汇报（在前台会话页上显示过就算读过）；橙点 = 等你批准（看过不算，
-   答了才灭）。
-9. **置顶 / 归档**：会话列表左滑。归档在跑的会话会先确认并停掉任务；列表最下面「已归档的会话」里恢复。
-10. **通话中点返回回到列表 = 挂断。** 切后台、锁屏、看全屏 diff 不算。
-11. **别家的模型（2026-11-05）**：Mac 控制台「…」→「AI 接口…」填 DeepSeek / Kimi / 智谱 GLM / 通义千问 / MiniMax /
-    OpenRouter / 自定义（任何 Anthropic 兼容地址）的 Key，「保存并测试」。之后「新会话」里多一个「AI」选择器，会话建好就钉在
-    那家（列表上写着 `DeepSeek · …`），要换就再开一个。还是同一个 Claude Code agent，批准、diff、发图照旧；看不了图的那几家
-    不收图。Key 只存在这台 Mac 的登录钥匙串里，不上手机。见 [`docs/2026-11-05-多接口.md`](docs/2026-11-05-多接口.md)。
+   ```bash
+   cd apps/Speech2Agent/Configs
+   cp Local.xcconfig.example Local.xcconfig
+   # edit Local.xcconfig: DEVELOPMENT_TEAM = ABCDE12345
+   ```
 
-## 运维
+   Do not pick the team in Xcode's Signing panel; that writes it into the
+   project file. Never commit `Local.xcconfig`.
+
+2. Set your own iPhone bundle identifier. Bundle identifiers are unique across
+   Apple teams, and the default one is registered to the maintainer. Add a
+   second line to the same `Local.xcconfig`:
+
+   ```
+   AHOY_IOS_BUNDLE_ID = com.yourname.ahoy.ios
+   ```
+
+3. On the iPhone, turn on Developer Mode (Settings > Privacy & Security), and
+   connect it to the Mac.
+4. In Xcode, pick the `Speech2Agent-iOS` scheme and your iPhone, then Run. With a
+   free account, trust your developer certificate on the phone the first time
+   (Settings > General > VPN & Device Management).
+
+### 7. Pair the phone
+
+On the Mac, click **Show Pairing Code** on the console or in the Ahoy menu bar
+item. Scan it with the iPhone's **Camera** app, open the link in Ahoy, and
+confirm. Allow local network access when iOS asks. The phone remembers the Mac
+from now on and reconnects by itself.
+
+The code contains your gateway token, so do not share screenshots of it. It
+hides itself after two minutes or when the window loses focus.
+
+### 8. Say something
+
+On the iPhone, tap **New Session**, pick a project, and hold **Hold to Talk**
+while you say something like "Tell me what this project does." Release to send.
+You will see the agent's steps in the transcript, and hear a short summary when
+it finishes. The first time, the phone may need a minute to download the
+speech model.
+
+If you do not hear anything, check [Troubleshooting](#troubleshooting).
+
+## Using it day to day
+
+- **Two ways to talk.** On a session page, **Dispatch by Call** starts a call
+  with your Mac; after that you just talk, one instruction after another. The
+  call hangs up by itself after some idle minutes (adjustable in settings).
+  **Hold to Talk** is better in noisy places, and it is the only mode on the Mac.
+- **Keypad during a call.** The system keypad and the on-screen buttons do the
+  same thing:
+
+  | Key | Action |
+  |---|---|
+  | 1 | Approve the pending request |
+  | 2 | Deny it. The task stops and waits for a new instruction. |
+  | 3 | Hear the progress of this session |
+  | 5 | Toggle auto-approve |
+  | 0 | Repeat the last report |
+  | 1 to 4 | When the agent asks a multiple-choice question, pick an option |
+
+  While a request is waiting, spoken words are not taken as an answer.
+- **Interrupt.** While the agent works, the talk button turns into **Hold to
+  Interrupt**: pressing it stops the task and any speech, and you can give a
+  new instruction in the same session.
+- **Callbacks.** On the iPhone, the **On duty** setting keeps the app connected
+  in the background so callbacks can ring; it costs some battery. If the app is
+  not running, configure Bark to get a notification that opens the report.
+- **Session list.** A blue dot means an unread report; an orange dot means the
+  agent is waiting for you. Swipe to pin or archive. Archiving a running
+  session asks first and stops its task. Archived sessions are at the bottom of
+  the list.
+- **Models.** The provider is fixed when you create a session. The model and
+  effort can be changed from the session page and apply from the next sentence.
+- **Projects.** The project picker lists folders you can use and folders you
+  have used before that are not allowed yet. For those, **Request Access on the
+  Mac** shows a prompt on the Mac with **Deny**, **Allow Once** and **Add to
+  List**.
+
+## Remote access
+
+The phone needs a network path to port 8092 on the Mac. There are three, and the
+pairing code carries what each one needs.
+
+| Path | What you need | Notes |
+|---|---|---|
+| Same Wi-Fi | `WS_HOST=0.0.0.0` | The pairing code uses the Mac's `.local` name or its LAN address. Traffic is plain `ws://`. |
+| Tailscale | Tailscale's Mac app in `/Applications` with MagicDNS on, and the iPhone in the same tailnet | The pairing code uses the Mac's MagicDNS name (`your-mac.tailnet-name.ts.net`). Raw Tailscale IP addresses do not work: iOS App Transport Security blocks them. |
+| iroh | `./scripts/install-launchagents.sh iroh`, and `WS_AUTH_TOKEN` set | Builds `apps/IrohBridge` with Xcode's toolchain (the first build downloads the iroh library) and runs it as `com.speech2agent.irohbridge`. Show the pairing code again and rescan. The phone tries a direct connection first and falls back to iroh. |
+
+About iroh relays: by default the bridge uses the public relays run by n0, the
+company behind iroh. They are outside mainland China, so from there expect
+roughly 400 to 600 ms of added latency. You can run your own relay and set it
+in the console (**…** > **Remote Connection** > **Relay address…**) or in
+`IROH_RELAY_URL`. Rescan the pairing code after changing it.
+
+## AI providers
+
+A session runs on one provider, chosen when you create it.
+
+| Provider | How it runs | Sign-in |
+|---|---|---|
+| Claude (default) | Claude Code through the Claude Agent SDK | Your local `claude` login. **Connect** in the console runs `claude auth login`. |
+| DeepSeek, Kimi, Zhipu GLM, Qwen (Alibaba Cloud Model Studio, Beijing region), MiniMax, OpenRouter | Claude Code pointed at the provider's Anthropic-compatible endpoint | That provider's API key |
+| Custom | Claude Code pointed at any Anthropic-compatible URL you enter | That endpoint's key |
+| Codex | `codex app-server` | Your local `codex login` (**Connect** runs it), or an optional OpenAI API key |
+
+Keys are entered in the Mac console (**…** > **AI Providers…**), stored in your
+login Keychain, and never sent to the phone. Approvals, diffs and images work
+the same on every provider. Sessions on providers whose default model cannot
+see images do not accept images.
+
+The model list per provider comes from the provider's API where one exists,
+with a built-in list as fallback, and you can always type a model name.
+Reasoning effort is offered only where the provider documents support for it.
+
+**Adding a provider.** Any service with an Anthropic-compatible endpoint works
+through **Custom** without code changes. To add it as a named preset, add a
+`Preset` to `PRESETS` in `task_server/src/task_server/providers.py` (base URL,
+default model, small model, whether it accepts images, where to get a key). If
+it has a model-list endpoint or effort levels, add it to
+`task_server/src/task_server/models.py`. Add tests next to the existing ones in
+`task_server/tests/test_providers.py` and `test_models.py`. The Mac console
+reads the provider list from the task server, so the app needs no change.
+
+## Language support
+
+By default the app follows the system language: Chinese on Chinese systems,
+English on everything else. The **Language** setting can override it; the voice
+switches right away, the interface text on the next launch. In English, the
+gateway speaks English, understands English commands, and the agent is asked to
+report in English.
+
+English voice needs on-device recognition and synthesis on the iPhone, because
+the Volcengine path is set up for Chinese only. If an English connection is not
+using on-device speech, the gateway still works but shows a warning. The Mac
+app's voice always goes through Volcengine, so use the iPhone for English voice.
+
+A few things stay in Chinese: logs, code comments, the provider error messages
+in the Mac console's AI Providers page, the retired SIP path, and some notes the
+agent sees internally.
+
+## Security model
+
+Ahoy gives a phone the ability to make an agent run commands and change files
+on your Mac. It is designed for your own devices on networks you trust. Read
+this section before you expose it to anything else.
+
+**Who can connect.** Every connection to the gateway must present
+`WS_AUTH_TOKEN`. The gateway refuses to start on a non-loopback address without
+one. The token is in your pairing code; anyone with the code can drive your
+agent. To revoke a paired device, change the token in `.env`, restart the
+gateway, and pair again.
+
+**Transport.** The app talks to the gateway over plain `ws://`. On a LAN, the
+token and everything you say are readable by others on that network. Tailscale
+(WireGuard) and iroh (QUIC with TLS) encrypt the connection. Prefer them on any
+network you do not fully control.
+
+**What the phone can do:** create sessions in allowed folders, give
+instructions, approve or deny requests, toggle auto-approve, read transcripts,
+diffs and images, change the model, and ask for access to a folder.
+
+**What the phone cannot do:** add or remove allowed folders, approve its own
+access requests, see or change provider keys, or change provider settings.
+Those endpoints on the task server only answer requests from the Mac itself
+that carry a console token stored in `data/console_token`, and no gateway
+message is forwarded to them.
+
+**Allowed folders.** A session's folder must be inside an allowed folder,
+resolved to its real path, so `..` and symlinks do not escape. The task server
+checks it before every turn, so removing a folder takes effect on the next turn
+of existing sessions. **Allow Once** grants one new session access to one
+folder; the request expires after a few minutes if unused. Within a session, a
+hook that runs before every tool call refuses file reads and writes (Read,
+Write, Edit, MultiEdit, NotebookEdit) and shell working directories outside the
+allowed folders. Known limits:
+
+- Shell command arguments are not checked. A few read-only commands are
+  approved automatically (`cat`, `ls`, `git status`, `git diff`, `git log` and
+  similar), and the search tools (Glob, Grep) also run without asking, so the
+  agent can read files outside the allowed folders if it uses absolute paths.
+  Treat the agent as able to read anything your macOS user can read.
+- If the Ahoy repository itself is inside an allowed folder, the agent can read
+  your `.env` and `data/` without asking. Keep the clone elsewhere.
+
+**Approvals.** Tools fall into three tiers. Reading and searching, editing files
+in the allowed folders, read-only git and running tests are allowed without
+asking. Everything else (any other shell command, web fetches, git push,
+deleting files) asks you each time. Red-line operations (disk-level commands,
+shutdown and reboot, publishing packages) are refused even with auto-approve
+on. With Codex, every command and every patch asks for approval, and an
+approved command runs outside Codex's sandbox. Approval is per call: you approve
+the specific command shown, not a category.
+
+**Keys and secrets.**
+
+- Third-party provider keys live only in your login Keychain, readable by
+  `/usr/bin/security`. The task server passes them to the agent process through
+  environment variables. They are not written to `.env`, the database, logs or
+  command lines, and never reach the phone. When a third-party provider is
+  used, `ANTHROPIC_API_KEY` is cleared so a real Anthropic key in your
+  environment is not sent to that provider.
+- `.env` holds the gateway token and your Volcengine credentials in plain text.
+  Keep it at mode 600.
+- `data/` holds the SQLite database with all transcripts, the console token,
+  usage records and cached images. It is not encrypted.
+- Changes to sensitive files (`.env`, private keys, names containing `secret`,
+  `Local.xcconfig` and similar) are shown as line counts only and their content
+  is not stored. This does not stop the agent from quoting such a file in its
+  reply, or a shell command from printing it.
+
+**What leaves your Mac.** Your instructions and the files the agent reads go to
+the model provider of the session. With Volcengine, your audio or text goes to
+Volcengine. With Bark, the first part of each report goes through the Bark
+server you configured.
+
+**Trust in local software.** Any program running as your macOS user can read
+`.env` and `data/console_token` and could drive the agent or approve folder
+requests. Ahoy does not defend against software already running as you.
+
+To report a vulnerability, see [SECURITY.md](SECURITY.md).
+
+## Operations
 
 ### `scripts/gatewayctl.sh`
 
 ```bash
-scripts/gatewayctl.sh [--dry-run] [start|stop|restart|status] [sip|ws|task|all]
+scripts/gatewayctl.sh [--dry-run] [start|stop|restart|status] [sip|ws|task|iroh|all]
 
-scripts/gatewayctl.sh status ws        # WS 网关在不在
-scripts/gatewayctl.sh restart ws       # 改了网关代码 / .env 之后
-scripts/gatewayctl.sh restart task     # 改了 task-server 代码之后（会打断正在跑的任务）
-scripts/gatewayctl.sh --dry-run stop ws   # 只打印会执行什么，不真动
+scripts/gatewayctl.sh status ws        # is the gateway running?
+scripts/gatewayctl.sh restart ws       # after changing gateway code or .env
+scripts/gatewayctl.sh restart task     # after changing task server code (interrupts running tasks)
+scripts/gatewayctl.sh --dry-run stop ws  # print what would run, change nothing
 ```
 
-- 服务：`ws` = `com.speech2agent.wsgateway`（:8092），`task` = `com.speech2agent.taskserver`（:8091），
-  `sip` = 旧 SIP 网关（:8090）。**不写服务名是 `sip`**（向后兼容），`all` = sip + ws、不含 task。
-- **`stop` 跨重启保持关闭**（`launchctl disable` + `bootout`），`start` 才会重新 enable。被关着的
-  服务 `restart` 会拒绝，不替你偷偷打开。Mac 控制台的开关走的就是 `start|stop ws`；
-  「…」菜单里有「重启网关」和「重启任务服务」。
-- 常驻进程不会随拉代码换新：哪个组件改了就重启哪个，各决策记录末尾都写了「哪些常驻服务要重启」。
+- `ws` is `com.speech2agent.wsgateway` (port 8092), `task` is
+  `com.speech2agent.taskserver` (port 8091), `iroh` is the remote bridge, and
+  `sip` is the retired SIP gateway. **Without a service name the script acts on
+  `sip`**, for backward compatibility. `all` means `sip` and `ws`, not `task`.
+- `stop` keeps a service off across reboots (`launchctl disable` plus
+  `bootout`); only `start` turns it back on. `restart` refuses to start a
+  stopped service. The console's gateway switch calls `start` and `stop ws`,
+  and the **…** menu has **Restart Gateway** and **Restart Task Service**.
+- Running services do not pick up new code by themselves. After pulling,
+  restart whichever component changed.
+- To remove the LaunchAgents: `./scripts/install-launchagents.sh --uninstall`
+  (without service names it removes everything it may have installed, including
+  `iroh` and the SIP ones; you can also name a few). `--dry-run` only prints
+  which services it would install or remove.
 
-### 日志
+### Logs
 
-都在 `~/Library/Logs/speech2agent/`：
+All in `~/Library/Logs/speech2agent/`:
 
-| 文件 | 内容 |
+| File | Content |
 |---|---|
-| `com.speech2agent.wsgateway.log` | WS 网关。**时间是 UTC、只有时分秒、没有日期**，还带 ANSI 颜色码；文件不轮转（已经几十 MB），`tail` / `grep` 时注意对时区 |
-| `com.speech2agent.taskserver.log` | task-server，同上的时间格式 |
-| `app.log` | App 自己的日志，**本地时间**、也没有日期。Mac 和 iPhone 各写各机器上的一份（iPhone 那份在 App 容器里，用 Xcode 的「Download Container」取） |
+| `com.speech2agent.wsgateway.log` | The gateway. Times are UTC, time of day only, with ANSI color codes. The file is not rotated (it keeps growing; stop the gateway and delete it if it gets too big). |
+| `com.speech2agent.taskserver.log` | The task server, same format. |
+| `app.log` | The Mac app, in local time. Past 5 MB it starts a new file and keeps the previous one as `app.log.1`. The iPhone app writes its own `app.log` inside its container; get it with Xcode (Devices and Simulators, Download Container). |
 
-### 花费
+Conversation content is not logged by default: what you said, what is read
+aloud, instructions sent to the agent and session titles appear in these logs
+only as a length (`<hidden, 42 chars>`), and the app log reduces project
+folders and the gateway address to a rough form (folder name; LAN, Tailscale
+or loopback). To see the text while debugging, set `LOG_CONVERSATION=true` in
+`.env` and restart the gateway and the task server; the app logs the text only
+in a Debug build. Turn it off again afterwards.
 
-Mac 控制台「服务状态」→「今日花费」（「今日 ≈ ¥0.42 · 识别 3 分 12 秒 · 合成 1840 字」），
-到 80% 变红，到上限写「已停用，明天自动恢复」。上限改 `.env` 的 `ASR_DAILY_SECONDS_CAP` /
-`TTS_DAILY_CHARS_CAP` 后 `restart ws`。账本在 `data/usage/<日期>.<进程>.json`，固定句缓存在
-`data/tts-cache/`。金额只是按单价估的，真实账单看火山控制台。
+### Spending
 
-### 常见故障
+The console's **Service Status** shows today's estimated Volcengine spend for the
+gateway. It turns red at 80% of a cap, and paid calls stop at the cap until the
+next day. Change the caps in `.env` and restart the gateway. The usage records
+are in `data/usage/`; the amounts are estimates from unit prices, and your
+Volcengine bill is the real number. Without Volcengine credentials the gateway
+makes no paid calls and the spend stays at zero. The iPhone's direct Volcengine
+synthesis has its own daily character limit in the app's settings.
 
-| 症状 | 先查 |
+In a call that uses Volcengine recognition, the phone streams audio to the Mac
+for free, and the gateway opens a paid recognition request only while a voice
+activity detector hears speech. A silent call costs nothing.
+
+## Troubleshooting
+
+| Symptom | What to check |
 |---|---|
-| 手机连不上 | 卡片写的原因：「Mac 端没开」→ 控制台开关；「Tailscale 没开」→ 手机 / Mac 的 Tailscale；「配对已失效」→ token 变了，重新扫码。地址必须是 MagicDNS 名（`*.ts.net`），**裸 Tailscale IP 会被 iOS 的 ATS 拦掉**，网关日志里连握手记录都没有。`.env` 绑了非回环地址却没设 token 时网关根本起不来，看 `gatewayctl.sh status ws` 和网关日志 |
-| 没声音 / 只出文字 | App 上的横幅：「额度用完了」→ 火山控制台看 2.0 的额度（日志 `45000292 quota exceeded`）；`55000000 resource ID is mismatched` → 音色和资源 id 不同代，换回 2.0 音色；「今天的语音合成用量到上限了」→ 花费上限（控制台看今日花费） |
-| 录不进声音 | 会话页那行「已送出 N 帧 · 此刻 X dBFS」——帧数不涨是采集没起来，峰值一直 -90 左右是送的全是静音；网关日志搜「上行开始全 0」「持续通话上行体检」。通话刚接通那一两秒全 0 是常态，App 会自己重起采集；一直不好就挂断改用按住说话 |
-| 进会话后第一句被吞 | 网关日志里看那一句的「开请求用时秒」、备用连接握手时长、有没有「服务端没收到，整段重送」。到火山的网络慢（TLS 握手几秒）是已知现象，见待办表 |
-| App 卡住 | `app.log` 搜「主线程卡住了」，那一行带着卡住前最后在处理什么（`MainThreadWatchdog`）。iPhone 上被系统杀掉的话设备里会有 `0x8BADF00D` 崩溃报告 |
-| 任务服务的行为没变 | task-server 是旧进程：控制台会提示，`gatewayctl.sh restart task` |
+| The phone cannot connect | The card on the phone says why. "Gateway is off": turn on the switch in the console. Pairing no longer valid: the token changed, scan again. With Tailscale, the address must be the MagicDNS name (`*.ts.net`); a raw Tailscale IP is blocked by iOS without any trace in the gateway log. If `.env` binds a non-loopback address without a token, the gateway does not start at all: check `scripts/gatewayctl.sh status ws` and the gateway log. |
+| The gateway does not start | Look at the end of `com.speech2agent.wsgateway.log`. Common causes: `WS_AUTH_TOKEN` empty with `WS_HOST=0.0.0.0`; another process on port 8092. Empty Volcengine keys do not stop it; the log only notes that cloud speech is off. |
+| No session can start | There is no allowed folder yet. Add one in the console under **Allowed Folders…**. |
+| The agent says it is not signed in | Open **…** > **AI Providers…** and click **Connect** on the Claude or Codex row. |
+| No sound, text only | The banner says why. Cloud speech not set up: `VOLC_APP_ID` and `VOLC_ACCESS_TOKEN` are empty (or only one is set). On the iPhone, set Recognition and Speech to On This Phone; or add both keys to `.env` and run `scripts/gatewayctl.sh restart ws`. Volcengine quota used up: check the 2.0 quota in the Volcengine console (log code `45000292 quota exceeded`). `55000000 resource ID is mismatched`: the voice and resource are from different generations; use a 2.0 voice. Daily cap reached: see Spending. |
+| Your voice is not picked up | Turn on Settings › Diagnostics: the session page then shows a small line with how many seconds of audio were sent and the current level. If the seconds do not grow, capture did not start; if the level stays near -90 dB or says "silent", only silence is sent. In the gateway log, search for `上行开始全 0` and `持续通话上行体检`. If it stays broken, hang up and use Hold to Talk. |
+| The first sentence after entering a session is lost | In the gateway log, look at that sentence's request open time and whether the audio was re-sent. A slow network to Volcengine (TLS handshakes of several seconds) is a known cause. |
+| The app freezes | Search `app.log` for `主线程卡住了`; the line names the last thing the main thread was doing. If iOS killed the app, there is a `0x8BADF00D` crash report on the device. |
+| Task server behaves like old code | It is still the old process. The console says so; run `scripts/gatewayctl.sh restart task`. |
+| The iPhone app no longer opens after a week | A free-account signature expired. Run it from Xcode again. |
+| Xcode cannot register the bundle identifier | Set `AHOY_IOS_BUNDLE_ID` to your own value in `Local.xcconfig` (step 6). |
 
-## 文档索引
+## Running the tests
 
-| 文档 | 讲什么 |
-|---|---|
-| [`docs/2026-08-31-原生App重构方案.md`](docs/2026-08-31-原生App重构方案.md) | **治理文档**：为什么砍掉 SIP、WS 协议、Session 与权限模型、M0–M7 里程碑、风险表；末尾「2026-10-12 阶段性节点」是现状总账和统一待办表 |
-| [`docs/2026-09-16-Mac控制台方案.md`](docs/2026-09-16-Mac控制台方案.md) | 网关常驻 + Mac App 当控制台：状态从哪来、启停怎么走 `gatewayctl.sh` |
-| [`docs/2026-09-24-面板重设计与自动配对方案.md`](docs/2026-09-24-面板重设计与自动配对方案.md) | 大开关、二维码配对、连不上时分清原因；控制台挪进主窗口首页；开关回弹 |
-| [`docs/2026-09-28-持续通话与花费门控.md`](docs/2026-09-28-持续通话与花费门控.md) | 通话派活、VAD 门控、TTS 缓存、花费上限，以及之后十几轮实施记录：打断、拒绝即终止、过时撤回、拨号键语义表、吞字、TTS 2.0、红点、蓝牙、卡死、播报优先级 |
-| [`docs/2026-10-02-文件改动展示.md`](docs/2026-10-02-文件改动展示.md) | diff 怎么采集（前后读文件、Bash 目录快照）、敏感文件规则、手机上怎么读 |
-| [`docs/2026-10-05-会话列表.md`](docs/2026-10-05-会话列表.md) | 置顶 / 归档 / 恢复，归档在跑的会话为什么要停掉 |
-| [`docs/2026-10-20-手机本机识别.md`](docs/2026-10-20-手机本机识别.md) | iPhone 上用系统的 SpeechAnalyzer 识别、只送字：核实过的 API、协议帧、回退规则、网关状态机怎么换输入、两条路的延迟打点、真机测试清单 |
-| [`docs/2026-10-21-手机本机播报.md`](docs/2026-10-21-手机本机播报.md) | iPhone 自己合成播报（系统语音 / 手机直连火山）、网关只送字：核实过的 `AVSpeechSynthesizer.write` 行为、协议帧、回退规则、网关上留着的那些播报逻辑、延迟打点、真机测试清单 |
-| [`docs/2026-10-30-远程连接iroh.md`](docs/2026-10-30-远程连接iroh.md) | 不装 Tailscale 也能在外面连：Mac 上的远程服务（iroh 桥）、连接梯子（先直连再 iroh）、配对码的两个新键、实测数据、怎么自建中继（iroh-relay，推荐香港）、真机测试清单 |
-| [`docs/2026-11-01-网址可点.md`](docs/2026-11-01-网址可点.md) | transcript 里的网址染蓝、点了用浏览器打开：怎么认网址（NSDataDetector + 三条收窄）、缓存、已知边界 |
-| [`docs/2026-11-05-多接口.md`](docs/2026-11-05-多接口.md) | 会话跑在 DeepSeek / Kimi / 智谱 / 千问 / MiniMax / OpenRouter 上：建会话时选、钉在会话上；Key 存登录钥匙串；给 claude 子进程的环境变量、核过的预设表、看不了图怎么办、出错怎么说、真机测试清单 |
-| [`docs/2026-11-01-发图片.md`](docs/2026-11-01-发图片.md) | 发图片给 agent：iPhone 相册 / Mac 拖拽和 ⌘V → 托盘 → 跟下一句话一起发；协议帧与接口、存哪存多久、交给模型用 stream-json 图片块、新老搭配、真机测试清单 |
-| [`docs/2026-10-18-开源准备.md`](docs/2026-10-18-开源准备.md) | 开源前的决定（AGPL + CLA、改写历史保留时间线）、密钥扫描、隐私清扫、依赖许可证审计、发布前还要手动做的事 |
-| [`docs/2026-08-30-迁移到-macOS-方案.md`](docs/2026-08-30-迁移到-macOS-方案.md) | 从 Windows + WSL2 搬到 Mac（SIP 时代） |
-| [`docs/2026-08-17-播报中途没声音的五处修复.md`](docs/2026-08-17-播报中途没声音的五处修复.md)、[`docs/2026-08-15-语音链路延迟归因与自建服务器评估.md`](docs/2026-08-15-语音链路延迟归因与自建服务器评估.md)、[`docs/2026-08-13-小红书开源TTS替换评估.md`](docs/2026-08-13-小红书开源TTS替换评估.md) | SIP 时代的排查与调研，留作历史 |
-| [`apps/Speech2Agent/README.md`](apps/Speech2Agent/README.md) | App 工程：XcodeGen、scheme、模拟器局限、DEBUG 启动参数 |
-
-## 安全边界
-
-| 边界 | 做法 |
-|---|---|
-| 谁能连 | App 握手要 `WS_AUTH_TOKEN`；网关绑非回环地址却没设 token 就拒绝启动。token 错时 App 停手不重试 |
-| 能在哪干活 | `ALLOWED_DIRS` 目录白名单，路径先 `resolve()` 再比，`..` 和符号链接跑不出去 |
-| 能用什么工具 | 三档：白名单（读、搜、改白名单目录内文件、只读 git、跑测试）自动放行；其余（任意 Bash、WebFetch、git push…）每次一条权限请求；红线（磁盘级操作、关机重启、发布软件包、白名单外路径）`disallowed_tools` + `PreToolUse` hook 硬拒，自动模式也批不掉 |
-| 别家 AI 的 Key | 只存 Mac 登录钥匙串（ACL 只信任 `/usr/bin/security`），经环境变量交给 claude 子进程；不进 `.env`、SQLite、日志、argv、HTTP 响应，不上手机。给第三方时 `ANTHROPIC_API_KEY` 置空，本机的 Anthropic Key 不会被发过去 |
-| 敏感文件 | `.env`、私钥、`*secret*`、`Local.xcconfig` 等只报改了几行，内容不进 transcript、不进权限请求、不存库。挡不住的：模型在回复里复述、Bash `cat` 的输出 |
-
-## 旧的 SIP 电话入口（已停用）
-
-项目最早的形态是「手机装 Zoiper 软电话 → Asterisk → voice-gateway 的 AudioSocket → task-server」：
-拨分机 1001 派活，干完 Asterisk 回拨分机 1000 播报，按键走 ARI 的 DTMF 事件。2026-08-31 决定
-自建 App 后，这条链路的三个死穴（音频通道塞不进结构化数据、iOS 后台收不到 SIP 呼入、AudioSocket
-不转发 DTMF）让它从资产变成了负债，理由见治理文档「先说结论」。
-
-**现状（2026-10-12）**：SIP 网关 `com.speech2agent.gateway`（:8090）已被用户停用且 disabled；
-Asterisk（`com.speech2agent.asterisk`）还在跑但没有东西接它的通话。代码、`asterisk/etc/` 配置
-模板、`install-asterisk.sh` / `deploy-asterisk-config.sh` / `verify-asterisk.sh` /
-`check-dtmf-path.sh` / `phone.sh` / `bootstrap-env.sh` 这些脚本都还在，去留是待拍板项。
-
-**要临时重新启用**：
+Python (each component separately, from its own directory):
 
 ```bash
-scripts/gatewayctl.sh start sip      # enable + 起 SIP 网关（stop sip 再关回去，同样跨重启保持）
-scripts/gatewayctl.sh status sip
+(cd voice_gateway && ../.venv/bin/python -m pytest -q)
+(cd task_server && ../.venv/bin/python -m pytest -q)
 ```
 
-注意 `phone.sh on`、`install-launchagents.sh`（不带参数）和 Claude Code skill 里的「接上电话」
-都会把 SIP 网关拉起来。SIP 网关不认识 App 的「正在看」，重新启用后可能在 App 发已读之前抢先拨号；
-它也没有花费上限拦截（只记账）。`scripts/call-me.py`（命令行派一个活、干完回拨）直接打 task-server，
-不依赖 SIP，但没在新架构下专门验过。
+Swift unit tests (macOS; all unit tests hang off the `Speech2Agent` scheme):
 
-完整的部署步骤（源码编译 Asterisk、分机注册、Zoiper 设置、408 / 单向音频排查、FileVault 取舍、
-电话里的语音意图表）在这份 README 2026-10-12 之前的版本里：`git show eaa37ae:README.md`。
+```bash
+DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer \
+  xcodebuild test -project apps/Speech2Agent/Speech2Agent.xcodeproj \
+  -scheme Speech2Agent -destination 'platform=macOS'
+```
 
-## 参与贡献
+Build the iPhone app for the simulator, without signing:
 
-欢迎 Issue 和 PR。外部贡献需要先签署[贡献者许可协议（CLA）](CLA.md)：版权仍归你，但维护者
-可以把贡献放进以其他条款（包括商业许可）发布的版本。第一次开 PR 时机器人会提示怎么签，细则见
-[CONTRIBUTING.md](CONTRIBUTING.md)。
+```bash
+xcodebuild build -project apps/Speech2Agent/Speech2Agent.xcodeproj \
+  -scheme Speech2Agent-iOS -destination 'generic/platform=iOS Simulator'
+```
 
-Contributions are welcome; external contributors must sign the [CLA](CLA.md) first — see [CONTRIBUTING.md](CONTRIBUTING.md).
+The simulator has no usable microphone and no CallKit call screen, so calls,
+callbacks and audio routing can only be checked on a real iPhone.
+[`apps/Speech2Agent/README.md`](apps/Speech2Agent/README.md) describes the
+debug launch arguments that drive the app without a microphone.
 
-## 许可证与版权
+CI runs both Python suites and the Swift tests on every push and pull request
+([`.github/workflows/tests.yml`](.github/workflows/tests.yml)).
+
+## Repository layout
+
+| Path | What it is |
+|---|---|
+| `apps/Speech2Agent/` | The iPhone and Mac apps (Xcode project and scheme `Speech2Agent`; the product is `Ahoy.app`). `project.yml` is the source of truth for the Xcode project. |
+| `apps/IrohBridge/` | The optional iroh remote bridge (Swift package). |
+| `voice_gateway/` | The WebSocket gateway (Python package `voice_gateway`). |
+| `task_server/` | The task server (Python package `task_server`). |
+| `scripts/` | Install and operations scripts. |
+| `assets/icon/` | The app icon sources and the script that renders them. |
+| `asterisk/`, `skill/`, and the SIP-related scripts | The retired SIP phone entry point. |
+
+Internal names such as `speech2agent://`, `com.speech2agent.*`, the Keychain
+service `speech2agent.provider` and the log folder keep the project's original
+name. They are identifiers, not branding, and changing them would break
+existing installs.
+
+### The retired SIP entry point
+
+Ahoy started as a softphone setup: a SIP app on the phone, Asterisk on the Mac,
+and the gateway's AudioSocket server. It was replaced by the native app because
+an audio channel cannot carry structured data, iOS does not receive SIP calls
+in the background, and AudioSocket does not forward keypad tones. The code,
+the `asterisk/etc/` templates and the scripts (`install-asterisk.sh`,
+`deploy-asterisk-config.sh`, `verify-asterisk.sh`, `check-dtmf-path.sh`,
+`phone.sh`, `bootstrap-env.sh`) are still in the repository but are not
+maintained. `scripts/install-launchagents.sh asterisk gateway` and
+`scripts/phone.sh on` start the SIP gateway again.
+
+## Contributing
+
+Issues and pull requests are welcome. External contributors need to sign the
+[Contributor License Agreement](CLA.md) once; the CLA bot explains how on your
+first pull request. You keep the copyright, and the maintainer may also release
+your contribution under other terms, including commercial ones. See
+[CONTRIBUTING.md](CONTRIBUTING.md) for the details and the
+[Code of Conduct](CODE_OF_CONDUCT.md).
+
+## License
 
 Copyright © 2026 MIUNOo
 
-本项目以 [GNU Affero General Public License v3.0 only](LICENSE)（AGPL-3.0-only）发布。你可以
-自由使用、修改、分发；但分发修改版、或者把修改版作为网络服务提供给别人用时，必须以同样的许可证
-公开对应的完整源码。维护者另保留以商业许可单独授权的权利，有需要请联系。
+Ahoy is licensed under the [GNU Affero General Public License v3.0 only](LICENSE)
+(AGPL-3.0-only). You may use, modify and share it. If you distribute a modified
+version, or let others use a modified version over a network, you must make the
+complete corresponding source available under the same license. The maintainer
+also offers the project under commercial licenses.
 
-Claude 是 Anthropic PBC 的商标，Codex 是 OpenAI 的商标；本项目是独立项目，与它们没有隶属或背书关系。
-详见 [NOTICE](NOTICE)。
+Claude is a trademark of Anthropic PBC, and Codex is a trademark of OpenAI.
+Ahoy is an independent project and is not affiliated with or endorsed by them.
+See [NOTICE](NOTICE).
 
-Licensed under the [GNU AGPL v3.0 only](LICENSE). Copyright © 2026 MIUNOo. Commercial licenses are available from the maintainer. Not affiliated with Anthropic or OpenAI; see [NOTICE](NOTICE).
+## Acknowledgements
 
-## 致谢
+These projects informed the design:
 
-设计过程中参考了这些项目：
+- [theNetworkChuck/claude-phone](https://github.com/theNetworkChuck/claude-phone): splitting the media layer from the agent layer.
+- [hkjarral/AVA-AI-Voice-Agent-for-Asterisk](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk): connecting AI to Asterisk through AudioSocket.
+- [huggingface/speech-to-speech](https://github.com/huggingface/speech-to-speech): the queue and thread model of a speech pipeline.
+- [livekit-examples/outbound-caller-python](https://github.com/livekit-examples/outbound-caller-python): orchestrating outbound calls.
+- [pipecat-ai/pipecat](https://github.com/pipecat-ai/pipecat): priority frames for barge-in.
 
-- [theNetworkChuck/claude-phone](https://github.com/theNetworkChuck/claude-phone) —— 媒体层与 Agent 层分离的双组件切分
-- [hkjarral/AVA-AI-Voice-Agent-for-Asterisk](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk) —— Asterisk AudioSocket 接 AI 的实践
-- [huggingface/speech-to-speech](https://github.com/huggingface/speech-to-speech) —— 语音流水线的队列/线程模型
-- [livekit-examples/outbound-caller-python](https://github.com/livekit-examples/outbound-caller-python) —— 外呼会话编排
-- [pipecat-ai/pipecat](https://github.com/pipecat-ai/pipecat) —— barge-in 的优先级帧设计思路
+Ahoy is built on [iroh](https://github.com/n0-computer/iroh) for remote
+connections, [Silero VAD](https://github.com/snakers4/silero-vad) for voice
+activity detection, the [Claude Agent SDK](https://github.com/anthropics/claude-agent-sdk-python),
+and [XcodeGen](https://github.com/yonaskolb/XcodeGen).

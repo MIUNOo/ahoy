@@ -27,3 +27,9 @@ DerivedData/
 
 # 本机签名配置（DEVELOPMENT_TEAM），从 Configs/Local.xcconfig.example 复制而来。永远不提交。
 apps/Speech2Agent/Configs/Local.xcconfig
+
+# macOS Finder metadata
+.DS_Store
+
+# Private experiments, never published
+spikes/

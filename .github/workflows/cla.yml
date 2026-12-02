@@ -2,6 +2,17 @@
 # 留言要求签署 CLA.md；作者回复规定的那句话即视为签署，签名记录存进本仓库的
 # cla-signatures 分支（signatures/version1/cla.json），不依赖第三方服务。
 # 文档：https://github.com/contributor-assistant/github-action
+#
+# 为什么用 pull_request_target：来自 fork 的 PR 在 pull_request 事件下只拿得到只读
+# token，机器人没法留言、没法写签名。pull_request_target 在主仓库的上下文里跑，
+# token 有写权限——所以这个 workflow **绝不能检出或执行 PR 里的代码**：它没有
+# actions/checkout 这一步，只跑钉死版本的 CLA action，读 PR 的元数据和评论。
+# 以后谁要在这里加步骤，先想清楚这一条。
+#
+# Why pull_request_target: on fork PRs a plain pull_request run only gets a
+# read-only token, so the bot could not comment or record signatures. This
+# workflow must never check out or run code from the pull request. It has no
+# checkout step and only runs the pinned CLA action against PR metadata.
 name: "CLA Assistant"
 
 on:
@@ -10,12 +21,15 @@ on:
   pull_request_target:
     types: [opened, closed, synchronize]
 
-# 机器人要写签名文件、改 PR 状态、在 PR 下留言、锁定已合并 PR 的讨论。
+# 只给 action 实际调用到的接口（对过 v2.6.1 的源码）：
+#   actions: write        签名后重跑上一次失败的 CLA 检查（actions.reRunWorkflow）
+#   contents: write       往本仓库的 cla-signatures 分支写签名文件
+#   pull-requests: write  在 PR 下留言、合并后锁定讨论
+# statuses: write 删掉了：这个 action 不调提交状态接口，检查结果就是这个 job 本身的成败。
 permissions:
   actions: write
   contents: write
   pull-requests: write
-  statuses: write
 
 jobs:
   CLAAssistant:
@@ -23,7 +37,7 @@ jobs:
     steps:
       - name: "CLA Assistant"
         if: (github.event.comment.body == 'recheck' || github.event.comment.body == 'I have read the CLA Document and I hereby sign the CLA') || github.event_name == 'pull_request_target'
-        uses: contributor-assistant/github-action@v2.6.1
+        uses: contributor-assistant/github-action@ca4a40a7d1004f18d9960b404b97e5f30a505a08 # v2.6.1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
@@ -31,6 +45,8 @@ jobs:
           path-to-document: "${{ github.server_url }}/${{ github.repository }}/blob/${{ github.event.repository.default_branch }}/CLA.md"
           # 签名单独放一个分支，不污染主分支历史。这个分支需要事先建好，且不能设保护规则。
           branch: "cla-signatures"
-          # 仓库所有者和机器人账号不需要签。
-          allowlist: "${{ github.repository_owner }},dependabot[bot],github-actions[bot],bot*"
+          # 仓库所有者和这两个机器人账号不需要签。
+          # 不用 `bot*` 通配：这个 action 的通配是不加锚点的正则，`bot*` 会放过
+          # 用户名里任何位置带 "bot" 的人（比如 robotics-fan）。
+          allowlist: "${{ github.repository_owner }},dependabot[bot],github-actions[bot]"
           lock-pullrequest-aftermerge: true

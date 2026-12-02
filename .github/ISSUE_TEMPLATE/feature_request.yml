@@ -1,0 +1,60 @@
+name: Feature request
+description: Suggest something Ahoy should do, or do differently.
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Ahoy is a personal tool maintained by one person, so not every idea will be built.
+        A clear description of the problem you hit helps most. 中文也可以。
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What were you trying to do, and what got in the way?
+      placeholder: When I'm walking and the agent asks for approval, I ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What you would like to happen
+      description: Describe the behavior you want. Mention where it would live (iPhone app, Mac app, console, gateway, task server).
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives you considered
+      description: Other ways to solve it, including workarounds you use today.
+    validations:
+      required: false
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      multiple: true
+      options:
+        - Voice and calls
+        - Approvals and safety
+        - Sessions, projects and allowed folders
+        - AI providers and models
+        - Remote access (LAN, Tailscale, iroh)
+        - Notifications and callbacks
+        - Setup and installation
+        - Language support
+        - Other
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: contribute
+    attributes:
+      label: Contributing
+      options:
+        - label: I would like to work on this myself (external contributions need the CLA, see CONTRIBUTING.md).
+          required: false

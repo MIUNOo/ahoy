@@ -1,0 +1,164 @@
+name: Bug report
+description: Something in Ahoy does not work as described.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report this. Security problems go to the private
+        report form instead (Security tab, "Report a vulnerability"), not here.
+
+        You can write in English or Chinese. 中文也可以。
+
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead.
+      placeholder: |
+        1. Opened a session on the iPhone and held to talk
+        2. Said "run the tests"
+        3. Expected the agent to start; instead the banner said ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: How often, and how to reproduce
+      description: Every time, sometimes, once? Anything that makes it more or less likely.
+    validations:
+      required: false
+
+  - type: input
+    id: commit
+    attributes:
+      label: Ahoy version
+      description: The commit you built from (`git rev-parse --short HEAD`).
+      placeholder: "a1b2c3d"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: where
+    attributes:
+      label: Where does it happen
+      multiple: true
+      options:
+        - iPhone app
+        - Mac app (sessions)
+        - Mac app (console, pairing, settings)
+        - Voice gateway
+        - Task server
+        - Setup scripts
+        - Not sure
+    validations:
+      required: true
+
+  - type: input
+    id: macos
+    attributes:
+      label: macOS version (the Mac running the gateway)
+      placeholder: "macOS 26.1"
+    validations:
+      required: true
+
+  - type: input
+    id: ios
+    attributes:
+      label: iOS version and iPhone model (if the iPhone app is involved)
+      placeholder: "iOS 26.1, iPhone 16"
+    validations:
+      required: false
+
+  - type: input
+    id: xcode
+    attributes:
+      label: Xcode version used to build the app
+      placeholder: "Xcode 26.1"
+    validations:
+      required: false
+
+  - type: input
+    id: python
+    attributes:
+      label: Python version in the repository's .venv
+      placeholder: "3.12.8"
+    validations:
+      required: false
+
+  - type: dropdown
+    id: provider
+    attributes:
+      label: AI provider of the session
+      options:
+        - Claude (local Claude Code login)
+        - Codex (local codex login)
+        - Codex (OpenAI API key)
+        - Third-party provider through Claude Code (say which below)
+        - Custom Anthropic-compatible endpoint
+        - Not relevant
+    validations:
+      required: true
+
+  - type: dropdown
+    id: connection
+    attributes:
+      label: How the phone connects to the Mac
+      options:
+        - Same Wi-Fi (LAN)
+        - Tailscale
+        - iroh remote connection
+        - Mac app only (no phone)
+        - Not sure
+    validations:
+      required: true
+
+  - type: dropdown
+    id: speech
+    attributes:
+      label: Speech path
+      description: Shown in the app's settings under recognition and speech.
+      options:
+        - On-device recognition and on-device speech
+        - On-device recognition, Volcengine speech
+        - Volcengine recognition (on the Mac), on-device speech
+        - Volcengine for both
+        - Not sure
+        - Not relevant
+    validations:
+      required: true
+
+  - type: dropdown
+    id: language
+    attributes:
+      label: App language
+      options:
+        - Chinese
+        - English
+    validations:
+      required: false
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant log excerpt
+      description: |
+        Logs are in `~/Library/Logs/speech2agent/` on the Mac: `com.speech2agent.wsgateway.log`,
+        `com.speech2agent.taskserver.log` and `app.log`. On the iPhone, `app.log` is in the app
+        container (Xcode, Devices and Simulators, Download Container).
+        Paste only the lines around the problem.
+
+        Before you paste: remove tokens (`WS_AUTH_TOKEN`, pairing links, API keys, the console
+        token), your Tailscale host name and IP addresses, and file paths that contain your name.
+      render: text
+    validations:
+      required: false
+
+  - type: textarea
+    id: extra
+    attributes:
+      label: Anything else
+      description: Screenshots (with secrets blurred), the provider and model name, workarounds you found.
+    validations:
+      required: false

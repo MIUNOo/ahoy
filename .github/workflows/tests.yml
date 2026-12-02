@@ -1,0 +1,111 @@
+# Runs the Python test suites (voice_gateway, task_server) and the Swift unit tests
+# for the macOS app on every push and pull request.
+#
+# This workflow only reads the repository. It uses the `pull_request` event, never
+# `pull_request_target`, so code from forks runs with a read-only token and no secrets.
+name: Tests
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  python:
+    name: Python ${{ matrix.python-version }}
+    # The services only run on macOS, so the tests run there too.
+    runs-on: macos-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: |
+            voice_gateway/pyproject.toml
+            task_server/pyproject.toml
+
+      # The gateway only needs the ONNX model file shipped inside the silero-vad
+      # package, not its PyTorch dependency (several GB). So silero-vad is installed
+      # with --no-deps and every other dependency is read from the two pyproject files.
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python - > ci-requirements.txt <<'EOF'
+          import tomllib
+          for pkg in ("voice_gateway", "task_server"):
+              with open(f"{pkg}/pyproject.toml", "rb") as f:
+                  project = tomllib.load(f)["project"]
+              for req in project["dependencies"] + project["optional-dependencies"]["dev"]:
+                  if not req.replace("_", "-").lower().startswith("silero-vad"):
+                      print(req)
+          EOF
+          python -m pip install -r ci-requirements.txt onnxruntime
+          python -m pip install --no-deps "silero-vad>=5.1" -e voice_gateway -e task_server
+
+      - name: voice_gateway tests
+        working-directory: voice_gateway
+        run: python -m pytest -q
+
+      - name: task_server tests
+        working-directory: task_server
+        run: python -m pytest -q
+
+  swift:
+    name: Swift (macOS app)
+    # The app uses the iOS 26 / macOS 26 SDKs, so it needs Xcode 26 or later.
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Select the newest installed Xcode 26
+        run: |
+          xcode="$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -n 1)"
+          if [ -z "$xcode" ]; then
+            echo "No Xcode 26 found in /Applications" >&2
+            ls -d /Applications/Xcode*.app >&2 || true
+            exit 1
+          fi
+          sudo xcode-select -s "$xcode/Contents/Developer"
+          xcodebuild -version
+
+      - name: Install XcodeGen
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+        run: brew install xcodegen
+
+      # A fresh clone has no Configs/Local.xcconfig. That is fine: only the iOS target
+      # reads it (through an optional `#include?` in Configs/Signing.xcconfig), and the
+      # macOS app and test bundle are ad-hoc signed without a team.
+      - name: Generate the Xcode project
+        working-directory: apps/Speech2Agent
+        run: xcodegen generate
+
+      - name: Run unit tests
+        working-directory: apps/Speech2Agent
+        run: |
+          xcodebuild test \
+            -project Speech2Agent.xcodeproj \
+            -scheme Speech2Agent \
+            -destination 'platform=macOS' \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY=""

@@ -1,8 +1,13 @@
-# 参与贡献
+# 参与贡献 / Contributing
 
-欢迎提 Issue 和 Pull Request。动手之前请先看完下面几条。
+[中文](#中文) · [English](#english)
 
-## 先签 CLA
+## 中文
+
+欢迎提 Issue 和 Pull Request。Ahoy 目前由一个人维护，回复可能要等几天；动手做大改动之前，
+先开一个 Issue 说说想法，免得白做。
+
+### 先签 CLA
 
 本项目以 [AGPL-3.0-only](LICENSE) 开源，同时要求每位外部贡献者签署
 [贡献者许可协议（CLA）](CLA.md)。要点：
@@ -20,35 +25,123 @@ I have read the CLA Document and I hereby sign the CLA
 
 即可，签一次对以后所有贡献都有效。没签 CLA 的 PR 不能合并。
 
-## 提交前
+### 准备环境
 
-- 代码改动带上测试。Python 部分：`.venv/bin/python -m pytest -q`；
-  App 部分：`xcodebuild test -project apps/Speech2Agent/Speech2Agent.xcodeproj -scheme Speech2Agent -destination 'platform=macOS'`。
-  两边都要全绿。
+```bash
+python3 -m venv .venv                    # Python 3.11 或更新
+.venv/bin/pip install -e 'voice_gateway[dev]' -e 'task_server[dev]' onnxruntime
+```
+
+App 部分要 Xcode 26 或更新。改了 `apps/Speech2Agent/project.yml`、或者加 / 删了源文件，
+在 `apps/Speech2Agent` 里跑一次 `xcodegen generate`（`brew install xcodegen`），
+生成的 `.xcodeproj` 和代码一起提交。
+
+### 提交前
+
+- 代码改动带上测试，三组测试都要全绿（CI 也会跑）：
+
+  ```bash
+  (cd voice_gateway && ../.venv/bin/python -m pytest -q)
+  (cd task_server && ../.venv/bin/python -m pytest -q)
+  DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer \
+    xcodebuild test -project apps/Speech2Agent/Speech2Agent.xcodeproj \
+    -scheme Speech2Agent -destination 'platform=macOS'
+  ```
+
 - 新建的源码文件第一行（有 shebang 时放在 shebang 下一行）加许可证标识：
   `// SPDX-License-Identifier: AGPL-3.0-only`（Swift）或
   `# SPDX-License-Identifier: AGPL-3.0-only`（Python / Shell）。
-- 不要提交任何密钥、`.env`、`Configs/Local.xcconfig`、个人主机名或 IP。
-  示例里用 `your-mac.your-tailnet.ts.net`、`YOURTEAMID` 这类占位。
+- 不要提交任何密钥、`.env`、`data/`、`Configs/Local.xcconfig`、个人主机名、IP 或带用户名的路径。
+  示例里用 `your-mac.tailnet-name.ts.net`、`ABCDE12345` 这类占位。
+- 别顺手提交 `xcshareddata/xcschemes/*.xcscheme` 的本机改动，也别在 Xcode 的 Signing 面板里选 Team
+  （Team 只写在不进仓库的 `Configs/Local.xcconfig` 里）。
 - 引入第三方代码要在 PR 里写明出处和许可证，并确认它与 AGPL-3.0 兼容。
-- 提交信息沿用仓库风格：`类型(范围): 一句中文说明`，比如 `fix(网关): …`。
+- 提交信息沿用仓库风格：`类型(范围): 一句说明`，比如 `fix(网关): …`。中文、英文都行。
+- 对外显示的产品名是 Ahoy；目录名、Python 包名、`speech2agent://`、`com.speech2agent.*`、
+  钥匙串条目名、环境变量名这些内部标识符保持原样，不要改。
 
-## 安全问题
+### 安全问题
 
-发现安全漏洞（比如能绕过 `WS_AUTH_TOKEN` 派活）请不要公开提 Issue，
-通过 GitHub 的 Security Advisory（仓库 Security → Report a vulnerability）私下报告。
+发现安全漏洞（比如能绕过 `WS_AUTH_TOKEN` 派活）请不要公开提 Issue，通过 GitHub 私下报告：
+仓库的 Security → Report a vulnerability。详见 [SECURITY.md](SECURITY.md)。
 
----
+### 行为准则
 
-## Contributing (English summary)
+参与本项目即表示同意遵守[行为准则](CODE_OF_CONDUCT.md)。
 
-Issues and pull requests are welcome. This project is licensed under
-AGPL-3.0-only, and every external contributor must sign the
-[Contributor License Agreement](CLA.md) before a pull request can be merged.
-You keep the copyright to your work; the CLA grants the maintainer a
-perpetual, irrevocable license (including the right to relicense your
-contribution, also under commercial terms) and a patent license. The CLA
-Assistant bot will prompt you on your first pull request — reply with the
-sentence it asks for. Please include tests, add the SPDX header to new source
-files, never commit secrets, and report security issues privately via GitHub
-Security Advisories.
+## English
+
+Issues and pull requests are welcome. Ahoy is maintained by one person, so
+replies can take a few days. Before you start on a large change, please open an
+issue to discuss it first.
+
+### Sign the CLA
+
+The project is licensed under [AGPL-3.0-only](LICENSE), and every external
+contributor must sign the [Contributor License Agreement](CLA.md) before a pull
+request can be merged. You keep the copyright to your work. The CLA grants the
+maintainer a perpetual, irrevocable license, including the right to relicense
+your contribution under other terms (also commercial ones), and a patent
+license, and it asks you to confirm the work is yours to contribute.
+
+On your first pull request the CLA Assistant bot leaves a comment. Reply with
+
+```
+I have read the CLA Document and I hereby sign the CLA
+```
+
+One signature covers all your future contributions.
+
+### Set up
+
+```bash
+python3 -m venv .venv                    # Python 3.11 or newer
+.venv/bin/pip install -e 'voice_gateway[dev]' -e 'task_server[dev]' onnxruntime
+```
+
+The apps need Xcode 26 or newer. If you change `apps/Speech2Agent/project.yml`,
+or add or remove source files, run `xcodegen generate` in `apps/Speech2Agent`
+(`brew install xcodegen`) and commit the regenerated `.xcodeproj` with your
+change.
+
+### Before you open a pull request
+
+- Include tests with code changes. All three suites must pass (CI runs them
+  too):
+
+  ```bash
+  (cd voice_gateway && ../.venv/bin/python -m pytest -q)
+  (cd task_server && ../.venv/bin/python -m pytest -q)
+  DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer \
+    xcodebuild test -project apps/Speech2Agent/Speech2Agent.xcodeproj \
+    -scheme Speech2Agent -destination 'platform=macOS'
+  ```
+
+- Start every new source file with a license line (after the shebang, if there
+  is one): `// SPDX-License-Identifier: AGPL-3.0-only` for Swift,
+  `# SPDX-License-Identifier: AGPL-3.0-only` for Python and shell.
+- Never commit secrets, `.env`, `data/`, `Configs/Local.xcconfig`, personal host
+  names, IP addresses or paths that contain your user name. Use placeholders
+  such as `your-mac.tailnet-name.ts.net` and `ABCDE12345` in examples.
+- Do not commit local changes to `xcshareddata/xcschemes/*.xcscheme`, and do not
+  pick a team in Xcode's Signing panel. The team belongs only in the untracked
+  `Configs/Local.xcconfig`.
+- If you bring in third-party code, name its source and license in the pull
+  request and make sure it is compatible with AGPL-3.0.
+- Commit messages follow `type(scope): summary`, for example `fix(gateway): …`.
+  English or Chinese is fine.
+- The user-facing product name is Ahoy. Internal identifiers keep their
+  original names and should not be renamed: directory and Python package names,
+  `speech2agent://`, `com.speech2agent.*`, Keychain item names and environment
+  variable names.
+
+### Security issues
+
+Please do not report vulnerabilities in public issues. Use GitHub's private
+reporting instead: the repository's Security tab, "Report a vulnerability". See
+[SECURITY.md](SECURITY.md).
+
+### Code of conduct
+
+By taking part in this project you agree to follow the
+[Code of Conduct](CODE_OF_CONDUCT.md).

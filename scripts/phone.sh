@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-only
-# Speech2agent 的总开关。
+# Ahoy 的总开关（已停用的 SIP 电话入口）。
 #
 #   ./scripts/phone.sh on        全部起来，并把 agent 指向当前目录
 #   ./scripts/phone.sh off       停掉网关和 task-server
@@ -132,7 +132,7 @@ show_registration() {
 }
 
 show_status() {
-    echo "Speech2agent 状态"
+    echo "Ahoy 状态"
     assert_asterisk
     gatewayctl status
     local h
@@ -151,7 +151,7 @@ show_status() {
 
 case "$ACTION" in
     on)
-        echo "Speech2agent：把电话接上"
+        echo "Ahoy：把电话接上"
         target="${PROJECT:-$(pwd)}"
         assert_asterisk
         start_task_server || exit 1
@@ -162,13 +162,13 @@ case "$ACTION" in
         echo "就绪。拨 1001，说你要干什么。"
         ;;
     off)
-        echo "Speech2agent：把电话摘掉"
+        echo "Ahoy：把电话摘掉"
         gatewayctl stop
         stop_task_server
         echo "Asterisk 留着没停（它是独立的守护进程）。"
         ;;
     restart)
-        echo "Speech2agent：重启"
+        echo "Ahoy：重启"
         gatewayctl stop
         stop_task_server
         sleep 2

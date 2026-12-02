@@ -4,5 +4,5 @@
 //    AHOY_IOS_BUNDLE_ID = com.yourname.ahoy.ios 盖掉它，不用改 project.yml。
 // 2. 可选地引入本机的 Local.xcconfig（不进仓库）。必须放在默认值后面，后写的才盖得住。
 //    `#include?` 带问号 = 文件不存在就当没这行，新 clone 下来照样能编模拟器。
-AHOY_IOS_BUNDLE_ID = io.github.miunoo.ahoy.ios
+AHOY_IOS_BUNDLE_ID = io.github.miunoo.ahoy
 #include? "Local.xcconfig"

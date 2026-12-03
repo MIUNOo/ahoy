@@ -159,17 +159,39 @@ def _asker(reply: str = "收到，我这就去办，完成之后回拨给你。"
     return asked, responder
 
 
+async def _drain(conn) -> None:
+    """等会话把推进去的事件都读走，再让它处理完（不光靠数 sleep(0)）。"""
+    await _until(conn._queue.empty)
+    await _settle(30)
+
+
 async def _speak(conn, frames: int = 5) -> None:
     for pcm in [VOICE] * frames:
         conn.push(AudioIn(pcm))
-    await _settle(30)
+    await _drain(conn)
 
 
 async def _pause(conn, frames: int = 6) -> None:
     """停顿够久（hangover 100ms = 5 帧）：门因静音收尾关上。"""
     for pcm in [QUIET] * frames:
         conn.push(AudioIn(pcm))
-    await _settle(30)
+    await _drain(conn)
+
+
+async def _until_agent_quiet(s) -> None:
+    """等半双工放开：念完之后「手机还在播」按真实时间估计（Player.playout_ends_at），
+    节拍器一落后它就比 say() 返回的那一刻晚一点——这时推的人声帧会被门当回声挡掉
+    （2026-12-03 CI 上 macOS 偶发：5 帧人声全挡掉，门根本没开）。"""
+    await _until(lambda: not s._agent_speaking())
+
+
+async def _echo_opened_and_closed(s, conn, asr) -> None:
+    """agent 念完一句之后门里录到人声（回声）、停顿够久关门：开过一条请求并已收尾。"""
+    await _until_agent_quiet(s)
+    await _speak(conn)
+    assert asr.utterance_open and asr.request_no == 1, "前提：门因为人声开了"
+    await _pause(conn)
+    assert not asr.utterance_open and asr.ended == [1], "前提：停顿够久，门关了"
 
 
 class TestHangUpMidSentence:
@@ -298,14 +320,75 @@ class TestHangUpMidSentence:
         conn.push(CallStart(greet=False))
         await _settle(10)
         await s.say("文件都看过了。 汇报完毕。")
-        await _settle(10)
-        await _speak(conn)
-        await _pause(conn)
+        await _echo_opened_and_closed(s, conn, asr)
         conn.push(CallEnd())
-        await _settle(30)
+        await _drain(conn)
         asr.push(Transcript(text="汇报完毕。", definite=True, request=1))
         await asyncio.sleep(0.1)
         assert asked == [], "agent 自己念的话不许派成指令"
+        conn.close()
+        await run
+
+    async def test_every_echo_sentence_of_one_request_is_dropped_after_hanging_up(self):
+        """回声那条请求门关之后一下子定稿两句（火山一帧响应里能定稿好几句，见 asr._extract）：
+        第二句也照样过回声兜底；挂断之后也不念回话（2026-12-03）。
+
+        以前回声兜底只认一次性的「门开时刻」，第一句派的时候就用掉了：第二句「汇报完毕。」
+        不过兜底被派成指令，而且不知道是哪通电话说的，回话「收到。」在挂断之后照念。
+        """
+        tl = Timeline()
+        asked, responder = _asker("收到。")
+        s, conn, asr = _call(tl, responder=responder, tts=LongTts(long_frames=5, short_frames=5))
+        run = asyncio.create_task(s.run())
+        conn.push(CallStart(greet=False))
+        await _drain(conn)
+        await s.say("文件都看过了。 汇报完毕。")
+        await _echo_opened_and_closed(s, conn, asr)
+        said_before = [item for item in tl.items if item[0] == "say_start"]
+        conn.push(CallEnd())
+        await _drain(conn)
+        asr.push(Transcript(text="文件都看过了。", definite=True, request=1))
+        asr.push(Transcript(text="汇报完毕。", definite=True, request=1))
+        await asyncio.sleep(0.1)
+        assert asked == [], "同一条回声请求的第二句也不许派成指令"
+        assert [item for item in tl.items if item[0] == "say_start"] == said_before, "挂断之后什么都不念"
+        conn.close()
+        await run
+
+    async def test_every_echo_sentence_of_one_request_is_dropped_during_the_call(self):
+        """同上，不挂断：两句都是回声，都丢；电话照旧。"""
+        tl = Timeline()
+        asked, responder = _asker("收到。")
+        s, conn, asr = _call(tl, responder=responder, tts=LongTts(long_frames=5, short_frames=5))
+        run = asyncio.create_task(s.run())
+        conn.push(CallStart(greet=False))
+        await _drain(conn)
+        await s.say("文件都看过了。 汇报完毕。")
+        await _echo_opened_and_closed(s, conn, asr)
+        asr.push(Transcript(text="文件都看过了。", definite=True, request=1))
+        asr.push(Transcript(text="汇报完毕。", definite=True, request=1))
+        await asyncio.sleep(0.1)
+        assert asked == [], "同一条回声请求的第二句也不许派成指令"
+        assert s.call_active
+        conn.close()
+        await run
+
+    async def test_a_second_sentence_of_a_real_request_is_still_dispatched(self):
+        """反过来：用户自己说的那条请求定稿两句，两句都照常派（按请求号查到的是用户开口的
+        时刻，只是过一遍兜底，不是一律丢）。"""
+        tl = Timeline()
+        asked, responder = _asker("好。")
+        s, conn, asr = _call(tl, responder=responder)
+        run = asyncio.create_task(s.run())
+        conn.push(CallStart(greet=False))
+        await _drain(conn)
+        await _speak(conn)
+        await _pause(conn)
+        assert asr.ended == [1]
+        asr.push(Transcript(text="看一下磁盘。", definite=True, request=1))
+        asr.push(Transcript(text="再跑一下测试。", definite=True, request=1))
+        await _until(lambda: len(asked) == 2)
+        assert asked == ["看一下磁盘。", "再跑一下测试。"]
         conn.close()
         await run
 

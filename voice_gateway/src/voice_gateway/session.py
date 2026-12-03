@@ -121,6 +121,10 @@ PTT_FLUSH_GRACE_SECONDS = 0.8
 # 音频没送到火山时整段重送一次（再等一次定稿），20 → 30。
 PTT_FLUSH_MAX_EXTRA_SECONDS = 30.0
 
+# 记着最近多少条识别请求是怎么开的（门开的 / 按钮开的、哪一通电话，见
+# ``Session._request_heard``）。迟到的定稿最多晚几十秒，一条连接上这么多句足够盖住。
+REQUEST_HEARD_MAX = 64
+
 # 「按住说话」模式下那个节拍器的周期。
 #
 # **它以前是干什么的**：以前这里每 100ms 往 ASR 喂一片 100ms 的静音，为的是
@@ -548,6 +552,12 @@ class CallSession:
         # 这一句（门开的那一刻 / 按住打断按下时）是哪一通电话里说的：挂断之后才派出去
         # 的话，回话不念（只派活），免得「收到，我这就去办」追着用户响到下一通电话里。
         self._heard_call: asyncio.Event | None = None
+        # 每条识别请求开的那一刻上面这两样是什么（请求号 → (门开的时刻, 哪一通电话)，
+        # 2026-12-03）。上面那两个是「一次性」的：第一条定稿派出去就清掉。可火山一帧
+        # 响应里能一下子定稿好几句（门关之后「文件都看过了。」「汇报完毕。」一起定稿），
+        # 第二句到的时候一次性的已经被第一句用掉了——不过回声兜底、挂断了回话照念。
+        # 定稿按自己的请求号查这里，查不到才退回一次性的。
+        self._request_heard: dict[int, tuple[float | None, asyncio.Event | None]] = {}
         # 进入持续通话时调（ws_server 接到播报分发器上：挂断时没念完的汇报，重拨进来
         # 当场接着念，不等轮询、不等冷却）。
         self._on_call_started = on_call_started
@@ -2226,18 +2236,23 @@ class CallSession:
                 return
             # 松手后的尾巴到了，不用再等超时。
             self._cancel_ptt_flush()
-            await self._act_on_heard(self._take_ptt_pending(transcript.text))
+            await self._act_on_heard(self._take_ptt_pending(transcript.text), request=request)
         else:
             await self._act_on(transcript.text)
 
-    async def _act_on_heard(self, text: str) -> None:
+    async def _act_on_heard(self, text: str, *, request: int | None = None) -> None:
         """一句听到的话要派出去之前，过一道回声兜底（2026-09-29）。
 
         只管**门自己开的**那种（持续通话里 VAD 听到人声）：按住说话 / 按住打断是
         用户明确按了按钮，不比。规则和取舍见 ``echo_guard`` 模块文档。
+
+        ``request``：这条定稿的请求号。认得的请求按它开的那一刻记下的来（同一条请求
+        的第二句定稿也照样过兜底，见 ``_request_heard``）；不认得的退回一次性的。
         """
         onset, self._heard_onset = self._heard_onset, None
         call, self._heard_call = self._heard_call, None
+        if request is not None and request in self._request_heard:
+            onset, call = self._request_heard[request]
         # 门自己开的那句都要比（挂断之后才收尾的也比，2026-09-30）。
         if onset is not None:
             echo = self._recent_speech.match(text, onset=onset)
@@ -2332,6 +2347,10 @@ class CallSession:
     def _register_request(self, request: int) -> None:
         if request not in self._sentence_requests:
             self._sentence_requests.append(request)
+        if request not in self._request_heard:
+            self._request_heard[request] = (self._heard_onset, self._heard_call)
+            while len(self._request_heard) > REQUEST_HEARD_MAX:
+                del self._request_heard[next(iter(self._request_heard))]
         if self._utt is not None:
             self._utt.request = request
         if self._call_active and not self._call_ptt:

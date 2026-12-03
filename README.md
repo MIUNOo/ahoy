@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="assets/icon/ahoy-icon-macos-1024.png" alt="Ahoy app icon" width="128" height="128">
+  <img src="assets/icon/ahoy-icon-macos-1024.png" alt="Ahoy! app icon" width="128" height="128">
 </p>
 
-<h1 align="center">Ahoy</h1>
+<h1 align="center">Ahoy!</h1>
 
 <p align="center"><em>Ahoy! Your agent is calling you.</em></p>
 

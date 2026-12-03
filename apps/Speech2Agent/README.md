@@ -1,4 +1,4 @@
-# Ahoy 的 App 工程（Xcode 工程 / scheme 名 `Speech2Agent`）
+# Ahoy! 的 App 工程（Xcode 工程 / scheme 名 `Speech2Agent`）
 
 iPhone 和 Mac 两个 App：会话列表、终端式 transcript（含文件 diff）、内联权限按钮、
 按住说话；iPhone 上另有 CallKit「通话派活」和回拨来电；Mac 上主窗口首页是网关控制台。

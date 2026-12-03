@@ -1045,12 +1045,12 @@
         }
       }
     },
-    "Ahoy" : {
+    "Ahoy!" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Ahoy"
+            "value" : "Ahoy!"
           }
         }
       }

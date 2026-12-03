@@ -117,7 +117,7 @@ final class AccessRequestPanel {
             self.host = host
             let panel = NSPanel(contentViewController: host)
             panel.styleMask = [.titled, .closable, .fullSizeContentView]
-            panel.title = "Ahoy"
+            panel.title = "Ahoy!"
             panel.titleVisibility = .hidden
             panel.titlebarAppearsTransparent = true
             panel.level = .floating

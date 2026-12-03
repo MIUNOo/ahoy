@@ -67,8 +67,8 @@ targets:
         CFBundleLocalizations:
           - zh-Hans
           - en
-        CFBundleDisplayName: Ahoy
-        CFBundleName: Ahoy
+        CFBundleDisplayName: Ahoy!
+        CFBundleName: Ahoy!
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         # 构建号跟着构建设置走（2026-12-03，TestFlight）：默认是上面 settings 里的 CURRENT_PROJECT_VERSION，
         # 出包时命令行 `CURRENT_PROJECT_VERSION=42` 盖掉（`scripts/release-ios.sh` 默认用提交数）。
@@ -136,8 +136,8 @@ targets:
         CFBundleLocalizations:
           - zh-Hans
           - en
-        CFBundleDisplayName: Ahoy
-        CFBundleName: Ahoy
+        CFBundleDisplayName: Ahoy!
+        CFBundleName: Ahoy!
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         # 构建号跟着构建设置走（2026-12-03，TestFlight）：默认是上面 settings 里的 CURRENT_PROJECT_VERSION，
         # 出包时命令行 `CURRENT_PROJECT_VERSION=42` 盖掉（`scripts/release-ios.sh` 默认用提交数）。

@@ -72,7 +72,7 @@ struct Speech2AgentApp: App {
         // 单实例的 `Window`，不是 `WindowGroup`（2026-09-24 第二轮）：主窗口首页
         // 就是控制台，一台 Mac 一个就够。菜单栏「打开控制台」调 `openWindow(id:)`
         // 时，`WindowGroup` 会每次新开一个窗口，`Window` 则是开着就带到前台。
-        Window("Ahoy", id: "main") {
+        Window("Ahoy!", id: "main") {
             root.frame(minWidth: 680, minHeight: 520)
         }
         .defaultSize(width: 860, height: 680)

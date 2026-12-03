@@ -42,13 +42,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Take a photo to send to the agent on your Mac along with your next message."
+            "value": "Take a photo and send it, together with what you say next, to the agent on your own Mac."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "拍一张照片，跟下一句话一起发给 Mac 上的 agent 看。"
+            "value": "拍一张照片，和你接下来说的话一起，发给你自己 Mac 上的 agent。"
           }
         }
       }
@@ -60,13 +60,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Connect to the Mac running the Ahoy gateway on the same Wi-Fi (needed for local pairing codes when Tailscale isn't installed)."
+            "value": "Ahoy connects to your own Mac over your local network, for example the same Wi-Fi."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "连接同一个 Wi-Fi 下跑着 Ahoy 网关的 Mac（没装 Tailscale 时的局域网配对码就靠它）。"
+            "value": "Ahoy 通过局域网（比如同一个 Wi-Fi）连接你自己的 Mac。"
           }
         }
       }
@@ -78,13 +78,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Ahoy records while you hold to talk, so your words can be recognized and sent to your Mac."
+            "value": "Ahoy uses the microphone while you talk to your agent. Your speech is turned into text on this device or on your own Mac."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "按住说话时录音，送到 voice-gateway 做识别。"
+            "value": "你跟 agent 说话时，Ahoy 需要用麦克风录音。语音会在这台设备上，或在你自己的 Mac 上转成文字。"
           }
         }
       }
@@ -96,13 +96,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Save images the agent sends you to your photo library."
+            "value": "Save images your agent sends you to your photo library."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "把 agent 发来的图片存到你的相册。"
+            "value": "把 agent 发给你的图片存进你的相册。"
           }
         }
       }

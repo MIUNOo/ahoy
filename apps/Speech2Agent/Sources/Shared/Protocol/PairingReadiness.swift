@@ -107,31 +107,40 @@ enum PairingReadiness {
 
     /// `iroh`：远程服务此刻怎么样（2026-10-30）。知道它的 endpoint id 就塞进码里（中继是自建的
     /// 话连中继地址一起），手机在外面连不上 `host` 时经它连。
+    ///
+    /// `mode`（2026-12-06，§1.3 F）：「怎么修」那几句按模式说。仓库模式和以前一字不差（`.env`、python 那一行）；
+    /// 打包模式不提仓库和脚本。打包模式里 Mac 自己的口令就是从配置文件同步的（§1.3 H），「设置页里的 token
+    /// 和 .env 不一样」那条提醒不会出现。
     static func evaluate(
         tailscale: TailscaleProbe,
         lan: LANProbe = .none,
         env: [String: String],
         appToken: String,
-        iroh: IrohRemote = .absent
+        iroh: IrohRemote = .absent,
+        mode: ServiceMode = .repository
     ) -> PairingOffer {
         let token = env["WS_AUTH_TOKEN"] ?? ""
         guard !token.isEmpty else {
             return .blocked(
                 title: String(localized: "网关没设连接密钥"),
-                detail: String(localized: "手机从外面连进来必须有 token。在仓库根目录跑：\n\(tokenCommand)\n然后在「更多」里重启网关，再点一次显示配对码。")
+                detail: mode == .bundled
+                    ? String(localized: "Ahoy 的设置里缺了连接密钥。退出 Ahoy 再打开一次（会自动补上），然后在「更多」里重启网关，再点一次显示配对码。")
+                    : String(localized: "手机从外面连进来必须有 token。在仓库根目录跑：\n\(tokenCommand)\n然后在「更多」里重启网关，再点一次显示配对码。")
             )
         }
         if let bind = env["WS_HOST"], isLoopback(bind) {
             return .blocked(
                 title: String(localized: "网关只监听本机，手机连不上"),
                 // 删掉这一行也行：代码默认 0.0.0.0，局域网和 Tailscale 两边都进得来（2026-10-25，D9）。
-                detail: String(localized: "把 .env 里的 WS_HOST=\(bind) 改成 WS_HOST=0.0.0.0（或删掉这一行，代码默认就是 0.0.0.0），再在「更多」里重启网关。")
+                detail: mode == .bundled
+                    ? String(localized: "Ahoy 的设置文件（~/Library/Application Support/Ahoy/.env）里写的是 WS_HOST=\(bind)，只让这台 Mac 自己连。改成 WS_HOST=0.0.0.0，再在「更多」里重启网关。")
+                    : String(localized: "把 .env 里的 WS_HOST=\(bind) 改成 WS_HOST=0.0.0.0（或删掉这一行，代码默认就是 0.0.0.0），再在「更多」里重启网关。")
             )
         }
         let port: Int
         if let raw = env["WS_PORT"], !raw.isEmpty {
             guard let value = Int(raw), (1...65535).contains(value) else {
-                return .blocked(title: String(localized: ".env 里的 WS_PORT 不对"), detail: String(localized: "现在是 \(raw)，应该是一个端口号，比如 8092。"))
+                return .blocked(title: badPortTitle(mode), detail: String(localized: "现在是 \(raw)，应该是一个端口号，比如 8092。"))
             }
             port = value
         } else {
@@ -139,7 +148,7 @@ enum PairingReadiness {
         }
 
         var notes: [String] = []
-        if appToken != token {
+        if mode == .repository, appToken != token {
             // 顺手把 Mac 自己连不上的原因也抓出来：设置页那个 token 是手填的
             // 副本，可能是旧的；`.env` 才是网关真正在比对的那份。
             notes.append(String(localized: "Mac app 自己设置页里的 token 和 .env 不一样，Mac 这边会连不上网关。"))
@@ -178,7 +187,9 @@ enum PairingReadiness {
                 return .blocked(
                     title: String(localized: "网关只监听 \(rawBind)，同一个 Wi-Fi 下的手机连不上"),
                     detail: String(localized: "\(why.title)，只能出局域网码，可网关没在这台 Mac 的局域网地址 \(lanIP.ipv4) 上听。")
-                        + String(localized: "把 .env 里的 WS_HOST 改成 0.0.0.0（或删掉这一行，代码默认就是 0.0.0.0），再在「更多」里重启网关。")
+                        + (mode == .bundled
+                            ? String(localized: "把 Ahoy 设置文件（~/Library/Application Support/Ahoy/.env）里的 WS_HOST 改成 0.0.0.0，再在「更多」里重启网关。")
+                            : String(localized: "把 .env 里的 WS_HOST 改成 0.0.0.0（或删掉这一行，代码默认就是 0.0.0.0），再在「更多」里重启网关。"))
                 )
             }
             host = lanIP.ipv4
@@ -197,6 +208,14 @@ enum PairingReadiness {
             notes.insert(String(localized: "\(why.title)，这个码只在同一个 Wi-Fi 下能用（在家里）。要在外面也能用，\(fix)"), at: 0)
         }
         return .ready(link(host), notes: notes)
+    }
+
+    /// 「WS_PORT 不对」那句（2026-12-06：按模式说）。
+    static func badPortTitle(_ mode: ServiceMode) -> String {
+        switch mode {
+        case .repository: return String(localized: ".env 里的 WS_PORT 不对")
+        case .bundled: return String(localized: "Ahoy 设置文件里的网关端口（WS_PORT）不对")
+        }
     }
 
     /// Tailscale 为什么出不了 MagicDNS 码。`title` 是一句状态，`fix` 接在
@@ -249,12 +268,13 @@ enum PairingReadiness {
     static func address(
         tailscale: TailscaleProbe,
         lan: LANProbe = .none,
-        env: [String: String]
+        env: [String: String],
+        mode: ServiceMode = .repository
     ) -> ConsoleAddress {
         var port = defaultPort
         if let raw = env["WS_PORT"], !raw.isEmpty {
             guard let value = Int(raw), (1...65535).contains(value) else {
-                return .unavailable(String(localized: ".env 里的 WS_PORT 不对"))
+                return .unavailable(badPortTitle(mode))
             }
             port = value
         }

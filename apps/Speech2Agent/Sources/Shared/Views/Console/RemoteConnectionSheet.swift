@@ -31,7 +31,8 @@ struct RemoteConnectionSheet: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 if remote == .absent {
-                    Text("第一次用：在仓库根目录跑 ./scripts/install-launchagents.sh iroh（要装 Xcode），之后在「…」菜单里启停。")
+                    // 打包模式不提仓库和脚本（2026-12-06，§1.3 F）。
+                    Text(ServiceTexts.remoteFirstUse(model.serviceHome.mode))
                         .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
                 }

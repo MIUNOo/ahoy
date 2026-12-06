@@ -25,6 +25,10 @@ struct TaskServerProbe: Equatable, Sendable {
     var runningSessions: [String]
     /// 进程跑了多久。老进程不报就是 nil。
     var uptimeSeconds: Int?
+    /// 这个进程是哪一版、哪次构建（2026-12-06，`/health` 的 `version` / `build`；老进程不报就是 nil）。
+    /// 打包模式拿它和包里的比（`ServiceVersionCheck`）。
+    var version: String?
+    var build: String?
 
     /// 控制台要靠它的那些能力。缺任何一个就是旧版。
     static let required: [String] = ["cancel"]
@@ -33,13 +37,16 @@ struct TaskServerProbe: Equatable, Sendable {
 
     init(
         reachable: Bool, capabilities: [String]? = nil, active: Int = 0,
-        runningSessions: [String] = [], uptimeSeconds: Int? = nil
+        runningSessions: [String] = [], uptimeSeconds: Int? = nil,
+        version: String? = nil, build: String? = nil
     ) {
         self.reachable = reachable
         self.capabilities = capabilities
         self.active = active
         self.runningSessions = runningSessions
         self.uptimeSeconds = uptimeSeconds
+        self.version = version
+        self.build = build
     }
 
     /// 从 `/health` 的 JSON 解出来（HTTP 200 的前提下）。
@@ -49,6 +56,8 @@ struct TaskServerProbe: Equatable, Sendable {
         active = json["active"]?.intValue ?? 0
         runningSessions = json["running_sessions"]?.arrayValue?.compactMap(\.stringValue) ?? []
         uptimeSeconds = json["uptime_seconds"]?.intValue
+        version = json["version"]?.stringValue
+        build = json["build"]?.stringValue
     }
 
     /// 从响应体解。解不开（不是 JSON）也算连上了，只是什么都不知道——
@@ -111,14 +120,17 @@ enum TaskServerRestart {
     }
 
     /// 重启没成：一句人话 +「打开日志」；退出码和脚本输出只在「诊断信息」里（2026-11-30）。
-    static func problem(exitCode: Int32, detail: String? = nil) -> ConsoleProblem? {
+    static func problem(exitCode: Int32, detail: String? = nil, mode: ServiceMode = .repository,
+                        serviceDetail: ServiceDetail? = nil) -> ConsoleProblem? {
         guard exitCode != 0 else { return nil }
         return ConsoleProblem.scriptFailed(
             plain: String(localized: "任务服务没能重启。稍后再试一次，还不行就看看日志。"),
             exitText: String(localized: "退出码 \(String(exitCode))"),
             exitCode: exitCode,
             detail: detail,
-            log: .taskServer
+            log: .taskServer,
+            mode: mode,
+            serviceDetail: serviceDetail
         )
     }
 }

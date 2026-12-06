@@ -34,7 +34,7 @@ final class AllowedDirsConsole: ObservableObject {
                 loadError = String(localized: "任务服务的回复看不懂")
             }
         case .unreachable: loadError = String(localized: "连不上任务服务（它在跑吗？）")
-        case .noToken: loadError = String(localized: "读不到本机口令（data/console_token）。任务服务启动过一次才会生成；数据目录改过的话检查「仓库路径」。")
+        case .noToken: loadError = ServiceTexts.consoleTokenMissingLong(api.mode)
         case .failed(let failure): loadError = failure.text
         }
     }
@@ -63,7 +63,7 @@ final class AllowedDirsConsole: ObservableObject {
                 actionError = failure.text
             }
         case .unreachable: actionError = String(localized: "连不上任务服务（它在跑吗？）")
-        case .noToken: actionError = String(localized: "读不到本机口令（data/console_token）")
+        case .noToken: actionError = ServiceTexts.consoleTokenMissing(api.mode)
         }
     }
 
@@ -86,7 +86,7 @@ final class AllowedDirsConsole: ObservableObject {
             AppLog.info("允许的文件夹：加了一个")
         case .failed(let failure): actionError = failure.text
         case .unreachable: actionError = String(localized: "连不上任务服务（它在跑吗？）")
-        case .noToken: actionError = String(localized: "读不到本机口令（data/console_token）")
+        case .noToken: actionError = ServiceTexts.consoleTokenMissing(api.mode)
         }
     }
 
@@ -101,7 +101,7 @@ final class AllowedDirsConsole: ObservableObject {
             AppLog.info("允许的文件夹：移了一个")
         case .failed(let failure): actionError = failure.text
         case .unreachable: actionError = String(localized: "连不上任务服务（它在跑吗？）")
-        case .noToken: actionError = String(localized: "读不到本机口令（data/console_token）")
+        case .noToken: actionError = ServiceTexts.consoleTokenMissing(api.mode)
         }
     }
 

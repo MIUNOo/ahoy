@@ -13,6 +13,8 @@ struct ConsoleAPI: Sendable {
     /// `TASK_DB_PATH` 在 `.env` 里改过的话跟着走（只读这一个键）。
     var tokenFile: @Sendable () -> URL
     var language: AppLanguage = .ui
+    /// 仓库模式还是打包模式（2026-12-06，§1.3 F）：只决定「读不到口令」那几句怎么说（`ServiceTexts`）。
+    var mode: ServiceMode = .repository
 
     enum Outcome: Sendable {
         case ok(Data)

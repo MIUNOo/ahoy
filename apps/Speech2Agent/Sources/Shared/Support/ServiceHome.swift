@@ -5,8 +5,9 @@ import Foundation
 // ── 后台服务的家（2026-12-06，`docs/2026-12-06-Mac下载即用设计.md` §1）──────────────
 //
 // Mac 控制台碰配置、数据目录、日志、本机口令、启停服务，**全走这里**，不再自己拼 `<仓库>/.env`、
-// 不再自己跑 `gatewayctl.sh`。今天只有 `RepositoryServiceHome`（仓库模式，行为和以前一字不差）；
-// 打包模式的 `BundledServiceHome`（SMAppService）是 WP7，挂在 `ServiceHomes.make` 那个 switch 上。
+// 不再自己跑 `gatewayctl.sh`。仓库模式是 `RepositoryServiceHome`（行为和以前一字不差，只多了一道「另一种模式
+// 占着就不启动」，§1.2）；打包模式是 `BundledServiceHome`（`BundledServiceHome.swift`，SMAppService，WP7），
+// 由 `ServiceHomes.make` 按 `ServiceModeChoice` 挑。
 //
 // 只 import Foundation，编进单测（`ServiceHomeTests` 用假的命令执行器）。
 
@@ -84,6 +85,53 @@ final class ServiceHomeCache {
         taskURL = (home.layout.rootPath, url)
         return url
     }
+
+    /// 配置文件刚生成 / 改过（打包模式首启挑了别的端口，2026-12-06）：下次现读。
+    func invalidateTaskServerURL() {
+        taskURL = nil
+    }
+}
+
+/// 跑一次 `/bin/launchctl`（同步、阻塞）。单测换成假的。
+struct LaunchctlResult: Equatable, Sendable {
+    var exitCode: Int32
+    var output: String
+}
+
+protocol LaunchctlRunner: Sendable {
+    func run(_ arguments: [String]) -> LaunchctlResult
+}
+
+extension LaunchctlRunner {
+    /// `launchctl print gui/<uid>/<label>` 的结论（只读）。
+    func lookup(_ label: String, uid: UInt32) -> LaunchdLookup {
+        let result = run(LaunchctlCommand.print(label, uid: uid))
+        return LaunchdLookup.from(exitCode: result.exitCode, output: result.output)
+    }
+}
+
+/// 真的跑 `/bin/launchctl`。和 `ProcessServiceCommandRunner` 一样：显式 `PATH`、**先读干管道再等退出**。
+/// 起不来（几乎不可能：系统自带的绝对路径）是退出码 -1。
+struct ProcessLaunchctlRunner: LaunchctlRunner {
+    func run(_ arguments: [String]) -> LaunchctlResult {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: LaunchctlCommand.executable)
+        process.arguments = arguments
+        var environment = ProcessInfo.processInfo.environment
+        environment["PATH"] = ServiceCommand.controlPATH
+        process.environment = environment
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = pipe
+        do {
+            try process.run()
+        } catch {
+            return LaunchctlResult(exitCode: ConsoleProblem.scriptNotRunExitCode, output: error.localizedDescription)
+        }
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        return LaunchctlResult(exitCode: process.terminationStatus, output: String(data: data, encoding: .utf8) ?? "")
+    }
 }
 
 /// 跑一条控制命令（同步、阻塞）。单测换成假的。
@@ -98,13 +146,20 @@ final class RepositoryServiceHome: ServiceHome {
     let layout: ServiceLayout
     private let config: ServiceConfigFile
     private let runner: any ServiceCommandRunner
+    /// 只用来 `launchctl print` 看打包模式的同名服务有没有加载（§1.2 的「不抢」）。只读。
+    private let launchctl: any LaunchctlRunner
+    private let uid: UInt32
 
     init(repoRoot: String,
          home: URL = FileManager.default.homeDirectoryForCurrentUser,
-         runner: any ServiceCommandRunner = ProcessServiceCommandRunner()) {
+         runner: any ServiceCommandRunner = ProcessServiceCommandRunner(),
+         launchctl: any LaunchctlRunner = ProcessLaunchctlRunner(),
+         uid: UInt32 = getuid()) {
         layout = ServiceLayout.repository(root: repoRoot, home: home)
         config = ServiceConfigFile(url: layout.configFile)
         self.runner = runner
+        self.launchctl = launchctl
+        self.uid = uid
     }
 
     func read(_ keys: Set<String>) -> [String: String] {
@@ -118,14 +173,27 @@ final class RepositoryServiceHome: ServiceHome {
 
     /// `gatewayctl.sh <action> <service>`。`restart` 那一下要两三秒，绝不能压在主线程上——菜单栏面板会
     /// 整个卡住，而用户刚按完按钮，卡住看起来就像没反应。所以整段挪到 detached 任务里。
+    ///
+    /// 2026-12-06（§1.2）：`start` 之前先看 Ahoy.app 自带的同一个服务（`com.speech2agent.app.*`）有没有加载着
+    /// ——有就不启动（退出码 1，`detail = .foreignOwner`）：两套抢同一个端口，谁也起不好。没加载（这台 Mac
+    /// 平时的样子）时和以前一模一样。只在 `start` 时多一次只读的 `launchctl print`。
     func perform(_ action: ServiceAction, _ service: ServiceID) async -> ServiceOutcome {
         guard let command = ServiceCommand.repository(action, service, layout: layout) else {
             // 仓库布局一定有控制脚本；走到这里是布局被换成了别的模式。
             return ServiceOutcome(exitCode: ConsoleProblem.scriptNotRunExitCode, output: "no control script")
         }
         let runner = self.runner
+        let launchctl = self.launchctl
+        let uid = self.uid
         return await Task.detached(priority: .userInitiated) {
-            runner.run(command)
+            if action == .start {
+                let foreign = ForeignOwner.label(for: service, mode: .repository)
+                if launchctl.lookup(foreign, uid: uid).isLoaded,
+                   let refusal = BundledControl.foreignOwnerRefusal(foreign) {
+                    return refusal
+                }
+            }
+            return runner.run(command)
         }.value
     }
 }

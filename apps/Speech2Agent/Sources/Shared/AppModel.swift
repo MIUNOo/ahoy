@@ -276,6 +276,17 @@ final class AppModel: ObservableObject {
     private let serviceHomes = ServiceHomeCache { repoRoot, override in
         ServiceHomes.make(repoRoot: repoRoot, override: override)
     }
+    /// 打包模式的首启 / 启动检查走到哪了（2026-12-06，WP7；`SetupProgress` 的事实在 `facts` 里）。仓库模式恒为 nil。
+    /// **还没有界面**（引导放哪要主人定，WP9）：现在只进日志，控制台失败那一处说原因。
+    @Published private(set) var bundledSetup: BundledSetupReport?
+    /// 任务服务版本和包里的不一样、但有任务没做完：等着问的那句（`TaskServerRestart.confirmation`）。界面还没接。
+    @Published private(set) var pendingTaskServerUpdate: String?
+    /// 这次 App 进程里已经因为版本不一致重启过的服务（`ServiceVersionCheck`：不反复重启）。
+    private var versionRestarted: Set<ServiceID> = []
+    private var versionCheckRunning = false
+    /// 检查跑着的时候又来了一次（比如网关刚报了版本）：跑完再来一遍，别把那次丢了。
+    private var versionCheckAgain = false
+    private var bundledPrepareRunning = false
     #endif
 
     /// 断线横幅该不该改口。只有我自己按出来的那次断线才有值（见
@@ -703,6 +714,10 @@ final class AppModel: ObservableObject {
             .sink { [weak self] note in
                 self?.appIsActive = note.name == NSApplication.didBecomeActiveNotification
                 self?.updateViewing()
+                // 打包模式：回到前台时再看一眼（登录项里被关了 / 又打开了、App 刚更新完要换新服务，§2.5 / §6.3）。
+                if note.name == NSApplication.didBecomeActiveNotification, self?.hasStarted == true {
+                    self?.refreshBundledServices(reason: "回到前台")
+                }
             }
             .store(in: &cancellables)
         #endif
@@ -873,12 +888,18 @@ final class AppModel: ObservableObject {
         // 顶上会挂一条横幅说明（NotificationPermissionBanner）——沉默地
         // 不响是最坏的结果。
         alerts.requestAuthorization()
+        #if os(macOS)
+        // 打包模式：Mac 自己的地址和口令以配置文件为准（§1.3 H），连之前先同步。仓库模式什么都不做。
+        syncOwnConnectionFromConfig()
+        #endif
         connect()
         // 网络一变（切 Wi-Fi、打开 Tailscale——它是个 VPN 接口）就立刻重连一次，
         // 「Tailscale 没开」那张卡片的「打开之后这里自己接上」靠的就是这个。
         network.onChange = { [weak self] in self?.client.reconnectSoon(reason: "网络变化") }
         network.start()
         #if os(macOS)
+        // 打包模式的首启（生成配置、注册服务）和版本检查（§3.1 / §6.3）。仓库模式什么都不做。
+        refreshBundledServices(reason: "启动")
         watchGatewayInBackground()
         accessWatcher.start { [weak self] in
             guard let self else { return nil }
@@ -1039,7 +1060,8 @@ final class AppModel: ObservableObject {
             let tail = outcome.output.trimmingCharacters(in: .whitespacesAndNewlines)
             AppLog.info("gatewayctl \(action.rawValue) ws 退出码 \(outcome.exitCode)：\(tail)")
             let lastLine = tail.split(separator: "\n").last.map(String.init)
-            self.console.finished(exitCode: outcome.exitCode, detail: lastLine)
+            self.console.finished(exitCode: outcome.exitCode, detail: lastLine,
+                                  mode: self.serviceHome.mode, serviceDetail: outcome.detail)
             self.armGatewayReconnectTimeout()
             if self.console.isConfirmingStop {
                 // 停止退 0 了：开关继续转「正在关…」，直到一次脚本退出之后才发出的
@@ -1087,8 +1109,10 @@ final class AppModel: ObservableObject {
             self.taskServerRestarting = false
             self.taskServerRestartNote = TaskServerRestart.outcome(exitCode: outcome.exitCode)
             self.taskServerRestartProblem = TaskServerRestart.problem(
-                exitCode: outcome.exitCode, detail: tail.split(separator: "\n").last.map(String.init)
+                exitCode: outcome.exitCode, detail: tail.split(separator: "\n").last.map(String.init),
+                mode: self.serviceHome.mode, serviceDetail: outcome.detail
             )
+            if outcome.exitCode == 0 { self.pendingTaskServerUpdate = nil }
             await self.refreshGateway()
         }
         #endif
@@ -1185,7 +1209,7 @@ final class AppModel: ObservableObject {
     /// 口令文件每个请求现问 `ServiceHome`（`TASK_DB_PATH` 改了跟得上）。
     func consoleAPI() -> ConsoleAPI {
         let home = serviceHome
-        return ConsoleAPI(baseURL: taskServerURL(), tokenFile: { home.consoleTokenFile() })
+        return ConsoleAPI(baseURL: taskServerURL(), tokenFile: { home.consoleTokenFile() }, mode: home.mode)
     }
     #endif
 
@@ -1240,7 +1264,9 @@ final class AppModel: ObservableObject {
                     exitText: action.remoteFailedText(exitCode: outcome.exitCode),
                     exitCode: outcome.exitCode,
                     detail: tail.split(separator: "\n").last.map(String.init),
-                    log: .remote
+                    log: .remote,
+                    mode: self.serviceHome.mode,
+                    serviceDetail: outcome.detail
                 )
             } else if action != .stop {
                 // 上线（拿到中继）要 1–4 秒：等一下再读状态，免得刚启动就显示「正在上线」。
@@ -1257,9 +1283,11 @@ final class AppModel: ObservableObject {
         switch PairingSource.writeRelay(raw, home: serviceHome) {
         case .failure(let why):
             AppLog.warn("中转地址没存：\(why.message)")
-            return (false, why.message)
+            return (false, why.message(serviceHome.mode))
         case .success(let value):
             AppLog.info("中转地址已写入 .env：\(value.isEmpty ? "公共中继" : RelayAddress.host(of: value))")
+            // 改过配置：打包模式里 Mac 自己的地址 / 口令跟着配置文件走（§1.3 H；中转地址不影响它们，同步是空操作）。
+            if syncOwnConnectionFromConfig() { connect() }
             refreshIrohRemote()
             var message = String(localized: "已保存。改完要用手机重新扫一次配对码。")
             // 只在它跑着时重启；没在跑就不偷偷打开它，下次启动自然读新值。
@@ -4475,5 +4503,167 @@ extension AppModel {
             }
         }
         protocolCompatibility = decision
+        #if os(macOS)
+        // 打包模式：网关刚报了自己是哪一版，看它是不是包里的那一版（§6.3）。
+        if serviceHome.mode == .bundled {
+            Task { @MainActor [weak self] in await self?.checkServiceVersions(reason: "网关报了版本") }
+        }
+        #endif
     }
 }
+
+#if os(macOS)
+// ── 打包模式（2026-12-06，`docs/2026-12-06-Mac下载即用设计.md` §1.3 H / §3.1 / §6.3，WP7）──────────────
+//
+// 仓库模式下这里的每个函数第一行就返回（`serviceHome` 不是 `BundledServiceHome`），一样东西都不碰。
+extension AppModel {
+    /// §1.3 H：打包模式里 Mac 自己连网关的地址和口令**以配置文件为准**（不是设置页手填的那份）。启动时、改完配置后调。
+    /// 变了返回 true（调用方决定要不要重连）。仓库模式什么都不做。
+    @discardableResult
+    func syncOwnConnectionFromConfig() -> Bool {
+        let home = serviceHome
+        guard home.mode == .bundled,
+              let target = OwnConnectionTarget.from(config: home.read(OwnConnectionTarget.keys)) else { return false }
+        var changed = false
+        if settings.gatewayURL != target.url {
+            settings.gatewayURL = target.url
+            changed = true
+        }
+        if settings.token != target.token {
+            settings.token = target.token
+            changed = true
+        }
+        if changed {
+            AppLog.info("打包模式：Mac 自己的网关地址和口令按配置文件同步（\(LogPrivacy.address(target.url))，口令不记）")
+        }
+        return changed
+    }
+
+    /// 打包模式的首启 / 启动检查（`BundledServiceHome.prepare`：位置、老安装、生成配置、注册服务），然后看服务是不是
+    /// 包里的那一版。启动时和 App 回到前台时调；走完一次之后再调只是几次只读的状态查询。
+    func refreshBundledServices(reason: String) {
+        guard let home = serviceHome as? BundledServiceHome, !bundledPrepareRunning else { return }
+        bundledPrepareRunning = true
+        let repoRoot = settings.repoRoot
+        Task { @MainActor [weak self] in
+            let report = await home.prepare(settingsRepoRoot: repoRoot)
+            guard let self else { return }
+            self.bundledPrepareRunning = false
+            self.noteBundledSetup(report, reason: reason)
+            if report.configCreated || report.configChanged {
+                // 首启可能挑了别的端口：缓存的任务服务地址作废；Mac 自己的地址 / 口令跟着新配置走。
+                self.serviceHomes.invalidateTaskServerURL()
+                if self.syncOwnConnectionFromConfig() { self.connect() }
+            }
+            if !report.outcomes.isEmpty { await self.refreshGateway() }
+            await self.checkServiceVersions(reason: reason)
+        }
+    }
+
+    /// 结论进模型、进日志（变了才记）。**不记任何配置值。**
+    private func noteBundledSetup(_ report: BundledSetupReport, reason: String) {
+        let changed = report != bundledSetup
+        bundledSetup = report
+        guard changed else { return }
+        var parts = ["步骤 \(report.progress.step)", "注册 \(report.facts.registration)", "位置 \(report.facts.location)"]
+        if let blocker = report.plan.blocker {
+            switch blocker {
+            case .existingInstall: parts.append("发现了仓库模式的老安装：不生成配置、不注册，等迁移")
+            default: parts.append("挡住了：\(blocker)")
+            }
+        }
+        if report.configCreated { parts.append("生成了配置文件（端口 \(report.plan.ports.map { "\($0.ws)/\($0.task)" } ?? "?")）") }
+        if report.configChanged { parts.append("补了连接口令") }
+        for service in ServiceID.allCases {
+            if let outcome = report.outcomes[service] {
+                parts.append("\(service.rawValue) 注册/启动退出码 \(outcome.exitCode)\(outcome.detail.map { "（\($0)）" } ?? "")")
+            }
+        }
+        parts += report.notes
+        let line = "打包模式（\(reason)）：" + parts.joined(separator: "；")
+        if report.plan.blocker != nil || report.notes.contains(where: { !$0.isEmpty }) {
+            AppLog.warn(line)
+        } else {
+            AppLog.info(line)
+        }
+    }
+
+    /// §6.3：App 更新之后，自带的服务可能还在跑旧代码。比包里的清单版本和每个服务自己报的，不一样的重启
+    /// （任务服务有活在跑时不重启，留一句确认）。只在打包模式、包里有清单时跑。
+    func checkServiceVersions(reason: String) async {
+        guard let home = serviceHome as? BundledServiceHome, let manifest = home.manifest else { return }
+        guard !versionCheckRunning else {
+            versionCheckAgain = true
+            return
+        }
+        versionCheckRunning = true
+        defer {
+            versionCheckRunning = false
+            if versionCheckAgain {
+                versionCheckAgain = false
+                Task { @MainActor [weak self] in await self?.checkServiceVersions(reason: "\(reason)（补一次）") }
+            }
+        }
+        let bundle = ServiceVersionCheck.Build(version: manifest.version, build: manifest.build)
+        var reported: [ServiceID: ServiceVersionCheck.Reported] = [:]
+
+        // 网关：在跑、而且 Mac 这条连接已经收到能力帧，才看得出版本（老网关不带 `server` = 没报 = 不一致）。
+        if await home.perform(.status, .gateway).exitCode != 0 {
+            reported[.gateway] = .notRunning
+        } else if connection == .connected, gatewayCapabilities != nil {
+            reported[.gateway] = .reports(.init(version: serverVersion?.version, build: serverVersion?.build))
+        } else {
+            reported[.gateway] = .unknown
+        }
+        // 任务服务：`/health` 的 version / build。
+        let probe = await TaskServerHealth.check(baseURL: taskServerURL())
+        taskServerProbe = probe
+        reported[.taskServer] = probe.reachable ? .reports(.init(version: probe.version, build: probe.build)) : .notRunning
+        // 远程服务：状态文件里的 service_version / service_build。
+        let statusFile = home.layout.irohStatusFile
+        switch PairingSource.irohRemote(statusFile: statusFile) {
+        case .starting, .online:
+            let status = (try? Data(contentsOf: statusFile)).flatMap(IrohServiceStatus.parse)
+            reported[.remote] = .reports(.init(version: status?.serviceVersion, build: status?.serviceBuild))
+        case .absent, .down:
+            reported[.remote] = .notRunning
+        }
+
+        // 「在通话」：Mac 自己在通话 / 响铃，或者有手机停在某个会话上（可能正说着话）。
+        let callActive = inCall || incomingReport != nil
+            || (gatewayStatus?.phones.contains { !$0.agentSessionID.isEmpty } ?? false)
+        let steps = ServiceVersionCheck.plan(bundle: bundle, reported: reported, taskProbe: probe,
+                                             callActive: callActive, alreadyRestarted: versionRestarted)
+        var askedTask: String?
+        for step in steps {
+            switch step {
+            case .restart(let service):
+                let label = "\(service.rawValue) 跑的不是包里的 \(manifest.version)（\(manifest.build)）"
+                switch service {
+                case .gateway:
+                    guard console.isIdle else { continue }
+                    versionRestarted.insert(service)
+                    AppLog.info("版本检查（\(reason)）：\(label)，重启")
+                    controlGateway(.restart)
+                case .taskServer:
+                    guard !taskServerRestarting else { continue }
+                    versionRestarted.insert(service)
+                    AppLog.info("版本检查（\(reason)）：\(label)，重启")
+                    restartTaskServer()
+                case .remote:
+                    guard !irohBusy else { continue }
+                    versionRestarted.insert(service)
+                    AppLog.info("版本检查（\(reason)）：\(label)，重启")
+                    controlIroh(.restart)
+                }
+            case .waitForCall(let service):
+                AppLog.info("版本检查（\(reason)）：\(service.rawValue) 不是包里的版本，正在通话，等通话完再重启")
+            case .askFirst(let service, let question):
+                askedTask = question
+                AppLog.info("版本检查（\(reason)）：\(service.rawValue) 不是包里的版本，但有任务没做完，先不重启")
+            }
+        }
+        pendingTaskServerUpdate = askedTask
+    }
+}
+#endif

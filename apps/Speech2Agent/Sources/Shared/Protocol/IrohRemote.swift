@@ -69,6 +69,10 @@ struct IrohServiceStatus: Equatable, Sendable {
     var pid: Int32
     /// 桥没开张的原因（比如没设 token）。
     var error: String
+    /// 写这个文件的桥是哪一版、哪次构建（2026-12-06，`BridgeVersion`；老桥不写 = nil）。打包模式拿它和包里的比
+    /// （`ServiceVersionCheck`）。
+    var serviceVersion: String? = nil
+    var serviceBuild: String? = nil
 
     static func parse(_ data: Data) -> IrohServiceStatus? {
         guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
@@ -81,7 +85,9 @@ struct IrohServiceStatus: Equatable, Sendable {
             directAddrs: root["direct_addrs"] as? [String] ?? [],
             updatedAt: Date(timeIntervalSince1970: TimeInterval(root["updated_at"] as? Int ?? 0)),
             pid: Int32(root["pid"] as? Int ?? 0),
-            error: root["error"] as? String ?? ""
+            error: root["error"] as? String ?? "",
+            serviceVersion: root["service_version"] as? String,
+            serviceBuild: root["service_build"] as? String
         )
     }
 }

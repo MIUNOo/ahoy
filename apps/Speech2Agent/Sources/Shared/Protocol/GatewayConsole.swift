@@ -304,14 +304,21 @@ struct ConsoleProblem: Equatable, Sendable {
     static let scriptNotRunExitCode: Int32 = -1
 
     /// 一次 `gatewayctl.sh` 退了非 0。`exitText` 是带退出码的那句（进诊断明细），`detail` 是脚本输出最后一行。
-    static func scriptFailed(plain: String, exitText: String, exitCode: Int32, detail: String?, log: Log) -> ConsoleProblem {
+    ///
+    /// 2026-12-06（WP7）：`mode` 决定「控制命令没跑起来」那句怎么说（仓库模式和以前一字不差）；`serviceDetail`
+    /// 是控制器给的具体原因（要在登录项里允许、位置不对、另一种模式占着……），有它就说它。
+    static func scriptFailed(plain: String, exitText: String, exitCode: Int32, detail: String?, log: Log,
+                             mode: ServiceMode = .repository, serviceDetail: ServiceDetail? = nil) -> ConsoleProblem {
         var diagnostic = exitText
         if let detail = detail?.trimmingCharacters(in: .whitespacesAndNewlines), !detail.isEmpty {
             diagnostic += String(localized: "：\(detail)")
         }
+        if let serviceDetail {
+            return ConsoleProblem(text: serviceDetail.userText, diagnostic: diagnostic, log: serviceDetail.log ?? log)
+        }
         if exitCode == scriptNotRunExitCode {
             return ConsoleProblem(
-                text: String(localized: "控制脚本没能运行。到设置里确认「仓库路径」填的是 Ahoy 的仓库文件夹。"),
+                text: ServiceTexts.controlNotRun(mode),
                 diagnostic: diagnostic,
                 log: .folder
             )
@@ -543,7 +550,9 @@ struct GatewayConsole: Equatable {
     }
 
     /// 脚本跑完了。`detail`：脚本输出的最后一行，失败时进诊断明细（不参与判断）。
-    mutating func finished(exitCode: Int32, detail: String? = nil, now: Date = Date()) {
+    /// `mode` / `serviceDetail`（2026-12-06，WP7）：只影响失败时那句话怎么说，见 `ConsoleProblem.scriptFailed`。
+    mutating func finished(exitCode: Int32, detail: String? = nil, mode: ServiceMode = .repository,
+                           serviceDetail: ServiceDetail? = nil, now: Date = Date()) {
         guard case .acting(let action) = phase else { return }
         epoch += 1
         guard exitCode == 0 else {
@@ -553,7 +562,9 @@ struct GatewayConsole: Equatable {
                 exitText: action.failedText(exitCode: exitCode),
                 exitCode: exitCode,
                 detail: detail,
-                log: .gateway
+                log: .gateway,
+                mode: mode,
+                serviceDetail: serviceDetail
             )
             return
         }

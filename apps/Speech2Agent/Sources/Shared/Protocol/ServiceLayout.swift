@@ -59,13 +59,23 @@ struct ServiceOutcome: Equatable, Sendable {
     }
 }
 
-/// 打包模式里「为什么没成」的那几种（WP7 用；仓库模式不产生）。
+/// 「为什么没成」的那几种（WP7）。打包模式的控制器给；仓库模式只会给 `.foreignOwner`（两种模式抢同一个角色时，§1.2）。
+/// 给人看的那句在 `ServiceDetail.userText`（`BundledServiceControl.swift`）。
 enum ServiceDetail: Equatable, Sendable {
+    /// 用户在「系统设置 › 通用 › 登录项」里把 Ahoy 的后台项关了。
     case requiresApproval
+    /// 这个服务没注册（被「停止」关掉的，或还没装好）。
     case notRegistered
+    /// 这台 Mac 上另有一份 Ahoy 登记了服务（那一份的路径）。
     case wrongCopy(String)
+    /// App 被系统随机化路径（App Translocation）了。
     case translocated
+    /// App 不在「应用程序」文件夹里（2026-12-06 加：和 `.translocated` 分开，以后的引导界面要分开说）。
+    case notInApplications
+    /// 另一种模式的同一个服务已经加载着（那个 label）。
     case foreignOwner(String)
+    /// 配置文件还没生成（首启没走完：发现了老安装、端口全被占……），先不启动（2026-12-06 加）。
+    case notConfigured
 }
 
 /// 东西都在哪。纯数据，由（模式、根目录、家目录）算出来。

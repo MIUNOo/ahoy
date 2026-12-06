@@ -30,7 +30,8 @@ enum PairingSource {
                 lan: probeLAN(),
                 env: env,
                 appToken: appToken,
-                iroh: iroh
+                iroh: iroh,
+                mode: home.mode
             )
             return (offer, iroh)
         }.value
@@ -60,11 +61,15 @@ enum PairingSource {
         case noEnvFile
         case writeFailed(String)
 
-        var message: String {
+        /// 仓库模式的说法（和以前一字不差）。
+        var message: String { message(.repository) }
+
+        /// 2026-12-06（§1.3 F）：打包模式不提仓库、README、`.env`。
+        func message(_ mode: ServiceMode) -> String {
             switch self {
             case .invalid: return String(localized: "中转地址要写成 https://你的中继地址（不带空格和引号），留空就用公共中继。")
-            case .noEnvFile: return String(localized: "仓库根目录下没有 .env，先照 README 建好再来改。")
-            case .writeFailed(let why): return String(localized: "写不进 .env：\(why)")
+            case .noEnvFile: return ServiceTexts.relayNoConfig(mode)
+            case .writeFailed(let why): return ServiceTexts.relayWriteFailed(mode, why)
             }
         }
     }
@@ -101,7 +106,8 @@ enum PairingSource {
             PairingReadiness.address(
                 tailscale: probeTailscale(),
                 lan: probeLAN(),
-                env: home.read(["WS_PORT"])
+                env: home.read(["WS_PORT"]),
+                mode: home.mode
             )
         }.value
     }

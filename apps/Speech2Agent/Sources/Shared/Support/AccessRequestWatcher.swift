@@ -88,7 +88,7 @@ final class AccessRequestWatcher: ObservableObject {
                 publish()
             }
         case .unreachable: errors[request.id] = String(localized: "连不上任务服务（它在跑吗？）")
-        case .noToken: errors[request.id] = String(localized: "读不到本机口令（data/console_token）")
+        case .noToken: errors[request.id] = ServiceTexts.consoleTokenMissing(api.mode)
         }
     }
 

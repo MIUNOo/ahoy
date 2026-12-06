@@ -125,7 +125,8 @@ struct AllowedDirsSheet: View {
             VStack(alignment: .leading, spacing: Theme.Space.xxs) {
                 Text(dir.display).font(.body).lineLimit(1).truncationMode(.middle)
                 if dir.source == .env {
-                    Text("来自 .env").font(.caption).foregroundStyle(.secondary)
+                    // 打包模式说「来自设置文件」（2026-12-06，§1.3 F）。
+                    Text(ServiceTexts.fromConfigFile(model.serviceHome.mode)).font(.caption).foregroundStyle(.secondary)
                 } else if !dir.exists {
                     Text("这个文件夹找不到了").font(.caption).foregroundStyle(StatusTone.waiting.color)
                 }

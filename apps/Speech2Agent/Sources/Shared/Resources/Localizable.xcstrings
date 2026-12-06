@@ -8521,6 +8521,196 @@
           }
         }
       }
+    },
+    "Ahoy 不在「应用程序」文件夹里，不能从这里启动后台服务。把 Ahoy 拖进「应用程序」文件夹，再从那里打开。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ahoy isn't in the Applications folder, so it can't start its background services from here. Drag Ahoy into the Applications folder and open it from there."
+          }
+        }
+      }
+    },
+    "Ahoy 的后台服务在「系统设置 › 通用 › 登录项与扩展」里被关掉了。在那里打开 Ahoy，再试一次。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ahoy's background services are turned off in System Settings › General › Login Items & Extensions. Turn Ahoy on there and try again."
+          }
+        }
+      }
+    },
+    "Ahoy 的后台服务没法控制。打开日志文件夹看看，或者退出 Ahoy 再打开。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ahoy couldn't control its background services. Check the log folder, or quit Ahoy and open it again."
+          }
+        }
+      }
+    },
+    "Ahoy 的后台服务还没设置好（发现了之前的安装，或者需要的端口被占用了），暂时不能启动。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ahoy's background services aren't set up yet (an earlier installation was found, or the ports it needs are in use), so they can't start for now."
+          }
+        }
+      }
+    },
+    "Ahoy 的设置文件还没生成。退出 Ahoy 再打开一次，再来改。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ahoy's settings file hasn't been created yet. Quit Ahoy, open it again, then try this again."
+          }
+        }
+      }
+    },
+    "Ahoy 的设置文件（~/Library/Application Support/Ahoy/.env）里写的是 WS_HOST=%@，只让这台 Mac 自己连。改成 WS_HOST=0.0.0.0，再在「更多」里重启网关。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ahoy's settings file (~/Library/Application Support/Ahoy/.env) has WS_HOST=%@, which only lets this Mac connect. Change it to WS_HOST=0.0.0.0, then restart the gateway under \"More\"."
+          }
+        }
+      }
+    },
+    "Ahoy 的设置里缺了连接密钥。退出 Ahoy 再打开一次（会自动补上），然后在「更多」里重启网关，再点一次显示配对码。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ahoy's settings are missing the connection key. Quit Ahoy and open it again (it adds one automatically), then restart the gateway under \"More\" and show the pairing code again."
+          }
+        }
+      }
+    },
+    "Ahoy 设置文件里的网关端口（WS_PORT）不对" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The gateway port (WS_PORT) in Ahoy's settings file is wrong"
+          }
+        }
+      }
+    },
+    "Ahoy 还在下载的位置运行，不能从这里启动后台服务。把 Ahoy 拖进「应用程序」文件夹，再从那里打开。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ahoy is running from where it was downloaded, so it can't start its background services from here. Drag Ahoy into the Applications folder and open it from there."
+          }
+        }
+      }
+    },
+    "Ahoy.app 自带的后台服务正在这台 Mac 上运行（%@）。先在 Ahoy.app 里把它停掉，再从这里启动。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ahoy.app's built-in background service is running on this Mac (%@). Stop it in Ahoy.app first, then start it here."
+          }
+        }
+      }
+    },
+    "写不进 Ahoy 的设置文件：%@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Couldn't write Ahoy's settings file: %@"
+          }
+        }
+      }
+    },
+    "把 Ahoy 设置文件（~/Library/Application Support/Ahoy/.env）里的 WS_HOST 改成 0.0.0.0，再在「更多」里重启网关。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Change WS_HOST in Ahoy's settings file (~/Library/Application Support/Ahoy/.env) to 0.0.0.0, then restart the gateway under \"More\"."
+          }
+        }
+      }
+    },
+    "来自设置文件" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "From settings file"
+          }
+        }
+      }
+    },
+    "读不到本机口令。任务服务启动过一次才会生成；在「…」菜单里重启任务服务再试。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Can’t read the local token. It’s created the first time the task service starts; restart the task service from the \"…\" menu and try again."
+          }
+        }
+      }
+    },
+    "读不到本机口令：任务服务还没启动过" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Can’t read the local token: the task service hasn’t started yet"
+          }
+        }
+      }
+    },
+    "这个服务现在是关着的，先把它打开。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This service is off. Turn it on first."
+          }
+        }
+      }
+    },
+    "这台 Mac 上已经有一份 Ahoy 在管后台服务（%@）。请打开那一份。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Another copy of Ahoy already runs the background services on this Mac (%@). Open that copy instead."
+          }
+        }
+      }
+    },
+    "这台 Mac 上已经有一套之前装的 Ahoy 服务在运行（%@）。Ahoy 不会和它抢；先停掉那一套再试。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "An earlier installation of Ahoy's services is already running on this Mac (%@). Ahoy won't compete with it; stop that one first, then try again."
+          }
+        }
+      }
+    },
+    "远程服务还没启动过。在「…」菜单里点「启动远程服务」。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The remote service hasn't run yet. Choose Start Remote Service in the \"…\" menu."
+          }
+        }
+      }
     }
   },
   "version" : "1.0"

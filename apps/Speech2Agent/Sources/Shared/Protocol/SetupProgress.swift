@@ -39,6 +39,8 @@ enum ServiceRegistration: Equatable, Sendable {
     /// 用户在「系统设置 › 登录项」里把 Ahoy 关了。
     case requiresApproval
     case enabled
+    /// App 包里没有这个 plist（包坏了 / 不是带运行时的包）。`SMAppService.Status.notFound`（WP7 加）。
+    case notFound
 }
 
 struct SetupFacts: Equatable, Sendable {

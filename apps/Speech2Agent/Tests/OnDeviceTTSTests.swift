@@ -611,3 +611,127 @@ final class SpeechLatencyStatsTests: XCTestCase {
         XCTAssertTrue(stats.isEmpty)
     }
 }
+
+/// 2026-12-06 真机：长汇报念到一半就停了，没有「汇报完毕」/「后面还有，看屏幕吧」。
+///
+/// 网关日志里手机回的 `say_ack done`：335 字只有 32.6 秒音频、298 字只有 12.7 秒（短句都是一秒
+/// 4–6 个字）——稿子是整段交给手机的，结尾在稿子里，是手机系统语音把一整段长 utterance 的尾巴
+/// 合成丢了。这里钉住两件事：长稿切段、结束语单独一段；以及系统语音「什么时候算合成完」。
+final class LongReportSpeechTests: XCTestCase {
+    /// 真实形状的汇报稿：网关 `render_announcement` 拼好的（正文 + 「后面还有，看屏幕吧。」+ 「汇报完毕。」）。
+    private let body = String(repeating: "我把网关的推送模块看了一遍，登记、中继和响铃三段都通了，测试也全部通过。", count: 9)
+    private var script: String { body + " 后面还有，看屏幕吧。 汇报完毕。" }
+
+    func testShortTextsAreUntouched() {
+        XCTAssertEqual(SpeechSegmenter.segments("截图已经删掉了。 汇报完毕。"), ["截图已经删掉了。 汇报完毕。"])
+        XCTAssertEqual(SpeechSegmenter.segments("  "), [])
+        let plan = SpeechSegmentPlan(text: "好的。", segmented: true)
+        XCTAssertEqual(plan.segments, ["好的。"])
+        XCTAssertEqual(SpeechSegmentPlan(text: "", segmented: true).segments, [""], "空稿照旧交给合成器，按「合成出来是空的」失败")
+        XCTAssertEqual(SpeechSegmentPlan(text: script, segmented: false).segments, [script], "火山直连不切")
+    }
+
+    func testALongReportIsCutAtSentencesAndTheClosingStandsAlone() {
+        let segments = SpeechSegmenter.segments(script)
+        XCTAssertGreaterThan(segments.count, 2)
+        XCTAssertEqual(segments.last, "汇报完毕。", "结束语永远单独一段")
+        XCTAssertTrue(segments.contains { $0.hasSuffix("后面还有，看屏幕吧。") })
+        for segment in segments {
+            XCTAssertLessThanOrEqual(segment.count, SpeechSegmenter.maxChars)
+            XCTAssertFalse(segment.isEmpty)
+        }
+        // 一个字都不丢、不多（切点处只多/少空白）。
+        let strip = { (s: String) in s.filter { !$0.isWhitespace } }
+        XCTAssertEqual(strip(segments.joined()), strip(script))
+    }
+
+    func testEnglishSentencesAndDottedNames() {
+        let sentence = "I updated api.py and the relay config, then ran the whole suite. "
+        let text = String(repeating: sentence, count: 4) + "End of report."
+        let segments = SpeechSegmenter.segments(text)
+        XCTAssertEqual(segments.last, "End of report.")
+        XCTAssertFalse(segments.contains { $0.hasSuffix("api.") }, "api.py 的点不是句号")
+    }
+
+    func testAnOverlongSentenceFallsBackToCommasThenAHardCut() {
+        let commas = String(repeating: "改了一个文件，", count: 40) + "汇报完毕。"
+        let segments = SpeechSegmenter.segments(commas)
+        XCTAssertTrue(segments.allSatisfy { $0.count <= SpeechSegmenter.maxChars })
+        XCTAssertTrue(segments.dropLast().allSatisfy { $0.hasSuffix("，") })
+        let noPunct = String(repeating: "啊", count: 300)
+        XCTAssertTrue(SpeechSegmenter.segments(noPunct).allSatisfy { $0.count <= SpeechSegmenter.maxChars })
+        XCTAssertEqual(SpeechSegmenter.segments(noPunct).joined(), noPunct)
+    }
+
+    /// 手机那头的「一句话队列」：一个会把长 utterance 截尾的合成器（真机的形状：超过 150 字的只合成出
+    /// 前一截），按 `SpeechSegmentPlan` 一段一段喂。改前整段交出去，结尾必丢；现在结尾在。
+    func testWithATruncatingSynthesizerTheClosingIsStillSpoken() {
+        func truncatingSynth(_ text: String) -> String { text.count > 150 ? String(text.prefix(60)) : text }
+
+        let before = truncatingSynth(script)
+        XCTAssertFalse(before.hasSuffix("汇报完毕。"), "改前：整段交给系统语音，结尾没了（就是真机上那个样子）")
+
+        var plan = SpeechSegmentPlan(text: script, segmented: true)
+        var spoken = ""
+        while let text = plan.current {
+            spoken += truncatingSynth(text)
+            if plan.advance() == nil { break }
+        }
+        XCTAssertTrue(spoken.hasSuffix("汇报完毕。"))
+        XCTAssertTrue(spoken.contains("后面还有，看屏幕吧。"))
+        XCTAssertTrue(plan.isLast)
+    }
+
+    // ── 系统语音的收尾 ──
+
+    func testAnEmptyBlockMidStreamNoLongerEndsTheUtterance() {
+        var tail = SystemSynthesisTail()
+        for _ in 0..<3 { XCTAssertTrue(tail.audio()) }
+        let armedAt = tail.audioBlocks
+        XCTAssertEqual(tail.empty(), SystemSynthesisTail.emptyOnlySettle)
+        // 改前：这一块之后的全扔掉。现在照收。
+        XCTAssertTrue(tail.audio())
+        XCTAssertTrue(tail.audio())
+        XCTAssertEqual(tail.check(armedAt: armedAt), .wait(SystemSynthesisTail.emptyOnlySettle), "空块之后还在来块：接着等")
+        XCTAssertEqual(tail.delegate(cancelled: false), SystemSynthesisTail.delegateSettle)
+        XCTAssertEqual(tail.check(armedAt: tail.audioBlocks), .end(.finished))
+        XCTAssertEqual(tail.audioBlocks, 5)
+        XCTAssertEqual(tail.blocksAfterSignal, 2)
+        XCTAssertEqual(tail.droppedAfterEnd, 0)
+    }
+
+    func testBlocksArrivingAfterTheDelegateAreStillKept() {
+        var tail = SystemSynthesisTail()
+        XCTAssertTrue(tail.audio())
+        let wait = tail.delegate(cancelled: false)
+        XCTAssertEqual(wait, SystemSynthesisTail.delegateSettle)
+        let armedAt = tail.audioBlocks
+        XCTAssertTrue(tail.audio(), "代理比最后几块先到：晚到的照收")
+        XCTAssertEqual(tail.check(armedAt: armedAt), .wait(SystemSynthesisTail.delegateSettle))
+        XCTAssertEqual(tail.check(armedAt: tail.audioBlocks), .end(.finished))
+        XCTAssertFalse(tail.audio(), "真收尾之后来的才扔，并且记数")
+        XCTAssertEqual(tail.droppedAfterEnd, 1)
+        XCTAssertEqual(tail.check(armedAt: tail.audioBlocks), .nothing)
+    }
+
+    func testTheMacOrderEndsOnceAndCancelIsTold() {
+        // Mac 实测的顺序：…音频、空块、空块、didFinish。
+        var tail = SystemSynthesisTail()
+        XCTAssertTrue(tail.audio())
+        XCTAssertNotNil(tail.empty())
+        XCTAssertNil(tail.empty(), "第二个空块不再排")
+        XCTAssertEqual(tail.delegate(cancelled: false), SystemSynthesisTail.delegateSettle)
+        XCTAssertEqual(tail.check(armedAt: 1), .end(.finished))
+        XCTAssertEqual(tail.check(armedAt: 1), .nothing, "空块排的那一次晚到：不再收第二次尾")
+
+        var cancelled = SystemSynthesisTail()
+        XCTAssertTrue(cancelled.audio())
+        _ = cancelled.delegate(cancelled: true)
+        XCTAssertEqual(cancelled.check(armedAt: 1), .end(.cancelled), "系统掐掉的单独记，不和念完混在一起")
+
+        var emptyOnly = SystemSynthesisTail()
+        XCTAssertTrue(emptyOnly.audio())
+        _ = emptyOnly.empty()
+        XCTAssertEqual(emptyOnly.check(armedAt: 1), .end(.emptyBuffer), "代理一直不来：空块之后安静够久也算完")
+    }
+}

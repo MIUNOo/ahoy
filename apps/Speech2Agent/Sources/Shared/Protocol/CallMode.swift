@@ -313,3 +313,38 @@ struct CallIdleClock: Equatable {
         return now.timeIntervalSince(lastActivity) >= TimeInterval(limitMinutes * 60)
     }
 }
+
+/// `call_start` 有没有真的交到网关手上（2026-12-06）。
+///
+/// 以前「发了」就记成发了：`GatewayClient.send` 在 socket 还没开出来时（推送叫醒、经 iroh 选路
+/// 那几秒）返回假、这一帧就丢了，网关压根不知道有这通电话，手机这头却以为在通话里——汇报念完
+/// 门不开、说什么都没人收。现在欠着的连上就补发；网关从没听说过这通电话时连接抖一下也不挂。
+struct CallStartDelivery: Equatable, Sendable {
+    /// 本地已经开始通话（`didActivate` / App 内通话），`call_start` 还没交给 socket。
+    private(set) var owed = false
+    /// 已经交给过 socket（这条连接上网关知道这通电话）。
+    private(set) var delivered = false
+
+    mutating func reset() { self = CallStartDelivery() }
+
+    /// 发了一次 `call_start`：`sent` = `GatewayClient.send` 的返回值。
+    mutating func attempted(sent: Bool) {
+        owed = !sent
+        if sent { delivered = true }
+    }
+
+    /// 连上了：欠着就该补发。
+    var resendOnConnect: Bool { owed }
+
+    /// 连接断了，这通电话要不要跟着挂。
+    ///
+    /// - 网关知道这通电话（发出去过）：它那头的通话随连接没了，挂（照旧）；
+    /// - 欠着没发出去：网关根本不知道，等连上补发；
+    /// - 还没到发的时候（等 `didActivate`）：接听回拨在等汇报开口的，交给那个闹钟
+    ///   （`ReportHandoff`：等开口时连接断开是正常状态）；别的照旧挂。
+    func hangsUpOnDisconnect(awaitingReport: Bool) -> Bool {
+        if delivered { return true }
+        if owed { return false }
+        return !awaitingReport
+    }
+}

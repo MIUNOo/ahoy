@@ -30,7 +30,13 @@ from pathlib import Path
 import structlog
 
 from .asr import AsrSession, Transcript
-from .client_speech import KIND_BY_PRIORITY, PROVIDER_LABELS, ClientSpeechPlayer, ClientTtsFailed
+from .client_speech import (
+    KIND_BY_PRIORITY,
+    PROVIDER_LABELS,
+    ClientSpeechPlayer,
+    ClientTtsFailed,
+    looks_truncated,
+)
 from .echo_guard import RecentSpeech
 from .latency import SPEECH_SOURCE_GATEWAY, LatencyBook, SpeechLatencyBook
 from .audio import _Pacer, PlaybackResult, Player, pcm_duration_seconds, silence_pcm, write_wav
@@ -1504,6 +1510,16 @@ class CallSession:
             结果=(last.outcome if last and last.outcome else (result.name if result else "异常")),
             用时=round(time.monotonic() - started, 2),
         )
+        if last is not None and last.outcome == "念完" and looks_truncated(len(text), last.played_ms, self.lang):
+            # 只有字数和毫秒，不带稿子（2026-12-06）。
+            self._log.warning(
+                "手机说念完了，可音频比字数短得多：这句的结尾多半没念出来",
+                t=self._t,
+                speech=last.speech_id,
+                字数=len(text),
+                已播毫秒=last.played_ms,
+                每字毫秒=round(last.played_ms / max(1, len(text))),
+            )
 
     def request_restart(self) -> bool:
         """按 0：正在念的是汇报 / 请求 / 进度的话，从头重念它（2026-10-01）。

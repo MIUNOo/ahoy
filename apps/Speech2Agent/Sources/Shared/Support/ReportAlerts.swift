@@ -126,6 +126,8 @@ final class ReportAlerts: NSObject, ObservableObject {
     enum LocalNotice {
         case macCalling
         case unreachable
+        /// 接听回拨时麦克风没授权：汇报念完了，但没法接着通话（2026-12-06）。
+        case micNeeded
     }
 
     func post(_ notice: LocalNotice, taskID: String?) {
@@ -134,6 +136,7 @@ final class ReportAlerts: NSObject, ObservableObject {
         switch notice {
         case .macCalling: content.body = String(localized: "你的 Mac 在找你，打开 Ahoy 接听。")
         case .unreachable: content.body = String(localized: "连不上你的 Mac。等它回来后打开 Ahoy 再听。")
+        case .micNeeded: content.body = String(localized: "汇报念完了。想接着和 Mac 说话，请打开 Ahoy，允许使用麦克风。")
         }
         content.sound = .default
         content.interruptionLevel = .timeSensitive

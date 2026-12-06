@@ -72,6 +72,22 @@ def done_deadline_seconds(text: str) -> float:
     return len(text) * SECONDS_PER_CHAR + DONE_SLACK_SECONDS
 
 
+# 手机回「念完」、可合成出来的音频按字数看短得离谱（2026-12-06）：多半是手机把这句的尾巴丢了——
+# 长汇报的结尾（「汇报完毕」「后面还有，看屏幕吧」）就是这么没的。真机上正常一个汉字 150–220 毫秒，
+# 截掉尾巴的那两句是 97 和 42 毫秒/字；英文一个字符约 66 毫秒。门槛定得保守（中英混排、代码名
+# 一个字符很快），只看够长的句子——它只打一行内容无关的警告，给下一次真机核对用。
+TRUNCATION_MIN_CHARS = 100
+TRUNCATION_MS_PER_CHAR = {"zh": 120, "en": 30}
+
+
+def looks_truncated(chars: int, played_ms: int | None, lang: str = "zh") -> bool:
+    """手机报的 ``played_ms`` 对字数短得不像念完了整句。"""
+    if played_ms is None or chars < TRUNCATION_MIN_CHARS:
+        return False
+    per_char = TRUNCATION_MS_PER_CHAR["en" if lang == "en" else "zh"]
+    return played_ms < chars * per_char
+
+
 class ClientTtsFailed(TtsError):
     """手机一个字都没念出来（``say_ack failed`` / 等不到 ``started``）。
 

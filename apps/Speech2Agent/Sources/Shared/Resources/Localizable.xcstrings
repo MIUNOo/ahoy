@@ -8182,6 +8182,16 @@
         }
       }
     },
+    "汇报念完了。想接着和 Mac 说话，请打开 Ahoy，允许使用麦克风。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Report finished. To keep talking to your Mac, open Ahoy and allow microphone access."
+          }
+        }
+      }
+    },
     "这个版本不带推送。" : {
       "localizations" : {
         "en" : {

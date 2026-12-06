@@ -339,11 +339,28 @@ enum CaptureRecoveryPolicy {
 
     /// `didActivate` 那一刻要不要当场起兜底采集。采集在跑（哪怕还在送全 0）就交给
     /// 断流巡查（`CaptureFlowPolicy`），不在这一刻去拆它。
+    ///
+    /// `callWantsMic` / `captureAlive`（2026-12-06）：这通电话要麦克风（`.call` 租约带麦），而手上
+    /// 一路采集都没有活着的——**不管引擎输入有没有被判过死刑**也当场起兜底。真机：App 被杀掉之后
+    /// 推送叫醒、接听回拨、汇报念完转持续通话，用户说话没人收，挂断重打才好。冷启动的进程里从没
+    /// 碰过麦克风，`engineInputHopeless` 还是初始的 `false`（它要试过引擎输入、失败了才翻成真），
+    /// 于是这里不起兜底；通话里又不许装引擎 tap（`mayInstallInput`）；5 秒体检要求重起时
+    /// `restart` 说 `.notOurs`——整通电话一帧都送不出去。进程里用过一次麦克风（同一台 iPhone 先
+    /// 按过按住说话）的就碰巧没事，所以「挂断再打」能好。兜底采集不在音频图上，通话里起是允许的。
     static func startOnActivation(
-        engineInputHopeless: Bool, captureRunning: Bool, deferred: Bool
+        engineInputHopeless: Bool, captureRunning: Bool, deferred: Bool,
+        callWantsMic: Bool = false, captureAlive: Bool = false
     ) -> Bool {
+        if callWantsMic, !captureAlive, !captureRunning { return true }
         guard engineInputHopeless else { return false }
         return deferred || !captureRunning
+    }
+
+    /// 通话中途才说「这通电话要麦克风了」（接听回拨、汇报还没念完就决定转持续通话，2026-12-06）：
+    /// 已经接通（`didActivate` 来过）、手上没有活着的采集，就当场起兜底；还在等接通的话交给
+    /// `startOnActivation`。
+    static func startForCallMic(phase: CallKitCapturePhase, captureAlive: Bool, captureRunning: Bool) -> Bool {
+        phase == .active && !captureAlive && !captureRunning
     }
 
     /// 通话中能不能为了采集去起 `AVCaptureSession`：纯播放引擎在役时只有这条路、

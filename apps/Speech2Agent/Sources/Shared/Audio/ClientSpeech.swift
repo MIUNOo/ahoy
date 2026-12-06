@@ -49,6 +49,9 @@ final class ClientSpeech: @unchecked Sendable {
     /// 这一句的第几次合成（火山失败改用系统语音 = 第二次）：晚到的上一次合成的回调不认。
     private var attempt = 0
     private var usingCloud = false
+    /// 这一句分成了几段、合成到第几段（系统语音才分，`SpeechSegmenter`，2026-12-06）。
+    private var segmentPlan = SpeechSegmentPlan(text: "", segmented: false)
+    private var provider: SpeechSynthesizerProvider?
     /// 此刻允许出声的那一句的代号。**任何线程同步读写**：`abort` 一改，下行队列上排着的旧块
     /// 轮到时就不播了。
     private let live = OSAllocatedUnfairLock(initialState: Live())
@@ -134,10 +137,24 @@ final class ClientSpeech: @unchecked Sendable {
 
     private func startProvider(_ provider: SpeechSynthesizerProvider, cloud: Bool) {
         guard let request else { return }
+        usingCloud = cloud
+        self.provider = provider
+        // 系统语音：长稿切段一段一段合成（真机上一整段几百字会被截掉结尾，见 `SpeechSegmenter`）。
+        // 火山直连是流式的，整句交出去。
+        segmentPlan = SpeechSegmentPlan(text: request.text, segmented: !cloud)
+        if segmentPlan.count > 1 {
+            AppLog.info("本机播报：\(request.speechID) 共 \(request.text.count) 字，分 \(segmentPlan.count) 段交给系统语音")
+        }
+        startSegment()
+    }
+
+    /// 合成 `segmentPlan` 的当前这一段。
+    private func startSegment() {
+        guard let request, let provider, let text = segmentPlan.current else { return }
         attempt += 1
         let attempt = attempt
-        usingCloud = cloud
-        let synthesis = SynthesisRequest(id: request.speechID, text: request.text, fixed: request.fixed, rate: rate)
+        // 固定句缓存只认整句（切了段的就不是那句固定句了）。
+        let synthesis = SynthesisRequest(id: request.speechID, text: text, fixed: request.fixed && segmentPlan.count == 1, rate: rate)
         handle = provider.start(synthesis) { [weak self] event in
             self?.queue.async { self?.handle(event, attempt: attempt) }
         }
@@ -163,6 +180,11 @@ final class ClientSpeech: @unchecked Sendable {
             state.plan(id, provider: .volcano, fallback: nil, cloudChars: chars)
             onCloudChars?(chars)
         case .finished:
+            if !usingCloud, segmentPlan.advance() != nil {
+                // 还有下一段：接着合成，PCM 接着往同一个切块器里攒，不封口。
+                startSegment()
+                return
+            }
             if let tail = chunker.flush() { deliver(tail, id: id) }
             if usingCloud, (state.current?.audioMs ?? 0) == 0 {
                 // 云端说合成完了、却一块音频都没给：这一句改用系统语音再来一遍（先别封口）。
@@ -196,6 +218,12 @@ final class ClientSpeech: @unchecked Sendable {
         case .failed(let why, let timeout):
             if usingCloud {
                 fallBack(timeout ? .cloudTimeout : .cloudFailed(why))
+                return
+            }
+            if segmentPlan.advance() != nil {
+                // 分段念的中间一段合成不出来：跳过这一段接着念后面的（结束语在最后一段，别跟着丢）。
+                AppLog.warn("本机播报：\(id) 第 \(segmentPlan.index) 段系统语音合成不出来（\(why)），跳过接着念下一段")
+                startSegment()
                 return
             }
             AppLog.warn("本机播报：系统语音也合成不出来（\(why)）")

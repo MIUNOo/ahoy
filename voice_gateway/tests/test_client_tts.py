@@ -31,7 +31,9 @@ from test_ws_server import FakeServerConn, _drain, _hello
 
 from voice_gateway import ws_server
 from voice_gateway.audio import PlaybackResult
-from voice_gateway.client_speech import ClientSpeechPlayer, done_deadline_seconds
+from voice_gateway.client_speech import ClientSpeechPlayer, done_deadline_seconds, looks_truncated
+from voice_gateway.dialog import render_announcement
+from voice_gateway.taskclient import PendingAnnouncement
 from voice_gateway.dialog import DECISION_CONFIRM_ALLOW, DECISION_CONFIRM_AUTO
 from voice_gateway.latency import SpeechLatencyBook
 from voice_gateway.notifier import ReportYielded
@@ -384,6 +386,53 @@ class TestSay:
     def test_done_deadline_grows_with_the_text(self):
         assert done_deadline_seconds("好") < done_deadline_seconds(LONG)
         assert done_deadline_seconds(LONG) > len(LONG) * 0.3
+
+    async def test_a_long_report_reaches_the_phone_whole_with_its_closing(self):
+        """2026-12-06：长汇报没有结尾。网关这头一个字不少：稿子（过了上限、补了「后面还有」再补
+        「汇报完毕」）原样整段交给手机，手机回「念完」就销账。结尾丢在手机合成那一步。"""
+        body = "我把网关的推送模块看了一遍，登记、中继和响铃三段都通了，测试也全部通过。" * 28
+        # task-server `reply_to_speech` 超了 1000 字的样子：停在句末，补一句「后面还有，看屏幕吧。」
+        announcement = f"{body[:990]} 后面还有，看屏幕吧。"
+        item = PendingAnnouncement(
+            task_id="t1", agent_session_id="s1", status="done", announcement=announcement, instruction="x"
+        )
+        script = render_announcement(item)
+        assert len(script) > 1000
+        assert script.endswith("后面还有，看屏幕吧。 汇报完毕。")
+        tl = Timeline()
+        s, conn, phone, _ = _phone_session(tl, phone_kw={"ms_per_char": 0.01})
+        run = asyncio.create_task(s.run())
+        ok = await s.report(script, None, topic=ReportTopic("t1", "done", "s1"))
+        assert ok is True
+        assert phone.texts() == [script], "整段一个 say，结尾在里面"
+        conn.close()
+        await run
+
+    async def test_a_done_that_is_far_too_short_for_its_text_is_flagged(self):
+        """手机说念完了、音频却比字数短得多（真机：335 字 32.6 秒、298 字 12.7 秒）：打一行警告，
+        只有字数和毫秒，不带稿子。"""
+        tl = Timeline()
+        s, conn, phone, _ = _phone_session(tl, phone_kw={"mode": "start_only"})
+        run = asyncio.create_task(s.run())
+        text = "测试全部通过。" * 43  # 301 字
+        with capture_logs() as logs:
+            saying = asyncio.create_task(s.say(text))
+            await _until(lambda: phone.says)
+            conn.push(SayAck(phone.says[0]["speech_id"], "done", provider="system", played_ms=12670))
+            await asyncio.wait_for(saying, 1)
+        warned = [e for e in logs if "结尾多半没念出来" in e["event"]]
+        assert len(warned) == 1
+        assert warned[0]["字数"] == len(text) and warned[0]["已播毫秒"] == 12670
+        assert text not in str(warned[0])
+        conn.close()
+        await run
+
+    def test_truncation_rule(self):
+        assert looks_truncated(298, 12670) and looks_truncated(335, 32595)
+        assert not looks_truncated(229, 39666), "正常语速的长句不报"
+        assert not looks_truncated(62, 6601), "短句不看（中英混排一个字符很快）"
+        assert not looks_truncated(300, None)
+        assert not looks_truncated(600, 40000, "en") and looks_truncated(600, 9000, "en")
 
     async def test_late_and_foreign_acks_are_ignored(self):
         sent: list[dict] = []

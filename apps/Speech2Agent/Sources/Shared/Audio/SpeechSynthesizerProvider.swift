@@ -63,7 +63,8 @@ enum SpeechPCM {
 /// 核实过的行为（macOS 26.6 上的同一个框架，`docs/2026-10-21-手机本机播报.md`「核实过的 API」）：
 ///
 /// - 回调里是 `AVAudioPCMBuffer`，**Float32 单声道**，采样率随语音变：Tingting（compact）22050 Hz，
-///   eloquence 那一族 16000 Hz；每块约 256 帧；最后一块 `frameLength == 0` 表示合成完了。
+///   eloquence 那一族 16000 Hz；每块约 256 帧；最后有一两块 `frameLength == 0`，紧跟着代理的 `didFinish`（Mac 上实测如此；
+///   iPhone 上长句的顺序没核实过，所以收尾不押在这上面，见 `SystemSynthesisTail`）。
 /// - **回调在主线程上来**（从别的队列调 `write` 也一样）。所以回调里只拷数据、立刻跳走，
 ///   换采样率在自己的串行队列上做；主线程被卡住时合成也跟着停（App 里主线程不该被卡住，B1）。
 /// - 合成比实时快几十倍：整句几十毫秒就合成完；冷启动（第一次用某个语音）首块约 250–330 毫秒，
@@ -154,7 +155,7 @@ final class SystemSpeechProvider: NSObject, SpeechSynthesizerProvider, @unchecke
     }
 
     func start(_ request: SynthesisRequest, onEvent: @escaping @Sendable (SynthesisEvent) -> Void) -> SynthesisHandle {
-        let job = Job(queue: queue, onEvent: onEvent)
+        let job = Job(queue: queue, chars: request.text.count, onEvent: onEvent)
         let utterance = AVSpeechUtterance(string: request.text)
         utterance.voice = voiceForNextUtterance()
         utterance.rate = SpeechRateMapping.systemRate(request.rate)
@@ -175,12 +176,12 @@ final class SystemSpeechProvider: NSObject, SpeechSynthesizerProvider, @unchecke
         return job
     }
 
-    fileprivate func finished(_ utterance: AVSpeechUtterance) {
+    fileprivate func finished(_ utterance: AVSpeechUtterance, cancelled: Bool) {
         let job = jobs.withLock { $0.removeValue(forKey: ObjectIdentifier(utterance)) }
-        job?.delegateFinished()
+        job?.delegateFinished(cancelled: cancelled)
     }
 
-    /// 一次合成：换采样率、交块、认不认晚到的回调。
+    /// 一次合成：换采样率、交块、认不认晚到的回调、什么时候算完（`SystemSynthesisTail`）。
     private final class Job: SynthesisHandle, @unchecked Sendable {
         let queue: DispatchQueue
         let onEvent: @Sendable (SynthesisEvent) -> Void
@@ -189,10 +190,16 @@ final class SystemSpeechProvider: NSObject, SpeechSynthesizerProvider, @unchecke
         private let cancelled = OSAllocatedUnfairLock(initialState: false)
         private var converter: AVAudioConverter?
         private var inputFormat: AVAudioFormat?
-        private var ended = false
+        /// 下面这些只在 `queue` 上碰。
+        private var tail = SystemSynthesisTail()
+        private var failed = false
+        private var pcmBytes = 0
+        private let chars: Int
+        private let startedAt = ProcessInfo.processInfo.systemUptime
 
-        init(queue: DispatchQueue, onEvent: @escaping @Sendable (SynthesisEvent) -> Void) {
+        init(queue: DispatchQueue, chars: Int, onEvent: @escaping @Sendable (SynthesisEvent) -> Void) {
             self.queue = queue
+            self.chars = chars
             self.onEvent = onEvent
         }
 
@@ -202,39 +209,85 @@ final class SystemSpeechProvider: NSObject, SpeechSynthesizerProvider, @unchecke
             cancelled.withLock { $0 = true }
         }
 
-        /// 代理说这句合成完了（`didFinish` / `didCancel`）。和最后那块 `frameLength == 0` 互为
-        /// 保险：哪个先到都行，`process(nil)` 只认第一次。
-        func delegateFinished() {
+        /// 代理说这句合成完了（`didFinish`）/ 被系统掐了（`didCancel`）。**先绕一圈主线程**再上
+        /// 合成队列：音频块的回调也在主线程上来，这样已经排在主线程上的块一定先进队列，不会被
+        /// 收尾抢在前面（2026-12-06）。之后再等 `SystemSynthesisTail.delegateSettle`，晚到的块照收。
+        func delegateFinished(cancelled: Bool) {
             guard !isCancelled else { return }
-            queue.async { [self] in process(nil) }
+            DispatchQueue.main.async { [self] in
+                queue.async { [self] in
+                    guard !isCancelled, let wait = tail.delegate(cancelled: cancelled) else { return }
+                    arm(after: wait)
+                }
+            }
         }
 
         private var isCancelled: Bool { cancelled.withLock { $0 } }
 
         func fail(_ why: String) {
-            guard !isCancelled, !ended else { return }
-            ended = true
+            guard !isCancelled, !tail.ended, !failed else { return }
+            failed = true
             onEvent(.failed(why, timeout: false))
         }
 
-        /// 主线程上调：拷一份，跳到合成队列上处理。
+        /// 主线程上调：拷一份，跳到合成队列上处理。空块（`frameLength == 0`）也送过去——它不再
+        /// 直接算「完了」，只是一个弱信号（`SystemSynthesisTail`）。
         func receive(_ buffer: AVAudioPCMBuffer) {
             guard !isCancelled else { return }
+            guard buffer.frameLength > 0 else {
+                queue.async { [self] in
+                    guard !isCancelled, !failed, let wait = tail.empty() else { return }
+                    arm(after: wait)
+                }
+                return
+            }
             let copy = Self.copy(buffer)
             queue.async { [self] in process(copy) }
         }
 
         private func process(_ buffer: AVAudioPCMBuffer?) {
-            guard !isCancelled, !ended else { return }
-            guard let buffer, buffer.frameLength > 0 else {
-                // 最后一块（frameLength == 0）：换采样率器里剩的倒干净，合成完了。
-                if let tail = convert(nil), !tail.isEmpty { onEvent(.audio(tail)) }
-                ended = true
-                onEvent(.finished)
+            guard !isCancelled, !failed, let buffer else { return }
+            guard tail.audio() else {
+                if tail.droppedAfterEnd == 1 {
+                    AppLog.warn("系统语音：这一段已经收尾了，又来了音频块（扔掉；收尾信号比音频先到）")
+                }
                 return
             }
-            if let pcm = convert(buffer), !pcm.isEmpty { onEvent(.audio(pcm)) }
+            if let pcm = convert(buffer), !pcm.isEmpty {
+                pcmBytes += pcm.count
+                onEvent(.audio(pcm))
+            }
         }
+
+        /// 过 `seconds` 秒看一眼：这期间没再来块就收尾，来了就接着等。只在 `queue` 上调。
+        private func arm(after seconds: TimeInterval) {
+            let armedAt = tail.audioBlocks
+            queue.asyncAfter(deadline: .now() + seconds) { [self] in
+                guard !isCancelled, !failed else { return }
+                switch tail.check(armedAt: armedAt) {
+                case .nothing:
+                    return
+                case .wait(let more):
+                    arm(after: more)
+                case .end(let signal):
+                    // 换采样率器里剩的倒干净，合成完了。
+                    if let rest = convert(nil), !rest.isEmpty {
+                        pcmBytes += rest.count
+                        onEvent(.audio(rest))
+                    }
+                    // 内容无关的一行账（2026-12-06）：字数对音频毫秒，一眼看出是不是截了；收尾信号、
+                    // 空块、收尾信号之后又来的块，分得清是哪种截法。
+                    let ms = pcmBytes / PCMChunker.bytesPerMillisecond
+                    let took = Int((ProcessInfo.processInfo.systemUptime - startedAt) * 1000)
+                    let line = "系统语音一段合成完：\(chars) 字 → \(ms) 毫秒音频（\(audioRate(ms)) 毫秒/字），收尾=\(signal.rawValue)，"
+                        + "空块 \(tail.emptyBlocks)，收尾信号之后又来 \(tail.blocksAfterSignal) 块，合成用时 \(took) 毫秒"
+                    if signal == .finished { AppLog.info(line) } else { AppLog.warn(line) }
+                    onEvent(.finished)
+                }
+            }
+        }
+
+        private func audioRate(_ ms: Int) -> Int { chars > 0 ? ms / chars : 0 }
 
         /// Float32（22050 / 16000 Hz）→ Int16 8000 Hz。`nil` = 流结束，把尾巴倒出来。
         private func convert(_ buffer: AVAudioPCMBuffer?) -> Data? {
@@ -289,11 +342,11 @@ final class SystemSpeechProvider: NSObject, SpeechSynthesizerProvider, @unchecke
 
 extension SystemSpeechProvider: AVSpeechSynthesizerDelegate {
     func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
-        finished(utterance)
+        finished(utterance, cancelled: false)
     }
 
     func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
-        finished(utterance)
+        finished(utterance, cancelled: true)
     }
 }
 

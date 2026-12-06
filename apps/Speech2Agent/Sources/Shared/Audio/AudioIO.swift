@@ -537,11 +537,35 @@ final class AudioIO: @unchecked Sendable {
     /// **2026-11-28 起不再起播放**：空闲时不占扬声器和麦克风。这里只剩装观察者 + 把麦克风
     /// 授权问掉（问授权不占设备）。要播的时候 `play()` / `beginUtterance()` 自己租播放，
     /// 要说的时候 `acquire(.talk)`，用完放掉。下行音频先到时走 stash，租约起来就补播，不丢。
-    func start() {
+    ///
+    /// `requestPermission: false`（2026-12-06）：被推送叫醒、界面没出来时接听——后台弹不出授权框，
+    /// 只装观察者；没授权的话 `AppModel` 不把这通电话转成持续通话（`ReportCallContinuation`）。
+    func start(requestPermission: Bool = true) {
         queue.async { [self] in
             installSessionObserversIfNeeded()
-            requestMicrophoneAccess()
+            if requestPermission { requestMicrophoneAccess() }
         }
+    }
+
+    /// 接听回拨、汇报念完要接着通话：这通电话要麦克风了（2026-12-06）。
+    ///
+    /// **接听之后才调**（响铃时不占麦克风）。报来电时 `.call` 租的是不带麦的（念播报的来电不要
+    /// 麦克风）；以前转持续通话时没人把它升成带麦的，麦克风全凭这个进程以前有没有把
+    /// `engineInputHopeless` 判成真——冷启动（推送叫醒）的进程没有，整通电话收不到声音。
+    /// 现在：租约升成带麦（只升不降），已经接通的当场起兜底采集，还没接通的 `didActivate` 时起
+    /// （`CaptureRecoveryPolicy.startOnActivation` 的 `callWantsMic`）。
+    func enableCallMic(reason: String) {
+        acquire(.call, mic: true, reason: reason)
+        #if os(iOS)
+        queue.async { [self] in
+            guard CaptureRecoveryPolicy.startForCallMic(
+                phase: callCapturePhase,
+                captureAlive: hasInput.withLock { $0 },
+                captureRunning: captureSession?.isRunning ?? false
+            ) else { return }
+            reviveCaptureInCall(reason: reason)
+        }
+        #endif
     }
 
     // ── 租约 ────────────────────────────────────────────
@@ -889,7 +913,9 @@ final class AudioIO: @unchecked Sendable {
             if CaptureRecoveryPolicy.startOnActivation(
                 engineInputHopeless: engineInputHopeless,
                 captureRunning: captureSession?.isRunning ?? false,
-                deferred: captureDeferredToCall
+                deferred: captureDeferredToCall,
+                callWantsMic: wantsInput.withLock { $0 },
+                captureAlive: hasInput.withLock { $0 }
             ) {
                 reviveCaptureInCall(reason: "CallKit 交出会话，麦克风回到我们手上")
             }

@@ -209,4 +209,79 @@ final class LockScreenCallTests: XCTestCase {
         XCTAssertEqual(CallKitCapturePhase(callKitPending: false, callKitActive: true), .active)
         XCTAssertEqual(CallKitCapturePhase(callKitPending: true, callKitActive: true), .active)
     }
+
+    // ── 2026-12-06：杀掉 App 之后推送叫醒、接听，汇报念完转持续通话，麦克风没上线 ──
+
+    /// 冷启动的进程（推送叫醒）：从没碰过麦克风，`engineInputHopeless` 还是 `false`，也没有采集会话。
+    private func coldProcess() -> CaptureSim {
+        var sim = CaptureSim()
+        sim.engineInputHopeless = false
+        sim.captureRunning = false
+        sim.captureObject = false
+        return sim
+    }
+
+    /// 改前：报来电租的 `.call` 不带麦，转持续通话时也没人升；接通那一刻不起兜底，通话里又不许装
+    /// 引擎 tap，5 秒体检要重起时说「不归兜底管」——整通电话一帧都送不出去，挂断重打才好（那时
+    /// 进程里已经用过麦克风了）。
+    func testTheOldRulesLeaveAColdLaunchedCallDeaf() {
+        var sim = coldProcess()
+        sim.ring()
+        sim.didActivate()
+        XCTAssertFalse(sim.captureRunning, "改前的规矩：引擎输入没被判过死刑就不起兜底")
+        sim.callHealthCheck()
+        XCTAssertEqual(sim.log.last, "不管:持续通话 5 秒麦克风一帧都没送出去")
+        XCTAssertFalse(sim.captureRunning)
+        XCTAssertFalse(CaptureRecoveryPolicy.mayInstallInput(plan: .engine, phase: .active), "通话里不许装引擎 tap")
+    }
+
+    /// 现在：接听时把这通电话的租约升成带麦（`enableCallMic`），接通那一刻不管引擎输入判没判过，
+    /// 当场起兜底采集。
+    func testAColdLaunchedCallGetsTheMicrophoneWhenAnswered() {
+        var sim = coldProcess()
+        sim.ring()
+        // 接听（CXAnswerCallAction）：还没 didActivate，这时不起（麦克风还归系统来电）。
+        XCTAssertFalse(CaptureRecoveryPolicy.startForCallMic(phase: sim.phase, captureAlive: false, captureRunning: false))
+        // didActivate：这通电话要麦克风、一路采集都没活着 → 起。
+        XCTAssertTrue(CaptureRecoveryPolicy.startOnActivation(
+            engineInputHopeless: false, captureRunning: false, deferred: false, callWantsMic: true, captureAlive: false
+        ))
+        sim.pending = false
+        sim.active = true
+        _ = sim.tryStart("didActivate")
+        sim.engineInputHopeless = true  // `adoptCaptureSource`：从此采集归兜底
+        XCTAssertTrue(sim.captureRunning)
+        sim.callHealthCheck()
+        XCTAssertTrue(sim.captureRunning)
+        sim.foreground()
+        XCTAssertEqual(sim.repairsInCall, 0, "之后解锁回 App 也只接界面")
+    }
+
+    func testCallMicRules() {
+        // 已经接通才说要麦克风（`enableCallMic` 晚于 didActivate）：当场起。
+        XCTAssertTrue(CaptureRecoveryPolicy.startForCallMic(phase: .active, captureAlive: false, captureRunning: false))
+        // 采集已经活着（外呼：拨之前就等麦克风就绪了 / 引擎 tap 还在）：不动。
+        XCTAssertFalse(CaptureRecoveryPolicy.startForCallMic(phase: .active, captureAlive: true, captureRunning: false))
+        XCTAssertFalse(CaptureRecoveryPolicy.startForCallMic(phase: .active, captureAlive: false, captureRunning: true))
+        XCTAssertFalse(CaptureRecoveryPolicy.startForCallMic(phase: .none, captureAlive: false, captureRunning: false))
+        XCTAssertFalse(CaptureRecoveryPolicy.startOnActivation(
+            engineInputHopeless: false, captureRunning: false, deferred: false, callWantsMic: true, captureAlive: true
+        ), "外呼：麦克风在报外呼之前就通了，接通时不另起")
+        XCTAssertFalse(CaptureRecoveryPolicy.startOnActivation(
+            engineInputHopeless: false, captureRunning: false, deferred: false, callWantsMic: false, captureAlive: false
+        ), "只念汇报的来电（不带麦）：照旧不占麦克风")
+    }
+
+    /// 租约本身：报来电时不带麦（响铃不占麦克风），接听后升成带麦；收线还掉就全空。
+    func testTheCallLeaseIsUpgradedOnlyAfterAnswering() {
+        var ledger = AudioOwnership()
+        ledger.acquire(.call, mic: false)           // 报来电（`prepareForCallKitCall()`）
+        XCTAssertFalse(ledger.plan.mic, "响铃时不占麦克风")
+        ledger.acquire(.call, mic: true)            // 接听回拨、转持续通话（`enableCallMic`）
+        XCTAssertTrue(ledger.plan.mic)
+        ledger.acquire(.call, mic: false)
+        XCTAssertTrue(ledger.plan.mic, "只升不降")
+        ledger.release(.call, now: 0)
+        XCTAssertTrue(ledger.isIdle(now: 0), "收线：麦克风、扬声器都放掉")
+    }
 }

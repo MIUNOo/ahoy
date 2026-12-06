@@ -359,6 +359,12 @@ final class AppModel: ObservableObject {
     private var callStartSent = false
     /// 这通电话的 `call_end` 已经发出去了（B1：按下挂断就先发，不等 CallKit 回话）。
     private var callEndSent = false
+    /// `call_start` 真的交到 socket 上了没有（2026-12-06，`CallStartDelivery`）：没连上时发不出去，
+    /// 连上补发。`callStartSent` 管的是「本地这通电话开始送麦克风了」，两件事分开记。
+    private var callStartDelivery = CallStartDelivery()
+    /// 接听回拨时麦克风没授权、只念了汇报（`ReportCallContinuation.reportOnlyMicUnavailable`）：
+    /// 念完发一条本地通知说为什么没接着通话。值是那条播报的 task_id。
+    private var micNoticeTaskID: String?
     /// 我们请求挂断之后，CallKit 迟迟不回话时在本地收尾的那个闹钟（B1）。
     private var hangUpFallback: Task<Void, Never>?
     /// 通话状态栏上的当前音频路由：「🎧 Bose QC Headphones」「扬声器」「听筒」（2026-10-06）。
@@ -769,12 +775,25 @@ final class AppModel: ObservableObject {
         if inCall {
             switch status {
             case .waiting, .failed, .unauthorized:
+                // 网关压根还不知道这通电话（call_start 欠着 / 还在等汇报开口，2026-12-06）：
+                // 不挂，连上补发；等不到开口由 `ReportHandoff` 那个闹钟收线。
+                guard callStartDelivery.hangsUpOnDisconnect(awaitingReport: handoff.taskID != nil) else {
+                    AppLog.info("通话里连接断了（\(status.label)），网关还不知道这通电话：不挂，等重连")
+                    break
+                }
                 // 服务端那头的通话状态随连接一起没了，重连上来是一条全新的会话。
                 // 留着一通永远不会有人应的电话在状态栏上是最差的结果。
                 serverError = DisconnectBanner.callDropped
                 disconnectBanner = DisconnectBanner.callDropped
                 hangUpCall(why: "WS 连接断了（\(status.label)）")
-            case .connected, .connecting, .idle:
+            case .connected:
+                if callStartSent, !callEndSent, callStartDelivery.resendOnConnect {
+                    let delivered = client.send(.callStart(greet: callGreet))
+                    callStartDelivery.attempted(sent: delivered)
+                    AppLog.info("连上 Mac 了，补发欠着的 call_start（\(delivered ? "发出去了" : "还是没发出去")）")
+                    if delivered, callMute.muted { sendMuteFrame(true) }
+                }
+            case .connecting, .idle:
                 break
             }
         }
@@ -2358,6 +2377,7 @@ final class AppModel: ObservableObject {
         callGreet = greet
         callStartSent = false
         callEndSent = false
+        callStartDelivery.reset()
         // 拨出去那一刻就是「正在接通…」（2026-09-30）：以前写的是「在听你说」，
         // 服务端的问候语一开念又跳成「agent 在说」，状态栏闪一下，门其实一直关着。
         // 接听回拨转过来的那一刻汇报正在念，照旧写「agent 在说」。
@@ -2377,8 +2397,13 @@ final class AppModel: ObservableObject {
         // 一直送麦克风：`isTalking` 就是 `AudioIO` 上行那道闸。门在服务端（VAD），
         // 送到 Mac 走 Tailscale 不花钱；花钱的只有服务端判定有人声的那几秒。
         audio.isTalking = true
-        client.send(.callStart(greet: callGreet))
+        let delivered = client.send(.callStart(greet: callGreet))
+        callStartDelivery.attempted(sent: delivered)
         AppLog.info("持续通话开始（\(trigger)，应一声=\(callGreet)），麦克风一直送，服务端 VAD 当门")
+        if !delivered {
+            // 推送叫醒后接听：系统交出音频会话时 WS 常常还在选路 / 拨 iroh（2026-12-06）。
+            AppLog.warn("call_start 没发出去（还没连上 Mac），连上之后补发")
+        }
         if callMute.muted {
             // 接通之前就按了静音：网关这时才进通话，补告诉它一声。
             sendMuteFrame(true)
@@ -2426,6 +2451,7 @@ final class AppModel: ObservableObject {
         callSessionID = nil
         callStartSent = false
         callEndSent = false
+        callStartDelivery.reset()
         callStartedAt = nil
         callPhase = .listening
         resetCallMute()
@@ -2594,7 +2620,12 @@ final class AppModel: ObservableObject {
         dismissRingUI(taskID: taskID)
         // 播报音频照常从 WS 二进制帧进播放引擎，所以引擎得先起来。
         // 冷启动那条路上 `start()` 已经调过，这里是幂等的。
+        #if os(iOS)
+        // 被推送叫醒、界面没出来（`startCore`）：后台弹不出授权框，只装观察者（2026-12-06）。
+        audio.start(requestPermission: !startedWithoutUI)
+        #else
         audio.start()
+        #endif
 
         #if os(iOS)
         // **自检来电到此为止**（第七轮，默认关）：不发 `report_accept`、不进
@@ -2611,10 +2642,25 @@ final class AppModel: ObservableObject {
         // 接听回拨 = 进了一通系统电话。设置开着的话，汇报念完不挂、接着通话
         // （2026-09-28，用户还没最终拍板，设置页能关）。call_start 等 didActivate
         // 再发，汇报期间服务端的门本来就关着（半双工），不会把汇报当成指令。
-        if settings.continueAfterReport, calls.hasCall(taskID: taskID), !inCall {
+        switch ReportCallContinuation.decide(
+            continueSetting: settings.continueAfterReport, hasCallKitCall: calls.hasCall(taskID: taskID),
+            alreadyInCall: inCall, micAuthorized: AudioIO.microphoneAuthorization == .authorized
+        ) {
+        case .notApplicable:
+            break
+        case .continueWithMic:
             beginCallState(greet: false)
             calls.markContinuous(taskID: taskID)
-            AppLog.info("接听回拨 \(taskID)：汇报念完不挂，转持续通话")
+            // 麦克风这一刻才租（响铃时不占），并且不靠界面：被推送叫醒、锁屏上接听的进程里
+            // 从没碰过麦克风，以前这通电话一帧都送不出去（2026-12-06，见 `AudioIO.enableCallMic`）。
+            audio.enableCallMic(reason: "接听回拨，汇报念完接着通话")
+            // 本机识别也不等界面：推送叫醒时 `startCore` 没准备它（准备不弹权限框）。没准备好之前
+            // 这条连接用网关的识别，准备好了自己发 `asr_mode` 切过来。
+            prepareRecognitionIfWanted()
+            AppLog.info("接听回拨 \(taskID)：汇报念完不挂，转持续通话（麦克风现在租，界面\(startedWithoutUI ? "还没出来" : "在")）")
+        case .reportOnlyMicUnavailable:
+            micNoticeTaskID = taskID
+            AppLog.warn("接听回拨 \(taskID)：麦克风没授权（\(AudioIO.microphoneAuthorization.rawValue)），只念汇报、念完收线，念完发通知说明")
         }
         #endif
         #if os(iOS)
@@ -2685,6 +2731,13 @@ final class AppModel: ObservableObject {
             AppLog.warn("播报 \(close.taskID) \(close.reason)")
         }
         #if os(iOS)
+        if micNoticeTaskID == close.taskID {
+            micNoticeTaskID = nil
+            if close.isSpokenThrough {
+                AppLog.info("播报 \(close.taskID) 念完：麦克风没授权，没接着通话，发通知说明")
+                alerts.post(.micNeeded, taskID: nil)
+            }
+        }
         if inCall, close.isSpokenThrough, calls.hasCall(taskID: close.taskID) {
             // 汇报念完了，电话不挂，转成持续通话（见 acceptReport）。
             calls.adoptAsContinuous(taskID: close.taskID)

@@ -171,3 +171,26 @@ struct ReportHandoff: Equatable {
         step = .idle
     }
 }
+
+/// 接听回拨之后，汇报念完要不要转成持续通话（「汇报念完不挂断，接着通话」，2026-12-06 补全）。
+///
+/// 转持续通话 = 这通电话要麦克风：**接听那一刻**才租（响铃时不占），并且要在没有界面的时候也能
+/// 通上——被推送叫醒、锁屏上接听的，`start()` 一直没跑（见 `AppModel.startCore`）。
+///
+/// 麦克风没授权（没问过 / 被拒 / 受限）：后台弹不出授权框，转了持续通话也是一通听不见你的电话。
+/// 那就**只念汇报**（念完照常收线），念完发一条本地通知说清楚为什么没接着通话、怎么打开。
+enum ReportCallContinuation: Equatable, Sendable {
+    /// 不是这种情况（设置关着、不是 CallKit 来电、已经在通话里）：照旧。
+    case notApplicable
+    /// 转持续通话：租带麦的 `.call`，汇报念完接着听。
+    case continueWithMic
+    /// 只念汇报，念完收线并提示去开麦克风权限。
+    case reportOnlyMicUnavailable
+
+    static func decide(
+        continueSetting: Bool, hasCallKitCall: Bool, alreadyInCall: Bool, micAuthorized: Bool
+    ) -> ReportCallContinuation {
+        guard continueSetting, hasCallKitCall, !alreadyInCall else { return .notApplicable }
+        return micAuthorized ? .continueWithMic : .reportOnlyMicUnavailable
+    }
+}

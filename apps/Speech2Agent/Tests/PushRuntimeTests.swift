@@ -208,3 +208,57 @@ final class PushRuntimeTests: XCTestCase {
         XCTAssertEqual(VoipPushDecision.localRingTimeoutSeconds, 55)
     }
 }
+
+/// 2026-12-06 真机：杀掉 App → 推送叫醒 → 接听 → 汇报念完转持续通话，麦克风没上线，挂断重打才好。
+/// 这里是 `AppModel` 照着走的两条纯规则；采集那一半在 `LockScreenCallTests`。
+final class PushAnsweredCallTests: XCTestCase {
+    func testContinuationNeedsTheSettingACallKitCallAndTheMicrophone() {
+        XCTAssertEqual(
+            ReportCallContinuation.decide(continueSetting: true, hasCallKitCall: true, alreadyInCall: false, micAuthorized: true),
+            .continueWithMic
+        )
+        XCTAssertEqual(
+            ReportCallContinuation.decide(continueSetting: true, hasCallKitCall: true, alreadyInCall: false, micAuthorized: false),
+            .reportOnlyMicUnavailable,
+            "后台弹不出授权框：只念汇报，念完提示"
+        )
+        XCTAssertEqual(
+            ReportCallContinuation.decide(continueSetting: false, hasCallKitCall: true, alreadyInCall: false, micAuthorized: false),
+            .notApplicable, "设置关着：照旧只念汇报，不提示麦克风"
+        )
+        XCTAssertEqual(
+            ReportCallContinuation.decide(continueSetting: true, hasCallKitCall: false, alreadyInCall: false, micAuthorized: true),
+            .notApplicable, "App 内横幅 / 通知接听（没有 CallKit 来电）：照旧"
+        )
+        XCTAssertEqual(
+            ReportCallContinuation.decide(continueSetting: true, hasCallKitCall: true, alreadyInCall: true, micAuthorized: true),
+            .notApplicable, "已经在持续通话里（汇报直接念）：不再开一通"
+        )
+    }
+
+    /// 推送叫醒后接听：系统交出音频会话（didActivate）时 WS 还在经 iroh 选路，`call_start` 发不出去。
+    /// 改前它就这么丢了（网关不知道这通电话，汇报念完门不开）；现在连上补发，期间连接抖一下也不挂。
+    func testACallStartThatCouldNotBeSentIsResentOnConnect() {
+        var delivery = CallStartDelivery()
+        XCTAssertFalse(delivery.hangsUpOnDisconnect(awaitingReport: true), "还没到 didActivate、在等汇报开口：不挂")
+        XCTAssertTrue(delivery.hangsUpOnDisconnect(awaitingReport: false), "外呼还没接通就断了：照旧挂")
+
+        delivery.attempted(sent: false)          // didActivate 时 socket 还没开出来
+        XCTAssertTrue(delivery.resendOnConnect)
+        XCTAssertFalse(delivery.hangsUpOnDisconnect(awaitingReport: false), "网关不知道这通电话：断了也不挂，等连上补发")
+
+        delivery.attempted(sent: true)           // 连上了，补发
+        XCTAssertFalse(delivery.resendOnConnect)
+        XCTAssertTrue(delivery.hangsUpOnDisconnect(awaitingReport: true), "网关知道这通电话了：再断就照旧挂")
+
+        delivery.reset()
+        XCTAssertFalse(delivery.resendOnConnect)
+    }
+
+    func testTheNormalPathIsUnchanged() {
+        var delivery = CallStartDelivery()
+        delivery.attempted(sent: true)
+        XCTAssertFalse(delivery.resendOnConnect, "连着的时候一次就发出去了，不补发")
+        XCTAssertTrue(delivery.hangsUpOnDisconnect(awaitingReport: false))
+    }
+}

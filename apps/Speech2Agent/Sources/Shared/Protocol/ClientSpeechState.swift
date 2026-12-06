@@ -262,3 +262,197 @@ struct PCMChunker: Equatable, Sendable {
 
     static func milliseconds(of pcm: Data) -> Int { pcm.count / bytesPerMillisecond }
 }
+
+// ── 长稿分段（2026-12-06）────────────────────────────────
+
+/// 交给系统语音之前，把一整段长稿切成几段、一段一段合成（同一个 `speech_id`，对网关还是一句）。
+///
+/// **为什么**（2026-12-06 真机，`say_ack.played_ms` 对字数）：手机系统语音把一整段几百字的汇报
+/// 当成**一个** `AVSpeechUtterance` 合成时，合成出来的音频比字数该有的短一大截——335 字只出了
+/// 32.6 秒、298 字只出了 12.7 秒（正常一秒 4–6 个字），手机照样回「念完」，结尾那句
+/// 「汇报完毕」「后面还有，看屏幕吧」就没了。150 字以内的从没出过这事；同一个框架在 Mac 上
+/// 294 字整段合成是完整的，所以毛病在 iPhone 上「一个超长 utterance」这件事本身（具体是哪种
+/// 截法见 `SystemSynthesisTail` 和那几行合成日志）。切成句子大小的几段，任何一段出事都只丢
+/// 那一段，**最后一句（结束语）永远单独成段**——它最短、最不会出事，也最不能丢。
+///
+/// 只给系统语音用：火山直连是流式的，没见过这毛病。不超过 `maxChars` 的稿子原样一段（平常的
+/// 短句一点都不变）。
+enum SpeechSegmenter {
+    /// 一段最多多少字。真机上 150 字以内都是完整的，留点余量。
+    static let maxChars = 120
+
+    /// 句末：中文句号类 + 英文句末标点（英文的要后面跟空白或到结尾，`api.py` 的点不算）。
+    private static let hardEnds: Set<Character> = ["。", "！", "？", "；", "…", "!", "?", ";"]
+    /// 一句话本身就超长时退一步：在逗号、顿号、冒号处断。
+    private static let softEnds: Set<Character> = ["，", "、", "：", ",", ":"]
+
+    static func segments(_ text: String, maxChars: Int = SpeechSegmenter.maxChars) -> [String] {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count > maxChars, maxChars > 0 else { return trimmed.isEmpty ? [] : [trimmed] }
+        let sentences = split(trimmed, at: { isHardEnd($0, next: $1) })
+            .flatMap { $0.count > maxChars ? splitLong($0, maxChars: maxChars) : [$0] }
+        guard sentences.count > 1 else { return sentences }
+        // 前面的短句攒到 maxChars 一段；最后一句（结束语）单独一段。
+        var out: [String] = []
+        var current = ""
+        for sentence in sentences.dropLast() {
+            if !current.isEmpty, current.count + 1 + sentence.count > maxChars {
+                out.append(current)
+                current = ""
+            }
+            current = current.isEmpty ? sentence : current + " " + sentence
+        }
+        if !current.isEmpty { out.append(current) }
+        out.append(sentences[sentences.count - 1])
+        return out
+    }
+
+    private static func isHardEnd(_ ch: Character, next: Character?) -> Bool {
+        if hardEnds.contains(ch) { return true }
+        // 英文句号：后面是空白或到结尾才算。
+        return ch == "." && (next == nil || next!.isWhitespace)
+    }
+
+    /// 在每个断点**之后**切开；各段去掉首尾空白，空段不要。
+    private static func split(_ text: String, at isEnd: (Character, Character?) -> Bool) -> [String] {
+        var out: [String] = []
+        var current = ""
+        let chars = Array(text)
+        for (i, ch) in chars.enumerated() {
+            current.append(ch)
+            let next: Character? = i + 1 < chars.count ? chars[i + 1] : nil
+            // 连着的标点（「？！」「……」）跟在一起，不单独成段。
+            if isEnd(ch, next), !(next.map { hardEnds.contains($0) || softEnds.contains($0) } ?? false) {
+                let piece = current.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !piece.isEmpty { out.append(piece) }
+                current = ""
+            }
+        }
+        let tail = current.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !tail.isEmpty { out.append(tail) }
+        return out
+    }
+
+    /// 一句本身超过 `maxChars`：先按逗号类断、再攒回不超过 `maxChars` 的块；一个逗号都没有的硬切。
+    private static func splitLong(_ sentence: String, maxChars: Int) -> [String] {
+        var out: [String] = []
+        var current = ""
+        for piece in split(sentence, at: { ch, _ in softEnds.contains(ch) }) {
+            var rest = piece
+            while rest.count > maxChars {
+                if !current.isEmpty { out.append(current); current = "" }
+                out.append(String(rest.prefix(maxChars)))
+                rest = String(rest.dropFirst(maxChars))
+            }
+            if !current.isEmpty, current.count + rest.count > maxChars {
+                out.append(current)
+                current = ""
+            }
+            current += rest
+        }
+        if !current.isEmpty { out.append(current) }
+        return out
+    }
+}
+
+/// 一句话分成几段之后合成到第几段了（`ClientSpeech` 用）。
+struct SpeechSegmentPlan: Equatable, Sendable {
+    let segments: [String]
+    private(set) var index = 0
+
+    init(text: String, segmented: Bool) {
+        // 空稿也留一段：照旧交给合成器、照旧按「合成出来是空的」失败，别变成一声不吭地挂着。
+        let pieces = segmented ? SpeechSegmenter.segments(text) : []
+        segments = pieces.isEmpty ? [text] : pieces
+    }
+
+    var current: String? { index < segments.count ? segments[index] : nil }
+    var isLast: Bool { index + 1 >= segments.count }
+    var count: Int { segments.count }
+
+    /// 这一段合成完了：还有下一段就返回它。
+    mutating func advance() -> String? {
+        guard index + 1 < segments.count else { return nil }
+        index += 1
+        return segments[index]
+    }
+}
+
+// ── 系统语音一次合成的收尾（2026-12-06）──────────────────────
+
+/// `AVSpeechSynthesizer.write(_:toBufferCallback:)` 一次合成「什么时候算完」。
+///
+/// 以前：**第一个**空块（`frameLength == 0`）或代理的 `didFinish` / `didCancel`，哪个先到就收尾，
+/// 之后再来的块一律扔掉。这在 Mac 上没问题（空块只在最后、`didFinish` 紧跟其后），可它押的是
+/// 「收尾信号一定排在最后一块音频之后」——iPhone 上要是不守这个顺序（代理比最后几块先到、
+/// 或者中途冒出空块），尾巴就被悄悄扔了，正好是结束语。现在：
+///
+/// - 空块**不再直接算完**：只是一个弱信号，等 `emptyOnlySettle` 秒还没有代理回调、也没有新块，才算完；
+/// - 代理回调之后再等 `delegateSettle` 秒（期间来了新块就接着等）——晚到的块照收；
+/// - `didCancel`（系统把这次合成掐了）单独记一笔，不和正常念完混在一起；
+/// - 收尾之后还来的块记数（日志里看得见「收尾之后又来了 N 块」），不再无声无息。
+struct SystemSynthesisTail: Equatable, Sendable {
+    enum Signal: String, Sendable {
+        case finished = "didFinish"
+        case cancelled = "didCancel"
+        case emptyBuffer = "空块后没动静"
+    }
+
+    enum Check: Equatable, Sendable {
+        /// 收尾（带上是哪个信号）。
+        case end(Signal)
+        /// 又来了块：从现在起再等这么久。
+        case wait(TimeInterval)
+        /// 早就收过尾 / 没有收尾信号：什么都不做。
+        case nothing
+    }
+
+    static let delegateSettle: TimeInterval = 0.15
+    static let emptyOnlySettle: TimeInterval = 1.0
+
+    private(set) var signal: Signal?
+    private(set) var ended = false
+    private(set) var audioBlocks = 0
+    private(set) var emptyBlocks = 0
+    /// 收尾信号（空块 / 代理）之后又来的有内容的块。
+    private(set) var blocksAfterSignal = 0
+    /// 收尾之后才来、只好扔掉的块。
+    private(set) var droppedAfterEnd = 0
+
+    /// 一块有内容的音频。返回收不收。
+    mutating func audio() -> Bool {
+        guard !ended else {
+            droppedAfterEnd += 1
+            return false
+        }
+        audioBlocks += 1
+        if signal != nil { blocksAfterSignal += 1 }
+        return true
+    }
+
+    /// 一个空块。返回要不要排一次 `check`、等多久（已经有收尾信号了就不用再排）。
+    mutating func empty() -> TimeInterval? {
+        guard !ended else { return nil }
+        emptyBlocks += 1
+        guard signal == nil else { return nil }
+        signal = .emptyBuffer
+        return Self.emptyOnlySettle
+    }
+
+    /// 代理说合成完了 / 被取消了。返回要等多久再 `check`。
+    mutating func delegate(cancelled: Bool) -> TimeInterval? {
+        guard !ended else { return nil }
+        signal = cancelled ? .cancelled : .finished
+        return Self.delegateSettle
+    }
+
+    /// 排的那一次到点了。`armedAt` = 排的时候的 `audioBlocks`。
+    mutating func check(armedAt: Int) -> Check {
+        guard !ended, let signal else { return .nothing }
+        if audioBlocks != armedAt {
+            return .wait(signal == .emptyBuffer ? Self.emptyOnlySettle : Self.delegateSettle)
+        }
+        ended = true
+        return .end(signal)
+    }
+}

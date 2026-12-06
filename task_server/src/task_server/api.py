@@ -48,6 +48,7 @@ from .allowlist import (
     abbreviate,
     check_addable,
 )
+from .buildinfo import service_info
 from .config import settings
 from .events import EVENT_IMAGES, EVENT_MODE, EVENT_SESSION, sse_frame
 from .executor import TaskExecutor
@@ -747,6 +748,9 @@ def create_app(
             "project": str(active.path) if active.path else None,
             # 允许的文件夹有几个；0 = 锁着，什么会话都建不了（选项目，2026-11-28）。
             "allowed_dirs": len(allowlist.entries()),
+            # 这个进程是哪一版、哪次构建（2026-12-06，见 buildinfo.py）：Mac App 拿 build 和
+            # 自己包里的比，不一样就（没有在跑的任务时）重启任务服务。
+            **service_info(),
         }
 
     # ── 会话 ────────────────────────────────────────────

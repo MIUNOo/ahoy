@@ -154,6 +154,11 @@ MESSAGES: dict[str, dict[str, str]] = {
     "a_task": {"zh": "一个任务", "en": "a task"},
     "remaining_short": {"zh": "还有 {count} 个等你处理。", "en": "{count} more waiting for you."},
     "session_list_failed": {"zh": "取会话列表失败：{error}", "en": "Couldn't load the session list: {error}"},
+    # 协议版本（2026-12-06）：App 太旧，Mac 上的 Ahoy 不再支持。握手被拒时那帧 error 的 message。
+    "client_too_old": {
+        "zh": "这个 App 版本太旧，Mac 上的 Ahoy 已经不支持了。请更新 iPhone 上的 Ahoy。",
+        "en": "This version of the app is too old for Ahoy on your Mac. Please update Ahoy on your iPhone.",
+    },
     "no_session_named": {"zh": "没有指明是哪个会话", "en": "No session was specified"},
     "session_gone": {"zh": "这个会话已经不在了", "en": "That session no longer exists"},
     "task_server_no_reply": {"zh": "Mac 上的任务服务没响应，稍后再试", "en": "The task server on the Mac isn't responding; try again later"},

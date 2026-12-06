@@ -25,9 +25,14 @@ public struct BridgeStatus: Equatable {
     public var pid: Int32
     /// 没开起来的原因（人话）。正常时为空。
     public var error: String
+    /// 写这个文件的桥是哪一版、哪次构建（2026-12-06，`BridgeVersion`）。Mac App 拿 `service_build` 和自己
+    /// 包里的比，不一样就重启桥。nil = 不写这个键（`version` 键是**文件格式**的版本，不是这个）。
+    public var serviceVersion: String?
+    public var serviceBuild: String?
 
     public init(endpointID: String = "", relayURL: String = "", homeRelay: String = "", online: Bool = false,
-                directAddrs: [String] = [], updatedAt: Date = Date(), pid: Int32 = getpid(), error: String = "") {
+                directAddrs: [String] = [], updatedAt: Date = Date(), pid: Int32 = getpid(), error: String = "",
+                serviceVersion: String? = nil, serviceBuild: String? = nil) {
         self.endpointID = endpointID
         self.relayURL = relayURL
         self.homeRelay = homeRelay
@@ -36,10 +41,12 @@ public struct BridgeStatus: Equatable {
         self.updatedAt = updatedAt
         self.pid = pid
         self.error = error
+        self.serviceVersion = serviceVersion
+        self.serviceBuild = serviceBuild
     }
 
     public func jsonData() -> Data {
-        let object: [String: Any] = [
+        var object: [String: Any] = [
             "version": Self.formatVersion,
             "endpoint_id": endpointID,
             "relay_url": relayURL,
@@ -50,6 +57,8 @@ public struct BridgeStatus: Equatable {
             "pid": Int(pid),
             "error": error,
         ]
+        if let serviceVersion { object["service_version"] = serviceVersion }
+        if let serviceBuild { object["service_build"] = serviceBuild }
         // sortedKeys：文件内容稳定，diff / 肉眼看都方便。
         return (try? JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])) ?? Data()
     }
@@ -62,15 +71,19 @@ public struct BridgeStatus: Equatable {
 }
 
 /// 桥用到的几个路径。都在 `~/Library/Application Support/speech2agent/` 下，App 和桥约定同一处。
+/// 这是脚本装的那一份（不带 `--root` / `--bundled`）的位置；打包版的在 `<root>/iroh/` 下，见 `BridgeLaunch`。
 public enum BridgePaths {
-    public static var supportDirectory: URL {
-        FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Application Support/speech2agent", isDirectory: true)
+    public static var supportDirectory: URL { supportDirectory(home: FileManager.default.homeDirectoryForCurrentUser) }
+
+    public static func supportDirectory(home: URL) -> URL {
+        home.appendingPathComponent("Library/Application Support/speech2agent", isDirectory: true)
     }
 
     /// 32 字节私钥。endpoint id 由它派生——丢了就得重新扫码配对，所以不放 /tmp。
     public static var keyFile: URL { supportDirectory.appendingPathComponent("iroh.key") }
     public static var statusFile: URL { supportDirectory.appendingPathComponent("iroh-status.json") }
+    public static func keyFile(home: URL) -> URL { supportDirectory(home: home).appendingPathComponent("iroh.key") }
+    public static func statusFile(home: URL) -> URL { supportDirectory(home: home).appendingPathComponent("iroh-status.json") }
 
     /// 目录 0700：私钥在里面。
     public static func ensureDirectory(_ url: URL) throws {

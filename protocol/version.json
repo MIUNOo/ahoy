@@ -1,0 +1,3 @@
+{"format":"ahoy-protocol-version","protocol":1,"min_client_protocol":0,"min_server_protocol":1,
+ "hello_app_example":{"version":"0.1","build":"188","protocol":1},
+ "capabilities_server_example":{"version":"0.1.0","build":"dev","protocol":1,"min_client_protocol":0}}

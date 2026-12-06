@@ -18,6 +18,7 @@ VAD 在这个项目里干两件事，重要性不同：
 
 from __future__ import annotations
 
+import importlib.util
 import sysconfig
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -35,9 +36,33 @@ log = structlog.get_logger(__name__)
 WINDOW_SAMPLES = {8000: 256, 16000: 512}
 
 
+_MODEL_PACKAGE = "silero_vad"
+_MODEL_RELPATH = ("data", "silero_vad.onnx")
+
+
 def default_model_path() -> Path:
-    """silero-vad 包里自带的 ONNX 模型（同时支持 8k 与 16k）。"""
-    return Path(sysconfig.get_paths()["purelib"]) / "silero_vad" / "data" / "silero_vad.onnx"
+    """silero-vad 包里自带的 ONNX 模型（同时支持 8k 与 16k）。
+
+    按 import 系统找包的位置（2026-12-06，Ahoy.app 打包）：打包后的运行时把 site-packages
+    放在 ``PYTHONPATH`` 上，不是解释器自己的 purelib，按 purelib 拼出来的路径是错的。
+
+    用 ``importlib.util.find_spec`` 而不是 ``importlib.resources.files``：后者要先 import
+    这个包，而 silero_vad 的 ``__init__`` 会 import torch——我们正是为了不装 torch 才只用
+    它的模型文件（见模块文档）。``find_spec`` 只找位置、不执行包代码。
+    找不到这个包时退回老算法（purelib），报错信息和以前一样指向那个路径。
+    """
+    try:
+        spec = importlib.util.find_spec(_MODEL_PACKAGE)
+    except (ImportError, ValueError):
+        spec = None
+    locations = list(spec.submodule_search_locations or []) if spec is not None else []
+    for location in locations:
+        candidate = Path(location).joinpath(*_MODEL_RELPATH)
+        if candidate.is_file():
+            return candidate
+    if locations:
+        return Path(locations[0]).joinpath(*_MODEL_RELPATH)
+    return Path(sysconfig.get_paths()["purelib"]) / _MODEL_PACKAGE / Path(*_MODEL_RELPATH)
 
 
 # ── 喂 VAD 之前先把音量拉到一个固定的档位（2026-10-03，持续通话吞字）──────────

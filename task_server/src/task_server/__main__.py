@@ -13,9 +13,11 @@ import sys
 import structlog
 import uvicorn
 
+from . import servicelog
 from .access_requests import AccessRequests
 from .allowlist import AllowList
 from .api import ActiveProject, create_app, load_console_token
+from .buildinfo import service_info
 from .config import settings
 from .diffs import SensitiveRules
 from .executor import TaskExecutor
@@ -65,6 +67,8 @@ def configure_logging(level: str) -> None:
 
 
 def main() -> None:
+    # AHOY_LOG_FILE 设了（Ahoy.app 包里的 LaunchAgent）就自己写日志文件；没设照旧 stdout（2026-12-06）。
+    servicelog.redirect_from_env()
     configure_logging(settings.log_level)
 
     data_dir = settings.db_path.parent
@@ -125,6 +129,7 @@ def main() -> None:
 
     log.info(
         "启动 task-server",
+        **service_info(),
         host=settings.task_server_host,
         port=settings.task_server_port,
         allowed_dirs=[str(p) for p in allowed],

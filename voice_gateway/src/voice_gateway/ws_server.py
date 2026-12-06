@@ -12,7 +12,7 @@
   =========  =====================================  ===================================
   方向       消息                                   语义
   =========  =====================================  ===================================
-  C→S        ``hello {token, platform?, device_token?, device_id?, presence?, asr?, tts?}`` 鉴权 + 报平台（ios/macos）+ ``device_token``（从没填过，不用）；``device_id`` = 每次安装一个的随机 id（``^[A-Za-z0-9-]{8,64}$``，2026-12-05 真推送，不合规当没带），``presence {fg, keep}`` 同下面那帧；``asr="client"`` = 想用手机本机识别（2026-10-20），网关认就回 ``asr_mode {mode: "client"}``；``tts="client"`` = 想用手机本机播报（2026-10-21），网关认就回 ``tts_mode {mode: "client"}``
+  C→S        ``hello {token, platform?, device_token?, device_id?, presence?, asr?, tts?, app?}`` 鉴权 + 报平台（ios/macos）+ ``device_token``（从没填过，不用）；``device_id`` = 每次安装一个的随机 id（``^[A-Za-z0-9-]{8,64}$``，2026-12-05 真推送，不合规当没带），``presence {fg, keep}`` 同下面那帧；``asr="client"`` = 想用手机本机识别（2026-10-20），网关认就回 ``asr_mode {mode: "client"}``；``tts="client"`` = 想用手机本机播报（2026-10-21），网关认就回 ``tts_mode {mode: "client"}``；``app {version, build, protocol}`` = App 自己是哪一版（2026-12-06，协议版本，见 :mod:`voice_gateway.protocol_version`；老 App 不带 = protocol 0，一律放行）
   C→S        ``talk_start`` / ``talk_end {reason?}`` 按住说话按钮按下 / 松开；``reason=forced`` = App 替用户松的手（切后台），这句丢弃不派活
   C→S        ``hotkey {key}``                        1/2/3/5/0 等热键，等价于电话按键
   C→S        ``session_open {session_id, after_seq, workdir?, provider?, model?, effort?}`` 绑定这条连接的当前 agent 会话；``session_id="new"`` 时 ``provider`` 是新会话钉哪家 AI 接口（2026-11-05，不带 = 默认那家），``model`` / ``effort`` 是选的模型和强度（2026-11-14，不带 = 那家的默认）
@@ -51,7 +51,7 @@
   C→S        ``push_test {what}``                    设置页「发一条试试」：``what`` = ``notice``（``call`` 暂不支持）。回 ``push_test {what, ok, code?}``
   C→S        ``bye``                                 主动结束会话
   S→C        ``asr_partial {text}`` / ``asr_final``  实时字幕（只在火山识别时有；本机识别时字幕手机自己就有）
-  S→C        ``capabilities {capabilities}``         握手后一帧：这个网关认哪些能力（2026-10-20，见 :data:`GATEWAY_CAPABILITIES`）。老 App 不认这一帧，忽略。2026-11-29 起还带 ``cloud_speech``（这台 Mac 配没配火山凭据）：``false`` 时网关这边听不了也说不了，只有手机本机识别 + 本机播报有声音；真用到时紧跟一帧 ``error {code: "cloud_speech_unavailable"}``（一条连接只发一次）
+  S→C        ``capabilities {capabilities}``         握手后一帧：这个网关认哪些能力（2026-10-20，见 :data:`GATEWAY_CAPABILITIES`）。老 App 不认这一帧，忽略。2026-11-29 起还带 ``cloud_speech``（这台 Mac 配没配火山凭据）：``false`` 时网关这边听不了也说不了，只有手机本机识别 + 本机播报有声音；真用到时紧跟一帧 ``error {code: "cloud_speech_unavailable"}``（一条连接只发一次）。2026-12-06 起还带 ``server {version, build, protocol, min_client_protocol}``：网关是哪一版、协议几、最低认几（App 据此提示更新哪一边）
   S→C        ``language {lang, client_speech_required}`` 确认这条连接的语言（答 ``hello.lang`` 和 ``set_language``；老 App 没报过语言就不发）。``client_speech_required=true`` = 这门语言网关这边的火山识别 / 合成说不好，要用手机本机的（英文就是），没开的话紧跟一帧 ``error {code: "lang_needs_client_speech"}``
   S→C        ``asr_mode {mode}``                     确认这条连接的识别在哪做（``client`` / ``server``），答 ``hello.asr`` 和 C→S ``asr_mode``
   S→C        ``utterance_drop {utterance_id, reason}`` 本机识别：这一句网关不认 / 作废了（不在听、静音、挂断、切换识别方式），App 撤掉字幕、别再送它的字
@@ -75,11 +75,13 @@
   S→C        ``report_taken {task_id, reason}``      别人接走了 / 超时 / 被拒，收铃（``reason=stale``：``ringing`` 来的时候这一轮已经结束了）
   S→C        ``push_state {status, kinds, reason?}`` 真推送登记的状态（2026-12-05）：答 ``push_register``，以及连上时这台设备的记录不可用时发一次。``status`` = active / reregister（中继说某个 handle 失效了，去中继重新登记）/ disabled（网关关了推送）/ relay_refused（``reason`` = not_https / host_not_allowed）；``kinds`` = 网关手上还有的 handle 种类
   S→C        ``push_test {what, ok, code?}``         答 ``push_test``
-  S→C        ``status {count, clients, usage}``      状态快照，答上面那一帧（每行带 platform；usage 是今日花费）
+  S→C        ``status {count, clients, usage, version, build}`` 状态快照，答上面那一帧（每行带 platform，报了 ``hello.app`` 的行还带 ``app {version, build, protocol}``；usage 是今日花费；``version`` / ``build`` 是这个网关进程的版本和构建号，2026-12-06）
   S→C        ``call_state {active, phase, auto_approve?, capabilities?}`` 持续通话状态：phase = connecting / listening / thinking / speaking / working / waiting；auto_approve = 自动批准开着没（查不到就不带）；capabilities = 这个网关认的通话能力（通话中才带，见 :data:`GATEWAY_CAPABILITIES`）
   S→C        ``auto_state {enabled}``               自动批准开关的真实值（2026-09-30）：连上时一帧、每次按 5 之后一帧、task-server 推 ``mode`` 事件（谁切的都算）时一帧。通话内外都有，App「自动」切换按钮照它显示
   S→C        ``error {message, code?}``              出错；``code=unauthorized`` 是 token 不对，紧接着关连接
              （``code=report_unspoken``：一条汇报重念几次都没念出来、放弃了，横幅告诉用户去看文字）
+             （``code=client_too_old``，2026-12-06：``hello.app.protocol`` 低于网关认的最低版本，紧接着以 close code 4005 关、
+             客户端别重试，去更新 App。没报 ``app`` 的老 App 永远不会收到）
              （``code=cloud_speech_unavailable``，2026-11-29：.env 里火山凭据空着（或只填了一个），而这条连接
              要用网关的识别 / 合成——送了音频、开了通话、要念一句。一条连接只发一次，按连接的语言和平台
              说清楚怎么办；文字、批准、汇报照常到，只是没声音。网关一条火山连接都不开）
@@ -103,6 +105,10 @@ Mac app 自己也连着 127.0.0.1，不认平台就会把自己数成「1 个客
 - **token 不对** → 先回 ``error {code: "unauthorized", message}``，再以 close code
   :data:`CLOSE_UNAUTHORIZED`（4003）关。客户端看到二者之一就**停止自动重试**：
   同一个 token 重试多少次都是同一个结果。
+- **App 太旧**（2026-12-06，``hello.app.protocol`` < ``MIN_CLIENT_PROTOCOL``，今天是 0，所以从不发生）
+  → ``error {code: "client_too_old", message}`` + close code 4005
+  （:data:`~voice_gateway.protocol_version.CLOSE_CLIENT_TOO_OLD`），同样**停止自动重试**。
+  没报 ``app`` 的老 App（TestFlight 182/188、现在的 Mac App）一律放行。
 - 其他握手失败（超时、首帧不是 hello、不是 JSON）→ ``error {message}``（不带
   ``code``）+ close code :data:`CLOSE_HANDSHAKE_FAILED`（4001），照常重试。
 
@@ -189,6 +195,17 @@ from .vad import VoiceActivityDetector
 from .dialog import APP_DECISION_HELP, DialogRouter, decision_confirmation, render_announcement
 from .gate import AGENT_WAITING
 from .i18n import LANG_EN, LANG_ZH, is_en, localize, normalize_lang, t
+from . import servicelog
+from .buildinfo import service_info
+from .protocol_version import (
+    CLOSE_CLIENT_TOO_OLD,
+    ERROR_CODE_CLIENT_TOO_OLD,
+    ClientApp,
+    client_newer,
+    client_too_old,
+    parse_client_app,
+    server_info,
+)
 from .logredact import said
 from .push import (
     STATE_ACTIVE,
@@ -360,6 +377,12 @@ class WsUnauthorized(WsProtocolError):
     的处理不同：这个**不该重试**（见模块文档「握手失败的两种关法」）。"""
 
 
+class WsClientTooOld(WsProtocolError):
+    """token 对，但 ``hello.app.protocol`` 低于 :data:`~voice_gateway.protocol_version.MIN_CLIENT_PROTOCOL`
+    （2026-12-06）。和 4003 一样**不该重试**：同一个 App 重连多少次都是同一个结果，要去更新 App。
+    没报 ``app`` 的老 App 永远不会走到这里。"""
+
+
 # 握手失败的 close code。4000-4999 是 RFC 6455 留给应用自定义的段。
 CLOSE_HANDSHAKE_FAILED = 4001
 # 4003 对着 HTTP 403 取的号，好记。客户端的 `ConnectionFailure` 按它判「鉴权失败」。
@@ -401,6 +424,21 @@ def gateway_capabilities() -> list[str]:
     if settings.push_enabled:
         return list(GATEWAY_CAPABILITIES)
     return [c for c in GATEWAY_CAPABILITIES if c != PUSH_V1]
+
+
+def capabilities_fields(cloud_speech: bool) -> dict[str, object]:
+    """握手后那帧 ``capabilities`` 的内容。
+
+    - ``capabilities``：认哪些能力（:func:`gateway_capabilities`）；
+    - ``cloud_speech``（2026-11-29）：这台 Mac 配没配火山凭据；
+    - ``server``（2026-12-06）：``{version, build, protocol, min_client_protocol}``，App 据此判断两边差多少
+      （见 :mod:`voice_gateway.protocol_version`）。老 App 不认这个键，忽略。
+    """
+    return {
+        "capabilities": gateway_capabilities(),
+        "cloud_speech": cloud_speech,
+        "server": server_info(),
+    }
 
 # 英文需要手机本机语音时那帧 error 的 code（2026-11-28）。App 据此提示去开本机识别 / 播报。
 ERROR_CODE_LANG_SPEECH = "lang_needs_client_speech"
@@ -603,6 +641,8 @@ class WsConnection:
         self.lang = LANG_ZH
         # hello 里有没有 lang 这个字段：有才回 ``language`` 帧（老 App 一帧都不多收）。
         self.lang_declared = False
+        # hello.app {version, build, protocol}（2026-12-06，协议版本）。None = 没报（老 App，protocol 0）。
+        self.app: ClientApp | None = None
 
     @property
     def peer(self) -> str:
@@ -647,6 +687,10 @@ class WsConnection:
         if "lang" in msg:
             self.lang = normalize_lang(msg.get("lang"))
             self.lang_declared = True
+        self.app = parse_client_app(msg.get("app"))
+        # 放在 token 校验之后：没过鉴权的人不该知道这个网关认哪一版协议。
+        if client_too_old(self.app):
+            raise WsClientTooOld("App 的协议版本太旧")
 
     async def messages(self) -> AsyncIterator[str | bytes]:
         """迭代握手之后的所有帧，直到对端关闭连接。"""
@@ -858,6 +902,8 @@ class AppClient:
         # 不该让一条连着的连接显示成"连了 -3 小时"。
         self.peer = conn.peer
         self.platform = conn.platform
+        # hello.app（2026-12-06）：报了的连接在 status 行里带出来，Mac 控制台据此标「App 较旧」。
+        self.app: ClientApp | None = getattr(conn, "app", None)
         # 真推送（2026-12-05）：哪台设备、在不在前台。getattr：单测里的假连接没有这两个。
         self.device_id: str | None = getattr(conn, "device_id", None)
         self.presence: Presence | None = getattr(conn, "presence", None)
@@ -968,6 +1014,9 @@ class AppClient:
             push = self.push_service
             row["device_id"] = device_short(self.device_id)
             row["push"] = bool(push is not None and push.device_ready(self.device_id))
+        if self.app is not None:
+            # 协议版本（2026-12-06）：报了 hello.app 的新 App 才多这个键（老连接一行不变）。
+            row["app"] = self.app.as_dict()
         return row
 
     async def send_status(self) -> None:
@@ -2259,6 +2308,8 @@ def gateway_health(now: float | None = None) -> dict:
     - ``tts``：合成服务同一套，见 :class:`voice_gateway.tts.TtsHealth`。
     - ``usage``：今日用量与估算金额，见 :meth:`voice_gateway.usage.UsageLedger.snapshot`。
     - ``cloud_speech``（2026-11-29）：``{configured, missing}``，火山凭据配没配、缺哪几个（只有名字）。
+    - ``version`` / ``build``（2026-12-06）：这个进程是哪一版、哪次构建（见 :mod:`voice_gateway.buildinfo`）。
+      Mac App 拿 ``build`` 和自己包里的比，不一样就重启网关。
 
     老客户端不认这两个键，照旧只读 ``count`` / ``clients``。
     """
@@ -2275,6 +2326,7 @@ def gateway_health(now: float | None = None) -> dict:
         "usage": process_ledger().snapshot(),
         # 这个进程认哪些通话能力（2026-10-13）：控制台据此看出网关是不是老进程。
         "capabilities": gateway_capabilities(),
+        **service_info(),
     }
 
 
@@ -2883,9 +2935,7 @@ async def run_session(conn: WsConnection) -> None:
         # 这个网关认哪些能力（2026-10-20）：App 据此决定能不能用手机本机识别。
         # cloud_speech（2026-11-29）：这台 Mac 配没配火山凭据，没配 = 只有手机本机语音有声音。
         cloud_speech = settings.volc_configured
-        await conn.send_text(
-            "capabilities", capabilities=gateway_capabilities(), cloud_speech=cloud_speech
-        )
+        await conn.send_text("capabilities", **capabilities_fields(cloud_speech))
         # 真推送（2026-12-05）：这台设备又来了，记一下；它的登记要是不能用了（中继说 handle
         # 失效），告诉它去重新登记。
         await client.push_hello()
@@ -3216,6 +3266,19 @@ async def _handle(ws: ServerConnection) -> None:
     peer = conn.peer
     try:
         await conn.handshake(settings.ws_auth_token)
+    except WsClientTooOld:
+        log.warning(
+            "WS 拒绝太旧的 App",
+            peer=conn.peer,
+            platform=conn.platform,
+            app=conn.app.as_dict() if conn.app else None,
+        )
+        with contextlib.suppress(Exception):
+            await conn.send_text(
+                "error", message=t("client_too_old", conn.lang), code=ERROR_CODE_CLIENT_TOO_OLD
+            )
+            await ws.close(code=CLOSE_CLIENT_TOO_OLD, reason="client too old")
+        return
     except WsUnauthorized as exc:
         # 不打对端发来的 token：日志里只说「不对」，不说「是什么」。
         log.warning("WS 鉴权失败", peer=conn.peer, error=str(exc))
@@ -3238,7 +3301,11 @@ async def _handle(ws: ServerConnection) -> None:
         platform=conn.platform,
         带设备令牌=bool(conn.device_token),
         device=device_short(conn.device_id),
+        app=conn.app.as_dict() if conn.app else None,
     )
+    if client_newer(conn.app):
+        # App 比这个网关新（2026-12-06）：照常服务，靠 capabilities 降级；App 那边会提示更新 Mac。
+        log.warning("WS 这个 App 的协议比网关新，照常服务", peer=conn.peer, app=conn.app.as_dict())
     try:
         await run_session(conn)
     except Exception as exc:
@@ -3411,7 +3478,10 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 def main() -> None:
     args = _parse_args()
+    # AHOY_LOG_FILE 设了（Ahoy.app 包里的 LaunchAgent）就自己写日志文件；没设照旧 stdout（2026-12-06）。
+    servicelog.redirect_from_env()
     configure_logging(settings.log_level)
+    log.info("WS 网关启动", **service_info())
 
     # 绑定地址与鉴权的自检。两个位置讲究：
     # - 查的是 args.host 而不是 settings.ws_host —— 命令行 --host 能盖掉 .env，

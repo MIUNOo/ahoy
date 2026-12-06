@@ -6,6 +6,8 @@ import IrohLib
 // speech2agent-iroh：让手机在任何网络下都连得上这台 Mac 的 WS 网关（2026-10-30）。
 //
 //   speech2agent-iroh serve [--env <.env 路径>] [--key <私钥>] [--status <状态文件>] [--gateway-port N]
+//                           [--root <目录>] [--bundled] [--log <日志文件>]
+//   speech2agent-iroh version                       打印版本和构建号
 //   speech2agent-iroh id    [--key <私钥>]          打印这台 Mac 的 endpoint id
 //   speech2agent-iroh dial <endpoint id> [--relay URL] [--local 18092]
 //                                                   自测：像手机那样拨过去，本机 18092 → 远端网关
@@ -13,6 +15,10 @@ import IrohLib
 // 平时由 LaunchAgent `com.speech2agent.irohbridge` 跑（`scripts/install-launchagents.sh iroh`），
 // 工作目录是仓库根，`.env` 就在当前目录。后面几个参数只给本机联调用：换一个私钥 / 状态文件，
 // 不碰正在用的那一份。
+//
+// Ahoy.app 包里的 `com.speech2agent.app.irohbridge` 带 `--bundled`（2026-12-06）：配置、私钥、状态在
+// `~/Library/Application Support/Ahoy/` 下，日志自己写进 `~/Library/Logs/speech2agent/<label>.log`。
+// 规则见 `BridgeLaunch`；不带这些参数时和以前一字不差。
 //
 // 做的事很少：用固定私钥绑一个 iroh endpoint（id 因此固定，配对码里放的就是它），只收
 // ALPN `speech2agent/1`，每条 bi-stream 接一条 TCP 到网关，两边原样搬字节。WS 协议、token
@@ -22,14 +28,36 @@ import IrohLib
 let alpn = Data("speech2agent/1".utf8)
 let args = Array(CommandLine.arguments.dropFirst())
 
-func opt(_ name: String) -> String? {
-    guard let i = args.firstIndex(of: name), i + 1 < args.count else { return nil }
-    return args[i + 1]
-}
+func opt(_ name: String) -> String? { BridgeLaunch.option(name, in: args) }
 
-let keyURL = opt("--key").map { URL(fileURLWithPath: $0) } ?? BridgePaths.keyFile
-let statusURL = opt("--status").map { URL(fileURLWithPath: $0) } ?? BridgePaths.statusFile
-let envURL = URL(fileURLWithPath: opt("--env") ?? (FileManager.default.currentDirectoryPath + "/.env"))
+let launch = BridgeLaunch.resolve(arguments: args, environment: ProcessInfo.processInfo.environment,
+                                  home: FileManager.default.homeDirectoryForCurrentUser,
+                                  currentDirectory: FileManager.default.currentDirectoryPath)
+let keyURL = launch.keyFile
+let statusURL = launch.statusFile
+let envURL = launch.envFile
+let serviceVersion = BridgeVersion.version
+let serviceBuild = BridgeVersion.build(environment: ProcessInfo.processInfo.environment,
+                                       executablePath: Bundle.main.executableURL?.path ?? CommandLine.arguments[0])
+
+/// `--bundled` / `--log`：stdout / stderr 接到文件，启动时超了先轮转，之后每 10 分钟看一眼。
+/// 接不上就照旧写 stderr（launchd 那边至少还有 `last exit code`），桥不能因为日志停摆。
+var logRotation: DispatchSourceTimer?
+if args.first == "serve", let logURL = launch.logFile {
+    BridgeLogFile.rotateIfNeeded(logURL)
+    do {
+        try BridgeLogFile.redirectStandardStreams(to: logURL)
+        let timer = DispatchSource.makeTimerSource(queue: .global(qos: .utility))
+        timer.schedule(deadline: .now() + 600, repeating: 600)
+        timer.setEventHandler {
+            if BridgeLogFile.rotateIfNeeded(logURL) { try? BridgeLogFile.redirectStandardStreams(to: logURL) }
+        }
+        timer.resume()
+        logRotation = timer
+    } catch {
+        log("日志文件 \(logURL.path) 打不开，照旧写 stderr：\(error)")
+    }
+}
 
 /// 读或生成 32 字节私钥，0600。已有文件权限不对也收紧一次。
 func loadOrCreateKey(at url: URL) throws -> Data {
@@ -101,7 +129,8 @@ func serve() async throws {
     case .success(let c): config = c
     case .failure(let why):
         log("不开张：\(why.message)")
-        try? BridgeStatus(relayURL: env["IROH_RELAY_URL"] ?? "", error: why.message).write(to: statusURL)
+        try? BridgeStatus(relayURL: env["IROH_RELAY_URL"] ?? "", error: why.message,
+                          serviceVersion: serviceVersion, serviceBuild: serviceBuild).write(to: statusURL)
         // 退 0：LaunchAgent 的 KeepAlive 只在非正常退出时重来。配置错了重来一百次也是错，
         // 还会每 5 秒刷一遍日志。改好 .env 之后从控制台「启动远程服务」。
         exit(0)
@@ -115,8 +144,10 @@ func serve() async throws {
     // serve() 的栈上，serve() 永不返回。
     let endpoint = try await Endpoint.bind(options: options)
     let id = endpoint.id().description
-    let board = StatusBoard(url: statusURL, status: BridgeStatus(endpointID: id, relayURL: config.relayURL ?? ""))
+    let board = StatusBoard(url: statusURL, status: BridgeStatus(endpointID: id, relayURL: config.relayURL ?? "",
+                                                                 serviceVersion: serviceVersion, serviceBuild: serviceBuild))
     await board.update { _ in }
+    log("speech2agent-iroh \(serviceVersion) (\(serviceBuild))，配置 \(envURL.path)，状态 \(statusURL.path)")
     log("已绑定 endpoint \(endpoint.id().fmtShort())，中继：\(config.relayURL ?? "n0 公共中继")，网关 \(config.gatewayHost):\(config.gatewayPort)")
 
     let watcher = AddrWatcher(board: board)
@@ -221,8 +252,9 @@ Task {
         case "serve": try await serve()
         case "id": try await printID()
         case "dial": try await dial()
+        case "version": print("\(serviceVersion) (\(serviceBuild))")
         default:
-            print("用法: speech2agent-iroh serve [--env PATH] [--key PATH] [--status PATH] [--gateway-port N] | id [--key PATH] | dial <endpoint id> [--relay URL] [--local PORT]")
+            print("用法: speech2agent-iroh serve [--env PATH] [--key PATH] [--status PATH] [--gateway-port N] [--root DIR] [--bundled] [--log PATH] | id [--key PATH] [--root DIR] [--bundled] | dial <endpoint id> [--relay URL] [--local PORT] | version")
         }
     } catch {
         log("错误：\(error)")

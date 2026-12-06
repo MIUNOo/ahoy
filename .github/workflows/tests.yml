@@ -57,6 +57,10 @@ jobs:
           python -m pip install -r ci-requirements.txt onnxruntime
           python -m pip install --no-deps "silero-vad>=5.1" -e voice_gateway -e task_server
 
+      # One version number for the whole repository: VERSION at the root (scripts/bump-version.sh).
+      - name: Version numbers agree
+        run: bash scripts/check-version.sh
+
       - name: voice_gateway tests
         working-directory: voice_gateway
         run: python -m pytest -q

@@ -307,7 +307,8 @@ final class GatewayClient: ObservableObject {
             tts: helloTTS?(),
             lang: helloLang?(),
             deviceID: helloDeviceID?(),
-            presence: helloPresence?()
+            presence: helloPresence?(),
+            app: AppVersionInfo.current()
         ))
         if let task = openReportTask {
             // **不在这里清**，理由见 `openReportTask` 的注释。

@@ -316,6 +316,13 @@ targets:
       # 配对指纹 `g`，和中继 / 网关用的是同一份（`relay/scripts/gen-vectors.ts` 生成）。
       - path: ../../relay/testvectors/v1.json
         buildPhase: resources
+      # 后台服务的家（2026-12-06，`docs/2026-12-06-Mac下载即用设计.md` §1 / §4.2）：配置文件的原子写
+      # 和仓库模式的 ServiceHome 只 import Foundation（命令执行器在单测里换成假的），编进单测。
+      - path: Sources/Shared/Support/ServiceConfigFile.swift
+      - path: Sources/Shared/Support/ServiceHome.swift
+      # 协议版本的共享向量（2026-12-06，§6.1）：和网关 `voice_gateway/protocol_version.py` 对的是同一份。
+      - path: ../../protocol/version.json
+        buildPhase: resources
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: io.github.miunoo.ahoy.tests

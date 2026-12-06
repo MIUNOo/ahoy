@@ -191,6 +191,22 @@ enum DotEnvEdit {
         return text + lead + newLine + eol
     }
 
+    /// 一次改几个键（2026-12-06，`ServiceConfigFile` 用）：按键名排序逐个 `setting`，结果和顺序无关、可复现。
+    static func setting(_ changes: [String: String], in text: String) -> String {
+        changes.keys.sorted().reduce(text) { setting($1, to: changes[$1] ?? "", in: $0) }
+    }
+
+    /// 值能不能原样写成一行 `KEY=value`：不能带换行（会把一行拆成两行，下一行变成别的键）。
+    static func isWritable(_ value: String) -> Bool {
+        !value.contains(where: { $0 == "\n" || $0 == "\r" || $0 == "\r\n" })
+    }
+
+    /// 键名能不能写：和 python-dotenv / 桥认的一样，字母数字下划线，不以数字开头。
+    static func isValidKey(_ key: String) -> Bool {
+        guard let first = key.unicodeScalars.first, !CharacterSet.decimalDigits.contains(first) else { return false }
+        return key.unicodeScalars.allSatisfy { $0 == "_" || ($0.isASCII && CharacterSet.alphanumerics.contains($0)) }
+    }
+
     private static func definesKey(_ line: String, _ key: String) -> Bool {
         var trimmed = line.trimmingCharacters(in: .whitespaces)
         guard !trimmed.hasPrefix("#") else { return false }

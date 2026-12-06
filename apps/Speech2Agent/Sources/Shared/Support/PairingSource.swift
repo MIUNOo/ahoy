@@ -18,13 +18,13 @@ enum PairingSource {
 
     /// 只在按「显示配对码」时跑一次（约 0.5 秒），不进轮询。顺带读一眼远程服务的状态
     /// （2026-10-30）：码里要不要带 iroh id、卡片上那一行怎么说，都看它。
+    /// 配置经 `ServiceHome` 读（2026-12-06）。
     @MainActor
-    static func offer(settings: AppSettings) async -> (PairingOffer, IrohRemote) {
-        let repoRoot = settings.repoRoot
-        let appToken = settings.token
+    static func offer(home: any ServiceHome, appToken: String) async -> (PairingOffer, IrohRemote) {
+        let statusFile = home.layout.irohStatusFile
         return await Task.detached(priority: .userInitiated) {
-            let env = readEnv(repoRoot: repoRoot, keys: PairingReadiness.envKeys)
-            let iroh = irohRemote()
+            let env = home.read(PairingReadiness.envKeys)
+            let iroh = irohRemote(statusFile: statusFile)
             let offer = PairingReadiness.evaluate(
                 tailscale: probeTailscale(),
                 lan: probeLAN(),
@@ -38,24 +38,21 @@ enum PairingSource {
 
     // ── 远程服务（iroh 桥，2026-10-30）──────────────────────
 
-    /// 桥写的状态文件。路径是和 `apps/IrohBridge` 的约定（`BridgePaths.statusFile`）。
-    static var irohStatusFile: URL {
-        FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Application Support/speech2agent/iroh-status.json")
-    }
-
     /// 远程服务此刻怎么样：读状态文件 + 看文件里那个 pid 还在不在。一次文件读 + 一次
     /// `kill(pid, 0)`，微秒级，不 fork 进程，所以菜单每次打开都可以现查。
-    static func irohRemote() -> IrohRemote {
-        guard let data = try? Data(contentsOf: irohStatusFile) else { return .absent }
+    ///
+    /// 状态文件是桥写的，路径是和 `apps/IrohBridge` 的约定（`BridgePaths.statusFile`），
+    /// 由 `ServiceLayout.irohStatusFile` 给（2026-12-06）。
+    static func irohRemote(statusFile: URL) -> IrohRemote {
+        guard let data = try? Data(contentsOf: statusFile) else { return .absent }
         let status = IrohServiceStatus.parse(data)
         let alive = status.map { $0.pid > 0 && (kill($0.pid, 0) == 0 || errno == EPERM) } ?? false
         return IrohRemote.evaluate(status: status, processAlive: alive)
     }
 
     /// `.env` 里此刻配的中继（控制台「中转地址」输入框的初值）。
-    static func configuredRelay(repoRoot: String) -> String {
-        readEnv(repoRoot: repoRoot, keys: ["IROH_RELAY_URL"])["IROH_RELAY_URL"] ?? ""
+    static func configuredRelay(home: any ServiceHome) -> String {
+        home.read(["IROH_RELAY_URL"])["IROH_RELAY_URL"] ?? ""
     }
 
     enum RelayWriteError: Error, Equatable {
@@ -74,24 +71,23 @@ enum PairingSource {
 
     /// 把中继地址写进 `.env`：**只动 `IROH_RELAY_URL` 这一行**，其余字节原样（`DotEnvEdit`），
     /// 文件权限也保持原样（`.env` 常是 0600，原子写会换 inode，不手动还原就成了 0644）。
-    static func writeRelay(_ raw: String, repoRoot: String) -> Result<String, RelayWriteError> {
+    /// 写本身经 `ServiceHome.write`（`ServiceConfigFile`：同目录临时文件 + fsync + rename，2026-12-06）。
+    static func writeRelay(_ raw: String, home: any ServiceConfigStore) -> Result<String, RelayWriteError> {
         let value: String
         switch RelayAddress.check(raw) {
         case .publicRelay: value = ""
         case .custom(let url): value = url
         case .invalid: return .failure(.invalid)
         }
-        let url = URL(fileURLWithPath: repoRoot).appendingPathComponent(".env")
-        guard let text = try? String(contentsOf: url, encoding: .utf8) else { return .failure(.noEnvFile) }
-        let updated = DotEnvEdit.setting("IROH_RELAY_URL", to: value, in: text)
-        guard updated != text else { return .success(value) }
         do {
-            let mode = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.posixPermissions]
-            try Data(updated.utf8).write(to: url, options: .atomic)
-            if let mode {
-                try? FileManager.default.setAttributes([.posixPermissions: mode], ofItemAtPath: url.path)
-            }
+            try home.write(["IROH_RELAY_URL": value])
             return .success(value)
+        } catch ConfigWriteError.noFile {
+            return .failure(.noEnvFile)
+        } catch ConfigWriteError.invalidValue {
+            return .failure(.invalid)
+        } catch ConfigWriteError.failed(let why) {
+            return .failure(.writeFailed(why))
         } catch {
             return .failure(.writeFailed(error.localizedDescription))
         }
@@ -100,24 +96,18 @@ enum PairingSource {
     /// 控制台「地址」那一行：问一次 Tailscale、读 `.env` 里的端口。**只读
     /// `WS_PORT`**，token 不碰。控制台出现时跑一次，不进轮询。
     @MainActor
-    static func address(settings: AppSettings) async -> ConsoleAddress {
-        let repoRoot = settings.repoRoot
-        return await Task.detached(priority: .utility) {
+    static func address(home: any ServiceHome) async -> ConsoleAddress {
+        await Task.detached(priority: .utility) {
             PairingReadiness.address(
                 tailscale: probeTailscale(),
                 lan: probeLAN(),
-                env: readEnv(repoRoot: repoRoot, keys: ["WS_PORT"])
+                env: home.read(["WS_PORT"])
             )
         }.value
     }
 
-    /// 读 `<repoRoot>/.env` 里指定的几个键。**只留要的键，不写日志**——
-    /// 那个文件里还有别的凭据。文件不在就是空字典。
-    static func readEnv(repoRoot: String, keys: Set<String>) -> [String: String] {
-        let url = URL(fileURLWithPath: repoRoot).appendingPathComponent(".env")
-        guard let text = try? String(contentsOf: url, encoding: .utf8) else { return [:] }
-        return DotEnv.values(in: text, keys: keys)
-    }
+    // 读 `.env` 里指定的几个键（原 `readEnv(repoRoot:keys:)`）挪进了 `ServiceHome.read`（2026-12-06）：
+    // 同样只留要的键、不写日志、文件不在就是空字典。
 
     /// 这台 Mac 在局域网里叫什么、有哪些 IPv4（2026-10-25，D9）。不跑子进程：
     /// Bonjour 名字和主网卡问 SystemConfiguration，网卡问 `getifaddrs`，都是毫秒级。
@@ -204,7 +194,7 @@ enum QRCode {
 /// task-server 活没活着：`GET <TASK_SERVER_URL>/health`。它不健康时面板多一行
 /// 警告——网关开着也派不了活（方案「为什么开关只管 WS 网关」）。
 enum TaskServerHealth {
-    static let defaultURL = "http://127.0.0.1:8091"
+    static let defaultURL = ServiceLayout.defaultTaskServerURL
 
     /// 查一次。连不上 / 非 200 → `.unreachable`；200 → 解出能力清单和忙闲
     /// （`TaskServerProbe`，2026-09-28 晚：看得出「旧版，需要重启」）。

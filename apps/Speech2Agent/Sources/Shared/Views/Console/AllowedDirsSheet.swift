@@ -44,9 +44,28 @@ struct AllowedDirsSheet: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
+            // 范围很大的文件夹要再确认一次。直接写在这一页里，不弹 alert：
+            // 2026-12-06 真机上 alert 弹不出来（预检过了却没有下一步），绑定的 set 还在视图更新里改状态。
+            if let pending = console.confirmBroad {
+                VStack(alignment: .leading, spacing: Theme.Space.m) {
+                    Label("范围很大", systemImage: "exclamationmark.triangle.fill")
+                        .font(.headline).foregroundStyle(StatusTone.waiting.color)
+                    Text(pending.message)
+                        .font(.callout)
+                        .fixedSize(horizontal: false, vertical: true)
+                    HStack {
+                        Spacer()
+                        Button("取消", role: .cancel) { console.confirmBroad = nil }
+                        Button("仍然允许", role: .destructive) { Task { await console.confirmBroadAdd() } }
+                    }
+                }
+                .padding(Theme.Space.l)
+                .cardBackground()
+            }
+
             HStack {
                 Button { chooseFolder() } label: { Label("添加文件夹…", systemImage: "plus") }
-                    .disabled(console.busy || console.loadError != nil)
+                    .disabled(console.busy || console.loadError != nil || console.confirmBroad != nil)
                 Text("或把文件夹拖进来").font(.caption).foregroundStyle(.secondary)
                 Spacer()
                 Button("关闭") { dismiss() }.keyboardShortcut(.cancelAction)
@@ -81,16 +100,6 @@ struct AllowedDirsSheet: View {
                 try? await Task.sleep(for: .seconds(3))
                 if !console.busy { await console.reload() }
             }
-        }
-        .alert(
-            "范围很大",
-            isPresented: Binding(get: { console.confirmBroad != nil }, set: { if !$0 { console.confirmBroad = nil } }),
-            presenting: console.confirmBroad
-        ) { _ in
-            Button("取消", role: .cancel) { console.confirmBroad = nil }
-            Button("仍然允许", role: .destructive) { Task { await console.confirmBroadAdd() } }
-        } message: { pending in
-            Text(pending.message)
         }
     }
 

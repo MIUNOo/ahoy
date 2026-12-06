@@ -235,3 +235,44 @@ enum ConsoleEndpoint {
         return parts.url
     }
 }
+
+/// 本机管理接口一次请求的「不含内容」的记录（2026-12-06：真机上「加文件夹不刷新 / 手机申请没到 Mac」查不出原因，
+/// 在请求边界留一行）。只记：方法、接口（路径里的 id 换成 `*`）、结果（HTTP 状态 / 连不上 / 没口令）、服务端给的
+/// 错误码。**不记口令、不记路径参数和回复内容、不记口令文件在哪**（那里面有用户名）。
+///
+/// 轮询（GET 每 3 秒）只在结果变了时记一行；改东西的请求（POST / DELETE）每次都记。
+struct ConsoleRequestTrace: Sendable {
+    enum Result: Equatable, Sendable {
+        case status(Int, code: String?)
+        case unreachable
+        /// 口令文件不在（`fileExists == false`）或内容不对（太短 / 空）。
+        case noToken(fileExists: Bool)
+    }
+
+    private var last: [String: Result] = [:]
+
+    /// `projects/access-requests/ar_123/resolve` → `projects/access-requests/*/resolve`。
+    static func endpoint(_ path: String) -> String {
+        path.split(separator: "/").map { segment in
+            segment.allSatisfy { $0.isLowercase || $0 == "-" || $0 == "_" } ? String(segment) : "*"
+        }.joined(separator: "/")
+    }
+
+    static func line(method: String, path: String, result: Result) -> String {
+        let what: String
+        switch result {
+        case .status(let status, let code): what = "HTTP \(status)" + (code.map { "（\($0)）" } ?? "")
+        case .unreachable: what = "连不上"
+        case .noToken(let exists): what = exists ? "口令文件内容不对" : "口令文件不在"
+        }
+        return "本机管理接口 \(method) \(endpoint(path)) → \(what)"
+    }
+
+    /// 这次要不要记。返回要记的那一行（nil = 不记）。
+    mutating func note(method: String, path: String, result: Result) -> String? {
+        let key = "\(method) \(Self.endpoint(path))"
+        if method == "GET", last[key] == result { return nil }
+        last[key] = result
+        return Self.line(method: method, path: path, result: result)
+    }
+}

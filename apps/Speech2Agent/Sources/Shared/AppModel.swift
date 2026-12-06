@@ -100,6 +100,11 @@ final class AppModel: ObservableObject {
             }
         }
     }
+    /// 握手后协议版本对不对得上（2026-12-06，§6.2；`capabilities.server`）。nil = 这条连接还没报。
+    /// 横幅 / 卡片放哪还要主人定，现在只有状态和日志（`noteServerVersion`）。
+    @Published private(set) var protocolCompatibility: ProtocolCompatibility?
+    /// 网关报的版本（同上）。
+    @Published private(set) var serverVersion: ServerVersionInfo?
     /// 会话页终端末尾那个「正在说」的气泡。
     @Published private(set) var liveCaption = LiveCaption()
     /// 音频线程读：本机识别时 8k 帧不发给网关（采集照跑——识别器、电平、5 秒体检都要它）。
@@ -265,9 +270,12 @@ final class AppModel: ObservableObject {
     private var ownConnectionToken: Int?
     /// 停止之后「等一次新鲜的查询说没在跑」的那个循环（`GatewayConsole.confirmingStop`）。
     private var gatewayStopConfirm: Task<Void, Never>?
-    /// `.env` 里的 TASK_SERVER_URL，按仓库路径缓存：面板开着时每 3 秒查一次
-    /// 健康，不值得每次都去读那个装着凭据的文件。
-    private var taskServerURLCache: (repoRoot: String, url: String)?
+    /// 见 `serviceHome`。按（仓库路径、模式覆盖）缓存，任何一样变了就重建；`.env` 里的 TASK_SERVER_URL
+    /// 也在里面按根目录缓存（面板开着时每 3 秒查一次健康，不值得每次都去读那个装着凭据的文件）。
+    /// 是个 `let` 引用：读 `serviceHome` 不改 `AppModel` 自己的任何存储（视图 body 里读也没有副作用）。
+    private let serviceHomes = ServiceHomeCache { repoRoot, override in
+        ServiceHomes.make(repoRoot: repoRoot, override: override)
+    }
     #endif
 
     /// 断线横幅该不该改口。只有我自己按出来的那次断线才有值（见
@@ -722,6 +730,7 @@ final class AppModel: ObservableObject {
             }
             // 本机识别是「这条连接」上谈好的（2026-10-20）：断了就作废，重连时 hello 再谈。
             gatewayCapabilities = nil
+            protocolCompatibility = nil
             clientASRRequested = false
             setClientASRActive(false)
             // 英文提示是这条连接上的事：重连时 hello 再报语言，网关要提示会再发一次。
@@ -873,7 +882,7 @@ final class AppModel: ObservableObject {
         watchGatewayInBackground()
         accessWatcher.start { [weak self] in
             guard let self else { return nil }
-            return ConsoleAPI(baseURL: self.taskServerBaseURL(), repoRoot: self.settings.repoRoot)
+            return self.consoleAPI()
         }
         #endif
         #if DEBUG
@@ -1026,7 +1035,7 @@ final class AppModel: ObservableObject {
         AppLog.info("控制台：\(action.label)网关")
         Task { @MainActor [weak self] in
             guard let self else { return }
-            let outcome = await GatewayCtl.run(action.rawValue, settings: self.settings)
+            let outcome = await self.serviceHome.perform(ServiceAction(action), .gateway)
             let tail = outcome.output.trimmingCharacters(in: .whitespacesAndNewlines)
             AppLog.info("gatewayctl \(action.rawValue) ws 退出码 \(outcome.exitCode)：\(tail)")
             let lastLine = tail.split(separator: "\n").last.map(String.init)
@@ -1068,7 +1077,7 @@ final class AppModel: ObservableObject {
         AppLog.info("控制台：重启任务服务（此刻未完成任务 \(taskServerProbe?.active ?? 0) 个）")
         Task { @MainActor [weak self] in
             guard let self else { return }
-            let outcome = await GatewayCtl.run("restart", service: "task", settings: self.settings)
+            let outcome = await self.serviceHome.perform(.restart, .taskServer)
             let tail = outcome.output.trimmingCharacters(in: .whitespacesAndNewlines)
             AppLog.info("gatewayctl restart task 退出码 \(outcome.exitCode)：\(tail)")
             // uvicorn 起来、绑上 8091 要一两秒；等一下再查，免得刚重启完就显示「异常」。
@@ -1092,7 +1101,7 @@ final class AppModel: ObservableObject {
     private func queryGatewayStatus(reason: String) async {
         let token = console.token
         let before = console.switchState
-        let outcome = await GatewayCtl.run("status", settings: settings)
+        let outcome = await serviceHome.perform(.status, .gateway)
         let applied = console.observed(exitCode: outcome.exitCode, token: token)
         if !applied, token != console.token {
             AppLog.info("网关状态查询（\(reason)）回来时开关已经动过，作废（退出码 \(outcome.exitCode)）")
@@ -1173,21 +1182,27 @@ final class AppModel: ObservableObject {
 
     #if os(macOS)
     /// 控制台「允许的文件夹」和访问申请直连 task-server 用（要 `X-Console-Token`，见 `ConsoleAPI`）。
-    func consoleAPI() -> ConsoleAPI { ConsoleAPI(baseURL: taskServerURL(), repoRoot: settings.repoRoot) }
+    /// 口令文件每个请求现问 `ServiceHome`（`TASK_DB_PATH` 改了跟得上）。
+    func consoleAPI() -> ConsoleAPI {
+        let home = serviceHome
+        return ConsoleAPI(baseURL: taskServerURL(), tokenFile: { home.consoleTokenFile() })
+    }
     #endif
 
+    /// 后台服务的家（2026-12-06，`docs/2026-12-06-Mac下载即用设计.md` §1）：配置、数据目录、日志、
+    /// 本机口令、启停服务都经它。「仓库路径」或模式覆盖变了就重建（建一个很便宜，不碰文件）。
+    var serviceHome: any ServiceHome {
+        serviceHomes.home(repoRoot: settings.repoRoot, override: ServiceHomes.modeOverride())
+    }
+
     private func taskServerURL() -> String {
-        if let cache = taskServerURLCache, cache.repoRoot == settings.repoRoot { return cache.url }
-        let env = PairingSource.readEnv(repoRoot: settings.repoRoot, keys: ["TASK_SERVER_URL"])
-        let url = env["TASK_SERVER_URL"].flatMap { $0.isEmpty ? nil : $0 } ?? TaskServerHealth.defaultURL
-        taskServerURLCache = (settings.repoRoot, url)
-        return url
+        serviceHomes.taskServerURL(of: serviceHome)
     }
 
     /// 「显示配对码」按下去：问 Tailscale、读 `.env`，决定出不出码。
     /// 日志里只记结论和主机名，**不记 token**。
     func pairingOffer() async -> (PairingOffer, IrohRemote) {
-        let (offer, iroh) = await PairingSource.offer(settings: settings)
+        let (offer, iroh) = await PairingSource.offer(home: serviceHome, appToken: settings.token)
         irohRemote = iroh
         switch offer {
         case .ready(let link, let notes):
@@ -1203,8 +1218,9 @@ final class AppModel: ObservableObject {
 
     /// 现查一次远程服务的状态（读状态文件，微秒级）。「…」菜单打开、按完启停、改完中继时调。
     func refreshIrohRemote() {
-        irohRemote = PairingSource.irohRemote()
-        irohRelayConfigured = PairingSource.configuredRelay(repoRoot: settings.repoRoot)
+        let home = serviceHome
+        irohRemote = PairingSource.irohRemote(statusFile: home.layout.irohStatusFile)
+        irohRelayConfigured = PairingSource.configuredRelay(home: home)
     }
 
     /// 「…」菜单里的「启动 / 停止远程服务」：`gatewayctl.sh start|stop iroh`。
@@ -1215,7 +1231,7 @@ final class AppModel: ObservableObject {
         AppLog.info("控制台：远程服务 \(action.rawValue)")
         Task { @MainActor [weak self] in
             guard let self else { return }
-            let outcome = await GatewayCtl.run(action.rawValue, service: "iroh", settings: self.settings)
+            let outcome = await self.serviceHome.perform(ServiceAction(action), .remote)
             let tail = outcome.output.trimmingCharacters(in: .whitespacesAndNewlines)
             AppLog.info("gatewayctl \(action.rawValue) iroh 退出码 \(outcome.exitCode)：\(tail)")
             if outcome.exitCode != 0 {
@@ -1238,7 +1254,7 @@ final class AppModel: ObservableObject {
     /// 「中转地址」保存：写 `.env` 里的 `IROH_RELAY_URL`（只这一行），远程服务在跑就重启它
     /// 让它重读。返回给人看的那句话（成功也说一句：要重扫配对码）。
     func saveRelay(_ raw: String) async -> (ok: Bool, message: String) {
-        switch PairingSource.writeRelay(raw, repoRoot: settings.repoRoot) {
+        switch PairingSource.writeRelay(raw, home: serviceHome) {
         case .failure(let why):
             AppLog.warn("中转地址没存：\(why.message)")
             return (false, why.message)
@@ -1248,13 +1264,13 @@ final class AppModel: ObservableObject {
             var message = String(localized: "已保存。改完要用手机重新扫一次配对码。")
             // 只在它跑着时重启；没在跑就不偷偷打开它，下次启动自然读新值。
             let running: Bool
-            switch PairingSource.irohRemote() {
+            switch PairingSource.irohRemote(statusFile: serviceHome.layout.irohStatusFile) {
             case .starting, .online: running = true
             case .absent, .down: running = false
             }
             if running {
                 irohBusy = true
-                let outcome = await GatewayCtl.run("restart", service: "iroh", settings: settings)
+                let outcome = await serviceHome.perform(.restart, .remote)
                 AppLog.info("gatewayctl restart iroh 退出码 \(outcome.exitCode)")
                 if outcome.exitCode == 0 {
                     try? await Task.sleep(for: .seconds(4))
@@ -3580,9 +3596,10 @@ final class AppModel: ObservableObject {
             liveCaption.serverFinal(text, now: ProcessInfo.processInfo.systemUptime)
             captionChanged()
             noteCallActivity()
-        case .capabilities(let list):
+        case .capabilities(let list, let server):
             gatewayCapabilities = Set(list)
             AppLog.info("网关能力：\(list.joined(separator: ", "))")
+            noteServerVersion(server)
             maybeRequestClientASR()
             maybeRequestClientTTS()
             // 选项目：能力一到就拉一份列表（新会话页打开时再拉一次）。
@@ -4443,3 +4460,20 @@ final class ModelMenuStore: ObservableObject {
     @Published var menus: [String: ModelMenu] = [:]
 }
 
+// ── 协议版本（2026-12-06，`docs/2026-12-06-Mac下载即用设计.md` §6.2）──────────────
+extension AppModel {
+    /// `capabilities` 帧里的 `server`：算出对不对得上、记日志。界面还没接（放哪要主人定）。
+    func noteServerVersion(_ server: ServerVersionInfo?) {
+        let decision = ProtocolCompatibility.evaluate(server: server)
+        serverVersion = server
+        if decision != protocolCompatibility {
+            let who = server.map { " 网关 \($0.version ?? "?")（\($0.build ?? "?")）" } ?? ""
+            if decision.isBlocking {
+                AppLog.warn("协议版本：\(decision.logText)\(who)")
+            } else {
+                AppLog.info("协议版本：\(decision.logText)\(who)")
+            }
+        }
+        protocolCompatibility = decision
+    }
+}

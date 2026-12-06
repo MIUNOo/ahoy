@@ -9,7 +9,9 @@ import Foundation
 /// **口令不进日志、不进错误文本、不存到别处**：每次请求现读文件（服务端重新生成了也跟得上）。
 struct ConsoleAPI: Sendable {
     var baseURL: String
-    var repoRoot: String
+    /// 口令文件在哪（2026-12-06 起由 `ServiceHome.consoleTokenFile` 给）。**每个请求现调一次**：
+    /// `TASK_DB_PATH` 在 `.env` 里改过的话跟着走（只读这一个键）。
+    var tokenFile: @Sendable () -> URL
     var language: AppLanguage = .ui
 
     enum Outcome: Sendable {
@@ -21,10 +23,9 @@ struct ConsoleAPI: Sendable {
         case failed(ConsoleFailure)
     }
 
-    /// 口令文件。`TASK_DB_PATH` 在 `.env` 里改过的话跟着走（只读这一个键）。
+    /// 口令文件。
     func tokenURL() -> URL {
-        let env = PairingSource.readEnv(repoRoot: repoRoot, keys: ["TASK_DB_PATH"])
-        return ConsoleToken.fileURL(repoRoot: repoRoot, taskDBPath: env["TASK_DB_PATH"])
+        tokenFile()
     }
 
     private func readToken() -> String? {
@@ -34,6 +35,36 @@ struct ConsoleAPI: Sendable {
 
     func request(_ method: String, _ path: String, query: [URLQueryItem] = [], body: [String: JSONValue]? = nil,
                  timeout: TimeInterval = 5) async -> Outcome {
+        let outcome = await send(method, path, query: query, body: body, timeout: timeout)
+        Self.trace(method, path, outcome, tokenFile: tokenURL())
+        return outcome
+    }
+
+    /// 请求边界那一行日志（`ConsoleRequestTrace`：不含口令和内容，轮询只在结果变了时记）。
+    private static let traceState = TraceBox()
+
+    private final class TraceBox: @unchecked Sendable {
+        let lock = NSLock()
+        var trace = ConsoleRequestTrace()
+    }
+
+    private static func trace(_ method: String, _ path: String, _ outcome: Outcome, tokenFile: URL) {
+        let result: ConsoleRequestTrace.Result
+        switch outcome {
+        case .ok: result = .status(200, code: nil)
+        case .failed(let failure): result = .status(failure.status, code: failure.code)
+        case .unreachable: result = .unreachable
+        case .noToken: result = .noToken(fileExists: FileManager.default.fileExists(atPath: tokenFile.path))
+        }
+        traceState.lock.lock()
+        let line = traceState.trace.note(method: method, path: path, result: result)
+        traceState.lock.unlock()
+        guard let line else { return }
+        if case .status(200, _) = result { AppLog.info(line) } else { AppLog.warn(line) }
+    }
+
+    private func send(_ method: String, _ path: String, query: [URLQueryItem], body: [String: JSONValue]?,
+                      timeout: TimeInterval) async -> Outcome {
         guard let token = readToken() else { return .noToken }
         guard let url = ConsoleEndpoint.url(baseURL: baseURL, path: path, query: query) else { return .unreachable }
         var request = URLRequest(url: url)

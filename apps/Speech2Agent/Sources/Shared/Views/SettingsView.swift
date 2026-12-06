@@ -127,12 +127,15 @@ struct SettingsView: View {
             #if os(macOS)
             // 控制台那三个启停按钮要靠它找到 gatewayctl.sh。iOS 上没有控制台，
             // 这一行不显示（值也用不上，见 `AppSettings.defaultRepoRoot`）。
-            Section {
-                TextField("仓库路径", text: $settings.repoRoot, prompt: Text(AppSettings.defaultRepoRoot))
-            } header: {
-                Text("仓库")
-            } footer: {
-                Text("菜单栏里启停网关要用它拼出 scripts/gatewayctl.sh 的绝对路径。填错了按钮会报「起不来」。")
+            // 只在仓库模式显示（2026-12-06，§1.3 G）；打包模式（WP7）的服务不靠仓库路径。
+            if model.serviceHome.mode == .repository {
+                Section {
+                    TextField("仓库路径", text: $settings.repoRoot, prompt: Text(AppSettings.defaultRepoRoot))
+                } header: {
+                    Text("仓库")
+                } footer: {
+                    Text("菜单栏里启停网关要用它拼出 scripts/gatewayctl.sh 的绝对路径。填错了按钮会报「起不来」。")
+                }
             }
             #endif
             // 诊断信息（2026-11-29，开源前）：排查用的读数默认藏着，打开才出现

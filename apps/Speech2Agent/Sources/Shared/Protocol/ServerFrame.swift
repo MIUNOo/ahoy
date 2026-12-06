@@ -53,7 +53,8 @@ enum ServerFrame: Equatable {
     /// （`noAudioCode`，2026-10-15 起 App 认它：取消静音时撤这条横幅）。
     case error(message: String, code: String? = nil)
     /// 握手后网关报一次它认哪些能力（2026-10-20，比如 `mute`、`client_asr`）。老网关不发。
-    case capabilities([String])
+    /// `server`（2026-12-06）：网关的版本和协议（`ServerVersionInfo`）；老网关不带 = nil。
+    case capabilities([String], server: ServerVersionInfo? = nil)
     /// 网关确认这条连接的识别在哪做（2026-10-20）：`client` = 手机本机识别（手机停送音频）。
     case asrMode(client: Bool)
     /// 本机识别的这一句网关不认 / 作废了（2026-10-20）：不在听、静音、挂断、切换识别方式。
@@ -180,7 +181,8 @@ enum ServerFrame: Equatable {
             return .language(lang: AppLanguage.fromWire(root["lang"]?.stringValue),
                              clientSpeechRequired: root["client_speech_required"]?.boolValue ?? false)
         case "capabilities":
-            return .capabilities(root["capabilities"]?.arrayValue?.compactMap(\.stringValue) ?? [])
+            return .capabilities(root["capabilities"]?.arrayValue?.compactMap(\.stringValue) ?? [],
+                                 server: ServerVersionInfo(json: root["server"]))
         case "asr_mode":
             return .asrMode(client: str("mode") == "client")
         case "utterance_drop":

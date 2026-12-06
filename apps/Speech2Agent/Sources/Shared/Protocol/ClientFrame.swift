@@ -24,7 +24,9 @@ enum ClientFrame: Equatable {
     /// 老网关不认这个字段，照旧说中文（界面字照样跟着系统走）。
     /// `deviceID` / `presence`（2026-12-05 真推送）：每次安装一个的设备 id（`DeviceIdentity`）和
     /// 前后台 / 保活状态。不给就不带（帧和以前一字不差）；老网关不认 hello 里多出来的键，带了也安全。
-    case hello(token: String?, deviceToken: String?, openReport: String? = nil, platform: String? = nil, asr: String? = nil, tts: String? = nil, lang: String? = nil, deviceID: String? = nil, presence: PushPresence? = nil)
+    /// `app`（2026-12-06，协议版本）：`{version, build, protocol}`（`AppVersionInfo`）。不给就不带；
+    /// 老网关只按名字取它认识的键，多出来的 `app` 不看。
+    case hello(token: String?, deviceToken: String?, openReport: String? = nil, platform: String? = nil, asr: String? = nil, tts: String? = nil, lang: String? = nil, deviceID: String? = nil, presence: PushPresence? = nil, app: AppVersionInfo? = nil)
     /// 按住说话按下。服务端据此打断当前播报。
     case talkStart
     /// 松开。服务端把攒着的尾巴补一帧再判端点。
@@ -158,7 +160,7 @@ enum ClientFrame: Equatable {
 
     var payload: [String: JSONValue] {
         switch self {
-        case .hello(let token, let deviceToken, let openReport, let platform, let asr, let tts, let lang, let deviceID, let presence):
+        case .hello(let token, let deviceToken, let openReport, let platform, let asr, let tts, let lang, let deviceID, let presence, let app):
             var fields: [String: JSONValue] = ["type": .string("hello")]
             if let token, !token.isEmpty { fields["token"] = .string(token) }
             if let deviceToken, !deviceToken.isEmpty {
@@ -173,6 +175,7 @@ enum ClientFrame: Equatable {
             if let lang, !lang.isEmpty { fields["lang"] = .string(lang) }
             if let deviceID, !deviceID.isEmpty { fields["device_id"] = .string(deviceID) }
             if let presence { fields["presence"] = .object(presence.json) }
+            if let app { fields["app"] = .object(app.json) }
             return fields
         case .talkStart:
             return ["type": .string("talk_start")]

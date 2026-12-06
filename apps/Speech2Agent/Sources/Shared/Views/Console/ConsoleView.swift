@@ -69,7 +69,7 @@ struct ConsoleView: View {
         // 地址：出现时问一次 Tailscale；网关刚打开时再问一次（开之前可能是
         // Tailscale 没开，用户顺手一起开了）。
         .task(id: model.console.switchState == .on) {
-            address = await PairingSource.address(settings: settings)
+            address = await PairingSource.address(home: model.serviceHome)
             // 远程服务的状态也在这时读一眼（读一个小文件，不 fork 进程）；不进 3 秒那个刷新循环。
             model.refreshIrohRemote()
         }
@@ -383,6 +383,7 @@ struct ConsoleProblemLabel: View {
     let problem: ConsoleProblem
     var font: Font = .callout
     @EnvironmentObject private var settings: AppSettings
+    @EnvironmentObject private var model: AppModel
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Space.xxs) {
@@ -407,10 +408,11 @@ struct ConsoleProblemLabel: View {
     }
 
     private func reveal() {
-        let home = URL(fileURLWithPath: NSHomeDirectory())
-        let target = problem.log.url(home: home)
-        let folder = ConsoleProblem.Log.folder.url(home: home)
-        if FileManager.default.fileExists(atPath: target.path), problem.log.fileName != nil {
+        // 日志文件名跟着 LaunchAgent 的 label 走（`ServiceLayout.label`，2026-12-06）。
+        let layout = model.serviceHome.layout
+        let target = problem.log.url(in: layout)
+        let folder = ConsoleProblem.Log.folder.url(in: layout)
+        if FileManager.default.fileExists(atPath: target.path), problem.log.service != nil {
             NSWorkspace.shared.activateFileViewerSelecting([target])
         } else {
             try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

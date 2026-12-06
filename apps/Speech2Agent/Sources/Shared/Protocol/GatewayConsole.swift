@@ -267,18 +267,29 @@ struct ConsoleProblem: Equatable, Sendable {
         /// 没有对应的那份（比如脚本根本没跑起来）：打开日志文件夹。
         case folder
 
-        var fileName: String? {
+        /// 对应哪个服务（`.folder` 没有）。
+        var service: ServiceID? {
             switch self {
-            case .gateway: return "com.speech2agent.wsgateway.log"
-            case .taskServer: return "com.speech2agent.taskserver.log"
-            case .remote: return "com.speech2agent.irohbridge.log"
+            case .gateway: return .gateway
+            case .taskServer: return .taskServer
+            case .remote: return .remote
             case .folder: return nil
             }
         }
 
-        /// 日志文件（或文件夹）在哪。`home` 是家目录（单测传临时目录）。
+        /// 仓库模式的文件名（`<label>.log`）。
+        var fileName: String? {
+            service.map { ServiceLayout.label($0, mode: .repository) + ".log" }
+        }
+
+        /// 日志文件（或文件夹）在哪，按这个布局（2026-12-06：文件名跟 `ServiceLayout.label` 走）。
+        func url(in layout: ServiceLayout) -> URL {
+            service.map(layout.logFile) ?? layout.logDirectory
+        }
+
+        /// 仓库模式下的位置。`home` 是家目录（单测传临时目录）。
         func url(home: URL) -> URL {
-            let dir = home.appendingPathComponent("Library/Logs/speech2agent", isDirectory: true)
+            let dir = ServiceLayout.logDirectory(home: home)
             return fileName.map { dir.appendingPathComponent($0) } ?? dir
         }
     }

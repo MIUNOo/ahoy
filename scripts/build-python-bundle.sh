@@ -1,18 +1,31 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-only
-# 把 voice_gateway 和 task_server 连同一份可搬动的 Python 打成一个目录，给「下载即用」的
-# Ahoy.app 塞进 Contents/Resources/ 用（2026-12-06，可行性原型；**还没接进 App 的构建**）。
+# 把 voice_gateway 和 task_server 连同一份可搬动的 Python、和跑它们的启动器「Ahoy Services」打成
+# 一棵 Contents/ 子树，给「下载即用」的 Ahoy.app 用（2026-12-06）。scripts/release-mac.sh 调它，
+# 再把整棵子树原样并进 Ahoy.app/Contents/。
 #
 #   bash ./scripts/build-python-bundle.sh build/python-bundle
-#   bash ./scripts/build-python-bundle.sh build/python-bundle --sign "Developer ID Application: …" \
-#        --entitlements path/to/python.entitlements
+#   bash ./scripts/build-python-bundle.sh build/python-bundle --version 0.1.0 --build 123
+#   bash ./scripts/build-python-bundle.sh build/python-bundle --sign "Developer ID Application: …"
 #   bash ./scripts/build-python-bundle.sh build/python-bundle --no-sign
 #
-# 产物：<输出目录>/python/（解释器 + site-packages，整个目录原样拷进 App 包）和
-#       <输出目录>/manifest.txt（实际装进去的每个包的确切版本、各步耗时、大小）。
-# 跑起来：<输出目录>/python/bin/python3 -m voice_gateway.ws_server / -m task_server
+# 产物（<输出目录>/ 下）：
+#   Contents/Helpers/Ahoy Services                     启动器：进程里嵌 CPython（apps/AhoyServices）
+#   Contents/Frameworks/libpython3.12.dylib            启动器经 rpath 链接它
+#   Contents/Resources/ahoy-runtime/python/lib/…       标准库 + site-packages（含所有 .so）
+#   manifest.txt                                       每个包的确切版本、各步耗时、大小
+# 跑起来：<输出目录>/Contents/Helpers/Ahoy\ Services ws | task | selfcheck（见 apps/AhoyServices/Sources/main.c）
+# --version / --build 编进启动器（AHOY_SERVICE_VERSION / AHOY_SERVICE_BUILD），默认 VERSION 和 dev。
+# --entitlements 换掉启动器的 entitlements（默认：ad-hoc 用 apps/AhoyServices/AhoyServices-adhoc.entitlements，
+# 真身份用 apps/AhoyServices/AhoyServices.entitlements）。
 #
 # 为什么这样做：
+# - **没有 python3.12 可执行文件**：exec 一个 python3.12 的话，防火墙、TCC 授权框、活动监视器看到的
+#   都是 python3.12。启动器在进程里初始化 CPython（Py_InitializeFromConfig，home 从自己的位置推），
+#   进程就叫「Ahoy Services」、带自己的 Info.plist。代价：要留 libpython3.12.dylib（约 17 MB）。
+#   构建时照旧用 bin/python3.12 装包、编字节码，签名前删掉。
+# - libpython 放 Contents/Frameworks（库该在的地方）；.so 只能留在 python/lib 下面——CPython 按
+#   sys.path 的目录找扩展模块，和 .py 挨着。每个 Mach-O 都单独签名，Resources 里的也一样。
 # - 解释器用 python-build-standalone 的 install_only_stripped（arm64，3.12）：本身就是
 #   为「解压到哪都能跑」做的，链接的只有系统库，没有指向构建机的绝对路径。
 # - 每个下载都钉死版本并核对 sha256：解释器一份，wheel 一份一份地列在下面。**不在构建时
@@ -37,7 +50,7 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 usage() {
-    sed -n '3,12p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    sed -n '3,22p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
     exit "${1:-0}"
 }
 
@@ -45,11 +58,15 @@ OUT=""
 SIGN_ID="-"
 ENTITLEMENTS=""
 DO_SIGN=1
+VERSION="$(tr -d '[:space:]' < "$REPO_ROOT/VERSION")"
+BUILD="dev"
 while [ $# -gt 0 ]; do
     case "$1" in
         --sign) SIGN_ID="${2:?--sign 后面要跟签名身份（ad-hoc 用 -）}"; shift 2 ;;
         --entitlements) ENTITLEMENTS="${2:?--entitlements 后面要跟 plist 路径}"; shift 2 ;;
         --no-sign) DO_SIGN=0; shift ;;
+        --version) VERSION="${2:?--version 后面要跟 X.Y.Z}"; shift 2 ;;
+        --build) BUILD="${2:?--build 后面要跟构建号}"; shift 2 ;;
         -h|--help) usage 0 ;;
         -*) echo "不认识的参数：$1" >&2; usage 2 ;;
         *) [ -z "$OUT" ] || { echo "只能给一个输出目录" >&2; exit 2; }; OUT="$1"; shift ;;
@@ -62,7 +79,11 @@ command -v uv >/dev/null || { echo "要先装 uv（brew install uv）：用它�
 
 mkdir -p "$OUT"
 OUT="$(cd "$OUT" && pwd)"
-PYROOT="$OUT/python"
+CONTENTS="$OUT/Contents"
+RUNTIME="$CONTENTS/Resources/ahoy-runtime"
+PYROOT="$RUNTIME/python"
+LAUNCHER="$CONTENTS/Helpers/Ahoy Services"
+LIBPYTHON="$CONTENTS/Frameworks/libpython3.12.dylib"
 CACHE="${AHOY_BUNDLE_CACHE:-$OUT/.cache}"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/ahoy-pybundle.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
@@ -171,10 +192,17 @@ fetch "$PBS_SHA256" "$PBS_URL" "$CACHE"
 step_done
 
 step "解压到 $PYROOT"
-rm -rf "$PYROOT"
-tar -xzf "$CACHE/$(basename "${PBS_URL//%2B/+}")" -C "$OUT"
+rm -rf "${CONTENTS:?}" "${OUT:?}/python"   # $OUT/python：老版本脚本的产物位置
+mkdir -p "$RUNTIME" "$CONTENTS/Helpers" "$CONTENTS/Frameworks"
+tar -xzf "$CACHE/$(basename "${PBS_URL//%2B/+}")" -C "$RUNTIME"
 [ -x "$PYROOT/bin/python3.12" ] || { echo "解压出来的目录不对：没有 python/bin/python3.12" >&2; exit 1; }
+# 构建时用的解释器（装包、编字节码）。签名前删掉，包里不带。
 PY="$PYROOT/bin/python3.12"
+step_done
+
+step "编启动器 Ahoy Services（${VERSION}，构建 ${BUILD}）"
+# 要用解释器的头文件，所以在下面删 include/ 之前编。
+bash "$REPO_ROOT/apps/AhoyServices/build.sh" --python "$PYROOT" --out "$LAUNCHER" --version "$VERSION" --build "$BUILD"
 step_done
 
 # ─────────── 2. wheel ───────────
@@ -186,6 +214,8 @@ printf '%s\n' "$BUILD_WHEELS" | awk -v d="$CACHE/build-wheels" '{print $1, $2, d
 step_done
 
 step "编 voice_gateway、task_server 的 wheel（非 editable）"
+# 我们自己两个包的版本号就是仓库根的 VERSION（scripts/check-version.sh 查着）。
+PKG_VERSION="$(tr -d '[:space:]' < "$REPO_ROOT/VERSION")"
 # 构建后端只从刚核对过的 wheel 里装，不碰网络。
 printf '%s\n' "$BUILD_WHEELS" | sed -E 's#.*/([^/]+)-([^-]+)-py[^/]*\.whl$#\1==\2#; s#_#-#g' > "$WORK/build-constraints.txt"
 for pkg in voice_gateway task_server; do
@@ -201,7 +231,7 @@ printf '%s\n' "$RUNTIME_WHEELS" | sed -E 's#.*/([^/]+)-([^-]+)-[^-]+-[^-]+-[^-]+
 uv pip install --quiet --python "$PY" --break-system-packages \
     --no-index --find-links "$CACHE/wheels" --find-links "$WORK/own" \
     --no-deps --link-mode copy --no-cache \
-    -r "$WORK/pins.txt" voice-gateway==0.1.0 task-server==0.1.0
+    -r "$WORK/pins.txt" "voice-gateway==$PKG_VERSION" "task-server==$PKG_VERSION"
 step_done
 
 # ─────────── 3. 修剪 ───────────
@@ -230,8 +260,16 @@ rm -rf "$STDLIB"/ensurepip "$STDLIB"/idlelib "$STDLIB"/tkinter "$STDLIB"/turtled
        "$STDLIB"/config-3.12-darwin
 rm -rf "$PYROOT"/lib/tcl* "$PYROOT"/lib/tk* "$PYROOT"/lib/itcl* "$PYROOT"/lib/thread* \
        "$PYROOT"/lib/libtcl* "$PYROOT"/lib/pkgconfig "$PYROOT"/include "$PYROOT"/share
-# libpython3.12.dylib 只给「把 Python 嵌进别的程序」用；python3.12 可执行文件是静态链的，不靠它
+# libpython3.12.dylib：启动器链接它（进程里嵌 Python），挪到 Contents/Frameworks。扩展模块不链接它
+# （python-build-standalone 的 .so 用 -undefined dynamic_lookup，符号从进程里已加载的 libpython 拿）；
+# 哪天有一个链接了，它在新位置上就找不到了，这里先停下来。
+mv "$PYROOT/lib/libpython3.12.dylib" "$LIBPYTHON"
 rm -f "$PYROOT"/lib/libpython3*.dylib
+while IFS= read -r -d '' f; do
+    if otool -L "$f" 2>/dev/null | tail -n +2 | grep -q libpython; then
+        echo "$f 链接了 libpython，挪到 Frameworks 之后会找不到，先看一眼再改脚本" >&2; exit 1
+    fi
+done < <(find "$PYROOT" -type f \( -name '*.so' -o -name '*.dylib' \) -print0)
 find "$PYROOT" -name '*.a' -delete
 # bin/ 只留解释器本身：pip、idle、pydoc、2to3、*-config，以及装包时生成的入口脚本
 # （它们的 shebang 写死了构建机上的绝对路径，挪走就坏；我们用 -m 起服务，不需要）
@@ -250,30 +288,44 @@ done < <(find "$PYROOT" -type f \( -name '*.so' -o -name '*.dylib' \) -print0)
 step_done
 
 # ─────────── 4. 字节码 ───────────
-step "预编译 .pyc（unchecked-hash，-s/-p 去掉构建机路径）"
+step "装自检模块、预编译 .pyc（unchecked-hash，-s/-p 去掉构建机路径）"
+# ahoy_selfcheck：`Ahoy Services selfcheck` 跑的模块（导入每个 C 扩展、跑一次 VAD），随包带着，出了问题也能在
+# 用户机器上跑一遍。
+cp "$REPO_ROOT/apps/AhoyServices/ahoy_selfcheck.py" "$SITE/ahoy_selfcheck.py"
 "$PY" -I -m compileall -q -j 0 --invalidation-mode unchecked-hash \
     -s "$OUT" -p "/" "$STDLIB" > "$WORK/compileall.log" \
     || { echo "  有文件编不了（多半是包里给别的 Python 版本准备的模板），没编的照样从源码跑："; \
          grep -E '^\*\*\*|Error' "$WORK/compileall.log" | head -5 | sed 's/^/    /'; }
 step_done
 
+# 清单要的东西趁构建用的解释器还在先拿到；然后删掉它（包里不带 python 可执行文件，见文件头）。
+PYVER="$("$PY" -I -c 'import sys; print(sys.version.split()[0])')"
+PACKAGES="$(PYTHONDONTWRITEBYTECODE=1 "$PY" -I -c '
+from importlib.metadata import distributions
+for d in sorted(distributions(), key=lambda d: d.name.lower()):
+    lic = d.metadata.get("License-Expression") or d.metadata.get("License") or "?"
+    lic = lic.strip().splitlines()[0][:80] if lic.strip() else "?"
+    print(f"{d.name}=={d.version}  # {lic}")
+')"
+rm -rf "${PYROOT:?}/bin"
+unset PY
+
 # ─────────── 5. 自检 ───────────
-# 导入每一个带 C 扩展的模块，再真跑一次 VAD 推理。签名前跑一次，签名后（hardened runtime 下）再跑一次。
+# 用启动器本身跑（和服务同一个进程、同一套 entitlements）：导入每一个带 C 扩展的模块，再真跑一次 VAD 推理。
+# 签名前跑一次，签名后（hardened runtime 下）再跑一次。顺带核对：没往包里写 __pycache__、
+# 启动器报的版本 / 构建号 / Python 版本对得上。
 selfcheck() {
-    PYTHONDONTWRITEBYTECODE=1 "$PY" -I -B -c '
-import importlib
-mods = ["voice_gateway.ws_server", "voice_gateway.vad", "task_server.__main__", "task_server.runner",
-        "onnxruntime", "numpy", "cryptography.hazmat.bindings._rust", "_cffi_backend",
-        "uvloop", "httptools", "pydantic_core._pydantic_core", "websockets.speedups",
-        "ssl", "sqlite3", "ctypes"]
-for m in mods:
-    importlib.import_module(m)
-import numpy as np
-from voice_gateway.vad import VoiceActivityDetector
-vad = VoiceActivityDetector()
-list(vad.feed(np.zeros(3200, dtype=np.int16).tobytes()))
-print("  全部导入成功：", len(mods), "个模块；VAD 推理正常")
-'
+    touch "$WORK/selfcheck-start"
+    "$LAUNCHER" selfcheck
+    if [ -n "$(find "$CONTENTS" -newer "$WORK/selfcheck-start" -print -quit)" ]; then
+        echo "自检往包里写了东西（多半是 __pycache__：解释器的 write_bytecode 没关）：" >&2
+        find "$CONTENTS" -newer "$WORK/selfcheck-start" | head -5 >&2
+        exit 1
+    fi
+    "$LAUNCHER" --print-plan ws > "$WORK/plan.txt"
+    grep -qx "version=$VERSION" "$WORK/plan.txt" && grep -qx "build=$BUILD" "$WORK/plan.txt" \
+        && grep -qx "python_version=$PYVER" "$WORK/plan.txt" \
+        || { echo "启动器报的版本 / 构建号 / Python 版本不对：" >&2; cat "$WORK/plan.txt" >&2; exit 1; }
 }
 step "导入自检（签名前）"
 selfcheck
@@ -281,47 +333,43 @@ step_done
 
 # ─────────── 6. 签名 ───────────
 if [ "$DO_SIGN" = 1 ]; then
-    step "签名（身份：${SIGN_ID}，hardened runtime${ENTITLEMENTS:+，entitlements：$ENTITLEMENTS}）"
-    # 由内而外：先签所有 .so / .dylib，最后签解释器（只有它带 entitlements）。
+    # ad-hoc 签名没有 Team ID，而 hardened runtime 的库校验（library validation）只放行
+    # 「和进程同一个 Team ID」或 Apple 自己签的库：ad-hoc 的启动器加载 ad-hoc 的 libpython / .so 会被拒
+    # （dlopen: "mapping process and mapped file (non-platform) have different Team IDs"，
+    # 实测 numpy、pydantic_core 都倒在这里）。所以 ad-hoc 时启动器带 disable-library-validation，
+    # 这只是 ad-hoc 的替身；真 Developer ID 签名时所有文件同一个 Team ID，预计什么 entitlement 都不用
+    # （要在真证书上再验一次）。两份文件都在 apps/AhoyServices/，文件头写着为什么。
+    if [ -z "$ENTITLEMENTS" ]; then
+        if [ "$SIGN_ID" = "-" ]; then
+            ENTITLEMENTS="$REPO_ROOT/apps/AhoyServices/AhoyServices-adhoc.entitlements"
+        else
+            ENTITLEMENTS="$REPO_ROOT/apps/AhoyServices/AhoyServices.entitlements"
+        fi
+    fi
+    step "签名（身份：${SIGN_ID}，hardened runtime，启动器 entitlements：$(basename "$ENTITLEMENTS")）"
+    # 由内而外：先签所有 .so / .dylib（含 Frameworks 里的 libpython），最后签启动器（只有它带 entitlements）。
     # 不用 --deep：它会给库也套上 entitlements，而且签名顺序不可控。
     TS_FLAG="--timestamp=none"
     [ "$SIGN_ID" = "-" ] || TS_FLAG="--timestamp"
-    # ad-hoc 签名没有 Team ID，而 hardened runtime 的库校验（library validation）只放行
-    # 「和进程同一个 Team ID」或 Apple 自己签的库：ad-hoc 的解释器加载 ad-hoc 的 .so 会被拒
-    # （dlopen: "mapping process and mapped file (non-platform) have different Team IDs"，
-    # 实测 numpy、pydantic_core 都倒在这里）。所以只在 ad-hoc 且没给 --entitlements 时，自动给
-    # 解释器加 disable-library-validation，这只是 ad-hoc 的替身；真 Developer ID 签名时所有
-    # 文件同一个 Team ID，预计什么 entitlement 都不用（要在真证书上再验一次）。
-    if [ "$SIGN_ID" = "-" ] && [ -z "$ENTITLEMENTS" ]; then
-        ENTITLEMENTS="$WORK/adhoc.entitlements"
-        cat > "$ENTITLEMENTS" <<'PLIST'
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict>
-    <key>com.apple.security.cs.disable-library-validation</key><true/>
-</dict></plist>
-PLIST
-        echo "  ad-hoc 签名：解释器自动带 disable-library-validation（原因见脚本注释）"
-    fi
-    find "$PYROOT" -type f \( -name '*.so' -o -name '*.dylib' \) -print0 \
+    find "$PYROOT" "$CONTENTS/Frameworks" -type f \( -name '*.so' -o -name '*.dylib' \) -print0 \
         | xargs -0 -n 50 codesign --force --sign "$SIGN_ID" --options runtime "$TS_FLAG"
     # 万一有别的 Mach-O（没有扩展名的可执行文件），也签上
     while IFS= read -r -d '' f; do
-        case "$f" in *.so|*.dylib|*/bin/python3.12) continue ;; esac
+        case "$f" in *.so|*.dylib) continue ;; esac
         if file -b "$f" | grep -q 'Mach-O'; then
             codesign --force --sign "$SIGN_ID" --options runtime "$TS_FLAG" "$f"
         fi
     done < <(find "$PYROOT" -type f -perm -u+x -print0)
+    # identifier 取嵌进去的 Info.plist 的 CFBundleIdentifier（com.speech2agent.services）。
     codesign --force --sign "$SIGN_ID" --options runtime "$TS_FLAG" \
-        --identifier com.speech2agent.python3 \
-        ${ENTITLEMENTS:+--entitlements "$ENTITLEMENTS"} "$PY"
+        --entitlements "$ENTITLEMENTS" "$LAUNCHER"
     # 逐个核对
     bad=0
     while IFS= read -r -d '' f; do
         if file -b "$f" | grep -q 'Mach-O'; then
             codesign --verify --strict "$f" 2>/dev/null || { echo "  签名核对失败：$f" >&2; bad=1; }
         fi
-    done < <(find "$PYROOT" -type f -print0)
+    done < <(find "$CONTENTS" -type f -print0)
     [ "$bad" = 0 ] || exit 1
     step_done
 
@@ -334,22 +382,16 @@ fi
 step "清单与大小"
 {
     echo "# build-python-bundle.sh 产物清单（$(date '+%Y-%m-%d %H:%M')）"
-    echo "# 解释器：$("$PY" -I -c 'import sys; print(sys.version.split()[0])')（$(basename "${PBS_URL//%2B/+}")）"
-    echo "# 签名：$([ "$DO_SIGN" = 1 ] && echo "${SIGN_ID}，hardened runtime${ENTITLEMENTS:+，entitlements $(basename "$ENTITLEMENTS")}" || echo 未签)"
+    echo "# 解释器：${PYVER}（$(basename "${PBS_URL//%2B/+}")），嵌在启动器 Ahoy Services 里（${VERSION}，构建 ${BUILD}）"
+    echo "# 签名：$([ "$DO_SIGN" = 1 ] && echo "${SIGN_ID}，hardened runtime，启动器 entitlements $(basename "$ENTITLEMENTS")" || echo 未签)"
     echo
-    PYTHONDONTWRITEBYTECODE=1 "$PY" -I -c '
-from importlib.metadata import distributions
-for d in sorted(distributions(), key=lambda d: d.name.lower()):
-    lic = d.metadata.get("License-Expression") or d.metadata.get("License") or "?"
-    lic = lic.strip().splitlines()[0][:80] if lic.strip() else "?"
-    print(f"{d.name}=={d.version}  # {lic}")
-'
+    printf '%s\n' "$PACKAGES"
     echo
     echo "# 大小"
-    echo "目录总计：$(du -sh "$PYROOT" | cut -f1)"
-    echo "Mach-O 个数：$(find "$PYROOT" -type f \( -name '*.so' -o -name '*.dylib' -o -path '*/bin/python3.12' \) | wc -l | tr -d ' ')"
+    echo "Contents 总计：$(du -sh "$CONTENTS" | cut -f1)（运行时 $(du -sh "$PYROOT" | cut -f1)，libpython $(du -sh "$LIBPYTHON" | cut -f1)，启动器 $(du -sh "$LAUNCHER" | cut -f1)）"
+    echo "Mach-O 个数：$(find "$CONTENTS" -type f \( -name '*.so' -o -name '*.dylib' \) | wc -l | tr -d ' ') 个库 + 启动器"
     echo "最大的几个："
-    du -sk "$SITE"/* "$STDLIB" "$PY" 2>/dev/null | sort -rn | head -12 | awk '{printf "  %6.1f MB  %s\n", $1/1024, $2}' \
+    du -sk "$SITE"/* "$STDLIB" "$LIBPYTHON" 2>/dev/null | sort -rn | head -12 | awk '{printf "  %6.1f MB  %s\n", $1/1024, $2}' \
         | sed "s#$OUT/##"
     echo
     echo "# 各步耗时"

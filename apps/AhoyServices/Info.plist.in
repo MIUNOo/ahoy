@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  SPDX-License-Identifier: AGPL-3.0-only
+  嵌进「Ahoy Services」可执行文件的 Info.plist（build.sh 用 -sectcreate __TEXT __info_plist 塞进去）。
+  防火墙、TCC 授权框、codesign 的 identifier 都读它：进程因此叫 Ahoy，而不是 python3.12。
+  @VERSION@ / @BUILD@ 由 build.sh 换成仓库根 VERSION 和构建号（提交数）。
+-->
+<plist version="1.0">
+<dict>
+	<key>CFBundleIdentifier</key>
+	<string>com.speech2agent.services</string>
+	<key>CFBundleName</key>
+	<string>Ahoy</string>
+	<key>CFBundleDisplayName</key>
+	<string>Ahoy</string>
+	<key>CFBundleExecutable</key>
+	<string>Ahoy Services</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleShortVersionString</key>
+	<string>@VERSION@</string>
+	<key>CFBundleVersion</key>
+	<string>@BUILD@</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>14.5</string>
+</dict>
+</plist>

@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  SPDX-License-Identifier: AGPL-3.0-only
+  远程服务（iroh 桥）：带 bundled 参数 = 配置、私钥、状态在 ~/Library/Application Support/Ahoy/，日志自己写。
+  Ahoy.app 自带的 LaunchAgent（docs/2026-12-06-Mac下载即用设计.md §2.1 / §2.2）。scripts/release-mac.sh 把它拷进
+  Ahoy.app/Contents/Library/LaunchAgents/，App 用 SMAppService.agent(plistName:) 注册（WP7）。
+  - label 带 .app，和 install-launchagents.sh 装的 com.speech2agent.* 分开（launchd 的 disable 记录、
+    日志文件、bootout 都按 label 走，两种模式互不干扰）。和 ServiceLayout.label(_:mode: .bundled) 一致。
+  - BundleProgram 相对 App 包；静态文件写不了 ~，所以根目录、日志由程序自己定（启动器 / iroh 的 bundled 参数）。
+  - KeepAlive / ThrottleInterval / ProcessType 照抄 install-launchagents.sh。
+  - 不写 StandardOutPath：日志文件由程序自己开、自己轮转（启动器的 AHOY_LOG_FILE、iroh 的 bundled 参数）。
+  - PATH 兜的是 agent 再 fork 出去的子进程（Homebrew 装的工具）；不设任何 PYTHON* 变量，免得漏给用户自己的 python。
+  - Umask 077：服务建的文件一律 0600 / 0700。
+-->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.speech2agent.app.irohbridge</string>
+	<key>BundleProgram</key>
+	<string>Contents/Helpers/speech2agent-iroh</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>speech2agent-iroh</string>
+		<string>serve</string>
+		<string>--bundled</string>
+	</array>
+	<key>AssociatedBundleIdentifiers</key>
+	<array>
+		<string>io.github.miunoo.ahoy.mac</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<dict>
+		<key>SuccessfulExit</key>
+		<false/>
+	</dict>
+	<key>ThrottleInterval</key>
+	<integer>5</integer>
+	<key>ProcessType</key>
+	<string>Interactive</string>
+	<key>LimitLoadToSessionType</key>
+	<string>Aqua</string>
+	<key>Umask</key>
+	<integer>63</integer>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>PATH</key>
+		<string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+		<key>AHOY_BUNDLED</key>
+		<string>1</string>
+	</dict>
+</dict>
+</plist>

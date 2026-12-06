@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  SPDX-License-Identifier: AGPL-3.0-only
+  「Ahoy Services」**ad-hoc** 签名（本机自己出包、CI）时的 entitlements。
+  ad-hoc 签名没有 Team ID，hardened runtime 的库校验只放行「同一个 Team ID」或 Apple 签的库，
+  于是 ad-hoc 的启动器加载 ad-hoc 的 libpython / .so 会被拒（dlopen: "mapping process and mapped file
+  (non-platform) have different Team IDs"）。disable-library-validation 只是 ad-hoc 的替身；
+  Developer ID 签名用 AhoyServices.entitlements（空的）。
+-->
+<plist version="1.0">
+<dict>
+	<key>com.apple.security.cs.disable-library-validation</key>
+	<true/>
+</dict>
+</plist>

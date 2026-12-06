@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  SPDX-License-Identifier: AGPL-3.0-only
+  speech2agent-iroh 放进 Ahoy.app（Contents/Helpers）签名时的 entitlements：**空的**（2026-12-06）。
+  iroh-ffi 静态链进可执行文件（otool -L 只有系统库），不加载别的代码，hardened runtime 下什么都不用放开；
+  ad-hoc 和 Developer ID 都用这一份。scripts/release-mac.sh 用它。平时 swift build 出来的不签这个。
+-->
+<plist version="1.0">
+<dict/>
+</plist>

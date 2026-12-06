@@ -28,6 +28,8 @@ DerivedData/
 # iPhone 出包产物（scripts/release-ios.sh）：归档、.ipa、ExportOptions.plist（里面有 Team ID）。
 # 上面的 build/ 已经盖住，这里单列一行，免得以后有人删 build/ 时漏掉。
 /build/ios-release/
+# Mac 出包产物（scripts/release-mac.sh）：拼好的 Ahoy.app、中间产物。同上，单列一行。
+/build/mac-release/
 
 # 本机签名配置（DEVELOPMENT_TEAM），从 Configs/Local.xcconfig.example 复制而来。永远不提交。
 apps/Speech2Agent/Configs/Local.xcconfig

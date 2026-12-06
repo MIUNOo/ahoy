@@ -150,3 +150,9 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY=""
+
+      # The launcher that runs the Python services inside the downloadable Ahoy.app
+      # (apps/AhoyServices) and the LaunchAgent plists shipped in the bundle. Pure C
+      # and plist checks: no Python runtime, no signing.
+      - name: Bundled services launcher tests
+        run: bash apps/AhoyServices/test.sh

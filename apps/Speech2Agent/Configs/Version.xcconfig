@@ -1,0 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// 版本号（2026-12-06，docs/2026-12-06-Mac下载即用设计.md §7.5）。进仓库；project.yml 在工程级挂上它，
+// Mac 和 iPhone 两个 App 共用同一个 MARKETING_VERSION（Info.plist 的 CFBundleShortVersionString）。
+// 唯一的来源是仓库根的 VERSION：**别手改这里**，用 scripts/bump-version.sh 改号，
+// scripts/check-version.sh 查（CI 也查）。构建号不在这里：出包时命令行给 CURRENT_PROJECT_VERSION（提交数）。
+MARKETING_VERSION = 0.1.0

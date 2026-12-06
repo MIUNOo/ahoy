@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  SPDX-License-Identifier: AGPL-3.0-only
+  「Ahoy Services」用 Developer ID 签名时的 entitlements：**空的**。
+  包里所有 Mach-O（libpython、每个 .so）和它同一个 Team ID，hardened runtime 的库校验直接放行；
+  原型在 hardened runtime 下导入了全部 C 扩展（cffi、uvloop、onnxruntime、cryptography），没有一个要
+  allow-jit / allow-unsigned-executable-memory。真证书到手后要再验一次（scripts/release-mac.sh 的自检会跑）。
+  ad-hoc 签名用 AhoyServices-adhoc.entitlements。
+-->
+<plist version="1.0">
+<dict/>
+</plist>

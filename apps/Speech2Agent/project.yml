@@ -10,7 +10,9 @@ options:
   # 2026-11-28 换 Apple 账号，bundle id 换成 io.github.miunoo.ahoy.*（老的 iOS id 挂在别的 Team 名下）。
   bundleIdPrefix: io.github.miunoo.ahoy
   deploymentTarget:
-    macOS: "14.0"
+    # 14.5（2026-12-06）：和 Ahoy.app 包里的 iroh 桥（iroh-ffi 1.2.0 的最低要求）、启动器 Ahoy Services 对齐，
+    # 整个包一个最低版本（docs/2026-12-06-Mac下载即用设计.md §7.1）。
+    macOS: "14.5"
     # 17.5（2026-10-30）：iroh-ffi 1.2.0 的最低要求（远程连接，见下面 packages）。
     iOS: "17.5"
   createIntermediateGroups: true
@@ -22,17 +24,22 @@ options:
 
 # 远程连接（2026-10-30，`docs/2026-10-30-远程连接iroh.md`）：手机不在同一个 Wi-Fi 时经 iroh
 # （n0-computer，P2P QUIC，能打洞就直连、打不通走中继）连 Mac。预编译 xcframework，不用装 Rust。
-# **只给 iOS target**：Mac App 连的是本机 127.0.0.1，用不着；而且 iroh-ffi 要 macOS 14.5，
-# Mac App 是 14.0。Mac 上跑的桥是另一个 SwiftPM 包 `apps/IrohBridge`，钉的是同一个版本。
+# **只给 iOS target**：Mac App 连的是本机 127.0.0.1，用不着。Mac 上跑的桥是另一个 SwiftPM 包
+# `apps/IrohBridge`（钉的是同一个版本），打包时作为 helper 放进 Ahoy.app（`scripts/release-mac.sh`）。
 packages:
   IrohFFI:
     url: https://github.com/n0-computer/iroh-ffi.git
     exactVersion: 1.2.0
 
+# 版本号（2026-12-06）：MARKETING_VERSION 在 Configs/Version.xcconfig，工程级挂上，两个 App target 都从这继承。
+# 唯一来源是仓库根的 VERSION（`scripts/bump-version.sh` 改、`scripts/check-version.sh` 查），这里别再写。
+configFiles:
+  Debug: Configs/Version.xcconfig
+  Release: Configs/Version.xcconfig
+
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "0.1"
     CURRENT_PROJECT_VERSION: "1"
     # 自用 App，警告当错误会让每次 SDK 升级都变成一次修 bug，不开。
     GCC_TREAT_WARNINGS_AS_ERRORS: NO
@@ -115,6 +122,13 @@ targets:
         # 与 network.client。
         ENABLE_APP_SANDBOX: NO
         ENABLE_HARDENED_RUNTIME: NO
+      configs:
+        # Release（2026-12-06，下载即用的 Ahoy.app）：hardened runtime + entitlements（麦克风）。公证要求
+        # hardened runtime，而 hardened runtime 下没有 audio-input 麦克风会静默失效。`scripts/release-mac.sh`
+        # 最后还会用同一个 entitlements 文件重签整个 App。Debug 照旧 ad-hoc、不开 runtime：贡献者和 CI 不受影响。
+        Release:
+          ENABLE_HARDENED_RUNTIME: YES
+          CODE_SIGN_ENTITLEMENTS: Configs/AhoyMac.entitlements
 
   # ── iOS：本次只保证能编过，真机安装留给用户 ─────────────
   Speech2Agent-iOS:

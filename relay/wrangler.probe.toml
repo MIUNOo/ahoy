@@ -1,0 +1,10 @@
+# Standalone APNs reachability probe (README, "Probe"). No secrets, no configuration.
+# Deploy, open the URL once, read the JSON, then delete it:
+#   npx wrangler deploy -c wrangler.probe.toml
+#   curl https://ahoy-apns-probe.<your-subdomain>.workers.dev/
+#   npx wrangler delete -c wrangler.probe.toml
+name = "ahoy-apns-probe"
+main = "src/adapters/probe-worker.ts"
+compatibility_date = "2026-10-01"
+workers_dev = true
+preview_urls = false

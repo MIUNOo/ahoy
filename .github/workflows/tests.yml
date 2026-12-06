@@ -1,5 +1,5 @@
-# Runs the Python test suites (voice_gateway, task_server) and the Swift unit tests
-# for the macOS app on every push and pull request.
+# Runs the Python test suites (voice_gateway, task_server), the push relay's tests
+# (relay/) and the Swift unit tests for the macOS app on every push and pull request.
 #
 # This workflow only reads the repository. It uses the `pull_request` event, never
 # `pull_request_target`, so code from forks runs with a read-only token and no secrets.
@@ -64,6 +64,43 @@ jobs:
       - name: task_server tests
         working-directory: task_server
         run: python -m pytest -q
+
+  relay:
+    name: Relay (Node ${{ matrix.node-version }})
+    # The push relay (relay/) runs on Linux hosts and Cloudflare Workers, so its tests
+    # run on Linux. Node runs the TypeScript directly (type stripping); tsc only
+    # type-checks. 22 is the oldest supported line (engines), 26 the current LTS.
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        node-version: ["22", "26"]
+    defaults:
+      run:
+        working-directory: relay
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ matrix.node-version }}
+          cache: npm
+          cache-dependency-path: relay/package-lock.json
+
+      - name: Install dev dependencies (typescript, @types/node)
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Type-check
+        run: npm run typecheck
+
+      - name: Test vectors are up to date
+        run: node scripts/gen-vectors.ts --check
+
+      - name: Tests
+        run: npm test
 
   swift:
     name: Swift (macOS app)

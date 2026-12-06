@@ -1,0 +1,9 @@
+node_modules/
+# wrangler's local state and local-only secrets
+.wrangler/
+.dev.vars
+.dev.vars.*
+.env
+.env.*
+# local-only wrangler configs (account-specific)
+wrangler.local*.toml

@@ -1,0 +1,42 @@
+# Cloudflare Workers configuration TEMPLATE for the Ahoy! push relay.
+#
+# This file holds no account id, no route and no secret. Fill in your own values
+# locally (README, "Deploy to Cloudflare Workers"); never commit them.
+#   - account: wrangler picks it up from `wrangler login`, or set CLOUDFLARE_ACCOUNT_ID
+#     in your shell. Do not add `account_id` here.
+#   - secrets: `npx wrangler secret put <NAME>` for APNS_TEAM_ID, APNS_KEY_ID,
+#     APNS_PRIVATE_KEY and RELAY_KEYS.
+
+name = "ahoy-relay"
+main = "src/adapters/worker.ts"
+compatibility_date = "2026-10-01"
+
+# Serve only on your custom domain. workers.dev hostnames are unreliable from
+# mainland China, where many Ahoy! users are.
+workers_dev = false
+preview_urls = false
+
+# Uncomment and replace the placeholder with your own hostname (its zone must be on
+# your Cloudflare account). `custom_domain = true` makes Cloudflare create the DNS
+# record and certificate.
+# routes = [
+#   { pattern = "relay.example.com", custom_domain = true }
+# ]
+
+[vars]
+RELAY_APNS = "live"
+RELAY_BUNDLE_IDS = "io.github.miunoo.ahoy"
+RELAY_ENVS = "sandbox,production"
+RELAY_CURRENT_KID = "k1"
+RELAY_CLIENT_IP_HEADER = "CF-Connecting-IP"
+RELAY_MAX_HANDLE_AGE_DAYS = "400"
+RELAY_REREGISTER_AFTER_DAYS = "30"
+# GET /v1/probe (APNs reachability check). Leave off except while checking.
+RELAY_PROBE = "off"
+
+# Workers Logs would store request metadata (including client IP headers) on
+# Cloudflare. The relay promises not to keep IP addresses, so it stays off. The
+# relay's own log lines carry no token, handle, secret or IP; watch them live with
+# `npx wrangler tail` (nothing is stored, but tail output also shows request headers).
+[observability]
+enabled = false

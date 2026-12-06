@@ -1,0 +1,27 @@
+{
+  "name": "ahoy-relay",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Stateless APNs / PushKit relay for Ahoy!",
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "test": "node --test --test-reporter=spec \"test/*.test.ts\"",
+    "typecheck": "tsc -p tsconfig.json",
+    "check": "npm run typecheck && npm test",
+    "start": "node src/server.ts",
+    "start:fake": "RELAY_APNS=fake RELAY_KEYS=k1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA node src/server.ts",
+    "vectors": "node scripts/gen-vectors.ts",
+    "smoke": "node scripts/smoke.ts",
+    "gen-key": "node scripts/gen-key.ts",
+    "deny-hash": "node scripts/deny-hash.ts",
+    "probe:node": "node scripts/probe-node.ts"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.7",
+    "typescript": "6.0.3"
+  }
+}

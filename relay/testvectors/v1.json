@@ -1,0 +1,442 @@
+{
+  "format": "ahoy-relay-testvectors",
+  "version": 1,
+  "about": "Test vectors for the Ahoy! push relay protocol v1 (docs/2026-12-05-真推送设计.md §1.1, §1.2, §1.4). Produced by relay/scripts/vectors.ts from the real relay code; relay tests fail if this file drifts.",
+  "warning": "ALL KEYS IN THIS FILE ARE PUBLIC TEST KEYS. NEVER USE THEM IN PRODUCTION.",
+  "encodings": {
+    "b64url": "RFC 4648 §5 URL-safe alphabet, NO '=' padding. Decoders must reject padding, other alphabets and non-canonical trailing bits.",
+    "b64": "RFC 4648 §4 standard alphabet with padding. Used only in RELAY_KEYS configuration (the relay also accepts b64url there).",
+    "hex": "Lowercase hexadecimal.",
+    "strings": "Every string value is exact. JSON escapes (\\n, \\u4efb) belong to the JSON encoding, not to the value. Bodies are UTF-8.",
+    "unix": "Integer seconds since 1970-01-01T00:00:00Z."
+  },
+  "fields": {
+    "keys": "Per-kid master keys and the HKDF-derived subkeys. relay_env shows the same keys as relay configuration.",
+    "handles": "Sealed handles. Inputs: kid, nonce_hex, and the HandleData (token, kind, env, bundle, iat). Outputs: aad, plaintext (exact bytes encrypted), handle, secret (b64url), secret_hex, g.",
+    "bad_handles": "Handles the relay must refuse on /v1/push (validly signed with the secret the relay would derive for that handle string) with expect.status and expect.code.",
+    "signatures": "Request-signature vectors for POST /v1/push. Inputs: secret (b64url), ts (decimal string as sent), nonce (b64url of 16 bytes), body (exact request body). Outputs: body_sha256_hex, string_to_sign, sig (b64url), authorization (full header value).",
+    "payloads": "Snapshot of the APNs request the relay builds for each push kind x handle kind x reason at relay time `now`. request_body is the exact /v1/push body (signed with the handle's secret). expect.status is the relay's HTTP status; for 200, expect.apns gives host, path, headers (lowercase names, without the provider-token `authorization` header) and body (exact string sent to APNs). For errors, expect.code is the relay error code.",
+    "apns_mapping": "How the relay maps an APNs response (status, reason) to its own response (status, code, retry_after)."
+  },
+  "algorithms": {
+    "hkdf": "HKDF-SHA256 (RFC 5869), salt = empty (zero-length), ikm = 32-byte master key, L = 32. info = utf8('s2a-seal-v1') -> seal_key, utf8('s2a-secret-v1') -> mac_key, utf8('s2a-ratelimit-v1') -> rl_key.",
+    "handle": "handle = 'h1.' + kid + '.' + b64url(nonce12 || AES-256-GCM-Encrypt(key=seal_key, iv=nonce12, plaintext=utf8(plaintext), aad=utf8('s2a-handle-v1|' + kid)) ) where the GCM output is ciphertext || 16-byte tag.",
+    "plaintext": "Compact JSON with keys in exactly this order: {\"t\":\"<token, lowercase hex>\",\"k\":\"v\"|\"a\",\"e\":\"s\"|\"p\",\"b\":\"<bundle id>\",\"i\":<iat>}. k: v = voip, a = alert. e: s = sandbox, p = production.",
+    "secret": "secret_bytes = HMAC-SHA256(key=mac_key[kid], msg=utf8(handle)); secret = b64url(secret_bytes) (43 characters).",
+    "g": "g = first 11 characters of b64url(HMAC-SHA256(key=secret_bytes, msg=utf8('s2a-ring-g'))). Pairing fingerprint carried in push data.g by the gateway and checked by the phone.",
+    "string_to_sign": "'s2a-push-v1' + '\\n' + ts + '\\n' + nonce + '\\n' + hex(SHA-256(raw body bytes)). ts and nonce are the exact header texts. Separators are single LF (0x0A) characters; no trailing newline.",
+    "sig": "sig = b64url(HMAC-SHA256(key=b64url_decode(secret), msg=utf8(string_to_sign))).",
+    "authorization": "Header value: 'S2A1 ts=' + ts + ', nonce=' + nonce + ', sig=' + sig. ts is 1-12 decimal digits; nonce is 22 b64url characters (16 random bytes, fresh per request); sig is 43 b64url characters. The relay accepts ts within +-120 s of its clock."
+  },
+  "relay_env": {
+    "RELAY_KEYS": "k2:ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8=,k1:AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
+    "RELAY_CURRENT_KID": "k2",
+    "RELAY_BUNDLE_IDS": "io.github.miunoo.ahoy",
+    "RELAY_ENVS": "sandbox,production"
+  },
+  "keys": [
+    {
+      "kid": "k1",
+      "master_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "master_b64": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
+      "seal_key_hex": "66aacee942f186d9aba8b9fafe2f67988f4470d492901e8421a7b5c66a588a6c",
+      "mac_key_hex": "dc1b653a22101173a9af9bb047a7157bc4cc543addf73d0285a2a6f52bf39da5",
+      "rl_key_hex": "c8aa6166f5dcf09d15d2264c4aaab76540cd7b352504eb233801ca849b423eda"
+    },
+    {
+      "kid": "k2",
+      "master_hex": "202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
+      "master_b64": "ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8=",
+      "seal_key_hex": "564a07e283015d49e19dc2fcc8fc9d38ee0b2e6283e16ee1b3a3fb273e51bb20",
+      "mac_key_hex": "78010a3aba9023900e1002b7a60f2705b2a7387901be91019df2bc7af0ea7739",
+      "rl_key_hex": "a64e30407148a65e2849da503d114d4c9a65c0c48d49499f9643b975181a9b07"
+    }
+  ],
+  "handles": [
+    {
+      "name": "voip_production_k2",
+      "kid": "k2",
+      "token": "a0a0a0a0a0a0a0a0b1b1b1b1b1b1b1b1c2c2c2c2c2c2c2c2d3d3d3d3d3d3d3d3",
+      "kind": "voip",
+      "env": "production",
+      "bundle": "io.github.miunoo.ahoy",
+      "iat": 1733390000,
+      "nonce_hex": "a0a1a2a3a4a5a6a7a8a9aaab",
+      "aad": "s2a-handle-v1|k2",
+      "plaintext": "{\"t\":\"a0a0a0a0a0a0a0a0b1b1b1b1b1b1b1b1c2c2c2c2c2c2c2c2d3d3d3d3d3d3d3d3\",\"k\":\"v\",\"e\":\"p\",\"b\":\"io.github.miunoo.ahoy\",\"i\":1733390000}",
+      "handle": "h1.k2.oKGio6SlpqeoqaqrkaZzns-2wmEPLKr1CKpeoCQ7rj_uql0FtW8t2fSOEymehqxINPjn5qr5LtXHAXdA3f5kI93E8yDWhW11uayjA05Nec5fhiVm3Imh--FGHCdJjrchWwtnueyD6dWgTcgrH9wG8aBVTebzWqHRtW97rrtFqqJ564NV3Tcw3VvqA9mpLqpEjld6W8U4ylrrv-YGA1J6",
+      "secret": "h28UdARxbs1uB_B0QRWh2BuWKulPn21kdjFbLGld-tQ",
+      "secret_hex": "876f147404716ecd6e07f0744115a1d81b962ae94f9f6d6476315b2c695dfad4",
+      "g": "dnwXRJy81VT"
+    },
+    {
+      "name": "alert_production_k2",
+      "kid": "k2",
+      "token": "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0",
+      "kind": "alert",
+      "env": "production",
+      "bundle": "io.github.miunoo.ahoy",
+      "iat": 1733390000,
+      "nonce_hex": "b0b1b2b3b4b5b6b7b8b9babb",
+      "aad": "s2a-handle-v1|k2",
+      "plaintext": "{\"t\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"k\":\"a\",\"e\":\"p\",\"b\":\"io.github.miunoo.ahoy\",\"i\":1733390000}",
+      "handle": "h1.k2.sLGys7S1tre4ubq7gsEtf8nmRjafDt7LcfoIrvvaqbvRCcGGjTznCAVa6yP3wBHU-NdUEWlt4SseWcROXfxadfb__d-VycdZsD0YElobca-rKrGd5iO7PnMZHmluiW5tEVTHmcJVb1Gkwb6FPwjwc1OVA7If8IJrkPwPtZ8UU5KSpsZ-59TWhzBiyyEFE8yqZFHA0HeTkGYJ2myBm9wD",
+      "secret": "oSoPiR2MKtKHr7bx9UsucClMtfLG8TutKgK2R4cNmQQ",
+      "secret_hex": "a12a0f891d8c2ad287afb6f1f54b2e70294cb5f2c6f13bad2a02b647870d9904",
+      "g": "ZmkX4f_SYli"
+    },
+    {
+      "name": "voip_sandbox_k1",
+      "kid": "k1",
+      "token": "a0a0a0a0a0a0a0a0b1b1b1b1b1b1b1b1c2c2c2c2c2c2c2c2d3d3d3d3d3d3d3d3",
+      "kind": "voip",
+      "env": "sandbox",
+      "bundle": "io.github.miunoo.ahoy",
+      "iat": 1733303600,
+      "nonce_hex": "c0c1c2c3c4c5c6c7c8c9cacb",
+      "aad": "s2a-handle-v1|k1",
+      "plaintext": "{\"t\":\"a0a0a0a0a0a0a0a0b1b1b1b1b1b1b1b1c2c2c2c2c2c2c2c2d3d3d3d3d3d3d3d3\",\"k\":\"v\",\"e\":\"s\",\"b\":\"io.github.miunoo.ahoy\",\"i\":1733303600}",
+      "handle": "h1.k1.wMHCw8TFxsfIycrLrTAZHh0XODJfeRtt2v-5rX-n39WY_EGw3ZAwsLSSuI1ALOi9Hb65rUlB1r2Z2MuThWTSCXb-cpyfP9_1pW9H5o-Xpyu12jxaKuNQcJAWqNgAqF1qz-ZDtrChRaB2wd6wjSNfg8clYll870QMB4vrdAuf54Q5AZDfbTGEH43SW8o_ajF-69-KUJiqrWFk30cya7JN",
+      "secret": "fHFV9IS97tLOEinOKftqrxPESrts7kQeGDoB94VMr88",
+      "secret_hex": "7c7155f484bdeed2ce1229ce29fb6aaf13c44abb6cee441e183a01f7854cafcf",
+      "g": "K5d-g2ggOEF"
+    },
+    {
+      "name": "alert_sandbox_k1",
+      "kid": "k1",
+      "token": "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0",
+      "kind": "alert",
+      "env": "sandbox",
+      "bundle": "io.github.miunoo.ahoy",
+      "iat": 1733303600,
+      "nonce_hex": "d0d1d2d3d4d5d6d7d8d9dadb",
+      "aad": "s2a-handle-v1|k1",
+      "plaintext": "{\"t\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"k\":\"a\",\"e\":\"s\",\"b\":\"io.github.miunoo.ahoy\",\"i\":1733303600}",
+      "handle": "h1.k1.0NHS09TV1tfY2drbQZbR8C6txp7csKVeMl3ePRY0Ld41JFGbA2gqiqHQTI3zUY75i3BWQCshSC2eNwWK3MjycRwNo_0oKi1JaxQYeKfkoudo6v_he4wMbs_vrtEx85sXbQ2ustMZuABVswJKqaXH8TdL7TvhQWWJOdu9lZPpfEzE5pqGH-gy8KV348FIryBC_PaiJgy5vijedrghHAtR",
+      "secret": "Ku7B5dhGrlNMNmqfo4xW_l2zEZP26lPwzvMGviNf2Hs",
+      "secret_hex": "2aeec1e5d846ae534c366a9fa38c56fe5db31193f6ea53f0cef306be235fd87b",
+      "g": "-kJ9m0ysr4k"
+    }
+  ],
+  "bad_handles": [
+    {
+      "name": "tampered_blob",
+      "handle": "h1.k2.oKGio6SlpqeoqaqrkaZzns-2wmEPLKr1CKpeoCQ7rj_uql0FtW8t2fSOEymehqxINPjn5qr5LtXHAXdA3f5kI93E8yDWhW11uayjA05Nec5fhiVm3Imh--FGHCdJjrchWwtnueyD6dWgTcgrH9wG8aBVTebzWqHRtW97rrtFqqJ564NV3Tcw3VAqA9mpLqpEjld6W8U4ylrrv-YGA1J6",
+      "expect": {
+        "status": 401,
+        "code": "handle_invalid"
+      }
+    },
+    {
+      "name": "wrong_prefix",
+      "handle": "h2.k2.oKGio6SlpqeoqaqrkaZzns-2wmEPLKr1CKpeoCQ7rj_uql0FtW8t2fSOEymehqxINPjn5qr5LtXHAXdA3f5kI93E8yDWhW11uayjA05Nec5fhiVm3Imh--FGHCdJjrchWwtnueyD6dWgTcgrH9wG8aBVTebzWqHRtW97rrtFqqJ564NV3Tcw3VvqA9mpLqpEjld6W8U4ylrrv-YGA1J6",
+      "expect": {
+        "status": 401,
+        "code": "handle_invalid"
+      }
+    },
+    {
+      "name": "relabelled_kid",
+      "handle": "h1.k2.4OHi4-Tl5ufo6errwtEUILDVShy7NFFLkHVHdEHSFy33S_Ud-7X5l9ZcDC42RfnDaSjnzaK9Wc-eZ-SeQGjV_TATSd9uQaClwTsTwfQJTmUi2XPzelywdOusK3GmjYoUkgyQ46h1OGlg4bTT4m8kkNIdAge7cf1yM_ZG1aOECWG1bhOsorFZ7Ih1Og3WlavHEn4c6VI_XN8tWVvgA4SZ",
+      "expect": {
+        "status": 401,
+        "code": "handle_invalid"
+      }
+    },
+    {
+      "name": "retired_kid",
+      "handle": "h1.k9.8PHy8_T19vf4-fr7yJOpgBTTMJmv-orBwBBTAz1aehVGor-yM0ioNOj0wlmD6ylJWoZ0nfW830LJoImNz-6Ci2XRELD1WnPud6pAtbZ6g8yqFkFJB6nSH22z8uJv--6hcs7qpLIEOGwP4Qd0j_k_k0VrYkdU576x2J-WJSAdt66o0hLXSEnZ5hP3_iSQ228NumpTlDZT6A2O0VHh--er",
+      "expect": {
+        "status": 401,
+        "code": "handle_expired"
+      }
+    }
+  ],
+  "signatures": [
+    {
+      "name": "ring_ascii",
+      "handle_ref": "voip_production_k2",
+      "secret": "h28UdARxbs1uB_B0QRWh2BuWKulPn21kdjFbLGld-tQ",
+      "ts": "1733390000",
+      "nonce": "EBESExQVFhcYGRobHB0eHw",
+      "body": "{\"v\":1,\"handle\":\"h1.k2.oKGio6SlpqeoqaqrkaZzns-2wmEPLKr1CKpeoCQ7rj_uql0FtW8t2fSOEymehqxINPjn5qr5LtXHAXdA3f5kI93E8yDWhW11uayjA05Nec5fhiVm3Imh--FGHCdJjrchWwtnueyD6dWgTcgrH9wG8aBVTebzWqHRtW97rrtFqqJ564NV3Tcw3VvqA9mpLqpEjld6W8U4ylrrv-YGA1J6\",\"kind\":\"ring\",\"ttl\":30,\"data\":{\"t\":\"task-42\",\"r\":\"task-42.a1b2c3\",\"g\":\"dnwXRJy81VT\"}}",
+      "body_sha256_hex": "7432b6715265fe81152ef3038f36f1cad95a4664a0fa33be1d50a6fbebf80f44",
+      "string_to_sign": "s2a-push-v1\n1733390000\nEBESExQVFhcYGRobHB0eHw\n7432b6715265fe81152ef3038f36f1cad95a4664a0fa33be1d50a6fbebf80f44",
+      "sig": "95O1-cbRhLx8MoYNgzbAQquwlEQOaO8yv2u7qA5ZmNE",
+      "authorization": "S2A1 ts=1733390000, nonce=EBESExQVFhcYGRobHB0eHw, sig=95O1-cbRhLx8MoYNgzbAQquwlEQOaO8yv2u7qA5ZmNE"
+    },
+    {
+      "name": "notice_utf8",
+      "handle_ref": "alert_production_k2",
+      "secret": "oSoPiR2MKtKHr7bx9UsucClMtfLG8TutKgK2R4cNmQQ",
+      "ts": "1733390005",
+      "nonce": "MDEyMzQ1Njc4OTo7PD0-Pw",
+      "body": "{\"v\":1,\"handle\":\"h1.k2.sLGys7S1tre4ubq7gsEtf8nmRjafDt7LcfoIrvvaqbvRCcGGjTznCAVa6yP3wBHU-NdUEWlt4SseWcROXfxadfb__d-VycdZsD0YElobca-rKrGd5iO7PnMZHmluiW5tEVTHmcJVb1Gkwb6FPwjwc1OVA7If8IJrkPwPtZ8UU5KSpsZ-59TWhzBiyyEFE8yqZFHA0HeTkGYJ2myBm9wD\",\"kind\":\"notice\",\"reason\":\"done\",\"collapse\":\"task-7\",\"data\":{\"t\":\"任务-7\",\"n\":3}}",
+      "body_sha256_hex": "95b78b507b9693d840a92d9c544e7605c4058d130ccb08aee7fe9015cf201b8a",
+      "string_to_sign": "s2a-push-v1\n1733390005\nMDEyMzQ1Njc4OTo7PD0-Pw\n95b78b507b9693d840a92d9c544e7605c4058d130ccb08aee7fe9015cf201b8a",
+      "sig": "N1HYKPx-HGeoJeJru2lJv37t9Kq60gtdI2caJ1ORZHU",
+      "authorization": "S2A1 ts=1733390005, nonce=MDEyMzQ1Njc4OTo7PD0-Pw, sig=N1HYKPx-HGeoJeJru2lJv37t9Kq60gtdI2caJ1ORZHU"
+    }
+  ],
+  "payloads": [
+    {
+      "name": "ring_voip_production",
+      "handle_ref": "voip_production_k2",
+      "now": 1733390000,
+      "request_body": "{\"v\":1,\"handle\":\"h1.k2.oKGio6SlpqeoqaqrkaZzns-2wmEPLKr1CKpeoCQ7rj_uql0FtW8t2fSOEymehqxINPjn5qr5LtXHAXdA3f5kI93E8yDWhW11uayjA05Nec5fhiVm3Imh--FGHCdJjrchWwtnueyD6dWgTcgrH9wG8aBVTebzWqHRtW97rrtFqqJ564NV3Tcw3VvqA9mpLqpEjld6W8U4ylrrv-YGA1J6\",\"kind\":\"ring\",\"data\":{\"t\":\"task-42\",\"r\":\"task-42.a1b2c3\",\"g\":\"dnwXRJy81VT\"}}",
+      "expect": {
+        "status": 200,
+        "apns": {
+          "host": "api.push.apple.com",
+          "path": "/3/device/a0a0a0a0a0a0a0a0b1b1b1b1b1b1b1b1c2c2c2c2c2c2c2c2d3d3d3d3d3d3d3d3",
+          "headers": {
+            "apns-push-type": "voip",
+            "apns-topic": "io.github.miunoo.ahoy.voip",
+            "apns-priority": "10",
+            "apns-expiration": "1733390030"
+          },
+          "body": "{\"s2a\":{\"v\":1,\"k\":\"ring\",\"ts\":1733390000,\"d\":{\"t\":\"task-42\",\"r\":\"task-42.a1b2c3\",\"g\":\"dnwXRJy81VT\"}}}"
+        }
+      }
+    },
+    {
+      "name": "ring_voip_sandbox_ttl45_collapse_ignored",
+      "handle_ref": "voip_sandbox_k1",
+      "now": 1733390000,
+      "request_body": "{\"v\":1,\"handle\":\"h1.k1.wMHCw8TFxsfIycrLrTAZHh0XODJfeRtt2v-5rX-n39WY_EGw3ZAwsLSSuI1ALOi9Hb65rUlB1r2Z2MuThWTSCXb-cpyfP9_1pW9H5o-Xpyu12jxaKuNQcJAWqNgAqF1qz-ZDtrChRaB2wd6wjSNfg8clYll870QMB4vrdAuf54Q5AZDfbTGEH43SW8o_ajF-69-KUJiqrWFk30cya7JN\",\"kind\":\"ring\",\"reason\":\"ring\",\"ttl\":45,\"collapse\":\"task-42\",\"data\":{\"t\":\"task-42\",\"r\":\"task-42.a1b2c3\",\"g\":\"K5d-g2ggOEF\"}}",
+      "expect": {
+        "status": 200,
+        "apns": {
+          "host": "api.sandbox.push.apple.com",
+          "path": "/3/device/a0a0a0a0a0a0a0a0b1b1b1b1b1b1b1b1c2c2c2c2c2c2c2c2d3d3d3d3d3d3d3d3",
+          "headers": {
+            "apns-push-type": "voip",
+            "apns-topic": "io.github.miunoo.ahoy.voip",
+            "apns-priority": "10",
+            "apns-expiration": "1733390045"
+          },
+          "body": "{\"s2a\":{\"v\":1,\"k\":\"ring\",\"ts\":1733390000,\"d\":{\"t\":\"task-42\",\"r\":\"task-42.a1b2c3\",\"g\":\"K5d-g2ggOEF\"}}}"
+        }
+      }
+    },
+    {
+      "name": "ring_alert_production",
+      "handle_ref": "alert_production_k2",
+      "now": 1733390000,
+      "request_body": "{\"v\":1,\"handle\":\"h1.k2.sLGys7S1tre4ubq7gsEtf8nmRjafDt7LcfoIrvvaqbvRCcGGjTznCAVa6yP3wBHU-NdUEWlt4SseWcROXfxadfb__d-VycdZsD0YElobca-rKrGd5iO7PnMZHmluiW5tEVTHmcJVb1Gkwb6FPwjwc1OVA7If8IJrkPwPtZ8UU5KSpsZ-59TWhzBiyyEFE8yqZFHA0HeTkGYJ2myBm9wD\",\"kind\":\"ring\",\"collapse\":\"task-42\",\"data\":{\"t\":\"task-42\",\"r\":\"task-42.a1b2c3\",\"g\":\"ZmkX4f_SYli\"}}",
+      "expect": {
+        "status": 200,
+        "apns": {
+          "host": "api.push.apple.com",
+          "path": "/3/device/0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0",
+          "headers": {
+            "apns-push-type": "alert",
+            "apns-topic": "io.github.miunoo.ahoy",
+            "apns-priority": "10",
+            "apns-expiration": "1733390600",
+            "apns-collapse-id": "task-42"
+          },
+          "body": "{\"aps\":{\"alert\":{\"title-loc-key\":\"PUSH_TITLE\",\"loc-key\":\"PUSH_BODY_RING\"},\"sound\":\"default\",\"interruption-level\":\"time-sensitive\",\"category\":\"REPORT\",\"thread-id\":\"ahoy\"},\"s2a\":{\"v\":1,\"k\":\"ring\",\"ts\":1733390000,\"d\":{\"t\":\"task-42\",\"r\":\"task-42.a1b2c3\",\"g\":\"ZmkX4f_SYli\"}}}"
+        }
+      }
+    },
+    {
+      "name": "ring_alert_sandbox_no_data",
+      "handle_ref": "alert_sandbox_k1",
+      "now": 1733390000,
+      "request_body": "{\"v\":1,\"handle\":\"h1.k1.0NHS09TV1tfY2drbQZbR8C6txp7csKVeMl3ePRY0Ld41JFGbA2gqiqHQTI3zUY75i3BWQCshSC2eNwWK3MjycRwNo_0oKi1JaxQYeKfkoudo6v_he4wMbs_vrtEx85sXbQ2ustMZuABVswJKqaXH8TdL7TvhQWWJOdu9lZPpfEzE5pqGH-gy8KV348FIryBC_PaiJgy5vijedrghHAtR\",\"kind\":\"ring\"}",
+      "expect": {
+        "status": 200,
+        "apns": {
+          "host": "api.sandbox.push.apple.com",
+          "path": "/3/device/0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0",
+          "headers": {
+            "apns-push-type": "alert",
+            "apns-topic": "io.github.miunoo.ahoy",
+            "apns-priority": "10",
+            "apns-expiration": "1733390600"
+          },
+          "body": "{\"aps\":{\"alert\":{\"title-loc-key\":\"PUSH_TITLE\",\"loc-key\":\"PUSH_BODY_RING\"},\"sound\":\"default\",\"interruption-level\":\"time-sensitive\",\"category\":\"REPORT\",\"thread-id\":\"ahoy\"},\"s2a\":{\"v\":1,\"k\":\"ring\",\"ts\":1733390000,\"d\":{}}}"
+        }
+      }
+    },
+    {
+      "name": "notice_done",
+      "handle_ref": "alert_production_k2",
+      "now": 1733390000,
+      "request_body": "{\"v\":1,\"handle\":\"h1.k2.sLGys7S1tre4ubq7gsEtf8nmRjafDt7LcfoIrvvaqbvRCcGGjTznCAVa6yP3wBHU-NdUEWlt4SseWcROXfxadfb__d-VycdZsD0YElobca-rKrGd5iO7PnMZHmluiW5tEVTHmcJVb1Gkwb6FPwjwc1OVA7If8IJrkPwPtZ8UU5KSpsZ-59TWhzBiyyEFE8yqZFHA0HeTkGYJ2myBm9wD\",\"kind\":\"notice\",\"reason\":\"done\",\"collapse\":\"task-42\",\"data\":{\"t\":\"task-42\"}}",
+      "expect": {
+        "status": 200,
+        "apns": {
+          "host": "api.push.apple.com",
+          "path": "/3/device/0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0",
+          "headers": {
+            "apns-push-type": "alert",
+            "apns-topic": "io.github.miunoo.ahoy",
+            "apns-priority": "10",
+            "apns-expiration": "1733390600",
+            "apns-collapse-id": "task-42"
+          },
+          "body": "{\"aps\":{\"alert\":{\"title-loc-key\":\"PUSH_TITLE\",\"loc-key\":\"PUSH_BODY_DONE\"},\"sound\":\"default\",\"interruption-level\":\"active\",\"thread-id\":\"ahoy\"},\"s2a\":{\"v\":1,\"k\":\"notice\",\"reason\":\"done\",\"ts\":1733390000,\"d\":{\"t\":\"task-42\"}}}"
+        }
+      }
+    },
+    {
+      "name": "notice_waiting",
+      "handle_ref": "alert_production_k2",
+      "now": 1733390000,
+      "request_body": "{\"v\":1,\"handle\":\"h1.k2.sLGys7S1tre4ubq7gsEtf8nmRjafDt7LcfoIrvvaqbvRCcGGjTznCAVa6yP3wBHU-NdUEWlt4SseWcROXfxadfb__d-VycdZsD0YElobca-rKrGd5iO7PnMZHmluiW5tEVTHmcJVb1Gkwb6FPwjwc1OVA7If8IJrkPwPtZ8UU5KSpsZ-59TWhzBiyyEFE8yqZFHA0HeTkGYJ2myBm9wD\",\"kind\":\"notice\",\"reason\":\"waiting\",\"data\":{\"t\":\"task-42\"}}",
+      "expect": {
+        "status": 200,
+        "apns": {
+          "host": "api.push.apple.com",
+          "path": "/3/device/0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0",
+          "headers": {
+            "apns-push-type": "alert",
+            "apns-topic": "io.github.miunoo.ahoy",
+            "apns-priority": "10",
+            "apns-expiration": "1733390600"
+          },
+          "body": "{\"aps\":{\"alert\":{\"title-loc-key\":\"PUSH_TITLE\",\"loc-key\":\"PUSH_BODY_WAITING\"},\"sound\":\"default\",\"interruption-level\":\"time-sensitive\",\"thread-id\":\"ahoy\"},\"s2a\":{\"v\":1,\"k\":\"notice\",\"reason\":\"waiting\",\"ts\":1733390000,\"d\":{\"t\":\"task-42\"}}}"
+        }
+      }
+    },
+    {
+      "name": "notice_missed",
+      "handle_ref": "alert_production_k2",
+      "now": 1733390000,
+      "request_body": "{\"v\":1,\"handle\":\"h1.k2.sLGys7S1tre4ubq7gsEtf8nmRjafDt7LcfoIrvvaqbvRCcGGjTznCAVa6yP3wBHU-NdUEWlt4SseWcROXfxadfb__d-VycdZsD0YElobca-rKrGd5iO7PnMZHmluiW5tEVTHmcJVb1Gkwb6FPwjwc1OVA7If8IJrkPwPtZ8UU5KSpsZ-59TWhzBiyyEFE8yqZFHA0HeTkGYJ2myBm9wD\",\"kind\":\"notice\",\"reason\":\"missed\",\"collapse\":\"task-42\",\"ttl\":3600,\"data\":{\"t\":\"task-42\"}}",
+      "expect": {
+        "status": 200,
+        "apns": {
+          "host": "api.push.apple.com",
+          "path": "/3/device/0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0",
+          "headers": {
+            "apns-push-type": "alert",
+            "apns-topic": "io.github.miunoo.ahoy",
+            "apns-priority": "10",
+            "apns-expiration": "1733393600",
+            "apns-collapse-id": "task-42"
+          },
+          "body": "{\"aps\":{\"alert\":{\"title-loc-key\":\"PUSH_TITLE\",\"loc-key\":\"PUSH_BODY_MISSED\"},\"sound\":\"default\",\"interruption-level\":\"time-sensitive\",\"category\":\"REPORT\",\"thread-id\":\"ahoy\"},\"s2a\":{\"v\":1,\"k\":\"notice\",\"reason\":\"missed\",\"ts\":1733390000,\"d\":{\"t\":\"task-42\"}}}"
+        }
+      }
+    },
+    {
+      "name": "notice_test",
+      "handle_ref": "alert_sandbox_k1",
+      "now": 1733390000,
+      "request_body": "{\"v\":1,\"handle\":\"h1.k1.0NHS09TV1tfY2drbQZbR8C6txp7csKVeMl3ePRY0Ld41JFGbA2gqiqHQTI3zUY75i3BWQCshSC2eNwWK3MjycRwNo_0oKi1JaxQYeKfkoudo6v_he4wMbs_vrtEx85sXbQ2ustMZuABVswJKqaXH8TdL7TvhQWWJOdu9lZPpfEzE5pqGH-gy8KV348FIryBC_PaiJgy5vijedrghHAtR\",\"kind\":\"notice\",\"reason\":\"test\"}",
+      "expect": {
+        "status": 200,
+        "apns": {
+          "host": "api.sandbox.push.apple.com",
+          "path": "/3/device/0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0",
+          "headers": {
+            "apns-push-type": "alert",
+            "apns-topic": "io.github.miunoo.ahoy",
+            "apns-priority": "10",
+            "apns-expiration": "1733390600"
+          },
+          "body": "{\"aps\":{\"alert\":{\"title-loc-key\":\"PUSH_TITLE\",\"loc-key\":\"PUSH_BODY_TEST\"},\"sound\":\"default\",\"interruption-level\":\"active\",\"thread-id\":\"ahoy\"},\"s2a\":{\"v\":1,\"k\":\"notice\",\"reason\":\"test\",\"ts\":1733390000,\"d\":{}}}"
+        }
+      }
+    },
+    {
+      "name": "notice_to_voip_refused",
+      "handle_ref": "voip_production_k2",
+      "now": 1733390000,
+      "request_body": "{\"v\":1,\"handle\":\"h1.k2.oKGio6SlpqeoqaqrkaZzns-2wmEPLKr1CKpeoCQ7rj_uql0FtW8t2fSOEymehqxINPjn5qr5LtXHAXdA3f5kI93E8yDWhW11uayjA05Nec5fhiVm3Imh--FGHCdJjrchWwtnueyD6dWgTcgrH9wG8aBVTebzWqHRtW97rrtFqqJ564NV3Tcw3VvqA9mpLqpEjld6W8U4ylrrv-YGA1J6\",\"kind\":\"notice\",\"reason\":\"done\",\"data\":{\"t\":\"task-42\"}}",
+      "expect": {
+        "status": 409,
+        "code": "wrong_kind"
+      }
+    }
+  ],
+  "apns_mapping": [
+    {
+      "apns_status": 200,
+      "apns_reason": null,
+      "relay_status": 200,
+      "relay_code": null
+    },
+    {
+      "apns_status": 410,
+      "apns_reason": "Unregistered",
+      "relay_status": 410,
+      "relay_code": "unregistered"
+    },
+    {
+      "apns_status": 400,
+      "apns_reason": "BadDeviceToken",
+      "relay_status": 410,
+      "relay_code": "bad_token"
+    },
+    {
+      "apns_status": 400,
+      "apns_reason": "DeviceTokenNotForTopic",
+      "relay_status": 410,
+      "relay_code": "token_not_for_topic"
+    },
+    {
+      "apns_status": 400,
+      "apns_reason": "BadCollapseId",
+      "relay_status": 500,
+      "relay_code": "relay_bug"
+    },
+    {
+      "apns_status": 403,
+      "apns_reason": "InvalidProviderToken",
+      "relay_status": 502,
+      "relay_code": "relay_misconfigured"
+    },
+    {
+      "apns_status": 403,
+      "apns_reason": "ExpiredProviderToken",
+      "relay_status": 502,
+      "relay_code": "relay_misconfigured",
+      "note": "The relay first refreshes its provider token and retries once; this row is the result if the retry fails the same way."
+    },
+    {
+      "apns_status": 429,
+      "apns_reason": "TooManyRequests",
+      "relay_status": 429,
+      "relay_code": "rate_limited",
+      "retry_after": 60,
+      "scope": "token"
+    },
+    {
+      "apns_status": 429,
+      "apns_reason": "TooManyProviderTokenUpdates",
+      "relay_status": 503,
+      "relay_code": "apns_unavailable",
+      "retry_after": 60
+    },
+    {
+      "apns_status": 500,
+      "apns_reason": "InternalServerError",
+      "relay_status": 503,
+      "relay_code": "apns_unavailable",
+      "retry_after": 30
+    },
+    {
+      "apns_status": 503,
+      "apns_reason": "ServiceUnavailable",
+      "relay_status": 503,
+      "relay_code": "apns_unavailable",
+      "retry_after": 30
+    },
+    {
+      "apns_status": 413,
+      "apns_reason": "PayloadTooLarge",
+      "relay_status": 500,
+      "relay_code": "relay_bug"
+    },
+    {
+      "apns_status": null,
+      "apns_reason": "network error or timeout (5 s)",
+      "relay_status": 504,
+      "relay_code": "apns_timeout"
+    }
+  ]
+}

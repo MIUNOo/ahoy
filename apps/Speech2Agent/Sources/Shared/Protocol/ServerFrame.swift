@@ -82,6 +82,10 @@ enum ServerFrame: Equatable {
     /// 建会话时目录没过校验（2026-11-28）：`error` 带 `code`（`workdir_not_allowed` 等）和
     /// `project_id` / `can_request`。单拆一个 case：它驱动选择器和「申请」按钮，不是红横幅。
     case projectError(ProjectError)
+    /// 真推送登记的状态（2026-12-05）：答 `push_register`，以及连上时这台设备的记录不可用时发一次。
+    case pushState(PushState)
+    /// 答 C→S `push_test`。
+    case pushTest(PushTestResult)
     case unknown(type: String)
 
     /// 鉴权失败那帧 error 的 `code`。和服务端 `ws_server.ERROR_CODE_UNAUTHORIZED` 一字不差。
@@ -203,6 +207,10 @@ enum ServerFrame: Equatable {
             return .projects(ProjectList(json: root))
         case "project_access":
             return .projectAccess(ProjectAccess(json: root))
+        case "push_state":
+            return .pushState(PushState(json: root))
+        case "push_test":
+            return .pushTest(PushTestResult(json: root))
         case "error":
             if str("code") == unauthorizedCode {
                 return .unauthorized(message: str("message"))
@@ -258,6 +266,8 @@ extension ServerFrame {
         case .projectAccess: return "project_access"
         case .projectError: return "project_error"
         case .language: return "language"
+        case .pushState: return "push_state"
+        case .pushTest: return "push_test"
         case .unknown(let type): return "unknown(\(type))"
         }
     }

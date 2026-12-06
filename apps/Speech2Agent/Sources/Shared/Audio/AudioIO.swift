@@ -976,6 +976,13 @@ final class AudioIO: @unchecked Sendable {
     /// 占用输出：别的 App 的音乐会被打断 / 蓝牙耳机会被占住。要后台回拨不被回收就得付这个价。
     func setKeepAlive(_ on: Bool) {
         #if os(iOS)
+        // 上架包里没有值班（2026-12-03，`BuildFlavor`）：静音循环一次都不许挂。这是最后一道闸——
+        // 设置读出来本来就是关（`AppSettings.onDuty`），`RootView` 也就不会来要。整个 return 掉
+        // （关也不用做：从来没开过），Release 优化时下面这段连同静音节点那几个方法一起被删掉。
+        guard DutyAvailability.isOffered(isStore: BuildFlavor.isStore) else {
+            if on { AppLog.warn("上架包里没有值班，不挂静音保活") }
+            return
+        }
         queue.async { [self] in
             let already = keepingAlive.withLock { $0 }
             guard already != on else { return }
@@ -2320,7 +2327,9 @@ final class AudioIO: @unchecked Sendable {
     /// 是假的，退后台照样被回收。
     private func restoreKeepAlive() {
         #if os(iOS)
-        guard keepingAlive.withLock({ $0 }), let rig, rig.engine.isRunning,
+        // 上架包里没有值班（`setKeepAlive` 那道闸），这里也直接不走，静音那段代码就进不了上架包。
+        guard DutyAvailability.isOffered(isStore: BuildFlavor.isStore),
+              keepingAlive.withLock({ $0 }), let rig, rig.engine.isRunning,
               !rig.keepAlivePlayer.isPlaying
         else { return }
         scheduleSilence()
@@ -3768,7 +3777,9 @@ final class AudioIO: @unchecked Sendable {
         // 清一下不碰引擎。
         let held = mainPrimer.withLock { $0.discardPending() }
         if held > 0 { AppLog.info("打断播放：扔掉抖动缓冲里攒着没放的 \(held) 字节") }
-        if inCall { return }
+        // 主 rig 不碰的前提是「会话在 CallKit 手里」。没有 CallKit 的 App 内通话（中国大陆店面，
+        // 2026-12-03）里，回话就是主 rig 在放，打断 / 挂断时它也得当场闭嘴。
+        if inCall, callKitOwnsMirror.withLock({ $0 }) { return }
         guard let rig, rig.engine.isRunning else {
             requestRepair(reason: "要打断播放但引擎停着")
             return

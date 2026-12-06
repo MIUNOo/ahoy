@@ -22,7 +22,9 @@ enum ClientFrame: Equatable {
     /// 网关认就回 `tts_mode {mode: "client"}`，App 收到才自己合成；老网关不认，照旧推音频。
     /// `lang`（2026-11-28）：`"zh"` / `"en"`，这条连接说哪门语言。带了网关才回 `language`；
     /// 老网关不认这个字段，照旧说中文（界面字照样跟着系统走）。
-    case hello(token: String?, deviceToken: String?, openReport: String? = nil, platform: String? = nil, asr: String? = nil, tts: String? = nil, lang: String? = nil)
+    /// `deviceID` / `presence`（2026-12-05 真推送）：每次安装一个的设备 id（`DeviceIdentity`）和
+    /// 前后台 / 保活状态。不给就不带（帧和以前一字不差）；老网关不认 hello 里多出来的键，带了也安全。
+    case hello(token: String?, deviceToken: String?, openReport: String? = nil, platform: String? = nil, asr: String? = nil, tts: String? = nil, lang: String? = nil, deviceID: String? = nil, presence: PushPresence? = nil)
     /// 按住说话按下。服务端据此打断当前播报。
     case talkStart
     /// 松开。服务端把攒着的尾巴补一帧再判端点。
@@ -122,6 +124,18 @@ enum ClientFrame: Equatable {
     case imageFetch(sessionID: String, imageID: String, variant: ImageVariant)
     /// 换这条连接的语言（2026-11-28）：`zh` / `en`。网关回 `language`。只在网关报过 `lang_en` 时发。
     case setLanguage(lang: String)
+    // ── 真推送（2026-12-05，设计 §1.3）：下面五种只在网关报了 `push_v1` 时发（`PushCapability`）。
+    /// App 在不在前台、会不会一直活着。场景变化、`keep` 变化时发。
+    case presence(PushPresence)
+    /// 把中继给的 handle 交给网关（每次连上都发，幂等）。网关回 `push_state`。
+    case pushRegister(PushRegistration)
+    /// 撤销这台设备在网关上的推送登记（关了回拨 / 解除配对）。
+    case pushUnregister
+    /// 「这通铃我在响」：收到 WS `report` 时的回执，或被推送叫醒连上来之后报到。
+    /// 这一轮已经结束了网关回 `report_taken {reason: "stale"}`。
+    case ringing(taskID: String, ringID: String)
+    /// 设置页「发一条试试」。网关回 `push_test`。
+    case pushTest(what: PushTestWhat)
     case bye
 
     /// 日志里认得出是哪一种帧。**不带任何字段值**——token 和工作目录都在
@@ -144,7 +158,7 @@ enum ClientFrame: Equatable {
 
     var payload: [String: JSONValue] {
         switch self {
-        case .hello(let token, let deviceToken, let openReport, let platform, let asr, let tts, let lang):
+        case .hello(let token, let deviceToken, let openReport, let platform, let asr, let tts, let lang, let deviceID, let presence):
             var fields: [String: JSONValue] = ["type": .string("hello")]
             if let token, !token.isEmpty { fields["token"] = .string(token) }
             if let deviceToken, !deviceToken.isEmpty {
@@ -157,6 +171,8 @@ enum ClientFrame: Equatable {
             if let asr, !asr.isEmpty { fields["asr"] = .string(asr) }
             if let tts, !tts.isEmpty { fields["tts"] = .string(tts) }
             if let lang, !lang.isEmpty { fields["lang"] = .string(lang) }
+            if let deviceID, !deviceID.isEmpty { fields["device_id"] = .string(deviceID) }
+            if let presence { fields["presence"] = .object(presence.json) }
             return fields
         case .talkStart:
             return ["type": .string("talk_start")]
@@ -286,6 +302,16 @@ enum ClientFrame: Equatable {
             ]
         case .setLanguage(let lang):
             return ["type": .string("set_language"), "lang": .string(lang)]
+        case .presence(let presence):
+            return presence.json.merging(["type": .string("presence")]) { _, new in new }
+        case .pushRegister(let registration):
+            return registration.json
+        case .pushUnregister:
+            return ["type": .string("push_unregister")]
+        case .ringing(let taskID, let ringID):
+            return ["type": .string("ringing"), "task_id": .string(taskID), "ring_id": .string(ringID)]
+        case .pushTest(let what):
+            return ["type": .string("push_test"), "what": .string(what.rawValue)]
         case .bye:
             return ["type": .string("bye")]
         }

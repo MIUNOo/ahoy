@@ -115,8 +115,17 @@ final class AppSettings: ObservableObject {
     /// 回拨只剩 Bark 通知那条路（点开通知再接）。要锁屏直接响铃就自己打开。
     ///
     /// macOS 上这个开关没有意义（那边没有后台限制），设置页里也不显示。
+    ///
+    /// **上架包里恒为假**（2026-12-03，`BuildFlavor` / `DutyAvailability`）：设置页不显示这个开关，
+    /// 读出来一律是关，谁想把它改成开都会被拨回去——从自己编的包升级上来、值班开着的人也一样。
     @Published var onDuty: Bool {
-        didSet { defaults.set(onDuty, forKey: Key.onDuty) }
+        didSet {
+            if onDuty, !DutyAvailability.isOffered(isStore: BuildFlavor.isStore) {
+                onDuty = false
+                return
+            }
+            defaults.set(onDuty, forKey: Key.onDuty)
+        }
     }
 
     /// 回拨来电接听、汇报念完之后**不挂断**，直接转成持续通话（2026-09-28）。
@@ -267,7 +276,11 @@ final class AppSettings: ObservableObject {
         token = defaults.string(forKey: Key.token) ?? ""
         configured = defaults.bool(forKey: Key.configured)
         // 没写过的键默认关（空闲不占音频）。以前默认开：老用户没动过这个开关的，升级后就变成关。
-        onDuty = defaults.object(forKey: Key.onDuty) as? Bool ?? false
+        // 上架包：不管存的是什么一律关（`DutyAvailability.effective`），存的值也改成关。
+        onDuty = DutyAvailability.effective(
+            stored: defaults.object(forKey: Key.onDuty) as? Bool, isStore: BuildFlavor.isStore
+        )
+        if BuildFlavor.isStore, defaults.bool(forKey: Key.onDuty) { defaults.set(false, forKey: Key.onDuty) }
         repoRoot = defaults.string(forKey: Key.repoRoot) ?? Self.defaultRepoRoot
         showDiagnostics = defaults.object(forKey: Key.showDiagnostics) as? Bool ?? Self.diagnosticsDefault
         irohID = defaults.string(forKey: Key.irohID) ?? ""

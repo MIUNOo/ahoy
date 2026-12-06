@@ -13,6 +13,9 @@
                           （延迟、超时、节流）；发给 Mac 的只有差值（毫秒延迟）。
     文件时间戳    C617.1  App 容器里的文件：合成短句缓存按修改时间淘汰、日志文件看大小轮转；
                           iroh 静态库（Rust std）引用了 fstat。
+  2026-12-03 对过 Apple 当前文档（NSPrivacyAccessedAPIType 的取值和理由码），三条的键名和理由码都对。
+  StoreKit 的 Storefront（按店面决定用不用 CallKit）不在必须声明理由的 API 里；读到的国家码
+  只存在本机 UserDefaults（照旧 CA92.1），不发出去，也不算收集数据。
   改这里之前先对一遍 Apple 当前的理由码文档。
 -->
 <plist version="1.0">

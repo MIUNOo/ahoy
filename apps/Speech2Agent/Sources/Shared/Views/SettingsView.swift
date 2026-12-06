@@ -38,10 +38,22 @@ struct SettingsView: View {
             connectionSection
             languageSection
             #if os(iOS)
-            Section {
-                Toggle("值班：退到后台也保持连接，能接回拨", isOn: $settings.onDuty)
-            } footer: {
-                Text("默认关。开着的话锁屏、切到别的 App 也能响铃接回拨，代价是退到后台期间一直占着扬声器（循环播静音）：会打断别的 App 的音乐、蓝牙耳机会被占住，也更耗电。关掉后 App 平时不占扬声器和麦克风，退后台不久会被系统冻住，回拨靠 Bark 通知兜底，点开通知再接。")
+            // 值班只在自己编的包里有（2026-12-03，`BuildFlavor`）：上架包里不显示开关，
+            // 换成一句「后台时汇报怎么到」。
+            if DutyAvailability.isOffered(isStore: BuildFlavor.isStore) {
+                Section {
+                    Toggle("值班：退到后台也保持连接，能接回拨", isOn: $settings.onDuty)
+                } footer: {
+                    Text("默认关。开着的话锁屏、切到别的 App 也能响铃接回拨，代价是退到后台期间一直占着扬声器（循环播静音）：会打断别的 App 的音乐、蓝牙耳机会被占住，也更耗电。关掉后 App 平时不占扬声器和麦克风，退后台不久会被系统冻住，回拨靠 Bark 通知兜底，点开通知再接。")
+                }
+            } else {
+                Section {
+                    Text("App 在后台时会被系统暂停。汇报会在你打开 App 时送到；如果配了通知（Bark），会先收到一条通知，点开就能听。")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                } header: {
+                    Text("回拨")
+                }
             }
             // 识别在哪做（2026-10-20）：手机本机（iOS 26 的系统识别，默认）/ 火山（Mac）。
             Section {
@@ -76,7 +88,13 @@ struct SettingsView: View {
             } header: {
                 Text("通话")
             } footer: {
-                Text("念完不挂断：接了回拨、汇报念完之后电话不挂，可以直接说话回应或派新活，想结束自己挂；关掉则念完 2 秒自动挂断。没人说话、agent 也没在干活才算没动静——静音不花钱，自动挂断是防忘挂、省电。")
+                VStack(alignment: .leading, spacing: Theme.Space.xs) {
+                    Text("念完不挂断：接了回拨、汇报念完之后电话不挂，可以直接说话回应或派新活，想结束自己挂；关掉则念完 2 秒自动挂断。没人说话、agent 也没在干活才算没动静——静音不花钱，自动挂断是防忘挂、省电。")
+                    // 中国大陆店面不用 CallKit（2026-12-03，`CallKitRegion`）。
+                    if !model.callKitEnabled {
+                        Text("在你所在的地区，Ahoy 不使用 iPhone 的系统通话界面：回拨在 App 里响铃并发通知，接听后直接播报；通话在 App 里进行。")
+                    }
+                }
             }
             #if DEBUG
             debugSection

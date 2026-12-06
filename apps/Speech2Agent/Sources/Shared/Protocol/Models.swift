@@ -182,6 +182,9 @@ struct IncomingReport: Identifiable, Equatable, Sendable {
     var taskID: String
     var text: String
     var kind: String
+    /// 这一轮响铃的 id（2026-12-05 真推送）：同一轮的 WS 铃和推送铃共用它，CallKit 的 UUID 由它算
+    /// （`RingID.callUUID`），App 拿它去重。只有报了 `hello.device_id` 的连接、新网关才带；nil = 老样子。
+    var ringID: String?
 
     var id: String { taskID }
 
@@ -190,13 +193,16 @@ struct IncomingReport: Identifiable, Equatable, Sendable {
         taskID = json["task_id"]?.stringValue ?? ""
         text = json["text"]?.stringValue ?? ""
         kind = json["kind"]?.stringValue ?? "done"
+        let ring = json["ring_id"]?.stringValue
+        ringID = ring.flatMap { RingID.isPlausible($0) ? $0 : nil }
     }
 
-    init(sessionID: String, taskID: String, text: String, kind: String) {
+    init(sessionID: String, taskID: String, text: String, kind: String, ringID: String? = nil) {
         self.sessionID = sessionID
         self.taskID = taskID
         self.text = text
         self.kind = kind
+        self.ringID = ringID
     }
 
     /// 在等你拍板，而不是干完了。标题、CallKit 来电名都看它。

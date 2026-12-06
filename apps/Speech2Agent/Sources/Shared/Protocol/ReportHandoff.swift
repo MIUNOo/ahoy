@@ -78,7 +78,26 @@ struct ReportHandoff: Equatable {
         }
     }
 
+    /// 这通"电话"是怎么来的（2026-12-05 真推送）。被推送叫醒的进程接听时，连 Mac 要从头拨
+    /// （iroh 打洞要几秒），所以多等一会儿再判「没出声」。
+    enum Origin: Equatable, Sendable {
+        /// WS 上来的 `report`（连接本来就开着），或者老的通知 / URL scheme 冷启动。
+        case ws
+        /// VoIP / alert 推送叫醒的。
+        case push
+
+        /// 接听后等服务端第一声的秒数（设计 §3.4：WS 20 秒，推送 30 秒）。
+        var voiceTimeoutSeconds: Int {
+            switch self {
+            case .ws: return 20
+            case .push: return 30
+            }
+        }
+    }
+
     private(set) var step: Step = .idle
+    /// 当前（或上一通）"电话"的来路。`accept` 时定下。
+    private(set) var origin: Origin = .ws
 
     /// 此刻正在走这条路的 task。`nil` = 没有。
     var taskID: String? {
@@ -98,8 +117,9 @@ struct ReportHandoff: Equatable {
     ///
     /// 覆盖式赋值：上一条还挂着就直接被这一条顶掉——同一时刻只有一通"电话"，
     /// 留着上一条只会让超时定时器去收一通已经不存在的通话。
-    mutating func accept(taskID: String, connectionOpen: Bool) -> AcceptPlan {
+    mutating func accept(taskID: String, connectionOpen: Bool, origin: Origin = .ws) -> AcceptPlan {
         step = .waitingForVoice(taskID: taskID)
+        self.origin = origin
         return connectionOpen ? .sendNow(taskID: taskID) : .reconnectAndCarry(taskID: taskID)
     }
 

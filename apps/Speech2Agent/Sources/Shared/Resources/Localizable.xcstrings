@@ -41,6 +41,16 @@
         }
       }
     },
+    "App 在后台时会被系统暂停。汇报会在你打开 App 时送到；如果配了通知（Bark），会先收到一条通知，点开就能听。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iOS pauses the app while it's in the background. Reports arrive when you open the app; if notifications (Bark) are set up, you get a notification first — tap it to listen."
+          }
+        }
+      }
+    },
     "Mac 上设的连接口令，没设就留空" : {
       "localizations" : {
         "en" : {
@@ -77,6 +87,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "The gateway was still running after turning it off. Try the switch again; if it still fails, check the log."
+          }
+        }
+      }
+    },
+    "回拨" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Callbacks"
+          }
+        }
+      }
+    },
+    "在你所在的地区，Ahoy 不使用 iPhone 的系统通话界面：回拨在 App 里响铃并发通知，接听后直接播报；通话在 App 里进行。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "In your region, Ahoy doesn't use the iPhone's system call screen: callbacks ring inside the app and as a notification, and the report plays when you answer; calls take place inside the app."
           }
         }
       }
@@ -299,6 +329,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Cloud speech isn't set up on this Mac, so the gateway can't listen or speak. Text still shows as usual."
+          }
+        }
+      }
+    },
+    "这里不能用系统通话界面" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The system call screen isn't available here"
           }
         }
       }

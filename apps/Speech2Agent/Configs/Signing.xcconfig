@@ -1,8 +1,19 @@
-// 进仓库。两件事：
+// 进仓库。三件事：
 // 1. 给 iPhone App 的 bundle id 一个默认值。bundle id 在所有 Apple 开发团队之间唯一，
 //    默认这个注册在维护者名下；别人自己编真机版时，在 Local.xcconfig 里写一行
 //    AHOY_IOS_BUNDLE_ID = com.yourname.ahoy.ios 盖掉它，不用改 project.yml。
-// 2. 可选地引入本机的 Local.xcconfig（不进仓库）。必须放在默认值后面，后写的才盖得住。
+// 2. 真推送开关和中继地址的默认值（关、空），见下面。
+// 3. 可选地引入本机的 Local.xcconfig（不进仓库）。必须放在默认值后面，后写的才盖得住。
 //    `#include?` 带问号 = 文件不存在就当没这行，新 clone 下来照样能编模拟器。
 AHOY_IOS_BUNDLE_ID = io.github.miunoo.ahoy
+
+// 真推送（APNs / PushKit 经中继，2026-12-05，见 docs/2026-12-05-真推送设计.md §3.9）：默认关。
+// 关着时包里没有 aps-environment entitlement、不引用任何 entitlements 文件——免费 Apple ID
+// （或者没有 Team）照样能签能跑，和以前一模一样。付费账号自己编的、出上架包的才打开：
+// 在 Local.xcconfig 里写 AHOY_PUSH = YES 和自己的中继地址（写法见 Local.xcconfig.example）。
+// 必须写在这里、不能写进 project.yml：target 设置会盖掉 xcconfig，Local.xcconfig 就改不动了。
+AHOY_PUSH = NO
+// 中继地址，进 Info.plist 的 AhoyPushRelayURL。xcconfig 里 `//` 是注释开头，写地址要拆成
+// https:/$()/relay.example.com（`$()` 展开成空）。空 = 没有中继，推送不登记。
+AHOY_PUSH_RELAY_URL =
 #include? "Local.xcconfig"

@@ -200,6 +200,9 @@ targets:
         # （iOS 17 起 IP 字面量默认被拦，就靠这个键放行，见 Apple 该键的文档）。
         # 2026-12-03（TestFlight）：权限文案改成审核员和用户都看得懂的话，不提「网关」「配对码」「Tailscale」。
         NSLocalNetworkUsageDescription: Ahoy 通过局域网（比如同一个 Wi-Fi）连接你自己的 Mac。
+        # 真推送的中继地址（2026-12-05）：来自构建设置 AHOY_PUSH_RELAY_URL（默认空，见
+        # Configs/Signing.xcconfig），App 经 `PushRelayConfig.url(fromInfo:)` 读。空 = 不登记推送。
+        AhoyPushRelayURL: "$(AHOY_PUSH_RELAY_URL)"
         CFBundleURLTypes:
           - CFBundleURLName: com.speech2agent.report
             CFBundleURLSchemes:
@@ -208,6 +211,8 @@ targets:
         # `audio` 后台模式 + 一个活着的音频会话 = 进程不死、WS 不断，锁屏
         # 那声铃才响得出来。上不了 App Store 审核的 hack，自装 App 无审核。
         # 耗电挂在「值班开关」后面，见 AppSettings.onDuty。
+        # 2026-12-03：上架包（AHOY_STORE_BUILD=YES）里没有值班、不会循环播静音；`audio` 仍然
+        # 要留着——后台把汇报念出来、持续通话退到后台不断，靠的都是它。
         #
         # `voip` 是 M7 补的，**不是可有可无的一条**：少了它 CallKit 整条路
         # 从头到尾一次都没响过。真机和模拟器上打出来的都是同一句——
@@ -222,9 +227,10 @@ targets:
         # 而 `reportNewIncomingCall` 的 completion 压根不回调——既不成功也不报错，
         # 安静得像没这回事。锁屏全屏来电因此从来没出现过，一直是系统通知在顶着。
         #
-        # 只加 Info.plist 这一条键就够，不需要任何 entitlement/付费账号；我们也
-        # 没注册 PushKit，所以不受 iOS 13 那条「收了 VoIP 推送就必须报来电」的
-        # 约束。补上之后同一台模拟器打出来的是 `Created CXXPCCallSource …
+        # 只加 Info.plist 这一条键就够，不需要任何 entitlement/付费账号。默认的包（AHOY_PUSH = NO）
+        # 不注册 PushKit，所以不受 iOS 13 那条「收了 VoIP 推送就必须报来电」的约束；开了真推送的包
+        # （AHOY_PUSH = YES，2026-12-05）注册 PushKit，每条 VoIP 推送都报来电（`VoipPushDecision`）。
+        # 补上之后同一台模拟器打出来的是 `Created CXXPCCallSource …
         # hasVoIPBackgroundMode: 1`，三次响铃三次「CallKit 已报来电」，一次复位
         # 都没有。
         #
@@ -258,6 +264,30 @@ targets:
         # 模拟器编译不需要签名（CODE_SIGNING_ALLOWED 对模拟器默认为 NO），
         # 所以没有 Local.xcconfig 时 generic/platform=iOS Simulator 照样能过。
         CODE_SIGN_STYLE: Automatic
+        # 上架包 / 自己编的包（2026-12-03，TestFlight）：默认 NO = 自己编的包，什么都不少。
+        # 出上架包时由 `scripts/release-ios.sh` 在 xcodebuild 命令行上传 `AHOY_STORE_BUILD=YES`
+        # （命令行的值优先级最高），不要改这里。YES 时 Swift 多一个编译条件 STORE_BUILD，
+        # 代码里只经 `BuildFlavor.isStore` 读它（`Sources/Shared/Protocol/BuildFlavor.swift`）。
+        # 上架包里没有「值班」（退后台循环播静音保活——审核会拒）。
+        #
+        # 为什么绕一道 AHOY_STORE_FLAG_YES / _NO：命令行直接传 SWIFT_ACTIVE_COMPILATION_CONDITIONS
+        # 会把 Debug 的 DEBUG 冲掉（也会盖到 SwiftPM 依赖上）。这里用 `$(inherited)` 接住
+        # 工程级的值（Debug = DEBUG，Release = 空），再按开关拼上 STORE_BUILD 或什么都不拼。
+        AHOY_STORE_BUILD: NO
+        AHOY_STORE_FLAG_YES: STORE_BUILD
+        AHOY_STORE_FLAG_NO: ""
+        #
+        # 真推送（2026-12-05，docs/2026-12-05-真推送设计.md §3.9）：开关 AHOY_PUSH 的默认值（NO）在
+        # Configs/Signing.xcconfig，**不写在这里**——target 设置会盖掉 xcconfig，Local.xcconfig 就改不动了。
+        # YES 时 CODE_SIGN_ENTITLEMENTS 指向 Configs/AhoyPush.entitlements（aps-environment +
+        # time-sensitive），Swift 多一个编译条件 PUSH_ENABLED（只经 `BuildFlavor.hasPush` 读）；NO 时
+        # 两样都是空的，免费账号照样能签。不用 XcodeGen 的 `entitlements:` 键：它无条件写 CODE_SIGN_ENTITLEMENTS。
+        AHOY_ENTITLEMENTS_YES: Configs/AhoyPush.entitlements
+        AHOY_ENTITLEMENTS_NO: ""
+        CODE_SIGN_ENTITLEMENTS: $(AHOY_ENTITLEMENTS_$(AHOY_PUSH))
+        AHOY_PUSH_FLAG_YES: PUSH_ENABLED
+        AHOY_PUSH_FLAG_NO: ""
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) $(AHOY_STORE_FLAG_$(AHOY_STORE_BUILD)) $(AHOY_PUSH_FLAG_$(AHOY_PUSH))"
 
   # ── 单元测试：只测协议编解码 ───────────────────────────
   Speech2AgentTests:
@@ -282,6 +312,10 @@ targets:
       - path: Sources/Shared/Net/AudioBackpressure.swift
       # 换 bundle id 后搬老设置（2026-11-28）：只 import Foundation。
       - path: Sources/Shared/Support/LegacyDefaultsMigration.swift
+      # 推送中继的测试向量（2026-12-05）：按引用收进测试 bundle 当资源，`PushTests` 拿它核对负载解析和
+      # 配对指纹 `g`，和中继 / 网关用的是同一份（`relay/scripts/gen-vectors.ts` 生成）。
+      - path: ../../relay/testvectors/v1.json
+        buildPhase: resources
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: io.github.miunoo.ahoy.tests

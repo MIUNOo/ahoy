@@ -31,6 +31,13 @@ Team ID 在 Xcode → Settings → Accounts 里看。**不要**在 Xcode 的 Sig
 （已在 `.gitignore`）；`xcshareddata/xcschemes/*.xcscheme` 也别顺手提交本机改动。
 模拟器和 Mac 编译不需要这一步。免费 Apple ID 的真机签名 **7 天过期**，到期在 Xcode 里再 Run 一次。
 
+**真推送（开发中，默认关）**：两个构建设置，默认值在 `Configs/Signing.xcconfig`，本机在 `Local.xcconfig` 里改
+（写法见 `Local.xcconfig.example`）。`AHOY_PUSH = YES` 时 iOS target 用 `Configs/AhoyPush.entitlements`
+（`aps-environment` + 时效性通知）签名、Swift 多一个编译条件 `PUSH_ENABLED`（只经 `BuildFlavor.hasPush` 读）；
+`AHOY_PUSH_RELAY_URL` 进 Info.plist 的 `AhoyPushRelayURL`（xcconfig 里写成 `https:/$()/host`，`//` 是注释）。
+要付费账号、App ID 开了推送；免费账号保持默认 `NO`，签名和以前一样。出上架包时 `scripts/release-ios.sh`
+自动带 `AHOY_PUSH=YES`，中继地址为空就拒绝。设计见 `docs/2026-12-05-真推送设计.md`。
+
 **Mac target 不开沙盒、不开 Hardened Runtime**：控制台要用 `Process()` 跑
 `scripts/gatewayctl.sh`、Tailscale CLI 和读 `.env`。将来为上架改这两项之前，先把这三件事
 换成沙盒里能做的办法。
@@ -75,6 +82,7 @@ Mac：`open <产物>/Ahoy.app --args -autoOpenSession <会话id>`；模拟器：
 | `-fakeCaptureRestartFails YES` | 第一次之后再起兜底采集一律失败 |
 | `-autoAcceptReport <task_id>` | 收到这条 report 自动接听（模拟器上 URL scheme 会被确认框挡住、CallKit UI 起不来） |
 | `-forceCallKitDegrade YES` | 强制走「通话内播放失败 → 结束通话 → 普通播放从头重放」那条降级路 |
+| `-simulateStorefront CHN` | 假装 App Store 店面是 CHN（中国大陆）：不建 CallKit，回拨只走通知 + App 内横幅，通话在 App 里打。传 `USA` 等则假装别的店面。不传 = 按 StoreKit 的真实店面 |
 | `-autoExpandDiffs all\|<文件名>\|summary` | transcript 里的改动行 / 「本次改动」默认展开 |
 | `-autoOpenDiff first\|<文件名>\|<diff_id>` | 进会话后自动打开那份 diff 的全屏页 |
 

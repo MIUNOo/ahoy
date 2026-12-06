@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  真推送（2026-12-05，docs/2026-12-05-真推送设计.md §3.9）。只在构建设置 AHOY_PUSH = YES 时被
+  CODE_SIGN_ENTITLEMENTS 引用（见 project.yml）；默认的包不带任何 entitlements 文件。
+
+  aps-environment：APNs（PushKit 的 VoIP 推送也靠它）。写 development；用发布描述文件导出
+  （App Store Connect / TestFlight）时 Xcode 按描述文件换成 production。手机在运行时读
+  embedded.mobileprovision 判断用哪套（ApsEnvironment.detect），不看这里。
+  time-sensitive：「等你批准」「未接」这类通知用 interruption-level time-sensitive，要这条 entitlement。
+  CallKit 不需要 entitlement；PushKit 另外只要 Info.plist 里 UIBackgroundModes 有 voip（已有）。
+-->
+<plist version="1.0">
+<dict>
+	<key>aps-environment</key>
+	<string>development</string>
+	<key>com.apple.developer.usernotifications.time-sensitive</key>
+	<true/>
+</dict>
+</plist>

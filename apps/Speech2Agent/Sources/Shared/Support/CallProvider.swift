@@ -25,6 +25,12 @@ import Foundation
 ///
 /// **锁屏全屏来电 UI 仍未在 iPhone 上验过**：模拟器起不来那套 UI（报成功之后
 /// 一秒多就被 SpringBoard 自己挂断了），坑记在 `project.yml`。
+///
+/// **可以整个关掉**（2026-12-03）：App Store 中国大陆店面不许用 CallKit（`CallKitRegion`）。
+/// `CXProvider` / `CXCallController` 因此不在 `init` 里建，`setEnabled(true)` 才建；关着时
+/// 一个都不存在，`report` / `startOutgoing` 什么都不做、返回假，`AppModel` 改走 App 内那条路
+/// （通知 + 横幅 + 普通播放；App 内通话）。开着时中途被关：手上的通话照常打完，没有通话了
+/// 才把 provider `invalidate()` 掉。
 @MainActor
 final class CallProvider: NSObject, ObservableObject {
     /// 用户按了接听 —— 等同 `report_accept`。
@@ -60,10 +66,13 @@ final class CallProvider: NSObject, ObservableObject {
     /// 我们请求的静音 action 还没回来的那几个（认回声用）。只在主线程读写。
     private var muteEchoes = MuteEchoFilter()
 
-    private let provider: CXProvider
+    /// 只在 CallKit 开着（`isEnabled`）时存在。
+    private var provider: CXProvider?
     /// 发起外呼、请求挂断都要经过它（CallKit 的规矩：App 自己发起的动作走
-    /// controller，系统回头再调 provider 的 perform）。
-    private let controller = CXCallController()
+    /// controller，系统回头再调 provider 的 perform）。和 `provider` 同生同死。
+    private var controller: CXCallController?
+    /// 此刻能不能用 CallKit 开**新**的通话（`setEnabled`）。默认关：`AppModel` 一起来就按地区判断设一次。
+    private(set) var isEnabled = false
     /// 此刻那通**持续通话**的 UUID。外呼出来的、以及接听回拨后转过来的，
     /// 都记在这里；nil = 不在持续通话里。
     private(set) var continuousCall: UUID?
@@ -72,6 +81,24 @@ final class CallProvider: NSObject, ObservableObject {
     private var tasksByCall: [UUID: String] = [:]
 
     override init() {
+        super.init()
+    }
+
+    /// 开关 CallKit（`CallKitRegionGate` 的判断）。幂等。
+    func setEnabled(_ on: Bool, why: String) {
+        guard on != isEnabled else { return }
+        isEnabled = on
+        if on {
+            AppLog.info("CallKit 开：\(why)")
+            makeProviderIfNeeded()
+        } else {
+            AppLog.info("CallKit 关：\(why)。之后回拨走通知和 App 内横幅，通话在 App 里打")
+            retireProviderIfIdle()
+        }
+    }
+
+    private func makeProviderIfNeeded() {
+        guard provider == nil else { return }
         let config = CXProviderConfiguration()
         config.supportsVideo = false
         config.maximumCallsPerCallGroup = 1
@@ -80,8 +107,9 @@ final class CallProvider: NSObject, ObservableObject {
         config.supportedHandleTypes = [.generic]
         // 「打给 Mac」这种电话不该进系统通话记录，点一下又拨出去一次。
         config.includesCallsInRecents = false
-        provider = CXProvider(configuration: config)
-        super.init()
+        let provider = CXProvider(configuration: config)
+        self.provider = provider
+        controller = CXCallController()
         // `queue: nil` = CallKit 在**主队列**上回调（CXProvider.h 写死的语义）。
         // 下面那几个 delegate 方法因此用 `MainThread.run` 而不是 `Task { @MainActor }`：
         // 前者在主线程上是同步跑完的，`action.fulfill()` 就落在系统给的那一轮里；
@@ -90,8 +118,26 @@ final class CallProvider: NSObject, ObservableObject {
         provider.setDelegate(self, queue: nil)
     }
 
+    /// 关掉之后、手上也没有通话了：把 provider 撤掉（`invalidate` 会结束它名下所有通话，
+    /// 所以一定等空了再撤）。开着时什么都不做。
+    private func retireProviderIfIdle() {
+        guard !isEnabled, let provider, callsByTask.isEmpty, continuousCall == nil else { return }
+        provider.invalidate()
+        self.provider = nil
+        controller = nil
+        AppLog.info("CallKit 已撤掉（关着、手上没有通话）")
+    }
+
     /// 响铃。`title` 是会话标题——锁屏上要看得出这通电话是哪件事。
-    func report(_ report: IncomingReport, title: String) {
+    ///
+    /// 返回假 = CallKit 关着，什么都没报（调用方要在**调之前**就看 `isEnabled`：
+    /// 报来电前的 `AudioIO.prepareForCallKitCall()` 只能在真的要报时才做）。
+    @discardableResult
+    func report(_ report: IncomingReport, title: String) -> Bool {
+        guard isEnabled, let provider else {
+            AppLog.info("CallKit 关着，不报来电 \(report.taskID)（通知和 App 内横幅照常）")
+            return false
+        }
         let uuid = UUID()
         callsByTask[report.taskID] = uuid
         tasksByCall[uuid] = report.taskID
@@ -119,6 +165,7 @@ final class CallProvider: NSObject, ObservableObject {
                 }
             }
         }
+        return true
     }
 
     /// 别人接走了 / 超时 / 念完了 —— 把这通"电话"结束掉。
@@ -135,7 +182,7 @@ final class CallProvider: NSObject, ObservableObject {
     func end(taskID: String, why: String, reason: CXCallEndedReason = .remoteEnded) {
         guard let uuid = callsByTask[taskID] else { return }
         AppLog.info("主动结束来电 \(taskID)：\(why)")
-        provider.reportCall(with: uuid, endedAt: nil, reason: reason)
+        provider?.reportCall(with: uuid, endedAt: nil, reason: reason)
         forget(taskID: taskID)
         // 这通回拨已经被定成「念完转持续通话」了：它一挂，持续通话也就没了。
         if continuousCall == uuid { finishContinuous(uuid: uuid, why: why) }
@@ -149,6 +196,12 @@ final class CallProvider: NSObject, ObservableObject {
     /// 「打给 Mac」：发起一通 CallKit 外呼。之后锁屏、贴耳、AirPods、切 App 都不断，
     /// 系统状态栏有绿色通话标记。
     func startOutgoing(title: String) {
+        guard isEnabled, let controller else {
+            // `AppModel.placeOutgoingCall` 看见 CallKit 关着就不会走到这里；万一走到了，按外呼失败收尾。
+            AppLog.warn("CallKit 关着，不报外呼")
+            onOutgoingFailed?(String(localized: "这里不能用系统通话界面"))
+            return
+        }
         let uuid = UUID()
         continuousCall = uuid
         let handle = CXHandle(type: .generic, value: "Ahoy · \(title)")
@@ -170,8 +223,9 @@ final class CallProvider: NSObject, ObservableObject {
     /// 回拨那通来电念完了汇报，不挂，转成持续通话。之后挂断走持续通话那条路。
     func adoptAsContinuous(taskID: String) {
         guard let uuid = callsByTask[taskID] else { return }
-        forget(taskID: taskID)
+        // 先记成持续通话再 forget：forget 里会看「手上还有没有通话」决定撤不撤 provider。
         continuousCall = uuid
+        forget(taskID: taskID)
         AppLog.info("回拨来电 \(taskID) 转成持续通话 \(uuid)")
     }
 
@@ -184,7 +238,7 @@ final class CallProvider: NSObject, ObservableObject {
     /// 我们自己要挂持续通话（按了「挂断」、空闲自动挂断、连接断了）。
     /// 走 controller 请求 CXEndCallAction，系统回头调 perform，那里统一收尾。
     func endContinuous(why: String) {
-        guard let uuid = continuousCall else {
+        guard let uuid = continuousCall, let controller else {
             onContinuousEnded?(why)
             return
         }
@@ -195,7 +249,7 @@ final class CallProvider: NSObject, ObservableObject {
             MainThread.run {
                 // 系统不认这通电话了（早就没了）：直接当它挂了。
                 AppLog.warn("请求挂断被拒（\(error.localizedDescription)），直接当已挂断")
-                self.provider.reportCall(with: uuid, endedAt: nil, reason: .remoteEnded)
+                self.provider?.reportCall(with: uuid, endedAt: nil, reason: .remoteEnded)
                 self.finishContinuous(uuid: uuid, why: why)
             }
         }
@@ -209,7 +263,7 @@ final class CallProvider: NSObject, ObservableObject {
     /// 就是他要的；CallKit 都不认这通电话了，系统那边也就谈不上替它静音。
     @discardableResult
     func requestMute(_ muted: Bool) -> Bool {
-        guard let uuid = continuousCall else { return false }
+        guard let uuid = continuousCall, let controller else { return false }
         let action = CXSetMutedCallAction(call: uuid, muted: muted)
         muteEchoes.requested(action.uuid)
         controller.request(CXTransaction(action: action)) { error in
@@ -230,12 +284,14 @@ final class CallProvider: NSObject, ObservableObject {
         continuousCall = nil
         pendingEndReason = nil
         onContinuousEnded?(why)
+        retireProviderIfIdle()
     }
 
     private func forget(taskID: String) {
         if let uuid = callsByTask.removeValue(forKey: taskID) {
             tasksByCall.removeValue(forKey: uuid)
         }
+        retireProviderIfIdle()
     }
 }
 
@@ -259,6 +315,7 @@ extension CallProvider: CXProviderDelegate {
             if let uuid = self.continuousCall {
                 self.finishContinuous(uuid: uuid, why: "CallKit 复位")
             }
+            self.retireProviderIfIdle()
         }
     }
 

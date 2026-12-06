@@ -281,7 +281,12 @@ final class AppModel: ObservableObject {
     let alerts = ReportAlerts()
     #if os(iOS)
     /// iOS 走 CallKit 报来电：锁屏全屏 UI、可穿透静音。
+    /// 中国大陆店面不用 CallKit（`callKitGate`，2026-12-03）：那时它整个关着、`CXProvider` 都不建。
     let calls = CallProvider()
+    /// 按 App Store 店面判断用不用 CallKit。不拖启动：先按缓存 / 设备地区判，StoreKit 答了再改判。
+    let callKitGate = CallKitRegionGate()
+    /// 此刻用不用 CallKit（设置页「通话」那段的说明看它）。跟着 `callKitGate.decision` 走。
+    @Published private(set) var callKitEnabled = true
     /// 通话内发声自检（第七轮，**默认关**）。开着的时候接听后只跑三条发声
     /// 探针，不念播报、不挂电话；关着的时候一行都不会被执行。见 `CallSelfTest`。
     let selfTest = CallSelfTestRunner()
@@ -564,6 +569,16 @@ final class AppModel: ObservableObject {
         alerts.onAccept = { [weak self] taskID in self?.acceptReport(taskID: taskID) }
         alerts.onDecline = { [weak self] taskID in self?.declineReport(taskID: taskID) }
         #if os(iOS)
+        // CallKit 开不开（中国大陆店面不开）：先按缓存 / 设备地区定一次，StoreKit 答了再改。
+        // 回调都在下面接好；provider 是 `setEnabled(true)` 时才建的，建之前没有任何 CallKit 回调。
+        applyCallKitDecision(callKitGate.decision)
+        callKitGate.$decision
+            .dropFirst()
+            .removeDuplicates()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] decision in self?.applyCallKitDecision(decision) }
+            .store(in: &cancellables)
+        callKitGate.start()
         calls.onAccept = { [weak self] taskID in self?.acceptReport(taskID: taskID) }
         calls.onDecline = { [weak self] taskID in self?.declineReport(taskID: taskID) }
         // CallKit 换过路由，复查一遍引擎——**不是**在这里才第一次起引擎。
@@ -2110,6 +2125,17 @@ final class AppModel: ObservableObject {
 
     /// 真的打出去（`startCall` 的后半段，可能等过上一通收干净、等过麦克风就绪）。
     private func placeOutgoingCall() {
+        // CallKit 关着（中国大陆店面，2026-12-03）：不报系统外呼，就在 App 里打。麦克风和
+        // 通话那张租约（`.call`，带麦克风 → `.playAndRecord/.voiceChat`，有回声消除）在
+        // `dialWhenMicReady` 里已经租好、麦克风已经就绪，会话是我们自己激活的——没有
+        // `didActivate` 可等，直接发 `call_start`。回话走主 rig 普通播放；挂断走同一个
+        // `hangUpCall` → `calls.endContinuous`（没有 CallKit 通话就直接回 `onContinuousEnded`）。
+        // 少的东西：系统通话界面、锁屏绿条、拨号键（App 里的按钮照常能用）。
+        guard calls.isEnabled else {
+            AppLog.info("通话派活：CallKit 关着，在 App 里通话（不报系统外呼）")
+            sendCallStartIfNeeded(trigger: "App 内通话（没有 CallKit）")
+            return
+        }
         // 报外呼之前把 category 配好，从这一刻起会话归 CallKit（和报来电同一条规矩）。
         audio.prepareForCallKitCall(withMic: true)
         calls.startOutgoing(title: boundSession?.displayTitle ?? "Mac")
@@ -2465,6 +2491,13 @@ final class AppModel: ObservableObject {
         incomingReport = report
         alerts.post(report)
         #if os(iOS)
+        // CallKit 关着（中国大陆店面）：只有上面的 App 内横幅和系统通知，接听后普通播放——
+        // 和 Mac 上一样。**不能**调 `prepareForCallKitCall()`：它把会话交给 CallKit，
+        // 没有一通 CallKit 通话来接手的话，播报音频会一直压在 stash 里出不了声。
+        guard calls.isEnabled else {
+            AppLog.info("report \(report.taskID)：CallKit 关着，只发通知、挂 App 内横幅")
+            return
+        }
         // **必须在 reportNewIncomingCall 之前把 category 配好**：苹果对
         // CallKit 的规矩是「报来电前配 category，接听后等 didActivate 再动
         // 音频」。晚一步的话接听那一刻系统拿到的是一个还没配成
@@ -2711,6 +2744,13 @@ final class AppModel: ObservableObject {
         #endif
     }
 
+    #if os(iOS)
+    private func applyCallKitDecision(_ decision: CallKitRegion.Decision) {
+        calls.setEnabled(decision.enabled, why: decision.logText)
+        callKitEnabled = decision.enabled
+    }
+    #endif
+
     /// 值班：退后台时保持音频会话，进程不死、WS 不断（iOS）。
     /// macOS 上是空操作——那边没有后台限制。
     func setOnDuty(_ on: Bool) {
@@ -2745,6 +2785,10 @@ final class AppModel: ObservableObject {
         // App 内那条横幅也挂上：万一 CallKit 的全屏 UI 又没起来，还能从横幅
         // 上按「接听」走同一条路（`acceptReport`）。
         incomingReport = report
+        guard calls.isEnabled else {
+            CallSelfTestRunner.log("CallKit 关着（地区），自检来电报不出去：自检验的就是 CallKit 通话里的发声")
+            return
+        }
         audio.prepareForCallKitCall()
         calls.report(report, title: "通话内发声自检")
     }
@@ -3574,6 +3618,10 @@ final class AppModel: ObservableObject {
         case .providers(let menu):
             providerMenu = menu
             AppLog.info("可选的 AI 接口：\(menu.choices.map(\.id).joined(separator: ", "))（默认 \(menu.defaultID)）")
+        case .pushState, .pushTest:
+            // 真推送（2026-12-05）：现在还不发 `push_register` / `push_test`，网关不会主动回这两帧。
+            // 接上推送（WP5）时在这里处理。
+            break
         case .unknown:
             break
         }

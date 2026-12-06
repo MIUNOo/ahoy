@@ -8,3 +8,12 @@ DEVELOPMENT_TEAM =
 // iPhone App 的 bundle id。必须换成你自己的（全球唯一，默认那个注册在维护者名下），
 // 比如 com.yourname.ahoy.ios。只影响 iOS 真机构建。
 AHOY_IOS_BUNDLE_ID =
+
+// 真推送（APNs / PushKit 经中继，可选）：需要**付费**开发者账号，App ID 上开了 Push Notifications
+// 和 Time Sensitive Notifications。免费 Apple ID 别开——开了签名会失败（免费账号不能带 aps-environment）。
+// 打开后包里多一个 entitlements 文件（Configs/AhoyPush.entitlements），Swift 多一个编译条件 PUSH_ENABLED。
+// AHOY_PUSH = YES
+
+// 中继地址（你自己部署的 relay/，或者维护者的）。xcconfig 里 `//` 是注释开头，所以 https:// 要写成
+// https:/$()/ ——`$()` 展开成空，Info.plist 里得到的是完整的 https://relay.example.com。
+// AHOY_PUSH_RELAY_URL = https:/$()/relay.example.com

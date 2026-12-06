@@ -375,9 +375,14 @@ If you do not hear anything, check [Troubleshooting](#troubleshooting).
 - **Interrupt.** While the agent works, the talk button turns into **Hold to
   Interrupt**: pressing it stops the task and any speech, and you can give a
   new instruction in the same session.
-- **Callbacks.** On the iPhone, the **On duty** setting keeps the app connected
-  in the background so callbacks can ring; it costs some battery. If the app is
-  not running, configure Bark to get a notification that opens the report.
+- **Callbacks.** In the App Store / TestFlight build of Ahoy, iOS pauses the app
+  in the background, so reports arrive when you open the app; configure Bark to
+  get a notification that opens the report. If you build the app yourself, the
+  iPhone settings also have **On duty**, which keeps the app connected in the
+  background so callbacks can ring; it costs some battery and is not in the
+  store build. In regions where the system call screen (CallKit) is not
+  available, callbacks ring inside the app and as a notification, and calls take
+  place inside the app.
 - **Session list.** A blue dot means an unread report; an orange dot means the
   agent is waiting for you. Swipe to pin or archive. Archiving a running
   session asks first and stops its task. Archived sessions are at the bottom of

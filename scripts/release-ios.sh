@@ -8,9 +8,18 @@
 #   bash ./scripts/release-ios.sh --dry-run      # 只打印要跑的命令
 #   bash ./scripts/release-ios.sh --allow-dirty  # 工作区有改动也照样出（默认拒绝）
 #
+# 出的是**上架包**：归档命令上带 AHOY_STORE_BUILD=YES（Swift 编译条件 STORE_BUILD，代码里看
+# BuildFlavor.isStore）——包里没有「值班」（后台循环播静音保活，审核会拒）。平时在 Xcode 里
+# 编的、别人自己编的都是 NO，值班照旧在。
+# 同时带 AHOY_PUSH=YES（真推送：包里带 Configs/AhoyPush.entitlements、Swift 编译条件 PUSH_ENABLED，
+# 代码里看 BuildFlavor.hasPush）。中继地址从构建设置 AHOY_PUSH_RELAY_URL 读（写在 Local.xcconfig 里），
+# 空的就拒绝出包——开着推送却没有中继的包，推送一条都登记不上。
+#
 # 前提：
 # - apps/Speech2Agent/Configs/Local.xcconfig 里填了 DEVELOPMENT_TEAM（和 AHOY_IOS_BUNDLE_ID，
 #   如果不用默认 bundle id）。脚本从构建设置里读 Team，不在这里写死。
+# - 同一个文件里填了 AHOY_PUSH_RELAY_URL（写法 https:/$()/relay.example.com，见 Local.xcconfig.example），
+#   App ID 上开了 Push Notifications 和 Time Sensitive Notifications。
 # - 本机已有能签这个 bundle id 的证书和描述文件（在 Xcode 里登录过付费账号、用这个 Team 编过一次真机）。
 #   脚本**不带** -allowProvisioningUpdates，不会替你在开发者账号上建证书 / App ID / 描述文件；
 #   缺了就会报错，去 Xcode 里处理，或者直接用 Organizer 走「Distribute App」。
@@ -32,7 +41,7 @@ if [[ -z "${DEVELOPER_DIR:-}" && -d /Applications/Xcode.app/Contents/Developer ]
 fi
 
 usage() {
-    sed -n '3,20p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    sed -n '3,30p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 DRY_RUN=0
@@ -81,8 +90,10 @@ fi
 # ── 从构建设置里读版本号、bundle id、Team（不在脚本里写 Team ID，也不打印它）。
 setting() { awk -F ' = ' -v key="$1" '$1 ~ "^ *"key"$" { print $2; exit }' <<<"$SETTINGS"; }
 # 读构建设置本身不改任何东西，--dry-run 也照读，打印出来的命令才是真会跑的那条。
+# 带上和归档时一样的开关，读到的才是上架包的设置（entitlements 路径、编译条件）。
+STORE_FLAGS=("AHOY_STORE_BUILD=YES" "AHOY_PUSH=YES")
 SETTINGS="$(xcodebuild -showBuildSettings -project "$PROJECT" -scheme "$SCHEME" \
-    -configuration "$CONFIGURATION" -destination 'generic/platform=iOS' 2>/dev/null)"
+    -configuration "$CONFIGURATION" -destination 'generic/platform=iOS' "${STORE_FLAGS[@]}" 2>/dev/null)"
 MARKETING_VERSION="$(setting MARKETING_VERSION)"
 BUNDLE_ID="$(setting PRODUCT_BUNDLE_IDENTIFIER)"
 TEAM_ID="$(setting DEVELOPMENT_TEAM)"
@@ -100,6 +111,26 @@ else
     team_note="Team 已从构建设置读到"
 fi
 
+# ── 真推送：中继地址和 entitlements（地址不是秘密，照常打印）。
+RELAY_URL="$(setting AHOY_PUSH_RELAY_URL)"
+ENTITLEMENTS="$(setting CODE_SIGN_ENTITLEMENTS)"
+if [[ ! "$RELAY_URL" =~ ^https://[^/]+ ]]; then
+    if [[ -z "$RELAY_URL" ]]; then
+        echo "构建设置里没有 AHOY_PUSH_RELAY_URL。上架包开着推送，必须有中继地址。在 apps/Speech2Agent/Configs/Local.xcconfig 里写：" >&2
+    else
+        echo "AHOY_PUSH_RELAY_URL 不是 https 地址（读到的是「${RELAY_URL}」）。xcconfig 里 // 是注释开头，要这样写：" >&2
+    fi
+    echo '  AHOY_PUSH_RELAY_URL = https:/$()/relay.example.com' >&2
+    if [[ $DRY_RUN -eq 0 ]]; then exit 1; fi
+    push_note="推送开，**中继地址缺失或不对，真跑会拒绝**"
+else
+    push_note="推送开，中继 ${RELAY_URL}"
+fi
+if [[ -z "$ENTITLEMENTS" ]]; then
+    echo "AHOY_PUSH=YES 但 CODE_SIGN_ENTITLEMENTS 是空的：project.yml 的推送设置不对劲。" >&2
+    if [[ $DRY_RUN -eq 0 ]]; then exit 1; fi
+fi
+
 OUT_DIR="$REPO_ROOT/build/ios-release/${MARKETING_VERSION}-${BUILD_NUMBER}"
 ARCHIVE="$OUT_DIR/Ahoy.xcarchive"
 EXPORT_DIR="$OUT_DIR/export"
@@ -107,6 +138,7 @@ EXPORT_OPTIONS="$OUT_DIR/ExportOptions.plist"
 DERIVED="$OUT_DIR/DerivedData"
 
 echo "版本 ${MARKETING_VERSION}（构建号 ${BUILD_NUMBER}），bundle id ${BUNDLE_ID}，${team_note}。"
+echo "上架包：值班关；${push_note}；entitlements ${ENTITLEMENTS:-（空）}。"
 echo "产物目录：$OUT_DIR"
 
 archive_cmd=(xcodebuild archive
@@ -114,7 +146,8 @@ archive_cmd=(xcodebuild archive
     -destination 'generic/platform=iOS'
     -archivePath "$ARCHIVE"
     -derivedDataPath "$DERIVED"
-    "CURRENT_PROJECT_VERSION=$BUILD_NUMBER")
+    "CURRENT_PROJECT_VERSION=$BUILD_NUMBER"
+    "${STORE_FLAGS[@]}")
 export_cmd=(xcodebuild -exportArchive
     -archivePath "$ARCHIVE"
     -exportPath "$EXPORT_DIR"

@@ -82,8 +82,11 @@ create, and no App Store build: you build both apps yourself.
 
 - Callbacks: when a task finishes or needs you, the report is spoken right away
   if you are in a call. Otherwise the iPhone rings with a CallKit call and reads
-  the report when you answer. If the app is not running, an optional
-  [Bark](https://github.com/Finb/Bark) push notification wakes you instead.
+  the report when you answer. Official builds ring even while the app is in the
+  background, through Apple push and a stateless relay that never sees your
+  content. Self-built apps on a free Apple account cannot use push; they ring
+  while connected, and an optional [Bark](https://github.com/Finb/Bark)
+  notification reaches you otherwise.
 - A live transcript of what the agent reads, runs and changes, with Markdown
   rendering, clickable links, and per-file diffs you can open full screen.
 - A session list with generated titles, unread and waiting-for-you dots, pin,
@@ -122,6 +125,8 @@ flowchart LR
   end
   volc["Volcengine speech<br/>(optional)"]
   bark["Bark push<br/>(optional)"]
+  relay["Push relay<br/>(builds with push)"]
+  apns["Apple push"]
 
   ios -- "LAN or Tailscale" --> gw
   ios -. "iroh tunnel" .-> bridge
@@ -132,6 +137,9 @@ flowchart LR
   ts --> agent
   gw -.-> volc
   gw -.-> bark
+  gw -.-> relay
+  relay -.-> apns
+  apns -.-> ios
 ```
 
 - **The apps** (`apps/Speech2Agent`) are one SwiftUI codebase for iOS and macOS.
@@ -152,6 +160,10 @@ flowchart LR
   means what you expect.
 - Both services run as user LaunchAgents, so they keep running after you close
   the Mac app, and callbacks still arrive.
+- **The push relay** (`relay`) lets the gateway wake an iPhone through Apple push
+  in builds that include push. It is stateless, holds the APNs key, and only
+  ever sees an opaque handle and the kind of notice, never your content. See
+  [`relay/README.md`](relay/README.md).
 
 Where speech runs:
 
@@ -189,7 +201,7 @@ Optional:
 | [Tailscale](https://tailscale.com) (the Mac app in `/Applications`, and the iPhone app in the same tailnet) | Reaching your Mac from outside your Wi-Fi. |
 | The iroh remote service (built from `apps/IrohBridge`) | Reaching your Mac from outside without Tailscale. |
 | A Volcengine account with Doubao streaming speech recognition 2.0 and Doubao speech synthesis 2.0 enabled | Chinese cloud speech. Needed for voice in the Mac app and on iPhones older than iOS 26; without it those are text only. Billed by Volcengine. |
-| The [Bark](https://github.com/Finb/Bark) iOS app | Push notifications for callbacks while the Ahoy app is not running. |
+| The [Bark](https://github.com/Finb/Bark) iOS app | Notifications for callbacks while the Ahoy app is not running, for builds without push. Once a phone has registered for push, the gateway stops sending Bark notifications. |
 
 ## Quick start
 
@@ -333,6 +345,11 @@ On first launch:
    free account, trust your developer certificate on the phone the first time
    (Settings > General > VPN & Device Management).
 
+A free account cannot use Apple push, so this build has no push; see
+**Callbacks** under [Using it day to day](#using-it-day-to-day). With a paid
+developer account you can build with push and your own relay, as described in
+[`relay/README.md`](relay/README.md#self-hosting-if-you-build-the-app-yourself).
+
 ### 7. Pair the phone
 
 On the Mac, click **Show Pairing Code** on the console or in the Ahoy menu bar
@@ -375,14 +392,23 @@ If you do not hear anything, check [Troubleshooting](#troubleshooting).
 - **Interrupt.** While the agent works, the talk button turns into **Hold to
   Interrupt**: pressing it stops the task and any speech, and you can give a
   new instruction in the same session.
-- **Callbacks.** In the App Store / TestFlight build of Ahoy, iOS pauses the app
-  in the background, so reports arrive when you open the app; configure Bark to
-  get a notification that opens the report. If you build the app yourself, the
-  iPhone settings also have **On duty**, which keeps the app connected in the
-  background so callbacks can ring; it costs some battery and is not in the
-  store build. In regions where the system call screen (CallKit) is not
-  available, callbacks ring inside the app and as a notification, and calls take
-  place inside the app.
+- **Callbacks.** How your Mac reaches you while Ahoy is in the background
+  depends on the build.
+  - **Official App Store / TestFlight builds** register for Apple push. When a
+    task finishes or needs you, your Mac asks the push relay to wake the iPhone,
+    and it rings on the system call screen. **Callbacks** in the iPhone settings
+    says whether this works, lets you choose Ring, Notify or Off, and sends a
+    test notification. Push needs current Mac services: an older gateway does not
+    offer it, and the settings say the Mac needs an update.
+  - **Self-built apps on a free Apple account** have no push. iOS pauses the app
+    in the background, so reports arrive when you open it. **On duty** in the
+    iPhone settings keeps the app connected in the background so callbacks can
+    ring (it costs some battery), and Bark can send a notification that opens
+    the report.
+
+  In regions where the system call screen (CallKit) is not available, callbacks
+  ring inside the app or arrive as a notification, and calls take place inside
+  the app.
 - **Session list.** A blue dot means an unread report; an orange dot means the
   agent is waiting for you. Swipe to pin or archive. Archiving a running
   session asks first and stops its task. Archived sessions are at the bottom of
@@ -530,7 +556,13 @@ the specific command shown, not a category.
 **What leaves your Mac.** Your instructions and the files the agent reads go to
 the model provider of the session. With Volcengine, your audio or text goes to
 Volcengine. With Bark, the first part of each report goes through the Bark
-server you configured.
+server you configured. With push, the gateway sends the push relay only an
+opaque handle, the kind of notice (call, task done, waiting, missed, test) and
+an opaque reference, never task text, reports or session names; the relay
+passes a fixed notification to Apple. Your iPhone sends its Apple push token to
+the relay, which keeps nothing. The relay's
+[privacy statement](relay/README.md#privacy-statement) has the details, and you
+can run your own.
 
 **Trust in local software.** Any program running as your macOS user can read
 `.env` and `data/console_token` and could drive the agent or approve folder

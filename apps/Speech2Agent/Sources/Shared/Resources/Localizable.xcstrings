@@ -8181,6 +8181,336 @@
           }
         }
       }
+    },
+    "这个版本不带推送。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This build doesn't include push."
+          }
+        }
+      }
+    },
+    "这个版本没配推送服务，回拨用不了。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This build has no push service set up, so callbacks can't work."
+          }
+        }
+      }
+    },
+    "已关闭，Mac 不会叫你。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Off. Your Mac won't call you."
+          }
+        }
+      }
+    },
+    "还没和 Mac 配对，配对后就能用。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Not paired with a Mac yet. Works once you pair."
+          }
+        }
+      }
+    },
+    "Mac 上的 Ahoy 需要更新。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ahoy on your Mac needs an update."
+          }
+        }
+      }
+    },
+    "Mac 上的 Ahoy 关掉了推送。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Push is turned off in Ahoy on your Mac."
+          }
+        }
+      }
+    },
+    "Mac 上的 Ahoy 不接受这个推送服务。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ahoy on your Mac doesn't accept this push service."
+          }
+        }
+      }
+    },
+    "通知没打开，Mac 叫不到你。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Notifications are off, so your Mac can't reach you."
+          }
+        }
+      }
+    },
+    "正在连接推送服务…" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Connecting to the push service…"
+          }
+        }
+      }
+    },
+    "暂时连不上推送服务，会自动重试。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Can't reach the push service right now. Ahoy will keep trying."
+          }
+        }
+      }
+    },
+    "推送服务不支持这个版本的 Ahoy。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The push service doesn't support this copy of Ahoy."
+          }
+        }
+      }
+    },
+    "连上 Mac 后就能用。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ready once Ahoy connects to your Mac."
+          }
+        }
+      }
+    },
+    "来电会在系统通话界面响铃。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Calls ring on the iPhone call screen."
+          }
+        }
+      }
+    },
+    "会用通知叫你，点开就能接听。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "You'll get a notification. Tap it to answer."
+          }
+        }
+      }
+    },
+    "按你的选择，只发通知、不响铃。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Notifications only, no ringing, as you chose."
+          }
+        }
+      }
+    },
+    "响铃" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ring"
+          }
+        }
+      }
+    },
+    "通知" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Notify"
+          }
+        }
+      }
+    },
+    "关" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Off"
+          }
+        }
+      }
+    },
+    "你所在的地区不使用系统通话界面，所以用通知叫你。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "System calls aren't used in your region, so Ahoy notifies you instead."
+          }
+        }
+      }
+    },
+    "任务完成或需要你时，Mac 会叫你。推送里不带任何内容。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Your Mac calls you when a task finishes or needs you. Pushes carry no content."
+          }
+        }
+      }
+    },
+    "关着时 Mac 不经推送叫你；值班开着，App 在后台也连着，照样能响铃。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "While off, your Mac won't use push. On duty is on, so the app stays connected in the background and can still ring."
+          }
+        }
+      }
+    },
+    "关着时 Mac 不会叫你，汇报等你打开 Ahoy 再送到。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "While off, your Mac won't call you. Reports wait until you open Ahoy."
+          }
+        }
+      }
+    },
+    "没连上 Mac，连上后再试。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Not connected to your Mac. Try again once connected."
+          }
+        }
+      }
+    },
+    "Mac 没有回应，稍后再试。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No answer from your Mac. Try again later."
+          }
+        }
+      }
+    },
+    "已发出，几秒内应该会收到一条通知。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sent. A notification should arrive within a few seconds."
+          }
+        }
+      }
+    },
+    "刚发过，稍等一会儿再试。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Just sent one. Wait a moment and try again."
+          }
+        }
+      }
+    },
+    "Mac 还没登记这台 iPhone，稍后再试。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Your Mac hasn't registered this iPhone yet. Try again shortly."
+          }
+        }
+      }
+    },
+    "没发出去，稍后再试。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Couldn't send it. Try again later."
+          }
+        }
+      }
+    },
+    "状态" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Status"
+          }
+        }
+      }
+    },
+    "方式" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mode"
+          }
+        }
+      }
+    },
+    "发一个测试通知" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Send a Test Notification"
+          }
+        }
+      }
+    },
+    "打开通知设置" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Open Notification Settings"
+          }
+        }
+      }
+    },
+    "默认关。开着的话退到后台也一直连着 Mac，回拨直接在 App 里响，代价是退到后台期间一直占着扬声器（循环播静音）：会打断别的 App 的音乐、蓝牙耳机会被占住，也更耗电。关掉也能接回拨：Mac 会经推送叫你（见下面「回拨」）。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Off by default. When on, the app stays connected to your Mac in the background and callbacks ring right in the app. The cost: while in the background it keeps the speaker busy (looping silence), which interrupts music in other apps, holds on to Bluetooth headphones, and uses more battery. With it off you still get callbacks: your Mac reaches you through push (see Callbacks below)."
+          }
+        }
+      }
     }
   },
   "version" : "1.0"

@@ -39,14 +39,19 @@ struct SettingsView: View {
             languageSection
             #if os(iOS)
             // 值班只在自己编的包里有（2026-12-03，`BuildFlavor`）：上架包里不显示开关，
-            // 换成一句「后台时汇报怎么到」。
+            // 换成一句「后台时汇报怎么到」。编进了推送的包（2026-12-05）不要那一句：下面「通话」之后
+            // 有完整的「回拨」一节。
             if DutyAvailability.isOffered(isStore: BuildFlavor.isStore) {
                 Section {
                     Toggle("值班：退到后台也保持连接，能接回拨", isOn: $settings.onDuty)
                 } footer: {
-                    Text("默认关。开着的话锁屏、切到别的 App 也能响铃接回拨，代价是退到后台期间一直占着扬声器（循环播静音）：会打断别的 App 的音乐、蓝牙耳机会被占住，也更耗电。关掉后 App 平时不占扬声器和麦克风，退后台不久会被系统冻住，回拨靠 Bark 通知兜底，点开通知再接。")
+                    if BuildFlavor.hasPush {
+                        Text("默认关。开着的话退到后台也一直连着 Mac，回拨直接在 App 里响，代价是退到后台期间一直占着扬声器（循环播静音）：会打断别的 App 的音乐、蓝牙耳机会被占住，也更耗电。关掉也能接回拨：Mac 会经推送叫你（见下面「回拨」）。")
+                    } else {
+                        Text("默认关。开着的话锁屏、切到别的 App 也能响铃接回拨，代价是退到后台期间一直占着扬声器（循环播静音）：会打断别的 App 的音乐、蓝牙耳机会被占住，也更耗电。关掉后 App 平时不占扬声器和麦克风，退后台不久会被系统冻住，回拨靠 Bark 通知兜底，点开通知再接。")
+                    }
                 }
-            } else {
+            } else if !BuildFlavor.hasPush {
                 Section {
                     Text("App 在后台时会被系统暂停。汇报会在你打开 App 时送到；如果配了通知（Bark），会先收到一条通知，点开就能听。")
                         .font(.footnote)
@@ -95,6 +100,25 @@ struct SettingsView: View {
                         Text("在你所在的地区，Ahoy 不使用 iPhone 的系统通话界面：回拨在 App 里响铃并发通知，接听后直接播报；通话在 App 里进行。")
                     }
                 }
+            }
+            // 回拨（真推送 WP6，2026-12-05，位置主人定的：紧跟「通话」）。只在编进了推送的包里有。
+            // 值全在这里取好再传进去（`CallbackSection` 不盯 `AppModel`）；中继那边的读数它自己盯 registrar。
+            if BuildFlavor.hasPush {
+                CallbackSection(
+                    snapshot: CallbackSnapshot(
+                        availability: model.pushAvailability,
+                        callKitEnabled: model.callKitEnabled,
+                        connected: model.connection == .connected,
+                        macRegistered: model.pushRegisteredWithGateway,
+                        gatewayAdvertised: model.pushGatewayAdvertised,
+                        gatewayState: model.pushGatewayState,
+                        testResult: model.pushTestResult,
+                        environment: model.pushEnvironment?.environment
+                    ),
+                    registrar: model.pushRegistrar,
+                    model: model,
+                    settings: settings
+                )
             }
             #if DEBUG
             debugSection
@@ -456,3 +480,193 @@ struct SettingsView: View {
         #endif
     }
 }
+
+#if os(iOS)
+/// 「回拨」那一节要的、从 `AppModel` 取的值（真推送 WP6）。按值传进去：这一节不盯 `AppModel`，
+/// 值没变 SwiftUI 就不重算它。
+struct CallbackSnapshot: Equatable {
+    var availability: PushRegistrationPolicy.Availability
+    var callKitEnabled: Bool
+    var connected: Bool
+    var macRegistered: Bool
+    var gatewayAdvertised: Bool?
+    var gatewayState: PushState?
+    var testResult: PushTestResult?
+    var environment: ApsEnvironment?
+}
+
+/// iPhone 设置页的「回拨」（真推送 WP6，设计 §3.11；位置主人定的，紧跟「通话」）：
+/// 状态一句话 / 方式（响铃 | 通知 | 关）/ 发一个测试通知。字全在 `PushSettingsText`（有单测）。
+///
+/// 只盯两样：`AppSettings`（方式、诊断开关、值班、配没配对）和 `PushRegistrar`（中继那边手上的
+/// handle、上次登记的错——这两样 `AppModel` 不转发）。`AppModel` 只拿来调方法。
+struct CallbackSection: View {
+    let snapshot: CallbackSnapshot
+    let registrar: PushRegistrar?
+    let model: AppModel
+    @ObservedObject var settings: AppSettings
+
+    /// 测试帧发出去了、还在等 Mac 回。
+    @State private var testing = false
+    @State private var testOutcome: PushSettingsText.TestOutcome?
+    @State private var testTimeout: Task<Void, Never>?
+
+    var body: some View {
+        if let registrar {
+            RegistrarReader(registrar: registrar) { held, relayError in
+                section(held: held, relayError: relayError)
+            }
+        } else {
+            section(held: [], relayError: nil)
+        }
+    }
+
+    private func section(held: Set<PushHandleKind>, relayError: RelayError?) -> some View {
+        let mode = settings.pushCallbackMode
+        let status = PushSettingsText.status(PushSettingsText.Inputs(
+            availability: snapshot.availability,
+            callKitEnabled: snapshot.callKitEnabled,
+            mode: mode,
+            paired: PairingLink.shortName(ofGatewayURL: settings.gatewayURL) != nil,
+            macRegistered: snapshot.macRegistered,
+            relayProblem: PushSettingsText.RelayProblem(relayError)
+        ))
+        return Section {
+            VStack(alignment: .leading, spacing: Theme.Space.xs) {
+                LabeledContent("状态") {
+                    Text(status.text)
+                        .foregroundStyle(color(status.tone))
+                        .multilineTextAlignment(.trailing)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if settings.showDiagnostics {
+                    Text(verbatim: PushSettingsText.diagnostics(
+                        environment: snapshot.environment, heldKinds: held, relayError: relayError,
+                        gatewaySupportsPush: snapshot.gatewayAdvertised, gatewayState: snapshot.gatewayState
+                    ))
+                    .font(.caption2.monospaced())
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            if status.action == .openNotificationSettings {
+                Button("打开通知设置") { openNotificationSettings() }
+            }
+            VStack(alignment: .leading, spacing: Theme.Space.xs) {
+                LabeledContent("方式") {
+                    Picker("方式", selection: modeBinding) {
+                        ForEach(PushSettingsText.choices(callKitEnabled: snapshot.callKitEnabled), id: \.self) { choice in
+                            Text(PushSettingsText.label(choice)).tag(choice)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .fixedSize()
+                }
+                if let note = PushSettingsText.modeNote(callKitEnabled: snapshot.callKitEnabled, mode: mode) {
+                    Text(note).footnoteStyle()
+                }
+            }
+            VStack(alignment: .leading, spacing: Theme.Space.xs) {
+                Button(action: sendTest) {
+                    HStack {
+                        Text("发一个测试通知")
+                        Spacer(minLength: Theme.Space.m)
+                        if testing {
+                            ProgressView()
+                        } else {
+                            Image(systemName: "chevron.right")
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(.tertiary)
+                                .accessibilityHidden(true)
+                        }
+                    }
+                    .contentShape(Rectangle())
+                }
+                .disabled(testing || mode == .off)
+                if let outcome = testOutcome, !testing {
+                    let line = PushSettingsText.test(outcome)
+                    Text(line.text).footnoteStyle(line.ok ? .secondary : StatusTone.waiting.color)
+                }
+            }
+        } header: {
+            Text("回拨")
+        } footer: {
+            Text(PushSettingsText.footer(mode: mode, dutyOn: settings.onDuty))
+        }
+        .onChange(of: snapshot.testResult) { _, result in
+            guard testing, let result else { return }
+            finishTest(.answered(result))
+        }
+        .onDisappear {
+            testTimeout?.cancel()
+            testTimeout = nil
+        }
+    }
+
+    /// 分段选择：CallKit 不能用的地区「响铃」显示成「通知」（`PushSettingsText.displayed` / `stored`）。
+    private var modeBinding: Binding<PushCallbackMode> {
+        Binding(
+            get: { PushSettingsText.displayed(settings.pushCallbackMode, callKitEnabled: snapshot.callKitEnabled) },
+            set: { picked in
+                let next = PushSettingsText.stored(
+                    picked: picked, current: settings.pushCallbackMode, callKitEnabled: snapshot.callKitEnabled)
+                // 要通知的方式：走启动时那条问权限的路（没问过才弹框，问过的只回答当前状态）。
+                if PushSettingsText.needsNotificationPermission(next) {
+                    model.alerts.requestAuthorization()
+                }
+                model.setPushMode(next)
+                testOutcome = nil
+            }
+        )
+    }
+
+    private func color(_ tone: PushSettingsText.Tone) -> Color {
+        switch tone {
+        case .ok: return StatusTone.ok.color
+        case .problem: return StatusTone.waiting.color
+        case .pending, .off: return .secondary
+        }
+    }
+
+    private func sendTest() {
+        testOutcome = nil
+        guard model.sendPushTest(.notice) else {
+            testOutcome = .notSent(connected: snapshot.connected)
+            return
+        }
+        testing = true
+        testTimeout?.cancel()
+        testTimeout = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(PushSettingsText.testTimeoutSeconds))
+            guard !Task.isCancelled, testing else { return }
+            finishTest(.timedOut)
+        }
+    }
+
+    private func finishTest(_ outcome: PushSettingsText.TestOutcome) {
+        testing = false
+        testOutcome = outcome
+        testTimeout?.cancel()
+        testTimeout = nil
+    }
+
+    /// 直达系统设置里本 App 的通知页（iOS 16+）。
+    private func openNotificationSettings() {
+        if let url = URL(string: UIApplication.openNotificationSettingsURLString) {
+            UIApplication.shared.open(url)
+        }
+    }
+}
+
+/// 只盯 `PushRegistrar` 的那一小层：它的两个读数变了只重算「回拨」这一节。
+private struct RegistrarReader<Content: View>: View {
+    @ObservedObject var registrar: PushRegistrar
+    @ViewBuilder let content: (Set<PushHandleKind>, RelayError?) -> Content
+
+    var body: some View {
+        content(registrar.heldKinds, registrar.lastRelayError)
+    }
+}
+#endif

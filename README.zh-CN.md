@@ -68,7 +68,8 @@ Claude Code 或 Codex 在 Mac 上的项目目录里干活，碰到有风险的�
 **结果自己找上门**
 
 - 回拨：任务干完或者需要你时，正在通话就当场念；不在通话里，iPhone 会弹一个 CallKit 来电，接起来听汇报。
-  App 没在运行的话，可以配 [Bark](https://github.com/Finb/Bark) 推送通知来叫你。
+  官方版本在 App 退到后台时也能响：走 Apple 推送，经一个无状态的推送中继，中继看不到任何内容。
+  用免费 Apple 账号自己编的版本用不了推送，连着时照样响，不然可以配 [Bark](https://github.com/Finb/Bark) 通知来叫你。
 - 实时记录：agent 读了什么、跑了什么命令、改了哪些文件，都在会话页上。支持 Markdown、网址可点，
   每个文件的 diff 都能全屏看。
 - 会话列表：自动起标题，未读和等你处理各有红点，可以置顶、归档、恢复。
@@ -102,6 +103,8 @@ flowchart LR
   end
   volc["火山引擎语音<br/>（可选）"]
   bark["Bark 推送<br/>（可选）"]
+  relay["推送中继<br/>（带推送的版本）"]
+  apns["Apple 推送"]
 
   ios -- "局域网或 Tailscale" --> gw
   ios -. "iroh 隧道" .-> bridge
@@ -112,6 +115,9 @@ flowchart LR
   ts --> agent
   gw -.-> volc
   gw -.-> bark
+  gw -.-> relay
+  relay -.-> apns
+  apns -.-> ios
 ```
 
 - **App**（`apps/Speech2Agent`）是 iOS 和 macOS 共用的一份 SwiftUI 代码。iPhone 版是遥控器：会话、实时记录、
@@ -123,6 +129,8 @@ flowchart LR
 - **一个会话就是一条 agent 对话**，固定在一个项目目录里。同一个会话里每句新的话都接着这条对话往下说，
   所以「刚才改的那个文件」它是知道的。
 - 两个服务都是用户级 LaunchAgent，关掉 Mac App 也照常跑，回拨照样能来。
+- **推送中继**（`relay`）让网关能在带推送的版本里经 Apple 推送叫醒 iPhone。它不存东西、保管 APNs 密钥，
+  只经手不透明的 handle 和推送的种类，看不到你的任何内容。见 [`relay/README.md`](relay/README.md)。
 
 语音在哪儿跑：
 
@@ -157,7 +165,7 @@ App 会提示一次「云端语音没配置」。
 | [Tailscale](https://tailscale.com)（Mac 装 `/Applications` 里的 App 版，iPhone 登进同一个 tailnet） | 不在同一个 Wi-Fi 时连回 Mac |
 | iroh 远程服务（由 `apps/IrohBridge` 编出来） | 不装 Tailscale 也能在外面连回 Mac |
 | 火山引擎账号，开通豆包流式语音识别 2.0 和豆包语音合成 2.0 | 中文云端语音。Mac App 的语音、iOS 26 以下 iPhone 的语音输入都靠它，没有的话这两处只有文字。按火山的价格计费 |
-| [Bark](https://github.com/Finb/Bark) iOS App | Ahoy 没在运行时，用推送通知提醒你回拨 |
+| [Bark](https://github.com/Finb/Bark) iOS App | 不带推送的版本里，Ahoy 没在运行时用通知提醒你回拨。手机登记了推送之后，网关就不再发 Bark 通知 |
 
 ## 快速开始
 
@@ -275,6 +283,10 @@ open apps/Speech2Agent/Speech2Agent.xcodeproj
 4. 在 Xcode 里选 `Speech2Agent-iOS` scheme 和你的 iPhone，Run。用免费账号的话，第一次要在手机上信任你的开发者证书
    （设置 › 通用 › VPN 与设备管理）。
 
+免费账号用不了 Apple 推送，这样编出来的版本不带推送，回拨怎么到见[日常使用](#日常使用)里的「回拨」。
+有付费开发者账号的话，可以配上自己的中继编出带推送的版本，见
+[`relay/README.md`](relay/README.md#self-hosting-if-you-build-the-app-yourself)。
+
 ### 7. 配对
 
 在 Mac 上点控制台里的**显示配对码**（菜单栏的 Ahoy 图标里也有）。用 iPhone 的**相机** App 扫，在 Ahoy 中打开，确认。
@@ -306,10 +318,14 @@ iPhone 上点**新会话**，选一个项目，按住**按住说话**，说一�
 
   有请求等你批准时，说出口的话不算回答。
 - **打断。** agent 干活时，说话按钮会变成**按住打断**：按下就停掉任务和正在念的话，同一个会话里接着说新指令。
-- **回拨。** App Store / TestFlight 版的 Ahoy 退到后台会被系统暂停，汇报在你打开 App 时送到；配上 Bark，
-  会收到一条点开就能听汇报的通知。自己编的版本在 iPhone 设置里还有**值班**：开着时 App 退到后台也保持连接，
-  回拨才能响铃；会多耗一些电，商店版没有这一项。在不能用系统通话界面（CallKit）的地区，回拨在 App 里响铃并发通知，
-  通话在 App 里进行。
+- **回拨。** Ahoy 在后台时 Mac 怎么叫到你，看是哪种版本：
+  - **官方 App Store / TestFlight 版**会登记 Apple 推送。任务干完或需要你时，Mac 请推送中继叫醒 iPhone，
+    在系统来电界面响铃。iPhone 设置里的**回拨**一节显示现在能不能叫到你，可以选响铃、通知或关，还能发一个测试通知。
+    推送要 Mac 上的服务是新的：老网关不支持，设置里会说 Mac 上的 Ahoy 需要更新。
+  - **用免费 Apple 账号自己编的版本**没有推送。App 退到后台会被系统暂停，汇报在你打开 App 时送到。
+    iPhone 设置里的**值班**能让 App 在后台也保持连接、回拨能响铃（会多耗一些电）；配上 Bark，会收到一条点开就能听汇报的通知。
+
+  在不能用系统通话界面（CallKit）的地区，回拨在 App 里响铃或以通知送到，通话在 App 里进行。
 - **会话列表。** 蓝点 = 有没看的汇报，橙点 = agent 在等你。左滑可以置顶、归档。归档正在跑的会话会先确认并停掉任务。
   已归档的会话在列表最下面。
 - **模型。** 用哪家 AI 在建会话时就定了；模型和强度可以在会话页里换，下一句起生效。
@@ -402,7 +418,9 @@ Tailscale（WireGuard）和 iroh（QUIC + TLS）会给连接加密。不完全�
   但挡不住 agent 在回复里复述这类文件，也挡不住某条 shell 命令把它打印出来。
 
 **哪些东西会离开你的 Mac。** 你的指令和 agent 读到的文件，会发给这个会话用的那家模型服务。用火山时，你的音频或文字会发给火山。
-用 Bark 时，每条汇报的开头一段会经过你配的那个 Bark 服务器。
+用 Bark 时，每条汇报的开头一段会经过你配的那个 Bark 服务器。用推送时，网关发给推送中继的只有不透明的 handle、
+推送的种类（来电、任务完成、等你、未接、测试）和一个不透明的引用，从不带任务文字、汇报或会话名；中继再把一条固定的通知交给 Apple。
+iPhone 会把它的 Apple 推送令牌发给中继，中继什么都不存。详见中继的[隐私声明](relay/README.md#privacy-statement)，你也可以自己架一个。
 
 **对本机软件的信任。** 任何以你的 macOS 用户身份运行的程序，都能读到 `.env` 和 `data/console_token`，
 也就能指挥 agent、批准文件夹申请。Ahoy 不防已经在以你的身份运行的软件。

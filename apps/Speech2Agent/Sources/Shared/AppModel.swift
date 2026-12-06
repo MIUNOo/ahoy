@@ -4015,6 +4015,13 @@ extension AppModel {
     /// APNs 环境（诊断用）。默认的包里是 nil。
     var pushEnvironment: ApsEnvironment.Detection? { pushRegistrar?.environment }
 
+    /// Mac 那边确认过这台手机的推送登记（收到过 `push_state active`；换 Mac / 关掉时清）。设置页状态行用：
+    /// 还没确认时说「连上 Mac 后就能用」。不 `@Published`——它只和 `pushGatewayState` 一起变。
+    var pushRegisteredWithGateway: Bool { registeredWithGateway }
+
+    /// 最近一次连上的网关报没报 `push_v1`（nil = 这次启动还没连上过）。诊断行用。
+    var pushGatewayAdvertised: Bool? { lastGatewaySupportsPush }
+
     // ── 策略 ─────────────────────────────────────────
 
     private var pushInputs: PushRegistrationPolicy.Inputs {

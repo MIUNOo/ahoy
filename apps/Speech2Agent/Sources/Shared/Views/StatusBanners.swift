@@ -248,3 +248,37 @@ struct IncomingReportBar: View {
         .fixedSize()
     }
 }
+
+/// 两头版本对不上（2026-12-06，§6.2）：一头只是旧一点 → 橙色横幅（不挡事）；真对不上 → 卡片（`blocking`）。
+/// 字和「该更新哪一边」在 `VersionSkewNotice`（单测钉着）。横幅放在现成的横幅那一处：iPhone 会话列表、Mac 控制台。
+struct VersionSkewBanner: View {
+    let notice: VersionSkewNotice?
+
+    var body: some View {
+        if let notice, !notice.blocking {
+            Banner(icon: "arrow.down.app", text: notice.text, tone: .waiting, lineLimit: 4)
+        }
+    }
+}
+
+/// 版本真对不上时的那张卡片（挡住：连上了也用不了）。
+struct VersionSkewCard: View {
+    let notice: VersionSkewNotice?
+
+    var body: some View {
+        if let notice, notice.blocking {
+            VStack(alignment: .leading, spacing: Theme.Space.s) {
+                Label(notice.title, systemImage: "exclamationmark.octagon.fill")
+                    .font(.headline)
+                    .foregroundStyle(StatusTone.error.color)
+                Text(notice.text)
+                    .font(.callout)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(Theme.Space.xl)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .cardBackground(StatusTone.error.color)
+            .accessibilityElement(children: .combine)
+        }
+    }
+}

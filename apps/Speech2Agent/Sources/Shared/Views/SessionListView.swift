@@ -256,6 +256,11 @@ struct SessionListView: View {
                 connectedInset: 0
             )
             .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous))
+            // Mac 和 iPhone 版本对不上（2026-12-06，§6.2）：旧一点是横幅，真对不上是卡片。
+            let versionNotice = VersionSkewNotice.make(model.protocolCompatibility, side: .phone)
+            VersionSkewCard(notice: versionNotice)
+            VersionSkewBanner(notice: versionNotice)
+                .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous))
             if !model.alerts.authorized {
                 NotificationPermissionBanner(authorized: false)
                     .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous))

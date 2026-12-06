@@ -195,7 +195,7 @@ from .vad import VoiceActivityDetector
 from .dialog import APP_DECISION_HELP, DialogRouter, decision_confirmation, render_announcement
 from .gate import AGENT_WAITING
 from .i18n import LANG_EN, LANG_ZH, is_en, localize, normalize_lang, t
-from . import servicelog
+from . import keychain_secrets, servicelog
 from .buildinfo import service_info
 from .protocol_version import (
     CLOSE_CLIENT_TOO_OLD,
@@ -3482,6 +3482,8 @@ def main() -> None:
     servicelog.redirect_from_env()
     configure_logging(settings.log_level)
     log.info("WS 网关启动", **service_info())
+    # 火山 / Bark 的密钥：.env 里空着才看登录钥匙串（Ahoy.app 存的，2026-12-06；日志只记键名）。
+    keychain_secrets.apply(settings)
 
     # 绑定地址与鉴权的自检。两个位置讲究：
     # - 查的是 args.host 而不是 settings.ws_host —— 命令行 --host 能盖掉 .env，

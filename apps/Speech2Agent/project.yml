@@ -337,6 +337,9 @@ targets:
       # 打包模式的家（2026-12-06，WP7）：SMAppService 和 launchctl 都经注入的接口，单测换成假的
       # （真的 SMAppService 在 SMAppServiceRegistry.swift，只进 App）。只 import Foundation。
       - path: Sources/Shared/Support/BundledServiceHome.swift
+      # 从仓库模式搬过来（2026-12-06，§5，WP9）：所有系统动作都经注入的 `MigrationEnvironment`，单测全换成假的、
+      # 家目录用临时目录。只 import Foundation。
+      - path: Sources/Shared/Support/MigrationExecutor.swift
       # 协议版本的共享向量（2026-12-06，§6.1）：和网关 `voice_gateway/protocol_version.py` 对的是同一份。
       - path: ../../protocol/version.json
         buildPhase: resources

@@ -29,18 +29,52 @@ struct ConsoleView: View {
     @State private var showProviders = false
     /// 「…」▸「允许的文件夹…」那一页开着没有（2026-11-28，选项目）。
     @State private var showAllowedDirs = false
+    /// 「…」▸「云端语音…」「高级设置…」（2026-12-06，WP10）。
+    @State private var showCloudVoice = false
+    @State private var showAdvanced = false
+    /// 任务服务那一行「现在重启」按下、有活在跑：在行内问（不弹 alert）。
+    @State private var confirmTaskUpdate = false
+    /// 首启清单全做完后点了 ×（`SetupChecklist.dismissedKey`）。
+    @AppStorage(SetupChecklist.dismissedKey) private var setupDismissed = false
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: Theme.Space.xxl) {
-                gatewaySection
-                phoneSection
-                servicesSection
+        // 版本对不上的横幅（2026-12-06，§6.2）：和会话列表一样钉在最上面；真对不上的是下面那张卡片。
+        let versionNotice = VersionSkewNotice.make(model.protocolCompatibility, side: .mac)
+        VStack(spacing: 0) {
+            VersionSkewBanner(notice: versionNotice)
+            ScrollView {
+                VStack(alignment: .leading, spacing: Theme.Space.xxl) {
+                    VersionSkewCard(notice: versionNotice)
+                    // 首启清单（2026-12-06，WP9）：只在打包模式、网关那一节上面。
+                    if let input = model.setupChecklistInput(dismissed: setupDismissed),
+                       SetupChecklistCard.isVisible(input, model: model) {
+                        SetupChecklistCard(
+                            input: input,
+                            onOpenAIProviders: { showProviders = true },
+                            onOpenAllowedFolders: { showAllowedDirs = true },
+                            onShowPairing: { showPairing() }
+                        )
+                    } else if model.migrationRun == .switchedBack {
+                        // 刚切回之前的安装：这时已经是仓库模式（清单不再出现），这句单独说一次。
+                        HStack(alignment: .firstTextBaseline, spacing: Theme.Space.m) {
+                            Text("已经切回之前的安装。切换之后的会话留在 Ahoy 自己的数据里，之前那套看不到。")
+                                .font(.callout).fixedSize(horizontal: false, vertical: true)
+                            Spacer(minLength: Theme.Space.s)
+                            Button("知道了") { model.migrationRun = nil }.fixedSize()
+                        }
+                        .padding(Theme.Space.xl)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .cardBackground()
+                    }
+                    gatewaySection
+                    phoneSection
+                    servicesSection
+                }
+                .padding(.horizontal, Theme.Space.page)
+                .padding(.vertical, Theme.Space.page)
+                .frame(maxWidth: 600, alignment: .leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .padding(.horizontal, Theme.Space.page)
-            .padding(.vertical, Theme.Space.page)
-            .frame(maxWidth: 600, alignment: .leading)
-            .frame(maxWidth: .infinity, alignment: .leading)
         }
         .navigationTitle("控制台")
         .background(WindowReader(window: $window))
@@ -76,6 +110,12 @@ struct ConsoleView: View {
         .sheet(isPresented: $showRemote) { RemoteConnectionSheet() }
         .sheet(isPresented: $showProviders) { AIProvidersSheet() }
         .sheet(isPresented: $showAllowedDirs) { AllowedDirsSheet() }
+        .sheet(isPresented: $showCloudVoice) { CloudVoiceSheet() }
+        .sheet(isPresented: $showAdvanced) { AdvancedSettingsSheet() }
+        // 首启清单（打包模式）：出现时、「AI 接口」「允许的文件夹」关上时再问一次 task-server（不进 3 秒那个循环）。
+        .task { await model.refreshSetupFacts() }
+        .onChange(of: showProviders) { _, open in if !open { Task { await model.refreshSetupFacts() } } }
+        .onChange(of: showAllowedDirs) { _, open in if !open { Task { await model.refreshSetupFacts() } } }
         // ── 配对码什么时候收（规则在 `PairingCodeGuard`，单测钉着）──
         .onDisappear { hidePairing(.disappeared) }
         .onChange(of: navigation.section) { _, section in hidePairing(.sectionChanged(to: section)) }
@@ -176,6 +216,10 @@ struct ConsoleView: View {
                         .disabled(model.irohBusy)
                 }
             }
+            Divider()
+            // 服务设置（2026-12-06，WP10）：不用再手改设置文件。两种模式都有；仓库模式页面上写明改的是仓库里的 .env。
+            Button("云端语音…") { showCloudVoice = true }
+            Button("高级设置…") { showAdvanced = true }
             // 逐条列，不按设备去重：一台设备可以同时开好几条连接。
             // 2026-11-29：地址和端口是排查用的，设置里开了「诊断信息」才列（`AppSettings.showDiagnostics`）。
             if settings.showDiagnostics {
@@ -282,6 +326,11 @@ struct ConsoleView: View {
                 ConsoleProblemLabel(problem: problem, font: .caption)
                     .padding(.leading, Self.labelWidth + Theme.Space.m)
             }
+            // 打包模式：App 更新了、任务服务还跑着旧的，但手上有活（§6.3）。
+            if let question = model.pendingTaskServerUpdate {
+                pendingTaskUpdate(question)
+                    .padding(.leading, Self.labelWidth + Theme.Space.m)
+            }
             serviceRow(
                 String(localized: "语音识别"),
                 ServiceHealth.asr(model.gatewayStatus?.asr, gateway: model.console.switchState,
@@ -300,6 +349,37 @@ struct ConsoleView: View {
         .padding(Theme.Space.xl)
         .frame(maxWidth: .infinity, alignment: .leading)
         .cardBackground()
+    }
+
+    /// 「任务服务会在当前任务结束后更新」+「现在重启」（确认写在行内）。
+    @ViewBuilder
+    private func pendingTaskUpdate(_ question: String) -> some View {
+        VStack(alignment: .leading, spacing: Theme.Space.s) {
+            HStack(alignment: .firstTextBaseline, spacing: Theme.Space.m) {
+                Label("任务服务会在当前任务结束后更新", systemImage: "arrow.triangle.2.circlepath")
+                    .foregroundStyle(StatusTone.waiting.color)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: Theme.Space.s)
+                if !confirmTaskUpdate {
+                    Button("现在重启") { confirmTaskUpdate = true }
+                        .buttonStyle(.link)
+                        .fixedSize()
+                        .disabled(model.taskServerRestarting)
+                }
+            }
+            if confirmTaskUpdate {
+                Text(question).fixedSize(horizontal: false, vertical: true)
+                HStack {
+                    Spacer()
+                    Button("取消", role: .cancel) { confirmTaskUpdate = false }
+                    Button("重启并打断", role: .destructive) {
+                        confirmTaskUpdate = false
+                        model.restartTaskServer()
+                    }
+                }
+            }
+        }
+        .font(.caption)
     }
 
     /// 任务服务那一行：旧版直接写「需要重启才能用打断」；正在重启 / 刚重启完

@@ -279,8 +279,19 @@ final class AppModel: ObservableObject {
     /// 打包模式的首启 / 启动检查走到哪了（2026-12-06，WP7；`SetupProgress` 的事实在 `facts` 里）。仓库模式恒为 nil。
     /// **还没有界面**（引导放哪要主人定，WP9）：现在只进日志，控制台失败那一处说原因。
     @Published private(set) var bundledSetup: BundledSetupReport?
-    /// 任务服务版本和包里的不一样、但有任务没做完：等着问的那句（`TaskServerRestart.confirmation`）。界面还没接。
+    /// 任务服务版本和包里的不一样、但有任务没做完：等着问的那句（`TaskServerRestart.confirmation`）。
+    /// 控制台「任务服务」那一行显示「会在当前任务结束后更新」+「现在重启」（WP9，2026-12-06）。
     @Published private(set) var pendingTaskServerUpdate: String?
+    /// 首启清单要的、`bundledSetup` 里没有的几样（AI 接口、允许的文件夹；`SetupActions.swift` 问 task-server 得来）。
+    /// 只在打包模式有值；只由 `refreshSetupFacts` 写。
+    @Published var setupLive: SetupLiveFacts?
+    /// 「导入 / 全新开始 / 切回去」进行到哪（`SetupActions.swift`）。nil = 没在搬。
+    @Published var migrationRun: MigrationRunState?
+    /// `<根>/migration.json`：搬过一次之后，等用户点「一切正常」或切回去（`SetupActions.swift`）。
+    @Published var migrationRecord: MigrationRecord?
+    /// 「高级设置…」改了口令 / 端口、正在重启网关（WP10）：等重启那一下跑完再用新地址和口令连，
+    /// 不然新口令先撞上还没重启的旧网关，被判「配对已失效」就不再重试了。
+    var pendingOwnReconnect = false
     /// 这次 App 进程里已经因为版本不一致重启过的服务（`ServiceVersionCheck`：不反复重启）。
     private var versionRestarted: Set<ServiceID> = []
     private var versionCheckRunning = false
@@ -1022,6 +1033,10 @@ final class AppModel: ObservableObject {
         // `gatewayctl.sh status ws` 的退出码，不碰它打印的中文。
         await queryGatewayStatus(reason: "刷新")
         taskServerProbe = await TaskServerHealth.check(baseURL: taskServerURL())
+        // 打包模式：任务服务等着更新、任务刚做完了，现在换新（§6.3；仓库模式 `pendingTaskServerUpdate` 恒为 nil）。
+        if pendingTaskServerUpdate != nil, TaskServerRestart.confirmation(for: taskServerProbe) == nil {
+            Task { @MainActor [weak self] in await self?.checkServiceVersions(reason: "任务做完了") }
+        }
         #endif
         // 「谁连着」只有网关自己知道，走已经在那儿的这条 WS 问一帧。
         //
@@ -1062,6 +1077,11 @@ final class AppModel: ObservableObject {
             let lastLine = tail.split(separator: "\n").last.map(String.init)
             self.console.finished(exitCode: outcome.exitCode, detail: lastLine,
                                   mode: self.serviceHome.mode, serviceDetail: outcome.detail)
+            if self.pendingOwnReconnect {
+                // 设置刚改了 Mac 自己的地址 / 口令：网关已经按新设置重启，现在换上新的（WP10）。
+                self.pendingOwnReconnect = false
+                self.connect()
+            }
             self.armGatewayReconnectTimeout()
             if self.console.isConfirmingStop {
                 // 停止退 0 了：开关继续转「正在关…」，直到一次脚本退出之后才发出的
@@ -1222,6 +1242,20 @@ final class AppModel: ObservableObject {
     private func taskServerURL() -> String {
         serviceHomes.taskServerURL(of: serviceHome)
     }
+
+    #if os(macOS)
+    /// 设置文件刚改过 `TASK_SERVER_URL`（「高级设置…」改了端口，WP10）：缓存作废，下次现读。
+    func invalidateTaskServerURLCache() {
+        serviceHomes.invalidateTaskServerURL()
+    }
+
+    /// 选了「继续用仓库模式」/ 切回之前的安装：打包模式那份结论作废（清单不再出现）。
+    func clearBundledSetup() {
+        bundledSetup = nil
+        pendingTaskServerUpdate = nil
+        setupLive = nil
+    }
+    #endif
 
     /// 「显示配对码」按下去：问 Tailscale、读 `.env`，决定出不出码。
     /// 日志里只记结论和主机名，**不记 token**。
@@ -4543,6 +4577,8 @@ extension AppModel {
     /// 包里的那一版。启动时和 App 回到前台时调；走完一次之后再调只是几次只读的状态查询。
     func refreshBundledServices(reason: String) {
         guard let home = serviceHome as? BundledServiceHome, !bundledPrepareRunning else { return }
+        // 正在导入 / 全新开始：别和它抢着注册（搬完它自己会再调一次）。
+        if case .running? = migrationRun { return }
         bundledPrepareRunning = true
         let repoRoot = settings.repoRoot
         Task { @MainActor [weak self] in
@@ -4556,6 +4592,8 @@ extension AppModel {
                 if self.syncOwnConnectionFromConfig() { self.connect() }
             }
             if !report.outcomes.isEmpty { await self.refreshGateway() }
+            // 首启清单（WP9）：AI 接口、允许的文件夹、搬家记录也跟着看一眼。
+            await self.refreshSetupFacts()
             await self.checkServiceVersions(reason: reason)
         }
     }

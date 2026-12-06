@@ -8711,6 +8711,1596 @@
           }
         }
       }
+    },
+    "打开那一份" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Open That Copy"
+          }
+        }
+      }
+    },
+    "在访达中显示" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Show in Finder"
+          }
+        }
+      }
+    },
+    "打开登录项设置" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Open Login Items Settings"
+          }
+        }
+      }
+    },
+    "没成功，已经恢复原样。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "That didn't work. Everything is back the way it was."
+          }
+        }
+      }
+    },
+    "没成功。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "That didn't work."
+          }
+        }
+      }
+    },
+    "知道了" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "OK"
+          }
+        }
+      }
+    },
+    "已经切回之前的安装。切换之后的会话留在 Ahoy 自己的数据里，之前那套看不到。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Switched back to the previous install. Sessions from after the switch stay in Ahoy's own data; the previous install can't see them."
+          }
+        }
+      }
+    },
+    "任务服务原来对局域网开放，现在改成只在这台 Mac 上。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The task service used to be open to the local network. It now only listens on this Mac."
+          }
+        }
+      }
+    },
+    "切回去之后，Ahoy 的后台服务停下，之前那套重新运行。切换之后新建的会话留在 Ahoy 这边，之前那套看不到。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "If you switch back, Ahoy's background services stop and the previous install runs again. Sessions created after the switch stay with Ahoy; the previous install can't see them."
+          }
+        }
+      }
+    },
+    "切回去" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Switch Back"
+          }
+        }
+      }
+    },
+    "切回之前的安装…" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Switch Back to Previous Install…"
+          }
+        }
+      }
+    },
+    "一切正常" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Everything Works"
+          }
+        }
+      }
+    },
+    "旧服务的文件挪不动：%@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Couldn't move the old services' files: %@"
+          }
+        }
+      }
+    },
+    "存不进钥匙串。再试一次；还不行就打开「钥匙串访问」看看登录钥匙串是不是锁着。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Couldn't save to the keychain. Try again; if it still fails, open Keychain Access and check whether the login keychain is locked."
+          }
+        }
+      }
+    },
+    "「%@」的值里有不该有的字符。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The value for “%@” contains characters that aren't allowed."
+          }
+        }
+      }
+    },
+    "云端语音" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cloud Voice"
+          }
+        }
+      }
+    },
+    "可选。填了火山引擎的凭据，网关这边就能听能说（中文），没开本机语音的设备也有声音。iPhone 的本机识别和本机播报不用它。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Optional. With Volcengine credentials, the gateway can listen and speak (Chinese), so devices without on-device speech get audio too. iPhone on-device recognition and speech don't need it."
+          }
+        }
+      }
+    },
+    "App ID" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "App ID"
+          }
+        }
+      }
+    },
+    "Access Token" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Access Token"
+          }
+        }
+      }
+    },
+    "每日识别上限（秒）" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Daily recognition limit (seconds)"
+          }
+        }
+      }
+    },
+    "每日合成上限（字）" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Daily speech limit (characters)"
+          }
+        }
+      }
+    },
+    "Access Token 存在这台 Mac 的钥匙串里，不写进设置文件。上限填 0 = 不设上限；到了上限当天就不再用云端语音。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The Access Token is kept in this Mac's keychain, not in the settings file. A limit of 0 means no limit; once a limit is reached, cloud voice is off for the rest of the day."
+          }
+        }
+      }
+    },
+    "上限填 0 = 不设上限；到了上限当天就不再用云端语音。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A limit of 0 means no limit; once a limit is reached, cloud voice is off for the rest of the day."
+          }
+        }
+      }
+    },
+    "已保存（不显示）" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Saved (hidden)"
+          }
+        }
+      }
+    },
+    "不清除" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Keep"
+          }
+        }
+      }
+    },
+    "要重启任务服务" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The task service needs a restart"
+          }
+        }
+      }
+    },
+    "保存并重启" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Save and Restart"
+          }
+        }
+      }
+    },
+    "已放进「应用程序」" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "In the Applications folder"
+          }
+        }
+      }
+    },
+    "放进「应用程序」" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Move to the Applications folder"
+          }
+        }
+      }
+    },
+    "后台服务已允许并启动" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Background services allowed and running"
+          }
+        }
+      }
+    },
+    "允许并启动后台服务" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Allow and start background services"
+          }
+        }
+      }
+    },
+    "连接 Claude 或 Codex" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Connect Claude or Codex"
+          }
+        }
+      }
+    },
+    "连接…" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Connect…"
+          }
+        }
+      }
+    },
+    "已加允许的文件夹" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Allowed folder added"
+          }
+        }
+      }
+    },
+    "加一个允许的文件夹" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Add an allowed folder"
+          }
+        }
+      }
+    },
+    "添加…" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Add…"
+          }
+        }
+      }
+    },
+    "已配对 iPhone" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iPhone paired"
+          }
+        }
+      }
+    },
+    "配对 iPhone" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pair your iPhone"
+          }
+        }
+      }
+    },
+    "正在设置后台服务…" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Setting up background services…"
+          }
+        }
+      }
+    },
+    "、" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : ", "
+          }
+        }
+      }
+    },
+    "没在运行：%@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Not running: %@"
+          }
+        }
+      }
+    },
+    "已连接 %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ connected"
+          }
+        }
+      }
+    },
+    "已配好 AI 接口" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "AI provider set up"
+          }
+        }
+      }
+    },
+    "远程服务" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Remote service"
+          }
+        }
+      }
+    },
+    "开始使用" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Get Started"
+          }
+        }
+      }
+    },
+    "%lld / %lld 完成" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld of %lld done"
+          }
+        }
+      }
+    },
+    "都设置好了。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "All set."
+          }
+        }
+      }
+    },
+    "另一份 Ahoy 在管后台服务" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Another copy of Ahoy runs the background services"
+          }
+        }
+      }
+    },
+    "先把 Ahoy 放进「应用程序」" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Move Ahoy to the Applications folder first"
+          }
+        }
+      }
+    },
+    "允许 Ahoy 的后台服务" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Allow Ahoy's background services"
+          }
+        }
+      }
+    },
+    "发现了之前装的 Ahoy" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Found an earlier Ahoy install"
+          }
+        }
+      }
+    },
+    "需要的端口都被占用了" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The ports Ahoy needs are all in use"
+          }
+        }
+      }
+    },
+    "没法生成连接口令" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Couldn't create a connection token"
+          }
+        }
+      }
+    },
+    "Ahoy 的安装不完整" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ahoy's installation is incomplete"
+          }
+        }
+      }
+    },
+    "Ahoy 现在是从下载的位置直接打开的，后台服务不能从这里启动。把 Ahoy 拖进「应用程序」文件夹，再从那里打开。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ahoy was opened straight from where it was downloaded, so its background services can't start from here. Drag Ahoy into the Applications folder and open it from there."
+          }
+        }
+      }
+    },
+    "这台 Mac 上已经有一份 Ahoy 在管后台服务（%@）。请打开那一份，这一份可以删掉。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Another copy of Ahoy on this Mac runs the background services (%@). Open that one; you can delete this copy."
+          }
+        }
+      }
+    },
+    "Ahoy 不在「应用程序」文件夹里，后台服务不能从这里启动。把 Ahoy 拖进「应用程序」文件夹，再从那里打开。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ahoy isn't in the Applications folder, so its background services can't start from here. Drag Ahoy into the Applications folder and open it from there."
+          }
+        }
+      }
+    },
+    "Ahoy 的后台服务在「系统设置 › 通用 › 登录项与扩展」里被关掉了。在那里打开 Ahoy，回到这里就会接着设置。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ahoy's background services are turned off in System Settings › General › Login Items & Extensions. Turn Ahoy on there; setup continues when you come back."
+          }
+        }
+      }
+    },
+    "这台 Mac 上已经有一套从源代码装的 Ahoy 服务（%@）。两套不能同时运行，选一个：" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This Mac already has Ahoy services installed from source (%@). The two can't run at the same time. Choose one:"
+          }
+        }
+      }
+    },
+    "这台 Mac 上已经有一套之前装的 Ahoy 服务在运行，但找不到它的文件夹，没法导入。选一个：" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Earlier Ahoy services are running on this Mac, but their folder can't be found, so they can't be imported. Choose one:"
+          }
+        }
+      }
+    },
+    "Ahoy 要用的几个端口（8091、8092 附近）都被别的程序占着。关掉占用它们的程序，再退出 Ahoy 重新打开。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The ports Ahoy uses (around 8091 and 8092) are taken by other apps. Quit the apps using them, then quit and reopen Ahoy."
+          }
+        }
+      }
+    },
+    "这台 Mac 这会儿给不出随机数。退出 Ahoy 再打开试试。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This Mac couldn't provide random numbers just now. Quit Ahoy and open it again."
+          }
+        }
+      }
+    },
+    "App 里找不到后台服务的文件。重新下载并安装 Ahoy。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The background service files are missing from the app. Download and install Ahoy again."
+          }
+        }
+      }
+    },
+    "导入（保留配对和会话）" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Import (Keep Pairing and Sessions)"
+          }
+        }
+      }
+    },
+    "全新开始" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Start Fresh"
+          }
+        }
+      }
+    },
+    "继续用仓库模式（开发者）" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Keep Repository Mode (Developers)"
+          }
+        }
+      }
+    },
+    "把设置、会话记录和远程连接的身份搬过来，iPhone 不用重新配对。旧的那套会停下，但先留着，随时能切回去。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Brings over your settings, sessions and remote identity, so your iPhone stays paired. The old install stops but is kept, so you can switch back any time."
+          }
+        }
+      }
+    },
+    "旧的那套停下（先留着），Ahoy 从头设置。iPhone 要重新配对，以前的会话在这里看不到。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The old install stops (and is kept) and Ahoy sets up from scratch. Your iPhone needs to pair again, and earlier sessions won't show here."
+          }
+        }
+      }
+    },
+    "Ahoy 不管后台服务，照旧用仓库里的脚本启停。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ahoy leaves the background services alone; keep starting and stopping them with the repository scripts."
+          }
+        }
+      }
+    },
+    "Ahoy 已经有自己的设置了，不再导入。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ahoy already has its own settings, so nothing was imported."
+          }
+        }
+      }
+    },
+    "读不到之前那套的设置文件。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Couldn't read the previous install's settings file."
+          }
+        }
+      }
+    },
+    "Ahoy 的后台服务没能启动（%@）。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ahoy's background services didn't start (%@)."
+          }
+        }
+      }
+    },
+    "之前那套服务停不下来（%@）。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The previous install's services wouldn't stop (%@)."
+          }
+        }
+      }
+    },
+    "设置文件写不进去：%@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Couldn't write the settings file: %@"
+          }
+        }
+      }
+    },
+    "没法生成连接口令。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Couldn't create a connection token."
+          }
+        }
+      }
+    },
+    "Ahoy 要用的端口都被占着。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The ports Ahoy needs are all in use."
+          }
+        }
+      }
+    },
+    "Ahoy 这边已经有会话记录了，不再导入。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ahoy already has session data, so nothing was imported."
+          }
+        }
+      }
+    },
+    "会话记录拷不过来：%@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Couldn't copy the session data: %@"
+          }
+        }
+      }
+    },
+    "远程连接的身份拷不过来：%@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Couldn't copy the remote connection identity: %@"
+          }
+        }
+      }
+    },
+    "出错了：%@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Something went wrong: %@"
+          }
+        }
+      }
+    },
+    "有新版本" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Update available"
+          }
+        }
+      }
+    },
+    "Mac 上的 Ahoy 比这台 iPhone 上的新。更新 iPhone 上的 Ahoy（TestFlight），才能用上新功能。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ahoy on your Mac is newer than on this iPhone. Update Ahoy on this iPhone (TestFlight) to get the new features."
+          }
+        }
+      }
+    },
+    "后台服务比这个 Ahoy 新。更新这台 Mac 上的 Ahoy，才能用上新功能。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The background services are newer than this Ahoy. Update Ahoy on this Mac to get the new features."
+          }
+        }
+      }
+    },
+    "需要更新 Mac 上的 Ahoy" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Update Ahoy on your Mac"
+          }
+        }
+      }
+    },
+    "Mac 上的 Ahoy 太旧了，这台 iPhone 和它对不上。在 Mac 上更新 Ahoy，再回来。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ahoy on your Mac is too old to work with this iPhone. Update Ahoy on your Mac, then come back."
+          }
+        }
+      }
+    },
+    "后台服务太旧了" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Background services are too old"
+          }
+        }
+      }
+    },
+    "后台服务和这个 Ahoy 对不上。退出 Ahoy 再打开一次；还不行就重新安装 Ahoy。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The background services don't match this Ahoy. Quit and reopen Ahoy; if that doesn't help, reinstall Ahoy."
+          }
+        }
+      }
+    },
+    "需要更新这台 iPhone 上的 Ahoy" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Update Ahoy on this iPhone"
+          }
+        }
+      }
+    },
+    "这台 iPhone 上的 Ahoy 太旧了，Mac 不让它连。更新 iPhone 上的 Ahoy（TestFlight）。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ahoy on this iPhone is too old, so your Mac won't let it connect. Update Ahoy on this iPhone (TestFlight)."
+          }
+        }
+      }
+    },
+    "需要更新这台 Mac 上的 Ahoy" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Update Ahoy on this Mac"
+          }
+        }
+      }
+    },
+    "这个 Ahoy 比后台服务旧太多，连不上。更新这台 Mac 上的 Ahoy。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This Ahoy is too far behind its background services to connect. Update Ahoy on this Mac."
+          }
+        }
+      }
+    },
+    "已保存。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Saved."
+          }
+        }
+      }
+    },
+    "正在重启：%@。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Restarting: %@."
+          }
+        }
+      }
+    },
+    "没在运行的服务下次启动时用新设置。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Services that aren't running will use the new settings when they next start."
+          }
+        }
+      }
+    },
+    "所有 iPhone 都要重新配对：在控制台点「显示配对码」，用 iPhone 再扫一次。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Every iPhone needs to pair again: click Show Pairing Code in the console and scan it with each iPhone."
+          }
+        }
+      }
+    },
+    "iPhone 要重新扫一次配对码。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Your iPhone needs to scan the pairing code again."
+          }
+        }
+      }
+    },
+    "没有改动。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No changes."
+          }
+        }
+      }
+    },
+    "这里改的是仓库里的 .env（%@），只改动到的那几行，别的不碰。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This edits the .env in your repository (%@). Only the lines you change are touched."
+          }
+        }
+      }
+    },
+    "每日识别上限" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Daily recognition limit"
+          }
+        }
+      }
+    },
+    "每日合成上限" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Daily speech limit"
+          }
+        }
+      }
+    },
+    "「%@」要填一个整数（0 = 不设上限）。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“%@” must be a whole number (0 = no limit)."
+          }
+        }
+      }
+    },
+    "App ID 里有不该有的字符。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The App ID contains characters that aren't allowed."
+          }
+        }
+      }
+    },
+    "云端语音已开：网关这边能听能说。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cloud voice is on: the gateway can listen and speak."
+          }
+        }
+      }
+    },
+    "云端语音没开。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cloud voice is off."
+          }
+        }
+      }
+    },
+    "云端语音没开：缺 %@。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cloud voice is off: %@ missing."
+          }
+        }
+      }
+    },
+    "网关没在运行，看不到云端语音的状态。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The gateway isn't running, so cloud voice status isn't available."
+          }
+        }
+      }
+    },
+    "这个 Wi-Fi 和远程（推荐）" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This Wi-Fi and remote (recommended)"
+          }
+        }
+      }
+    },
+    "保持现在的设置：只在这台 Mac 上" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Keep current setting: this Mac only"
+          }
+        }
+      }
+    },
+    "保持现在的设置：只听 %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Keep current setting: listen on %@ only"
+          }
+        }
+      }
+    },
+    "iPhone 和这台 Mac 在同一个 Wi-Fi 时直接连；不在时走 Ahoy 加密的远程连接。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Your iPhone connects directly when it's on the same Wi-Fi as this Mac, and through Ahoy's encrypted remote connection when it isn't."
+          }
+        }
+      }
+    },
+    "同一个 Wi-Fi 上的 iPhone 直连不进来，只能走远程连接；这样的配对码这一版还出不来。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iPhones on the same Wi-Fi can't connect directly, only through the remote connection. This version can't create a pairing code for that yet."
+          }
+        }
+      }
+    },
+    "只有连到这个地址的设备能直连。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Only devices that can reach this address can connect directly."
+          }
+        }
+      }
+    },
+    "注意：同一个 Wi-Fi 上的直连没有加密，连接口令在这个 Wi-Fi 里是明文传的。在咖啡馆、酒店这类不信任的网络里，别人有可能截到它。远程连接是端到端加密的。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Note: direct connections on the same Wi-Fi aren't encrypted, so the connection token crosses that Wi-Fi in plain text. On networks you don't trust, such as cafés or hotels, someone could capture it. The remote connection is end-to-end encrypted."
+          }
+        }
+      }
+    },
+    "两个端口不能一样。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The two ports must be different."
+          }
+        }
+      }
+    },
+    "默认模型要填一个模型名（比如 opus）。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Enter a model name for the default model (for example, opus)."
+          }
+        }
+      }
+    },
+    "Bark 地址要是 https:// 开头的网址。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The Bark address must be a web address starting with https://."
+          }
+        }
+      }
+    },
+    "任务服务端口要填 1024 到 65535 之间的数。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The task service port must be a number from 1024 to 65535."
+          }
+        }
+      }
+    },
+    "网关端口要填 1024 到 65535 之间的数。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The gateway port must be a number from 1024 to 65535."
+          }
+        }
+      }
+    },
+    "高级设置" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Advanced Settings"
+          }
+        }
+      }
+    },
+    "一般用不着改。保存后，用到这些设置的后台服务会自动重启。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "You usually don't need to change these. After saving, the background services that use them restart automatically."
+          }
+        }
+      }
+    },
+    "端口 %@ 被别的程序占着，换一个。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Port %@ is in use by another app. Choose a different one."
+          }
+        }
+      }
+    },
+    "在访达中显示设置文件" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Show Settings File in Finder"
+          }
+        }
+      }
+    },
+    "网络范围" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Network Access"
+          }
+        }
+      }
+    },
+    "日志" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Logs"
+          }
+        }
+      }
+    },
+    "任务" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tasks"
+          }
+        }
+      }
+    },
+    "Bark 推送" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bark Notifications"
+          }
+        }
+      }
+    },
+    "端口" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ports"
+          }
+        }
+      }
+    },
+    "连接口令" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Connection Token"
+          }
+        }
+      }
+    },
+    "打开后，你说的话和 AI 的回复会写进后台服务的日志，排查问题时有用。日志留在这台 Mac 上；平时建议关着。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "When on, what you say and the AI's replies are written to the background services' logs, which helps with troubleshooting. Logs stay on this Mac; it's best to leave this off normally."
+          }
+        }
+      }
+    },
+    "把对话内容记进日志" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Write conversations to the logs"
+          }
+        }
+      }
+    },
+    "默认模型" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Default model"
+          }
+        }
+      }
+    },
+    "新会话没选模型时用哪个。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Used when a new session doesn't pick a model."
+          }
+        }
+      }
+    },
+    "给不带推送的 iPhone 版本兜底：任务做完时经 Bark 发一条通知。装的是带推送的版本就不用填。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A fallback for iPhone builds without push notifications: sends a notification through Bark when a task finishes. Not needed if your build has push."
+          }
+        }
+      }
+    },
+    "Bark 地址" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bark address"
+          }
+        }
+      }
+    },
+    "Bark Key" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bark Key"
+          }
+        }
+      }
+    },
+    "网关端口" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gateway port"
+          }
+        }
+      }
+    },
+    "任务服务端口" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Task service port"
+          }
+        }
+      }
+    },
+    "改了网关端口，iPhone 要重新扫一次配对码。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "If you change the gateway port, your iPhone needs to scan the pairing code again."
+          }
+        }
+      }
+    },
+    "iPhone 连这台 Mac 用的口令，在配对码里。怀疑泄露了（比如配对码截图发给了别人）就重新生成一个。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The token your iPhone uses to connect to this Mac; it's part of the pairing code. If you think it leaked (for example, you sent someone a screenshot of the code), create a new one."
+          }
+        }
+      }
+    },
+    "重新生成连接口令…" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Create New Connection Token…"
+          }
+        }
+      }
+    },
+    "旧的口令马上失效：所有 iPhone 都会断开，要在控制台点「显示配对码」，用每台 iPhone 重新扫一次。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The old token stops working right away: every iPhone disconnects and has to scan the code again (click Show Pairing Code in the console)."
+          }
+        }
+      }
+    },
+    "重新生成连接口令？" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Create a new connection token?"
+          }
+        }
+      }
+    },
+    "重新生成" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Create New Token"
+          }
+        }
+      }
+    },
+    "这台 Mac 这会儿给不出随机数。过一会儿再试。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This Mac couldn't provide random numbers just now. Try again in a moment."
+          }
+        }
+      }
+    },
+    "云端语音…" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cloud Voice…"
+          }
+        }
+      }
+    },
+    "高级设置…" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Advanced Settings…"
+          }
+        }
+      }
+    },
+    "任务服务会在当前任务结束后更新" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The task service will update when the current tasks finish"
+          }
+        }
+      }
+    },
+    "现在重启" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Restart Now"
+          }
+        }
+      }
+    },
+    "已经从之前的安装导入。用一阵子，一切正常的话点「一切正常」，清掉旧的那套；有问题可以切回去。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Imported from your previous install. Use it for a while; if everything works, click Everything Works to clean up the old install. If something's wrong, you can switch back."
+          }
+        }
+      }
+    },
+    "之前那套已经停下（还留着）。一切正常的话点「一切正常」，清掉旧的那套；想回去也可以切回去。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The previous install is stopped (and kept). If everything works, click Everything Works to clean it up; you can also switch back."
+          }
+        }
+      }
+    },
+    "这几个文件夹不能再允许，没有带过来：%@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "These folders can't be allowed anymore and weren't brought over: %@"
+          }
+        }
+      }
+    },
+    "正在停下之前那套服务…" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Stopping the previous install's services…"
+          }
+        }
+      }
+    },
+    "正在搬设置…" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Moving settings…"
+          }
+        }
+      }
+    },
+    "正在搬会话记录…" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Moving session data…"
+          }
+        }
+      }
+    },
+    "正在搬远程连接的身份…" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Moving the remote connection identity…"
+          }
+        }
+      }
+    },
+    "正在启动 Ahoy 的后台服务…" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Starting Ahoy's background services…"
+          }
+        }
+      }
+    },
+    "正在检查允许的文件夹…" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Checking allowed folders…"
+          }
+        }
+      }
+    },
+    "快好了…" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Almost done…"
+          }
+        }
+      }
+    },
+    "没成功，正在恢复原样…" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "That didn't work. Putting everything back…"
+          }
+        }
+      }
     }
   },
   "version" : "1.0"

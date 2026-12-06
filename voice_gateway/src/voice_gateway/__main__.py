@@ -30,6 +30,7 @@ from .audiosocket import (
     ProtocolError,
     start_server,
 )
+from . import keychain_secrets
 from .config import settings
 from .i18n import LANG_ZH, t
 from .dialog import (
@@ -478,6 +479,8 @@ async def _run() -> None:
 
 def main() -> None:
     configure_logging(settings.log_level)
+    # 火山 / Bark 的密钥：.env 里空着才看登录钥匙串（2026-12-06，见 keychain_secrets）。
+    keychain_secrets.apply(settings)
     try:
         asyncio.run(_run())
     except KeyboardInterrupt:

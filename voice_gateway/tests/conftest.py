@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import pytest
 
-from voice_gateway import usage, ws_server
+from voice_gateway import keychain_secrets, usage, ws_server
 from voice_gateway.config import settings
 
 
@@ -22,4 +22,6 @@ def _isolate_usage_and_cache(monkeypatch, tmp_path):
     # 进程里那个推送服务也每个用例重建一次，免得上一个用例登记的设备漏到下一个。
     monkeypatch.setattr(settings, "push_store_dir", str(tmp_path / "push"))
     monkeypatch.setattr(ws_server, "_push", None)
+    # 登录钥匙串（2026-12-06）：调 ws_server.main() 的用例不许读这台 Mac 上真的钥匙串。
+    monkeypatch.setattr(keychain_secrets, "ENABLED", False)
     yield

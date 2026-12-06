@@ -41,7 +41,8 @@ final class BundledServiceHome: ServiceHome {
     let bundleIdentifier: String?
     /// 包里的运行时清单（版本号给 `ServiceVersionCheck`）。模式只看它在不在，解析不了也照样是打包模式。
     let manifest: RuntimeManifest?
-    private let home: URL
+    /// 用户的家目录（首启清单的搬家要用：`~/Library/LaunchAgents`、旧的 `iroh.key`）。
+    let home: URL
     private let config: ServiceConfigFile
     private let env: BundledServiceEnvironment
 

@@ -11,12 +11,20 @@ import UserNotifications
 /// iOS 上通知只是配角：那边走 CallKit 报来电（见 `CallProvider`），全屏
 /// 来电 UI 比一条通知强得多。两条路都留着——CallKit 起不来（值班开关关着、
 /// 进程刚被唤醒）时通知是兜底。
+///
+/// **远程推送通知（真推送 2026-12-05，设计 §3.6）**：中继发来的 alert 推送也落到这里。文字是本地化键
+/// （`PUSH_TITLE` / `PUSH_BODY_*`，在 `Localizable.xcstrings` 里），任务 id 在 `userInfo.s2a.d.t`。
+/// 冷启动点开推送通知时 delegate 必须在 `didFinishLaunching` 之前就设好——所以 iOS 上
+/// `AppModel`（连同这个对象）由 `PhoneAppDelegate` 在启动那一刻建出来，不再等 SwiftUI 第一次要它。
 @MainActor
 final class ReportAlerts: NSObject, ObservableObject {
     /// 点了通知（或通知里的「接听」）要接哪一条。由 `AppModel` 接线。
     var onAccept: ((String) -> Void)?
     /// 点了「稍后」。
     var onDecline: ((String) -> Void)?
+    /// 点开的是一条远程推送（带 `s2a`）：在 `onAccept` / `onDecline` 之前先报一声，`AppModel` 据此把这次
+    /// 接听算成推送来路（连 Mac 要从头拨，多等一会儿）。
+    var onPushTapped: ((String) -> Void)?
 
     /// 系统给没给通知权限。被拒时会话页上挂一条横幅说明——沉默地不响铃是
     /// 最坏的结果：用户以为回拨坏了，其实是他自己关掉了通知。
@@ -96,9 +104,50 @@ final class ReportAlerts: NSObject, ObservableObject {
 
     /// 收铃：别人接走了、超时了、或者自己接了。通知中心里那条也得撤掉，
     /// 不然用户过一会儿点开它，接的是一通早就结束的"来电"。
+    ///
+    /// 远程推送的通知标识符是系统给的（不一定等于 collapse id，设计 §1.4），所以再翻一遍已送达的，
+    /// 把 `userInfo.s2a.d.t` 是这个任务的也撤掉。
     func dismiss(taskID: String) {
         center.removeDeliveredNotifications(withIdentifiers: [taskID])
         center.removePendingNotificationRequests(withIdentifiers: [taskID])
+        center.getDeliveredNotifications { notes in
+            let ids = notes
+                .filter { S2APayload.taskID(fromUserInfo: $0.request.content.userInfo) == taskID }
+                .map(\.request.identifier)
+            guard !ids.isEmpty else { return }
+            UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: ids)
+        }
+    }
+
+    /// 本地发一条时效性通知（真推送的两种兜底，2026-12-05）。点开 = 接听那一条（`task_id`）；
+    /// 收铃时 `dismiss` 按 `userInfo.task_id` 一起撤（标识符另起，免得和那条播报通知互相顶掉）。
+    /// - `macCalling`：VoIP 推送到了、CallKit 却不能用（设计 §3.3「地区闸关着」那一格）。
+    /// - `unreachable`：推送叫醒后接听了，但连不上 Mac（§3.4 第 4 步）。
+    enum LocalNotice {
+        case macCalling
+        case unreachable
+    }
+
+    func post(_ notice: LocalNotice, taskID: String?) {
+        let content = UNMutableNotificationContent()
+        content.title = PushCallerName.generic
+        switch notice {
+        case .macCalling: content.body = String(localized: "你的 Mac 在找你，打开 Ahoy 接听。")
+        case .unreachable: content.body = String(localized: "连不上你的 Mac。等它回来后打开 Ahoy 再听。")
+        }
+        content.sound = .default
+        content.interruptionLevel = .timeSensitive
+        if let taskID, !taskID.isEmpty {
+            content.categoryIdentifier = Self.category
+            content.userInfo = ["task_id": taskID]
+        }
+        let request = UNNotificationRequest(
+            identifier: "ahoy-notice-" + (taskID.flatMap { $0.isEmpty ? nil : $0 } ?? UUID().uuidString),
+            content: content, trigger: nil
+        )
+        center.add(request) { error in
+            if let error { AppLog.warn("发本地通知失败：\(error.localizedDescription)") }
+        }
     }
 }
 
@@ -106,8 +155,9 @@ extension ReportAlerts {
     /// 通知被点开之后真正要干的事。**必须在主线程上调**（见下面 delegate 里的
     /// 那段注释）——它会一路走到 `AppModel.acceptReport`，碰 `@Published`、碰
     /// 导航栈。
-    fileprivate func route(taskID: String, action: String) {
+    fileprivate func route(taskID: String, action: String, fromPush: Bool) {
         guard !taskID.isEmpty else { return }
+        if fromPush { onPushTapped?(taskID) }
         if action == Self.declineAction {
             AppLog.info("通知里点了稍后 \(taskID)")
             onDecline?(taskID)
@@ -153,10 +203,13 @@ extension ReportAlerts: UNUserNotificationCenterDelegate {
     ) {
         // 取值放在跳线程之前：`UNNotificationResponse` 不是 Sendable，跨线程
         // 传的只有两个 String。
-        let taskID = response.notification.request.content.userInfo["task_id"] as? String ?? ""
+        // 本地通知 / Bark 用 `userInfo["task_id"]`，远程推送用 `userInfo.s2a.d.t`（真推送 2026-12-05）。
+        let userInfo = response.notification.request.content.userInfo
+        let taskID = S2APayload.taskID(fromUserInfo: userInfo) ?? ""
+        let fromPush = userInfo["task_id"] == nil && S2APayload.parse(userInfo) != nil
         let action = response.actionIdentifier
         MainThread.run { [weak self] in
-            self?.route(taskID: taskID, action: action)
+            self?.route(taskID: taskID, action: action, fromPush: fromPush)
             // 不管认不认得这条通知都要回一句，不然系统会一直等着我们
             //（旧版在 task_id 为空时直接 return，那条路上 completion 是被
             // `async` 形式隐式补上的，改成显式之后必须自己记得调）。

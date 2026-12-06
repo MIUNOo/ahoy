@@ -29,6 +29,9 @@ struct Speech2AgentApp: App {
     /// 主窗口侧栏选中哪一项。菜单栏的「打开控制台」要切它，所以放在 App 级。
     @StateObject private var navigation = MainNavigation()
     @NSApplicationDelegateAdaptor(MacAppDelegate.self) private var appDelegate
+    #else
+    /// 启动那一刻建好模型、通知 delegate、PushKit（真推送 2026-12-05，见 `AppRuntime`）。
+    @UIApplicationDelegateAdaptor(PhoneAppDelegate.self) private var appDelegate
     #endif
 
     init() {
@@ -36,9 +39,16 @@ struct Speech2AgentApp: App {
         // 换了 bundle id（2026-11-28）：老域 com.speech2agent.mac 的设置搬一次过来，得在读设置之前。
         let migrated = LegacyDefaultsMigration.run()
         #endif
+        #if os(macOS)
         let settings = AppSettings()
         _settings = StateObject(wrappedValue: settings)
         _model = StateObject(wrappedValue: AppModel(settings: settings))
+        #else
+        // iOS：模型归 `AppRuntime`（被推送叫醒时 `PhoneAppDelegate` 可能先建了它），这里拿同一个实例。
+        let runtime = AppRuntime.shared
+        _settings = StateObject(wrappedValue: runtime.settings)
+        _model = StateObject(wrappedValue: runtime.model)
+        #endif
         #if os(macOS)
         AppLog.startSession("macOS")
         if migrated > 0 { AppLog.info("从 \(LegacyDefaultsMigration.legacyDomain) 搬来 \(migrated) 项设置") }

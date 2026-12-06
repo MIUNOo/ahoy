@@ -1,0 +1,210 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import XCTest
+
+/// 真推送 WP5 运行时的纯规矩（`Protocol/PushRuntime.swift`）：登记退避、要不要重新登记、一轮铃的账、
+/// 攒着的「稍后」、presence 去重、「连不上 Mac」的判定、提示音波形、来电名。
+final class PushRuntimeTests: XCTestCase {
+    // MARK: 退避
+
+    func testRelayBackoffDoublesFromTwoSecondsUpToFiveMinutes() {
+        XCTAssertEqual((1...10).map { RelayBackoff.delay(attempt: $0) }, [2, 4, 8, 16, 32, 64, 128, 256, 300, 300])
+        XCTAssertEqual(RelayBackoff.delay(attempt: 0), 2, "从 1 数起，0 当 1")
+        XCTAssertEqual(RelayBackoff.delay(attempt: 1000), 300, "不溢出")
+    }
+
+    func testRelayBackoffHonoursRetryAfter() {
+        XCTAssertEqual(RelayBackoff.delay(attempt: 1, retryAfter: 60), 60, "中继说等 60 秒就等 60 秒")
+        XCTAssertEqual(RelayBackoff.delay(attempt: 9, retryAfter: 10), 300, "退避更长就按退避")
+        XCTAssertEqual(RelayBackoff.delay(attempt: 1, retryAfter: 999_999), 3600, "离谱的 retry_after 封顶")
+        XCTAssertEqual(RelayBackoff.delay(attempt: 2, retryAfter: 0), 4)
+    }
+
+    // MARK: 要不要重新登记
+
+    private let relay = URL(string: "https://relay.example.com")!
+    private let token = Data(repeating: 0xAB, count: 32)
+
+    private func credential(token: Data, iat: Int = 1_000, env: ApsEnvironment = .sandbox) -> PushCredential {
+        let response = RelayRegisterResponse(handle: "h1.k1.abc", secret: String(repeating: "s", count: 43), kind: .voip,
+                                             env: env, kid: "k1", iat: iat, reregisterAfter: 100)
+        return PushCredential(response: response, token: token, relay: relay, bundle: "io.example.app")
+    }
+
+    func testRenewalKeepsAFreshMatchingCredential() {
+        let decision = RelayRenewal.decide(stored: credential(token: token), token: token, env: .sandbox, relay: relay,
+                                           bundle: "io.example.app", now: 1_050, forced: false)
+        XCTAssertEqual(decision, .keep)
+        XCTAssertEqual(RelayRenewal.decide(stored: credential(token: token), token: nil, env: .sandbox, relay: relay,
+                                           bundle: "io.example.app", now: 1_050, forced: false), .keep,
+                       "令牌还没到也不急着重登")
+    }
+
+    func testRenewalRegistersWhenMissingChangedAgedOrForced() {
+        func decide(_ stored: PushCredential?, token: Data?, now: Int = 1_050, forced: Bool = false,
+                    env: ApsEnvironment = .sandbox, bundle: String = "io.example.app") -> RelayRenewal.Decision {
+            RelayRenewal.decide(stored: stored, token: token, env: env, relay: relay, bundle: bundle, now: now, forced: forced)
+        }
+        XCTAssertEqual(decide(nil, token: token), .register(reason: "missing"))
+        XCTAssertEqual(decide(nil, token: nil), .waitForToken(reason: "missing"), "没令牌就等系统回调")
+        XCTAssertEqual(decide(credential(token: Data(repeating: 1, count: 32)), token: token), .register(reason: "tokenChanged"))
+        XCTAssertEqual(decide(credential(token: token), token: token, now: 2_000), .register(reason: "aged"))
+        XCTAssertEqual(decide(credential(token: token), token: token, env: .production), .register(reason: "envChanged"))
+        XCTAssertEqual(decide(credential(token: token), token: token, bundle: "other"), .register(reason: "bundleChanged"))
+        XCTAssertEqual(decide(credential(token: token), token: token, forced: true), .register(reason: "forced"))
+        XCTAssertEqual(decide(credential(token: token), token: nil, forced: true), .waitForToken(reason: "forced"))
+    }
+
+    // MARK: 一轮铃的账
+
+    func testWSReportIsAckedOnceAndRecognisedAsDuplicateLater() {
+        var book = PushRingBook()
+        XCTAssertFalse(book.noteReport(taskID: "t1", ringID: "t1.aa", now: 0), "第一次来：不是重复")
+        XCTAssertEqual(book.takeAcks(answering: nil).map { $0.ringID }, ["t1.aa"])
+        XCTAssertTrue(book.takeAcks(answering: nil).isEmpty, "同一条连接上只回执一次")
+        XCTAssertTrue(book.noteReport(taskID: "t1", ringID: "t1.aa", now: 1), "同一轮又来一次：认得出")
+        XCTAssertEqual(book.origin(of: "t1"), .ws)
+    }
+
+    func testPushRingIsAckedAfterConnectAndAgainAfterReconnect() {
+        var book = PushRingBook()
+        book.notePush(taskID: "t2", ringID: "t2.bb", now: 0)
+        XCTAssertEqual(book.origin(of: "t2"), .push)
+        XCTAssertEqual(book.takeAcks(answering: nil).map { $0.taskID }, ["t2"])
+        book.connectionReset()
+        XCTAssertEqual(book.takeAcks(answering: nil).map { $0.taskID }, ["t2"], "新连接上要重新报到")
+        XCTAssertTrue(book.noteReport(taskID: "t2", ringID: "t2.bb", now: 2), "网关补发的 report = 同一轮")
+        XCTAssertEqual(book.origin(of: "t2"), .push, "WS 补发不改来路")
+    }
+
+    func testAnsweredRingIsNeverReportedAgain() {
+        var book = PushRingBook()
+        book.notePush(taskID: "t3", ringID: "t3.cc", now: 0)
+        XCTAssertTrue(book.takeAcks(answering: "t3").isEmpty, "正在接听的不报到（网关会回 stale 把它掐掉）")
+        book.forget("t3")
+        XCTAssertFalse(book.has("t3"))
+        XCTAssertEqual(book.origin(of: "t3"), .ws, "没账 = WS 来路")
+    }
+
+    func testOldGatewayReportsWithoutRingIDAreNeverAcked() {
+        var book = PushRingBook()
+        book.noteReport(taskID: "t4", ringID: nil, now: 0)
+        XCTAssertTrue(book.takeAcks(answering: nil).isEmpty)
+    }
+
+    func testPushNotificationTapCountsAsPushOriginWithoutAck() {
+        var book = PushRingBook()
+        book.notePushTap(taskID: "t5", now: 0)
+        XCTAssertEqual(book.origin(of: "t5"), .push)
+        book.connectionReset()
+        XCTAssertTrue(book.takeAcks(answering: nil).isEmpty, "点开的通知没有 ring id，不报到")
+    }
+
+    func testAcksComeOutOldestFirstAndOldEntriesArePruned() {
+        var book = PushRingBook()
+        book.notePush(taskID: "b", ringID: "b.2", now: 10)
+        book.noteReport(taskID: "a", ringID: "a.1", now: 5)
+        XCTAssertEqual(book.takeAcks(answering: nil).map { $0.taskID }, ["a", "b"])
+        book.prune(now: 10 + PushRingBook.maxAgeSeconds + 1)
+        XCTAssertFalse(book.has("a"))
+        XCTAssertFalse(book.has("b"))
+    }
+
+    // MARK: 攒着的「稍后」
+
+    func testPendingDeclinesDrainOnceDropStaleAndDedupe() {
+        var queue = PendingDeclines()
+        queue.add("t1", now: 0)
+        queue.add("t1", now: 1)
+        queue.add("t2", now: 2)
+        queue.add("", now: 3)
+        XCTAssertEqual(queue.items.map { $0.taskID }, ["t1", "t2"])
+        XCTAssertEqual(queue.drain(now: 3), ["t1", "t2"])
+        XCTAssertTrue(queue.isEmpty)
+
+        queue.add("old", now: 0)
+        queue.add("new", now: 70)
+        XCTAssertEqual(queue.drain(now: 70), ["new"], "一分钟前的不补发（可能落到下一轮头上）")
+    }
+
+    func testPendingDeclineIsCancelledByAnswerAndCapped() {
+        var queue = PendingDeclines()
+        queue.add("t1", now: 0)
+        queue.remove("t1")
+        XCTAssertTrue(queue.isEmpty)
+        for i in 0..<20 { queue.add("t\(i)", now: Double(i)) }
+        XCTAssertEqual(queue.items.count, PendingDeclines.maxCount)
+        XCTAssertEqual(queue.items.first?.taskID, "t12", "只留最新的几条")
+    }
+
+    // MARK: presence
+
+    func testPresenceIsSentOnlyWhenItChangesSinceHello() {
+        var sync = PresenceSync()
+        let bg = PushPresence(fg: false, keep: false)
+        sync.helloSent(PushPresence(fg: true, keep: false))
+        XCTAssertFalse(sync.shouldSend(PushPresence(fg: true, keep: false)), "hello 里带过了")
+        XCTAssertTrue(sync.shouldSend(bg))
+        XCTAssertFalse(sync.shouldSend(bg))
+        XCTAssertTrue(sync.shouldSend(PushPresence.make(sceneActive: false, dutyEffective: false, inCall: false, callKitCallActive: true)),
+                      "CallKit 来电在响 = keep")
+        sync.reset()
+        XCTAssertTrue(sync.shouldSend(bg))
+    }
+
+    // MARK: 连不上 Mac
+
+    func testUnreachableOnlyForPushOriginNeverSpokeWhileDisconnected() {
+        let never = ReportHandoff.Close.neverSpoke(taskID: "t", seconds: 30)
+        XCTAssertTrue(ReportHandoff.isUnreachable(never, origin: .push, connected: false))
+        XCTAssertFalse(ReportHandoff.isUnreachable(never, origin: .push, connected: true), "连上了只是 Mac 没念：老路子")
+        XCTAssertFalse(ReportHandoff.isUnreachable(never, origin: .ws, connected: false), "WS 来的铃照旧")
+        XCTAssertFalse(ReportHandoff.isUnreachable(.gatewayLost(taskID: "t"), origin: .push, connected: false))
+        XCTAssertFalse(ReportHandoff.isUnreachable(.spokenThrough(taskID: "t"), origin: .push, connected: false))
+    }
+
+    func testPushAnswerWaitsLongerThanWSAnswer() {
+        var handoff = ReportHandoff()
+        _ = handoff.accept(taskID: "t", connectionOpen: false, origin: .push)
+        XCTAssertEqual(handoff.origin.voiceTimeoutSeconds, 30)
+        _ = handoff.accept(taskID: "t", connectionOpen: true)
+        XCTAssertEqual(handoff.origin.voiceTimeoutSeconds, 20, "不带来路 = WS，和以前一样")
+    }
+
+    // MARK: 提示音
+
+    func testCueToneIsAValidMono16BitWav() throws {
+        let data = CueTone.wav(CueTone.connecting)
+        XCTAssertEqual(String(decoding: data.prefix(4), as: UTF8.self), "RIFF")
+        XCTAssertEqual(String(decoding: data[8..<12], as: UTF8.self), "WAVE")
+        func u32(_ at: Int) -> UInt32 { data[at..<at + 4].enumerated().reduce(0) { $0 | UInt32($1.element) << (8 * $1.offset) } }
+        func u16(_ at: Int) -> UInt16 { UInt16(data[at]) | UInt16(data[at + 1]) << 8 }
+        XCTAssertEqual(u16(20), 1, "PCM")
+        XCTAssertEqual(u16(22), 1, "单声道")
+        XCTAssertEqual(u32(24), UInt32(CueTone.sampleRate))
+        XCTAssertEqual(u16(34), 16)
+        let samples = (110 + 70 + 110) * CueTone.sampleRate / 1000
+        XCTAssertEqual(Int(u32(40)), samples * 2)
+        XCTAssertEqual(data.count, 44 + samples * 2)
+        XCTAssertEqual(Int(u32(4)), data.count - 8)
+        // 首尾淡入淡出：第一个样本是 0，峰值不超过设定的音量。
+        let pcm = stride(from: 44, to: data.count, by: 2).map { Int16(bitPattern: u16($0)) }
+        XCTAssertEqual(pcm.first, 0)
+        XCTAssertLessThanOrEqual(Double(pcm.map { abs(Int($0)) }.max() ?? 0), CueTone.amplitude * Double(Int16.max) + 1)
+        XCTAssertGreaterThan(pcm.map { abs(Int($0)) }.max() ?? 0, 1000, "听得见")
+    }
+
+    func testUnreachableCueDescends() {
+        let hz = CueTone.unreachable.map(\.hz)
+        XCTAssertEqual(hz, hz.sorted(by: >))
+        XCTAssertEqual(CueTone.connecting.map(\.hz), CueTone.connecting.map(\.hz).sorted())
+    }
+
+    // MARK: 来电名
+
+    func testCallerNameIsGenericUntilTheTitleIsKnown() {
+        XCTAssertEqual(PushCallerName.named(nil), "Ahoy!")
+        XCTAssertEqual(PushCallerName.named("  "), "Ahoy!")
+        XCTAssertEqual(PushCallerName.named("修好登录页"), "Ahoy · 修好登录页")
+        XCTAssertEqual(VoipPushDecision.localRingTimeoutSeconds, 55)
+    }
+}

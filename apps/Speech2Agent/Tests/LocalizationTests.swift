@@ -53,6 +53,23 @@ final class LocalizationTests: XCTestCase {
         }
     }
 
+    /// 推送通知的文字是中继负载里的本地化键（`relay/src/core/payload.ts`），系统在 App 包的
+    /// `Localizable.strings` 里按键查：两种语言都要有，而且是手动维护的键（编译时不会被当成没用的丢掉）。
+    func testPushLocKeysHaveBothLanguages() throws {
+        let strings = try catalog("Localizable")
+        for key in ["PUSH_TITLE", "PUSH_BODY_RING", "PUSH_BODY_DONE", "PUSH_BODY_WAITING", "PUSH_BODY_MISSED", "PUSH_BODY_TEST"] {
+            let entry = try XCTUnwrap(strings[key] as? [String: Any], "缺 \(key)")
+            XCTAssertEqual(entry["extractionState"] as? String, "manual", key)
+            let locs = try XCTUnwrap(entry["localizations"] as? [String: Any])
+            for lang in ["zh-Hans", "en"] {
+                let unit = ((locs[lang] as? [String: Any])?["stringUnit"] as? [String: Any])?["value"] as? String
+                XCTAssertFalse((unit ?? "").isEmpty, "\(key) 缺 \(lang)")
+            }
+        }
+        XCTAssertNotNil(strings["连不上你的 Mac。等它回来后打开 Ahoy 再听。"])
+        XCTAssertNotNil(strings["你的 Mac 在找你，打开 Ahoy 接听。"])
+    }
+
     func testInfoPlistDescriptionsHaveBothLanguages() throws {
         let strings = try catalog("InfoPlist")
         XCTAssertNotNil(strings["NSMicrophoneUsageDescription"])

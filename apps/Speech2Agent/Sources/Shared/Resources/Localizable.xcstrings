@@ -8053,6 +8053,134 @@
           }
         }
       }
+    },
+    "PUSH_TITLE" : {
+      "comment" : "APNs title-loc-key (relay payload template). Brand name only.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ahoy!"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ahoy!"
+          }
+        }
+      }
+    },
+    "PUSH_BODY_RING" : {
+      "comment" : "APNs loc-key: ring through a notification (no CallKit).",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Your agent is calling you. Tap to answer."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "你的 agent 在找你，点开接听。"
+          }
+        }
+      }
+    },
+    "PUSH_BODY_DONE" : {
+      "comment" : "APNs loc-key: notice reason done.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A task is done. Tap to hear the report."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "有个任务做完了，点开听汇报。"
+          }
+        }
+      }
+    },
+    "PUSH_BODY_WAITING" : {
+      "comment" : "APNs loc-key: notice reason waiting.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A task needs your decision. Tap to listen."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "有个任务在等你拍板，点开听听。"
+          }
+        }
+      }
+    },
+    "PUSH_BODY_MISSED" : {
+      "comment" : "APNs loc-key: notice reason missed.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "You missed a call from your agent. Tap to listen."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "你错过了 agent 的一通来电，点开回听。"
+          }
+        }
+      }
+    },
+    "PUSH_BODY_TEST" : {
+      "comment" : "APNs loc-key: notice reason test (settings test).",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Push works: your Mac can reach this iPhone."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "推送通了：你的 Mac 能叫醒这台 iPhone。"
+          }
+        }
+      }
+    },
+    "你的 Mac 在找你，打开 Ahoy 接听。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Your Mac is calling. Open Ahoy to answer."
+          }
+        }
+      }
+    },
+    "连不上你的 Mac。等它回来后打开 Ahoy 再听。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Couldn't reach your Mac. Open Ahoy to hear it when it's back."
+          }
+        }
+      }
     }
   },
   "version" : "1.0"

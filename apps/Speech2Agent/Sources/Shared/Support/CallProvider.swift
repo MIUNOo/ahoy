@@ -26,6 +26,14 @@ import Foundation
 /// **锁屏全屏来电 UI 仍未在 iPhone 上验过**：模拟器起不来那套 UI（报成功之后
 /// 一秒多就被 SpringBoard 自己挂断了），坑记在 `project.yml`。
 ///
+/// **真推送（2026-12-05，编进了推送的包，`BuildFlavor.hasPush`）**：触发源多了一条 PushKit 的
+/// VoIP 推送（`PushRegistrar` → `AppModel.handleVoipPush` → `reportPushCall`）。iOS 的规矩是**收到
+/// 每一条 VoIP 推送都必须报一通来电**，所以那条路上 provider 不看 `isEnabled` 也要建
+/// （`ensureProviderForPush`），解不开 / 来自老 Mac / 地区闸关着的推送报完立刻结束。来电的 UUID 由
+/// 这一轮铃的 ring id 算（`RingID.callUUID`），WS 铃和推送铃同一轮只有一通；推送叫醒时还不知道
+/// 是哪件事，来电名先写「Ahoy!」，连上 Mac 拿到 `report` 后 `updateCallerName` 换成标题。
+/// 默认的包里没有 PushKit，这一段一行都不会跑。
+///
 /// **可以整个关掉**（2026-12-03）：App Store 中国大陆店面不许用 CallKit（`CallKitRegion`）。
 /// `CXProvider` / `CXCallController` 因此不在 `init` 里建，`setEnabled(true)` 才建；关着时
 /// 一个都不存在，`report` / `startOutgoing` 什么都不做、返回假，`AppModel` 改走 App 内那条路
@@ -66,7 +74,10 @@ final class CallProvider: NSObject, ObservableObject {
     /// 我们请求的静音 action 还没回来的那几个（认回声用）。只在主线程读写。
     private var muteEchoes = MuteEchoFilter()
 
-    /// 只在 CallKit 开着（`isEnabled`）时存在。
+    /// 手上的来电 / 持续通话变了（有了、没了）。`AppModel` 据此重算 `presence.keep`（真推送）。
+    var onCallsChanged: (() -> Void)?
+
+    /// 只在 CallKit 开着（`isEnabled`）时存在；被 VoIP 推送叫醒时不看开关也建（`ensureProviderForPush`）。
     private var provider: CXProvider?
     /// 发起外呼、请求挂断都要经过它（CallKit 的规矩：App 自己发起的动作走
     /// controller，系统回头再调 provider 的 perform）。和 `provider` 同生同死。
@@ -75,10 +86,23 @@ final class CallProvider: NSObject, ObservableObject {
     private(set) var isEnabled = false
     /// 此刻那通**持续通话**的 UUID。外呼出来的、以及接听回拨后转过来的，
     /// 都记在这里；nil = 不在持续通话里。
-    private(set) var continuousCall: UUID?
+    private(set) var continuousCall: UUID? {
+        didSet { if oldValue != continuousCall { onCallsChanged?() } }
+    }
     /// task_id ↔ CallKit 的 UUID。CallKit 只认 UUID，我们只认 task_id。
-    private var callsByTask: [String: UUID] = [:]
+    private var callsByTask: [String: UUID] = [:] {
+        didSet { if oldValue.isEmpty != callsByTask.isEmpty { onCallsChanged?() } }
+    }
     private var tasksByCall: [UUID: String] = [:]
+
+    /// 手上有没有任何一通（来电在响 / 在念 / 持续通话）。`presence.keep` 看它。
+    var hasAnyCall: Bool { !callsByTask.isEmpty || continuousCall != nil }
+    /// 此刻挂着的回拨来电的 UUID（`VoipPushDecision` 拿它认「这一轮已经在响了」）。
+    var reportedCallUUIDs: Set<UUID> { Set(callsByTask.values) }
+    /// 系统里还有没有别的一通（蜂窝电话、别的 App 的通话、我们自己的持续通话）——不算这些回拨来电。
+    var systemHasOtherCall: Bool {
+        CXCallObserver().calls.contains { !$0.hasEnded && tasksByCall[$0.uuid] == nil }
+    }
 
     override init() {
         super.init()
@@ -138,13 +162,15 @@ final class CallProvider: NSObject, ObservableObject {
             AppLog.info("CallKit 关着，不报来电 \(report.taskID)（通知和 App 内横幅照常）")
             return false
         }
-        let uuid = UUID()
+        // 带 ring id（新网关、报了 device_id 的连接）：UUID 由它算，和同一轮的 VoIP 推送是同一通
+        // （设计 §3.5）。不带：和以前一样每次一个新的。
+        let uuid = report.ringID.map(RingID.callUUID) ?? UUID()
         callsByTask[report.taskID] = uuid
         tasksByCall[uuid] = report.taskID
 
         let update = CXCallUpdate()
         update.remoteHandle = CXHandle(type: .generic, value: report.taskID)
-        update.localizedCallerName = "Ahoy · \(title)"
+        update.localizedCallerName = PushCallerName.named(title)
         update.hasVideo = false
         update.supportsGrouping = false
         update.supportsUngrouping = false
@@ -190,6 +216,76 @@ final class CallProvider: NSObject, ObservableObject {
 
     /// 这条播报此刻还挂着一通 CallKit 通话吗。
     func hasCall(taskID: String) -> Bool { callsByTask[taskID] != nil }
+
+    // ── 真推送（2026-12-05）────────────────────────────
+
+    /// 被 VoIP 推送叫醒：不管地区闸开没开都把 provider 建出来——这条推送**必须**报一通来电
+    /// （设计 §3.3 第 3 步）。闸关着时，报完、结束、手上空了就由 `retireProviderIfIdle` 撤掉。
+    func ensureProviderForPush() {
+        if provider == nil {
+            AppLog.info("VoIP 推送：建 CallKit provider（CallKit 开关=\(isEnabled)）")
+            makeProviderIfNeeded()
+        }
+    }
+
+    /// 报一通推送叫醒的来电。`completion` 在系统回话之后调（成功失败都调）——PushKit 的 completion
+    /// 就挂在这里：苹果要求「报完来电再回 PushKit」。
+    ///
+    /// - `taskID` 为 nil（负载解不开）：不进 task 表，只报。
+    /// - 这个 UUID 已经在表里（同一轮的 WS 铃先到 / 重复推送）：照报（系统回 `callUUIDAlreadyExists`），
+    ///   **表一个字都不动**——那是正在响的那通。
+    func reportPushCall(uuid: UUID, taskID: String?, callerName: String = PushCallerName.generic,
+                        completion: @escaping (Error?) -> Void) {
+        ensureProviderForPush()
+        guard let provider else {
+            completion(nil)
+            return
+        }
+        let duplicate = tasksByCall[uuid] != nil
+        if let taskID, !duplicate {
+            callsByTask[taskID] = uuid
+            tasksByCall[uuid] = taskID
+        }
+        let update = CXCallUpdate()
+        update.remoteHandle = CXHandle(type: .generic, value: taskID ?? "ahoy")
+        update.localizedCallerName = callerName
+        update.hasVideo = false
+        update.supportsGrouping = false
+        update.supportsUngrouping = false
+        update.supportsHolding = false
+        update.supportsDTMF = true
+        provider.reportNewIncomingCall(with: uuid, update: update) { error in
+            MainThread.run {
+                if let error {
+                    AppLog.warn("VoIP 推送报来电，系统回：\(error.localizedDescription)（\(duplicate ? "同一轮已经在响" : "这通没响起来")）")
+                    if !duplicate, let taskID, self.callsByTask[taskID] == uuid { self.forget(taskID: taskID) }
+                } else {
+                    AppLog.info("CallKit 已报来电（VoIP 推送）\(taskID ?? "（负载解不开）")")
+                }
+                completion(error)
+            }
+        }
+    }
+
+    /// 推送报的这通立刻结束（解不开 / 老 Mac / 过期 / 地区闸关着，`VoipPushDecision.reportAndEnd`）。
+    func endPushCall(uuid: UUID, why: String) {
+        AppLog.info("VoIP 推送的来电立刻结束：\(why)")
+        provider?.reportCall(with: uuid, endedAt: nil, reason: .failed)
+        if let taskID = tasksByCall[uuid] {
+            forget(taskID: taskID)
+        } else {
+            retireProviderIfIdle()
+        }
+    }
+
+    /// 推送叫醒时来电名是「Ahoy!」，连上 Mac 拿到 `report` 之后换成标题（设计 §3.3）。
+    func updateCallerName(taskID: String, title: String) {
+        guard let uuid = callsByTask[taskID], let provider else { return }
+        let update = CXCallUpdate()
+        update.localizedCallerName = PushCallerName.named(title)
+        provider.reportCall(with: uuid, updated: update)
+        AppLog.info("来电 \(taskID) 换上标题", content: title)
+    }
 
     // ── 持续通话 ──────────────────────────────────────
 

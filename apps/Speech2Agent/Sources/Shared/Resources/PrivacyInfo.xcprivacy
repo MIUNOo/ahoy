@@ -5,8 +5,17 @@
 
   - 不追踪、没有追踪域名。
   - 收集的数据类型为空：App 只跟用户自己的 Mac 说话（局域网 / Tailscale / iroh 端到端加密隧道），
-    开发者这边没有服务器、没有统计、没有崩溃上报。用户自己填 key 的云端合成（火山）是用户和
-    那家服务之间的事，开发者拿不到。
+    开发者这边没有统计、没有崩溃上报。用户自己填 key 的云端合成（火山）是用户和那家服务之间的事，
+    开发者拿不到。
+  - 推送中继（2026-12-05，只在编进了推送的包里，AHOY_PUSH = YES）：用户开着回拨时，iPhone 把苹果的推送
+    令牌发给 Ahoy 推送中继（Info.plist 的 AhoyPushRelayURL），中继把它加密成只有它自己解得开的 handle
+    交还给手机、自己什么都不存；手机再把 handle 交给用户自己的 Mac。Mac 要叫人时请中继唤醒手机，请求里
+    只有 handle 和不透明的 id（任务 id、这一轮铃的 id、配对指纹），没有任务和对话的内容；推送的文字是
+    App 包里的本地化键。中继只留至多 24 小时、按单向哈希计的限流计数，不记令牌、handle、IP 的日志。
+    按 Apple「为请求实时处理、不留存」的定义不算收集，所以 NSPrivacyCollectedDataTypes 仍为空——
+    这个判断要主人确认（设计文档 §3.12、§7 第 14 条）。可以自建中继。
+  - 推送没有新增必须声明理由的 API：读包里的 embedded.mobileprovision 判断 APNs 环境是普通读文件，
+    不读文件时间戳。
   - 必须声明理由的 API（Apple「Describing use of required reason API」）：
     UserDefaults  CA92.1  只读写本 App 自己的设置（没有 App Group）。
     系统开机时间  35F9.1  ProcessInfo.systemUptime 只用来量 App 内两件事之间隔了多久

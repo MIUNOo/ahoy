@@ -45,6 +45,7 @@ final class AppSettings: ObservableObject {
         static let irohRelay = "irohRelayURL"
         static let lastRoute = "transportLastRoute"
         static let showDiagnostics = "showDiagnostics"
+        static let pushCallbackMode = "pushCallbackMode"
     }
 
     /// 仓库根目录。Mac 控制台拿它拼出 `scripts/gatewayctl.sh` 的绝对路径。
@@ -231,6 +232,13 @@ final class AppSettings: ObservableObject {
         didSet { defaults.set(irohRelay, forKey: Key.irohRelay) }
     }
 
+    /// 回拨方式（真推送 2026-12-05，`push_register.mode`）：来电 / 只发通知 / 关。默认来电（CallKit 不能用的
+    /// 地区网关退到时效性通知响铃）。只在编进了推送的包里有意义；设置页那一栏等主人定了位置再做（WP6），
+    /// 改它走 `AppModel.setPushMode`。
+    @Published var pushCallbackMode: PushCallbackMode {
+        didSet { defaults.set(pushCallbackMode.rawValue, forKey: Key.pushCallbackMode) }
+    }
+
     /// 上次连上走的哪条路（`TransportLadder` 先试它）。
     var lastRoute: TransportRoute? {
         get { defaults.string(forKey: Key.lastRoute).flatMap(TransportRoute.init(rawValue:)) }
@@ -285,6 +293,7 @@ final class AppSettings: ObservableObject {
         showDiagnostics = defaults.object(forKey: Key.showDiagnostics) as? Bool ?? Self.diagnosticsDefault
         irohID = defaults.string(forKey: Key.irohID) ?? ""
         irohRelay = defaults.string(forKey: Key.irohRelay) ?? ""
+        pushCallbackMode = defaults.string(forKey: Key.pushCallbackMode).flatMap(PushCallbackMode.init(rawValue:)) ?? .ring
         continueAfterReport = defaults.object(forKey: Key.continueAfterReport) as? Bool ?? true
         callIdleMinutes = defaults.object(forKey: Key.callIdleMinutes) as? Int ?? CallIdleClock.defaultMinutes
         recognition = defaults.string(forKey: Key.recognition).flatMap(RecognitionChoice.init(rawValue:))

@@ -83,6 +83,7 @@ Mac：`open <产物>/Ahoy.app --args -autoOpenSession <会话id>`；模拟器：
 | `-autoAcceptReport <task_id>` | 收到这条 report 自动接听（模拟器上 URL scheme 会被确认框挡住、CallKit UI 起不来） |
 | `-forceCallKitDegrade YES` | 强制走「通话内播放失败 → 结束通话 → 普通播放从头重放」那条降级路 |
 | `-simulateStorefront CHN` | 假装 App Store 店面是 CHN（中国大陆）：不建 CallKit，回拨只走通知 + App 内横幅，通话在 App 里打。传 `USA` 等则假装别的店面。不传 = 按 StoreKit 的真实店面 |
+| `-fakeVoipPush ring:<task_id>` 或 `-fakeVoipPush '<json>'` | 启动时把它当成一条 PushKit 的 VoIP 推送，走和真推送同一个处理（`AppModel.handleVoipPush`）：报 CallKit 来电（来电名「Ahoy!」）、连 Mac、连上后发 `ringing`，网关补发 `report` 后来电名换成标题、这一轮已经结束就收铃。不经苹果、不经中继，模拟器上也能验。`ring:<task_id>` 现编一条新鲜的（ring id `<task_id>.debug`，不带配对指纹 `g`，所以不核对；网关上没有这一轮，连上后会回 `report_taken stale` 收铃——要验「补发 report、换标题」就用 JSON 填网关日志里那一轮真的 ring id）；JSON 是中继发的整段负载（`{"s2a":{"v":1,"k":"ring","ts":0,"d":{"t":…,"r":…,"g":…}}}`，`ts` 写 0 = 此刻），解不开 / 过期 / `g` 对不上的会报完立刻结束。和 `-simulateStorefront CHN` 一起用 = 「CallKit 关着却收到 VoIP 推送」那一格。默认的包（没编推送）里也认 |
 | `-autoExpandDiffs all\|<文件名>\|summary` | transcript 里的改动行 / 「本次改动」默认展开 |
 | `-autoOpenDiff first\|<文件名>\|<diff_id>` | 进会话后自动打开那份 diff 的全屏页 |
 

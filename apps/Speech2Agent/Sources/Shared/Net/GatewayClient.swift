@@ -101,6 +101,10 @@ final class GatewayClient: ObservableObject {
     var helloTTS: (() -> String?)?
     /// `hello.lang` 带什么（2026-11-28）：`"zh"` / `"en"`。每次开连接都现问一次（设置页可能刚换过）。
     var helloLang: (() -> String?)?
+    /// `hello.device_id` / `hello.presence`（2026-12-05 真推送，iOS）：每次开连接都现问一次。nil = 不带
+    /// （Mac、以及没接线时，帧和以前一字不差）。老网关不认 hello 里多出来的键，带了也安全。
+    var helloDeviceID: (() -> String?)?
+    var helloPresence: (() -> PushPresence?)?
 
     private var url: URL?
     private var token: String = ""
@@ -301,7 +305,9 @@ final class GatewayClient: ObservableObject {
             platform: ClientPlatform.current,
             asr: helloASR?(),
             tts: helloTTS?(),
-            lang: helloLang?()
+            lang: helloLang?(),
+            deviceID: helloDeviceID?(),
+            presence: helloPresence?()
         ))
         if let task = openReportTask {
             // **不在这里清**，理由见 `openReportTask` 的注释。

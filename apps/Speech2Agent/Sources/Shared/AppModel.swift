@@ -290,6 +290,38 @@ final class AppModel: ObservableObject {
     /// 通话内发声自检（第七轮，**默认关**）。开着的时候接听后只跑三条发声
     /// 探针，不念播报、不挂电话；关着的时候一行都不会被执行。见 `CallSelfTest`。
     let selfTest = CallSelfTestRunner()
+
+    // ── 真推送（2026-12-05，WP5，docs/2026-12-05-真推送设计.md §3）────────
+    // 逻辑在本文件末尾的 `extension AppModel`（「真推送」那一段）。
+    /// 向系统要令牌、去中继换 handle、收 VoIP 推送。**只在编进了推送的包里有**（`AppRuntime` 建）；
+    /// nil = 默认的包：没有 PushKit、不找中继、不发 `push_register`。
+    private(set) var pushRegistrar: PushRegistrar?
+    /// 这一轮一轮铃的账：`ringing` 回执、来路（推送 / WS）、去重。
+    private var pushRings = PushRingBook()
+    /// 断线时按的「稍后」，连上后补发。
+    private var pendingDeclines = PendingDeclines()
+    /// `presence` 只在变了时发。
+    private var presenceSync = PresenceSync()
+    /// 推送叫醒的来电，55 秒没人接就收掉（按 task）。
+    private var pushRingTimeouts: [String: Task<Void, Never>] = [:]
+    /// 推送叫醒后连 Mac 期间要的那点后台时间（设计 §7.16）。
+    private var pushBackgroundTask: UIBackgroundTaskIdentifier = .invalid
+    /// 推送接听后「在连 Mac」的提示音（每 2 秒一次，开口就停）。
+    private var connectingCueTask: Task<Void, Never>?
+    private let cues = CuePlayer()
+    /// 被推送叫醒、没有界面时只起了一半（`startCore`）：界面出来时补上另一半。
+    private var startedWithoutUI = false
+    /// 每次安装一个的设备 id（`hello.device_id`）。
+    private lazy var deviceID = DeviceIdentity.loadOrCreate(in: .standard)
+    /// 网关最近一次 `push_state`（设置页状态行用）。新连接清掉。
+    @Published private(set) var pushGatewayState: PushState?
+    /// 设置页「发一条试试」的结果（`push_test` 回帧）。
+    @Published private(set) var pushTestResult: PushTestResult?
+    /// 设置页状态行的依据（WP6 照它出字）：没编进包 / 没中继 / 关了 / Mac 太老 / 中继连不上 /
+    /// 要通知权限 / 走系统来电 / 走时效性通知 / 只发通知。
+    @Published private(set) var pushAvailability: PushRegistrationPolicy.Availability = .notInBuild
+    /// 最近一次连上的网关认不认 `push_v1`（断线时不清，设置页别在重连那几秒里跳成「Mac 太老」）。
+    private var lastGatewaySupportsPush: Bool?
     #endif
 
     // ── 持续通话（iOS「通话派活」，2026-09-28）──────────
@@ -579,6 +611,7 @@ final class AppModel: ObservableObject {
             .sink { [weak self] decision in self?.applyCallKitDecision(decision) }
             .store(in: &cancellables)
         callKitGate.start()
+        wirePush()
         calls.onAccept = { [weak self] taskID in self?.acceptReport(taskID: taskID) }
         calls.onDecline = { [weak self] taskID in self?.declineReport(taskID: taskID) }
         // CallKit 换过路由，复查一遍引擎——**不是**在这里才第一次起引擎。
@@ -591,6 +624,8 @@ final class AppModel: ObservableObject {
             // ——早了的话服务端应的那一声「在呢」没地方放（通话专用播放引擎
             // 是这一刻才 new 出来的），收音也还是系统没交出来的会话。
             self.sendCallStartIfNeeded(trigger: "didActivate")
+            // 推送叫醒后接听的：1.5 秒还没开口就放「在连 Mac」的提示音（真推送 §3.4）。
+            self.startConnectingCueIfNeeded()
             // 自检模式（默认关，第九轮起留着当唯一能在真机上快速验音频通路的
             // 手段）：`handleCallKitActivation()` 跑完之后才开探针。
             // **顺序不能反**——那一句里定输出路由、建通话专用播放引擎，探针要
@@ -717,7 +752,13 @@ final class AppModel: ObservableObject {
                 guard let self, self.connection == .connected, self.gatewayCapabilities == nil else { return }
                 AppLog.info("网关没报能力（老版本）：本机识别用不了，走火山")
                 self.gatewayCapabilities = []
+                #if os(iOS)
+                self.pushCapabilitiesArrived([])
+                #endif
             }
+            #if os(iOS)
+            flushPendingDeclines()
+            #endif
             if DisconnectBanner.clearsOnReconnect(serverError: serverError, raised: disconnectBanner) {
                 AppLog.info("连接已恢复，撤掉断线横幅：\(serverError ?? "")")
                 serverError = nil
@@ -756,6 +797,17 @@ final class AppModel: ObservableObject {
         // 一份**的 —— 不挡在这儿就会开出第二条 WS，服务端那边是两路会话、
         // 两个 ASR 连接。
         guard !hasStarted else {
+            #if os(iOS)
+            // 被推送叫醒时只起了一半（`startCore`，没有界面）：界面这会儿出来了，补上音频、本机识别、通知权限。
+            if startedWithoutUI {
+                startedWithoutUI = false
+                AppLog.info("界面出来了：补起推送叫醒时跳过的音频、本机识别、通知权限")
+                audio.start()
+                prepareRecognitionIfWanted()
+                alerts.requestAuthorization()
+                return
+            }
+            #endif
             AppLog.info("已经起过了，这次 start() 跳过")
             return
         }
@@ -861,6 +913,11 @@ final class AppModel: ObservableObject {
     /// 用户在确认框里点了「连接」。
     func confirmPairing(_ link: PairingLink) {
         pendingPairing = nil
+        #if os(iOS)
+        if link.gatewayURL != settings.gatewayURL || link.token != settings.token {
+            pushPairingChanged(why: "换了一台 Mac")
+        }
+        #endif
         settings.gatewayURL = link.gatewayURL
         settings.token = link.token
         // 远程连接（2026-10-30）：新码里有就换上，没有就清掉——老 Mac 出的码不该留着上一台的 id。
@@ -881,6 +938,9 @@ final class AppModel: ObservableObject {
 
     /// 设置页「取消配对」：忘掉地址和 token，断开。
     func unpair() {
+        #if os(iOS)
+        pushPairingChanged(why: "取消配对")
+        #endif
         client.disconnect()
         settings.gatewayURL = ""
         settings.token = ""
@@ -1904,6 +1964,8 @@ final class AppModel: ObservableObject {
         case .background: client.isForeground = false
         default: break
         }
+        // 前后台变了：告诉网关（`presence`，真推送）。退到后台那一下要趁这几秒发出去。
+        presenceMayHaveChanged()
         #endif
         guard let why = PttSafety.releaseReason(on: phase) else { return }
         // 离开前台时替他松的手：没松手 = 没说完，这句丢（2026-10-01）。
@@ -2480,6 +2542,11 @@ final class AppModel: ObservableObject {
     private func ring(_ report: IncomingReport) {
         MainThread.assertOnMain("ring(report)")
         AppLog.info("收到 report \(report.taskID) kind=\(report.kind) session=\(report.sessionID)")
+        #if os(iOS)
+        // 真推送（§3.5）：带 ring_id 的（新网关）先回执 `ringing`——不回，网关 6 秒后就改推送，响第二通。
+        // 同一轮已经在响（VoIP 推送叫醒的那通 / 同一轮重发）：不再响，只把来电名换成标题。
+        if handleRingDuplicate(report) { return }
+        #endif
         // 正在前台看这个会话：这条汇报的文字就在眼前，不响铃，显示出来就记成已读
         // （2026-10-05）。网关一般不会推过来（它知道我在看），这里兜「正在看」那一帧
         // 还没到它那儿的一瞬间。「要你批准」照响。
@@ -2550,10 +2617,21 @@ final class AppModel: ObservableObject {
             AppLog.info("接听回拨 \(taskID)：汇报念完不挂，转持续通话")
         }
         #endif
-        switch handoff.accept(taskID: taskID, connectionOpen: client.isOpen) {
+        #if os(iOS)
+        // 推送叫醒的（VoIP 来电 / 点开推送通知）：连 Mac 要从头拨，多等一会儿再判「没出声」（§3.4）。
+        let origin = pushAcceptOrigin(taskID: taskID)
+        #else
+        let origin = ReportHandoff.Origin.ws
+        #endif
+        switch handoff.accept(taskID: taskID, connectionOpen: client.isOpen, origin: origin) {
         case .sendNow(let task):
             if client.send(.reportAccept(taskID: task)) {
                 AppLog.info("已发出 report_accept \(task)，等服务端念稿")
+                if origin == .push, connection != .connected {
+                    // socket 开了但还没握上手（推送叫醒后刚拨出去）：这一帧排在这条连接的 hello 后面；
+                    // 这条要是没连成，下一发 hello 带上 open_report 兜底（连成了收到第一帧就清掉）。
+                    client.openReportTask = task
+                }
             } else {
                 // socket 明明在却没发出去（编码失败/刚好被关掉）。退回重连那条路，
                 // 别让它静默消失——这一帧丢了就是「接了电话没人说话」。
@@ -2578,7 +2656,8 @@ final class AppModel: ObservableObject {
     /// 接听之后等服务端开口的闹钟。听到 `say_start` 就撤。
     private func armReportVoiceTimeout(taskID: String) {
         reportVoiceTimeout?.cancel()
-        let seconds = Self.reportVoiceTimeoutSeconds
+        // 推送叫醒的多等 10 秒（`ReportHandoff.Origin`，§3.4）；WS 的照旧。
+        let seconds = handoff.origin == .ws ? Self.reportVoiceTimeoutSeconds : handoff.origin.voiceTimeoutSeconds
         reportVoiceTimeout = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(seconds))
             guard !Task.isCancelled, let self else { return }
@@ -2596,6 +2675,9 @@ final class AppModel: ObservableObject {
         reportVoiceTimeout?.cancel()
         reportVoiceTimeout = nil
         reportHangUpTask?.cancel()
+        #if os(iOS)
+        let unreachable = pushAnswerFinished(close)
+        #endif
         switch close {
         case .spokenThrough:
             AppLog.info("播报 \(close.taskID) \(close.reason)")
@@ -2614,7 +2696,8 @@ final class AppModel: ObservableObject {
             if inCall { continuousEnded(why: close.reason) }
             return
         }
-        let delay = close.isSpokenThrough ? Self.reportHangUpGraceSeconds : 0
+        // 连不上 Mac（推送叫醒后）：先让那段下降的提示音放完再收线。
+        let delay = close.isSpokenThrough ? Self.reportHangUpGraceSeconds : (unreachable ? 1.2 : 0)
         reportHangUpTask = Task { @MainActor [weak self] in
             if delay > 0 { try? await Task.sleep(for: .seconds(delay)) }
             guard !Task.isCancelled, let self else { return }
@@ -2653,7 +2736,16 @@ final class AppModel: ObservableObject {
         reportVoiceTimeout?.cancel()
         reportVoiceTimeout = nil
         clearRing(taskID: taskID, why: "用户按了稍后 / 挂断")
+        #if os(iOS)
+        pushRingResolved(taskID: taskID, why: "稍后 / 挂断")
+        if !client.send(.reportDecline(taskID: taskID)) {
+            // 推送叫醒后还没连上 Mac 就按了拒接：攒着，连上后补发（§3.4 第 5 步）。攒丢了也无害——网关超时后按「没接」算。
+            pendingDeclines.add(taskID, now: ProcessInfo.processInfo.systemUptime)
+            AppLog.info("report_decline \(taskID) 先攒着，连上 Mac 后补发")
+        }
+        #else
         client.send(.reportDecline(taskID: taskID))
+        #endif
         #if os(iOS)
         if inCall { continuousEnded(why: "汇报没念完就挂了") }
         #endif
@@ -2663,6 +2755,16 @@ final class AppModel: ObservableObject {
     private func dismissRing(taskID: String, reason: String) {
         MainThread.assertOnMain("dismissRing")
         AppLog.info("report_taken \(taskID) reason=\(reason)")
+        #if os(iOS)
+        // 「这一轮已经结束了」（答 `ringing`）却正在接听这一条：那是接听和报到撞车（接听经 hello 的
+        // open_report 抢先到了网关），这一通正在念，不收（真推送 §1.4）。
+        if reason == ReportTakenReason.stale, handoff.taskID == taskID {
+            AppLog.info("report_taken stale \(taskID)：已经接听了，不收线")
+            pushRings.forget(taskID)
+            return
+        }
+        pushRingResolved(taskID: taskID, why: "服务端收铃 \(reason)")
+        #endif
         handoff.forget(taskID: taskID)
         clearRing(taskID: taskID, why: "服务端收铃：\(reason)")
     }
@@ -2748,6 +2850,9 @@ final class AppModel: ObservableObject {
     private func applyCallKitDecision(_ decision: CallKitRegion.Decision) {
         calls.setEnabled(decision.enabled, why: decision.logText)
         callKitEnabled = decision.enabled
+        // 真推送（§3.2）：地区闸关了就不要 VoIP 令牌、删掉 VoIP 登记，重发 `push_register`（不带 voip，
+        // mode 仍是 ring，网关退到 alert 推送响铃）；开了再要回来。默认的包里 `pushRegistrar` 是 nil。
+        applyPushPolicy(why: "CallKit 地区判断")
     }
     #endif
 
@@ -3429,6 +3534,10 @@ final class AppModel: ObservableObject {
             maybeRequestClientTTS()
             // 选项目：能力一到就拉一份列表（新会话页打开时再拉一次）。
             if GatewayProjectsCapability.supports(Set(list)) == true { client.send(.projectsFetch()) }
+            #if os(iOS)
+            // 真推送：网关报了 `push_v1` 才发 presence / ringing / push_register（老网关一帧都不多发）。
+            pushCapabilitiesArrived(list)
+            #endif
         case .ttsMode(let client):
             AppLog.info("网关确认播报方式：\(client ? "手机本机" : "网关合成（火山）")")
             if !client { clientTTSRequested = false }
@@ -3479,6 +3588,9 @@ final class AppModel: ObservableObject {
                 AppLog.info("播报 \(handoff.taskID ?? "?") 开始出声，撤掉超时闹钟")
                 reportVoiceTimeout?.cancel()
                 reportVoiceTimeout = nil
+                #if os(iOS)
+                stopConnectingCue()
+                #endif
             }
         case .sayAbort(let reason, let speechID):
             // 「要你批准」念到一半就被决定掉了（2026-09-29）：网关已经停发，
@@ -3618,10 +3730,19 @@ final class AppModel: ObservableObject {
         case .providers(let menu):
             providerMenu = menu
             AppLog.info("可选的 AI 接口：\(menu.choices.map(\.id).joined(separator: ", "))（默认 \(menu.defaultID)）")
-        case .pushState, .pushTest:
-            // 真推送（2026-12-05）：现在还不发 `push_register` / `push_test`，网关不会主动回这两帧。
-            // 接上推送（WP5）时在这里处理。
-            break
+        case .pushState(let state):
+            #if os(iOS)
+            handlePushState(state)
+            #else
+            _ = state
+            #endif
+        case .pushTest(let result):
+            #if os(iOS)
+            pushTestResult = result
+            AppLog.info("推送试发：\(result.what) ok=\(result.ok)\(result.code.map { " code=\($0)" } ?? "")")
+            #else
+            _ = result
+            #endif
         case .unknown:
             break
         }
@@ -3803,6 +3924,446 @@ final class AppModel: ObservableObject {
         }
     }
 }
+
+#if os(iOS)
+// ── 真推送（2026-12-05，WP5，docs/2026-12-05-真推送设计.md §3）──────────────
+//
+// 放在这个文件里（而不是另起一个文件）是为了能碰 `handoff`、`client` 这些 private 成员，又不把它们
+// 改成 internal。判断都在 `Protocol/Push*.swift`（有单测），这里只是接线。
+//
+// **默认的包**（`BuildFlavor.hasPush` 为假）：`pushRegistrar` 是 nil——不建 PushKit、不要 APNs 令牌、
+// 不找中继、不发 `push_register` / `push_unregister`。仍然会做的只有设计 §5.1 写明的那几样：hello 带
+// `device_id` / `presence`（老网关不认、不碍事）；网关报了 `push_v1` 时发 `presence` 变化和 `ringing` 回执
+// （没有推送登记的设备，网关照旧走 WS 响铃，见 `push.py` 的 `ring_plan`）。
+extension AppModel {
+    // ── 接线 ─────────────────────────────────────────
+
+    /// `init` 里调一次（iOS）。
+    fileprivate func wirePush() {
+        client.helloDeviceID = { [weak self] in self?.deviceID }
+        client.helloPresence = { [weak self] in
+            guard let self else { return nil }
+            // 新连接：hello 带的就是此刻的 presence；还在账上的铃要在新连接上重新报到；网关的推送状态重新听。
+            let presence = self.currentPresence()
+            self.presenceSync.helloSent(presence)
+            self.pushRings.connectionReset()
+            self.pushGatewayState = nil
+            return presence
+        }
+        calls.onCallsChanged = { [weak self] in self?.presenceMayHaveChanged() }
+        $inCall.removeDuplicates().dropFirst()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.presenceMayHaveChanged() }
+            .store(in: &cancellables)
+        settings.$onDuty.removeDuplicates().dropFirst()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.presenceMayHaveChanged() }
+            .store(in: &cancellables)
+        alerts.onPushTapped = { [weak self] taskID in
+            self?.pushRings.notePushTap(taskID: taskID, now: ProcessInfo.processInfo.systemUptime)
+        }
+    }
+
+    /// `AppRuntime.didFinishLaunching` 里调（只在编进了推送的包里）：接好 VoIP 推送和登记变化，
+    /// **在 `PushRegistrar.startAtLaunch()` 建 `PKPushRegistry` 之前**。
+    func attachPush(_ registrar: PushRegistrar) {
+        guard pushRegistrar == nil else { return }
+        pushRegistrar = registrar
+        registrar.onVoipPush = { [weak self] payload, completion in
+            guard let self else {
+                completion()
+                return
+            }
+            self.handleVoipPush(payload, completion: completion)
+        }
+        registrar.onCredentialsChanged = { [weak self] in
+            guard let self else { return }
+            self.refreshPushAvailability()
+            self.syncPushWithGateway(why: "中继登记变了")
+        }
+        settings.$pushCallbackMode.removeDuplicates().dropFirst()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.applyPushPolicy(why: "回拨方式变了") }
+            .store(in: &cancellables)
+        // 通知权限给没给是 `push_register.alert_ok`，变了重发。
+        alerts.$authorized.removeDuplicates().dropFirst()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.applyPushPolicy(why: "通知权限变了") }
+            .store(in: &cancellables)
+    }
+
+    // ── 给设置页（WP6）的 ────────────────────────────────
+
+    /// 用户选的回拨方式（默认来电）。
+    var pushMode: PushCallbackMode { settings.pushCallbackMode }
+
+    /// 改回拨方式（设置页用；WP6 之前没有入口，一直是默认的来电）。
+    func setPushMode(_ mode: PushCallbackMode) {
+        guard settings.pushCallbackMode != mode else { return }
+        AppLog.info("推送：回拨方式 \(settings.pushCallbackMode.rawValue) → \(mode.rawValue)")
+        settings.pushCallbackMode = mode
+    }
+
+    /// 设置页「发一条试试」。返回帧发没发出去（结果看 `pushTestResult`）。
+    @discardableResult
+    func sendPushTest(_ what: PushTestWhat = .notice) -> Bool {
+        guard client.isOpen, PushCapability.supported(Array(gatewayCapabilities ?? [])) else { return false }
+        pushTestResult = nil
+        return client.send(.pushTest(what: what))
+    }
+
+    /// APNs 环境（诊断用）。默认的包里是 nil。
+    var pushEnvironment: ApsEnvironment.Detection? { pushRegistrar?.environment }
+
+    // ── 策略 ─────────────────────────────────────────
+
+    private var pushInputs: PushRegistrationPolicy.Inputs {
+        PushRegistrationPolicy.Inputs(
+            buildHasPush: BuildFlavor.hasPush && pushRegistrar != nil,
+            relayConfigured: pushRegistrar?.relay != nil,
+            callKitEnabled: callKitGate.decision.enabled,
+            mode: settings.pushCallbackMode,
+            notificationsAuthorized: alerts.authorized
+        )
+    }
+
+    private var gatewaySupportsPush: Bool {
+        PushCapability.supported(Array(gatewayCapabilities ?? []))
+    }
+
+    private static let registeredKey = "pushRegisteredWithGateway"
+    private var registeredWithGateway: Bool {
+        get { UserDefaults.standard.bool(forKey: Self.registeredKey) }
+        set { UserDefaults.standard.set(newValue, forKey: Self.registeredKey) }
+    }
+
+    /// 地区闸 / 回拨方式 / 通知权限变了，或者刚启动：按策略向系统要令牌，再对网关重发一次登记。
+    func applyPushPolicy(why: String) {
+        if let registrar = pushRegistrar {
+            registrar.apply(PushRegistrationPolicy.system(pushInputs))
+        }
+        refreshPushAvailability()
+        syncPushWithGateway(why: why)
+    }
+
+    private func refreshPushAvailability() {
+        let next = PushRegistrationPolicy.availability(
+            pushInputs,
+            gatewaySupportsPush: lastGatewaySupportsPush ?? true,
+            gatewayState: pushGatewayState?.status,
+            heldKinds: pushRegistrar?.heldKinds ?? []
+        )
+        if next != pushAvailability { pushAvailability = next }
+    }
+
+    /// 对网关发 `push_register` / `push_unregister`（`PushRegistrationPolicy.gateway` 说了算）。
+    /// 只在连着、网关报了 `push_v1` 时发；幂等，网关整条替换。
+    private func syncPushWithGateway(why: String) {
+        guard client.isOpen, gatewaySupportsPush else { return }
+        let action = PushRegistrationPolicy.gateway(
+            pushInputs, gatewaySupportsPush: true,
+            heldKinds: pushRegistrar?.heldKinds ?? [], registeredWithGateway: registeredWithGateway
+        )
+        switch action {
+        case .none:
+            return
+        case .register(let mode, let alertOK, let kinds):
+            guard let registrar = pushRegistrar, let relay = registrar.relay else { return }
+            let handles = registrar.handles(for: kinds)
+            guard !handles.isEmpty else { return }
+            let info = Bundle.main.infoDictionary
+            let app = [info?["CFBundleShortVersionString"] as? String, (info?["CFBundleVersion"] as? String).map { "(\($0))" }]
+                .compactMap { $0 }.joined(separator: " ")
+            let registration = PushRegistration(
+                relay: relay.absoluteString, env: registrar.environment.environment, mode: mode, alertOK: alertOK,
+                handles: handles, app: app
+            )
+            if client.send(.pushRegister(registration)) {
+                AppLog.info("推送：push_register（\(why)）mode=\(mode.rawValue) alert_ok=\(alertOK) kinds=\(kinds.map(\.rawValue).joined(separator: ","))")
+            }
+        case .unregister:
+            if client.send(.pushUnregister) {
+                registeredWithGateway = false
+                AppLog.info("推送：push_unregister（\(why)）")
+            }
+        }
+    }
+
+    /// 握手后的 `capabilities` 到了。
+    fileprivate func pushCapabilitiesArrived(_ list: [String]) {
+        let supported = PushCapability.supported(list)
+        lastGatewaySupportsPush = supported
+        refreshPushAvailability()
+        guard supported else { return }
+        // hello 之后到现在 presence 要是变过（比如握手那一会儿退到了后台），补一帧。
+        presenceMayHaveChanged()
+        flushRingAcks()
+        syncPushWithGateway(why: "连上")
+    }
+
+    fileprivate func handlePushState(_ state: PushState) {
+        pushGatewayState = state
+        AppLog.info("推送：网关说 push_state \(state.status) kinds=\(state.kinds.map(\.rawValue).joined(separator: ","))\(state.reason.map { " reason=\($0)" } ?? "")")
+        switch state.status {
+        case .active:
+            registeredWithGateway = true
+        case .reregister:
+            // 网关那边某个 handle 在中继失效了（410 / 401）：全部重新登记，登记上了 `onCredentialsChanged` 重发。
+            pushRegistrar?.renewAll(why: "网关说 handle 失效了")
+        case .disabled, .relayRefused, .unknown:
+            break
+        }
+        refreshPushAvailability()
+    }
+
+    /// 取消配对 / 换 Mac（§1.3 生命周期表）：连着老 Mac 就先 `push_unregister`，再去中继换一对新 handle
+    /// （同一个令牌、新 secret），老 Mac 手里那份推过来的 `g` 就对不上了。
+    fileprivate func pushPairingChanged(why: String) {
+        if client.isOpen, gatewaySupportsPush, registeredWithGateway {
+            client.send(.pushUnregister)
+            AppLog.info("推送：\(why)，先对老 Mac 发 push_unregister")
+        }
+        registeredWithGateway = false
+        pushGatewayState = nil
+        pushRegistrar?.renewAll(why: why)
+    }
+
+    // ── presence ────────────────────────────────────
+
+    private func currentPresence() -> PushPresence {
+        PushPresence.make(sceneActive: appIsActive, dutyEffective: settings.onDuty, inCall: inCall,
+                          callKitCallActive: calls.hasAnyCall)
+    }
+
+    /// 前后台 / 值班 / 通话 / CallKit 来电变了：变了就发 `presence`（要网关报过 `push_v1`）。
+    fileprivate func presenceMayHaveChanged() {
+        guard client.isOpen, gatewaySupportsPush else { return }
+        let presence = currentPresence()
+        guard presenceSync.shouldSend(presence) else { return }
+        if client.send(.presence(presence)) {
+            AppLog.info("presence fg=\(presence.fg) keep=\(presence.keep)")
+        }
+    }
+
+    // ── 一轮铃：回执和去重（§3.5）──────────────────────────
+
+    /// 发还没发的 `ringing`（连着、网关报了 `push_v1` 时）。正在接听的那一条不报到。
+    private func flushRingAcks() {
+        guard client.isOpen, gatewaySupportsPush else { return }
+        pushRings.prune(now: ProcessInfo.processInfo.systemUptime)
+        for ack in pushRings.takeAcks(answering: handoff.taskID) {
+            if client.send(.ringing(taskID: ack.taskID, ringID: ack.ringID)) {
+                AppLog.info("ringing \(ack.taskID) ring=\(ack.ringID)")
+            }
+        }
+    }
+
+    /// WS `report` 到了：带 `ring_id` 的记账、回执；同一轮已经在响就只换来电名，返回真（不再响铃）。
+    /// 不带 `ring_id`（老网关）：返回假，和以前一模一样。
+    fileprivate func handleRingDuplicate(_ report: IncomingReport) -> Bool {
+        guard let ringID = report.ringID else { return false }
+        let known = pushRings.noteReport(taskID: report.taskID, ringID: ringID, now: ProcessInfo.processInfo.systemUptime)
+        flushRingAcks()
+        guard known || calls.hasCall(taskID: report.taskID) || incomingReport?.taskID == report.taskID else { return false }
+        AppLog.info("report \(report.taskID)：同一轮已经在响（ring \(ringID)），不再响，只换来电名")
+        calls.updateCallerName(taskID: report.taskID, title: title(of: report.sessionID))
+        // 推送叫醒的那通还没有 App 内横幅（那时不知道是哪条）：没接的话挂上，打开 App 也看得见。
+        if incomingReport == nil, handoff.taskID != report.taskID { incomingReport = report }
+        return true
+    }
+
+    /// 接听：这次算哪种来路；账上的这一轮到此为止（之后不再报到，免得网关回 stale 把正在念的掐掉）。
+    fileprivate func pushAcceptOrigin(taskID: String) -> ReportHandoff.Origin {
+        let origin = pushRings.origin(of: taskID)
+        pushRings.forget(taskID)
+        pendingDeclines.remove(taskID)
+        pushRingTimeouts.removeValue(forKey: taskID)?.cancel()
+        if origin == .push { AppLog.info("接听的是推送叫醒的 \(taskID)：等开口放宽到 \(origin.voiceTimeoutSeconds) 秒") }
+        return origin
+    }
+
+    /// 这一轮不响了（收铃 / 拒接 / 本地超时）。
+    fileprivate func pushRingResolved(taskID: String, why: String) {
+        pushRings.forget(taskID)
+        pushRingTimeouts.removeValue(forKey: taskID)?.cancel()
+        if pushRingTimeouts.isEmpty, handoff.taskID == nil { endPushBackgroundTask(why: why) }
+    }
+
+    fileprivate func flushPendingDeclines() {
+        guard !pendingDeclines.isEmpty, client.isOpen else { return }
+        for taskID in pendingDeclines.drain(now: ProcessInfo.processInfo.systemUptime) {
+            if client.send(.reportDecline(taskID: taskID)) { AppLog.info("补发攒着的 report_decline \(taskID)") }
+        }
+    }
+
+    // ── VoIP 推送（§3.3）────────────────────────────────
+
+    /// PushKit 收到一条 VoIP 推送（`PushRegistrar` 转来，主线程、同步）。**不管是什么都报一通来电**，
+    /// 报完（系统回话）才调 `completion`。被推送冷启动时这里跑在 `didFinishLaunching` 刚返回之后，
+    /// 此前只建了 `AppModel`（不连网、不起音频）和 `PushRegistrar`。
+    func handleVoipPush(_ payload: [AnyHashable: Any], completion: @escaping () -> Void) {
+        MainThread.assertOnMain("handleVoipPush")
+        let push = VoipPush.parse(payload)
+        let outcome = VoipPushDecision.decide(
+            push,
+            gateEnabled: callKitGate.decision.enabled,
+            existingCallUUIDs: calls.reportedCallUUIDs,
+            otherCallActive: inCall || calls.systemHasOtherCall,
+            knownFingerprints: pushRegistrar?.fingerprints ?? [],
+            now: Int(Date().timeIntervalSince1970),
+            fallbackUUID: UUID()
+        )
+        let uuid = outcome.callUUID
+        switch outcome.action {
+        case .reportAndEnd(let reason, let postLocalAlert):
+            AppLog.warn("VoIP 推送：报来电后立刻结束（\(reason)）")
+            calls.reportPushCall(uuid: uuid, taskID: nil) { [weak self] _ in
+                self?.calls.endPushCall(uuid: uuid, why: "\(reason)")
+                completion()
+            }
+            if postLocalAlert {
+                // 地区闸关着却收到了 VoIP 推送（照理不会）：发一条本地通知让人打开 App，停掉 VoIP 登记，
+                // 重发不带 voip 的 push_register（§3.3 表，设计 §7.3 的默认做法）。
+                var taskID: String?
+                if case .ring(let ring) = push { taskID = ring.taskID }
+                if let taskID { pushRings.notePushTap(taskID: taskID, now: ProcessInfo.processInfo.systemUptime) }
+                alerts.post(.macCalling, taskID: taskID)
+                applyPushPolicy(why: "CallKit 关着却收到 VoIP 推送")
+            }
+        case .reportDuplicate:
+            AppLog.info("VoIP 推送：这一轮已经在响了，同一个 UUID 再报一次（系统会回已存在）")
+            var taskID: String?
+            if case .ring(let ring) = push { taskID = ring.taskID }
+            calls.reportPushCall(uuid: uuid, taskID: taskID) { _ in completion() }
+        case .ring(let ring, let alongsideOtherCall):
+            AppLog.info("VoIP 推送：响铃 \(ring.taskID) ring=\(ring.ringID)\(alongsideOtherCall ? "（手上还有一通）" : "")")
+            // 报来电前配好 category（和 `ring(_:)` 同一个顺序，见那边的注释）。
+            audio.prepareForCallKitCall()
+            pushRings.notePush(taskID: ring.taskID, ringID: ring.ringID, now: ProcessInfo.processInfo.systemUptime)
+            calls.reportPushCall(uuid: uuid, taskID: ring.taskID) { [weak self] error in
+                completion()
+                guard let self, error != nil, !self.calls.hasCall(taskID: ring.taskID) else { return }
+                // 系统没让它响（勿扰、另一通占着……）：音频归属收回来，账清掉。网关那边超时后照常处理。
+                self.pushRings.forget(ring.taskID)
+                self.pushRingTimeouts.removeValue(forKey: ring.taskID)?.cancel()
+                self.endCallKitOwnership(why: "VoIP 推送的来电没响起来")
+                if self.pushRingTimeouts.isEmpty, self.handoff.taskID == nil {
+                    self.endPushBackgroundTask(why: "来电没响起来")
+                }
+            }
+            beginPushBackgroundTask()
+            armPushRingTimeout(taskID: ring.taskID)
+            // 连 Mac：连上、看到 push_v1 后发 `ringing`（网关补发 `report`，来电名换成标题；这一轮已经结束就回 stale 收铃）。
+            if hasStarted {
+                if client.isOpen { flushRingAcks() } else { client.reconnectNow(reason: "VoIP 推送") }
+            } else {
+                startCore()
+            }
+        }
+    }
+
+    /// 被推送叫醒、没有界面时的启动：只连 Mac、盯网络。音频、本机识别、通知权限等界面出来再起
+    /// （`start()` 里补，见 `startedWithoutUI`）。幂等。
+    func startCore() {
+        guard !hasStarted else { return }
+        hasStarted = true
+        startedWithoutUI = true
+        AppLog.info("推送叫醒：只连 Mac（不起音频、不弹权限）")
+        connect()
+        network.onChange = { [weak self] in self?.client.reconnectSoon(reason: "网络变化") }
+        network.start()
+    }
+
+    private func armPushRingTimeout(taskID: String) {
+        pushRingTimeouts[taskID]?.cancel()
+        let seconds = VoipPushDecision.localRingTimeoutSeconds
+        pushRingTimeouts[taskID] = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(seconds))
+            guard !Task.isCancelled, let self else { return }
+            self.pushRingTimeouts[taskID] = nil
+            guard self.calls.hasCall(taskID: taskID), self.handoff.taskID != taskID else { return }
+            let why = "推送来电 \(seconds) 秒没人接"
+            self.calls.end(taskID: taskID, why: why, reason: .unanswered)
+            self.clearRing(taskID: taskID, why: why)
+            self.pushRingResolved(taskID: taskID, why: why)
+        }
+    }
+
+    private func beginPushBackgroundTask() {
+        guard pushBackgroundTask == .invalid else { return }
+        pushBackgroundTask = UIApplication.shared.beginBackgroundTask(withName: "ahoy.push.connect") { [weak self] in
+            MainThread.run { self?.endPushBackgroundTask(why: "系统收回后台时间") }
+        }
+    }
+
+    private func endPushBackgroundTask(why: String) {
+        guard pushBackgroundTask != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(pushBackgroundTask)
+        pushBackgroundTask = .invalid
+        AppLog.info("推送后台时间结束（\(why)）")
+    }
+
+    // ── 推送接听：提示音和失败（§3.4）─────────────────────────
+
+    fileprivate func startConnectingCueIfNeeded() {
+        guard handoff.origin == .push, let taskID = handoff.taskID, !handoff.isSpeaking else { return }
+        connectingCueTask?.cancel()
+        connectingCueTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(CueTone.connectingDelaySeconds))
+            while !Task.isCancelled, let self, self.handoff.taskID == taskID, !self.handoff.isSpeaking {
+                self.cues.play(.connecting)
+                try? await Task.sleep(for: .seconds(CueTone.connectingIntervalSeconds))
+            }
+        }
+    }
+
+    fileprivate func stopConnectingCue() {
+        connectingCueTask?.cancel()
+        connectingCueTask = nil
+        cues.stop()
+    }
+
+    /// `finish` 开头调：停「在连」的提示音；推送叫醒后接听、一直没开口、Mac 也连不上：放「连不上」的
+    /// 提示音、发本地通知。返回是不是这种情况（收线晚一点，让提示音放完）。
+    fileprivate func pushAnswerFinished(_ close: ReportHandoff.Close) -> Bool {
+        stopConnectingCue()
+        defer {
+            if pushRingTimeouts.isEmpty { endPushBackgroundTask(why: "播报收线") }
+        }
+        guard ReportHandoff.isUnreachable(close, origin: handoff.origin, connected: connection == .connected) else {
+            return false
+        }
+        AppLog.warn("推送叫醒后接听，连不上 Mac：放提示音、发本地通知（播报在网关上还挂着，下一轮会再响）")
+        cues.play(.unreachable)
+        alerts.post(.unreachable, taskID: close.taskID)
+        return true
+    }
+
+    #if DEBUG
+    /// 联调后门（仅 DEBUG）：`-fakeVoipPush <json | ring:<task_id>>` = 启动时把这段当成一条 VoIP 推送，
+    /// 走和 PushKit 一模一样的处理（`handleVoipPush`）。不经苹果、不经中继，模拟器上也能验报来电、去重、
+    /// 连 Mac 报到。`ring:<task_id>` = 现编一条新鲜的（ts 为此刻、ring id `<task_id>.debug`、不带 `g`）；
+    /// JSON 里 `s2a.ts` 写 0 也会换成此刻。
+    func fireFakeVoipPushIfRequested() {
+        guard let raw = UserDefaults.standard.string(forKey: "fakeVoipPush"), !raw.isEmpty else { return }
+        let now = Int(Date().timeIntervalSince1970)
+        var payload: [AnyHashable: Any]
+        if raw.hasPrefix("ring:") {
+            let task = String(raw.dropFirst("ring:".count))
+            payload = ["s2a": ["v": 1, "k": "ring", "ts": now, "d": ["t": task, "r": "\(task).debug"]]]
+        } else {
+            payload = (raw.data(using: .utf8).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }) ?? [:]
+            if var s2a = payload["s2a"] as? [String: Any], S2APayload.integer(s2a["ts"]) == 0 {
+                s2a["ts"] = now
+                payload["s2a"] = s2a
+            }
+        }
+        AppLog.info("启动参数 -fakeVoipPush：当成一条 VoIP 推送处理")
+        handleVoipPush(payload) { AppLog.info("-fakeVoipPush：completion 已调（报来电那一步回话了）") }
+    }
+    #endif
+}
+#endif
 
 /// 会话页那行麦克风小字的盒子（2026-11-14，从 `AppModel` 的 `@Published` 里搬出来，见 `uplinkMeter`）。
 /// 一样的字不写，省一次重画。

@@ -89,6 +89,24 @@ class Settings(BaseSettings):
     bark_sound: str = ""
     bark_level: str = ""
 
+    # 真推送（2026-12-05，见 docs/2026-12-05-真推送设计.md §2.6）：经无状态中继发 APNs /
+    # PushKit，叫醒后台或被杀掉的 iPhone。要装了带推送的 App 版本、手机自己去中继登记过
+    # 才会真的发；没有手机登记过时网关的行为和以前一样，只是多报一个 ``push_v1`` 能力。
+    # 中继地址网关这边不配：handle 只在签发它的那个中继上能用，所以由手机报（App 构建时定）。
+    #
+    # false = 从不推送，也不报 push_v1。
+    push_enabled: bool = True
+    # 留空 = 手机报的任何 https 中继都认；填了（逗号分隔的主机名，或 主机:端口）就只认这几个。
+    push_relay_allowed_hosts: str = ""
+    # 设备表放哪。留空 = 仓库下的 data/push（data/ 整个在 .gitignore 里）。
+    push_store_dir: str = ""
+    # 一次中继请求的超时（秒）。
+    push_timeout: float = 5.0
+    # 一台手机多少天没连上来就把它的推送登记删掉。
+    push_device_ttl_days: int = 30
+    # 只给测试用：允许 http://127.0.0.1 这种回环地址的中继。
+    push_allow_insecure_relay: bool = False
+
     # 下游 task-server
     task_server_url: str = "http://127.0.0.1:8091"
 
@@ -176,6 +194,16 @@ class Settings(BaseSettings):
     @property
     def usage_path(self) -> Path:
         return Path(self.usage_dir) if self.usage_dir else _repo_root() / "data" / "usage"
+
+    @property
+    def push_store_path(self) -> Path:
+        """推送设备表文件（0600）。"""
+        base = Path(self.push_store_dir) if self.push_store_dir else _repo_root() / "data" / "push"
+        return base / "devices.json"
+
+    @property
+    def push_relay_hosts(self) -> list[str]:
+        return [h.strip().lower() for h in self.push_relay_allowed_hosts.split(",") if h.strip()]
 
     @property
     def tts_cache_path(self) -> Path:

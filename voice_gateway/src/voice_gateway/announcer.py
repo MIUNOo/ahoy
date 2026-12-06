@@ -2,8 +2,8 @@
 """播报分发：任务有结果了，挑一条通道把它送到用户那里。
 
 轮询 task-server 的待播报队列，对每条播报按顺序试各条
-:class:`~voice_gateway.notifier.Notifier`：**WS 直推 → Bark 兜底 → SIP 回拨**。
-谁先接下（返回 True）就停，本轮结束。
+:class:`~voice_gateway.notifier.Notifier`：**响铃（WS 直推 + 真推送目标，同一轮）→ Bark
+兜底（只在没有登记推送的手机时）→ SIP 回拨**。谁先接下（返回 True）就停，本轮结束。
 
 **为什么用轮询而不是让 task-server 回调网关**：方向反过来会让 task-server
 需要知道网关的地址、需要处理网关不在线时的重试和积压。轮询则把状态都留在

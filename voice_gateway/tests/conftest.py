@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import pytest
 
-from voice_gateway import usage
+from voice_gateway import usage, ws_server
 from voice_gateway.config import settings
 
 
@@ -18,4 +18,8 @@ def _isolate_usage_and_cache(monkeypatch, tmp_path):
     monkeypatch.setattr(usage, "_ledger", usage.UsageLedger(None, owner="test"))
     monkeypatch.setattr(settings, "usage_dir", str(tmp_path / "usage"))
     monkeypatch.setattr(settings, "tts_cache_dir", str(tmp_path / "tts-cache"))
+    # 真推送的设备表（2026-12-05）同理：存的是 handle 和 secret，单测不许碰真目录。
+    # 进程里那个推送服务也每个用例重建一次，免得上一个用例登记的设备漏到下一个。
+    monkeypatch.setattr(settings, "push_store_dir", str(tmp_path / "push"))
+    monkeypatch.setattr(ws_server, "_push", None)
     yield

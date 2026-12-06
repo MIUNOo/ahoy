@@ -1,17 +1,22 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""「任务有结果了，怎么把它送到用户耳朵里」的三条通道。
+"""「任务有结果了，怎么把它送到用户耳朵里」的几条通道。
 
 M6 之前只有一条：ARI 拨一路 SIP 到分机，接通后把播报稿当开场白念。那条路
 在 App 时代变成了兜底——iOS 上软电话退到后台根本收不到 SIP 呼入（挂了几个月
 的已知问题），而 App 自己有一条现成的长连接。
 
-三个实现，按「送达概率 × 打扰程度」排出优先级，见
+按「送达概率 × 打扰程度」排出优先级，见
 :class:`~voice_gateway.announcer.AnnouncementDispatcher` 里的分发顺序：
 
-1. :class:`WsNotifier` —— App 在线就直推 ``report``，App 响铃，用户接听后
-   在**那条连接**上念出来。体验和来电一样，代价是零。
-2. :class:`BarkNotifier` —— App 不在线（被系统杀了、手机没带）时发一条
-   推送通知，带 ``speech2agent://`` 的 URL scheme，点开就直达那条播报。
+1. :class:`WsNotifier` —— 响铃。App 在线就直推 ``report``，App 响铃，用户接听后
+   在**那条连接**上念出来。2026-12-05 起同一轮里还带上**真推送**目标
+   （:mod:`voice_gateway.push`）：手机在后台 / 被杀掉、但登记过推送的，经中继发一条
+   VoIP / 通知把它叫醒；WS 发出去 6 秒没收到 ``ringing`` 的也改推送。推送不是单独
+   一条通道——那样后台的手机要先等 WS 那 60 秒响完才轮得到它。``name`` 仍叫
+   ``"ws"``，日志好对得上。
+2. :class:`BarkNotifier` —— 没有任何登记了推送的手机时，App 不在线（被系统杀了、
+   手机没带）就发一条推送通知，带 ``speech2agent://`` 的 URL scheme，点开就直达那条播报。
+   有推送设备时它让位，免得同一件事响两遍。
 3. :class:`SipNotifier` —— 老路，Zoiper 双入口期保留，M7 决定去留。
 
 **接口只有一个方法**：``notify(item) -> bool``，True 表示「已送达，销账
@@ -25,7 +30,8 @@ M6 之前只有一条：ARI 拨一路 SIP 到分机，接通后把播报稿当�
 
 **销账责任**：只有真的念给人听了才算送达（`POST /tasks/{id}/announced`）。
 Bark 是个例外——它只是把人叫醒，播报稿还在队列里等着 App 连上来念，所以它
-返回 True 表示"这一轮别再打扰用户了"，不表示"这条已经念过了"。
+返回 True 表示"这一轮别再打扰用户了"，不表示"这条已经念过了"。推送同理：中继回
+200 只说明 APNs 收下了，送达照旧是 ``report_accept`` → 念完 → 销账。
 """
 
 from __future__ import annotations
@@ -40,6 +46,7 @@ import structlog
 
 from .ari import AriClient, AriError
 from .i18n import LANG_ZH, t
+from .push import RING_ACK_TIMEOUT, PushRinger, device_short, make_ring_id
 from .taskclient import PendingAnnouncement, TaskClient, TaskServerError
 
 log = structlog.get_logger(__name__)
@@ -135,7 +142,11 @@ class ReportTarget(Protocol):
         用户接了却听不到声音，比压根没响还糟。"""
         ...
 
-    async def send_report(self, item: PendingAnnouncement) -> None: ...
+    async def send_report(
+        self, item: PendingAnnouncement, *, ring_id: str | None = None
+    ) -> None:
+        """响铃。``ring_id`` 只发给报了 ``device_id`` 的连接（老连接的签名可以不带它）。"""
+        ...
 
     async def send_report_taken(self, task_id: str, reason: str) -> None: ...
 
@@ -158,6 +169,13 @@ class ReportBroker:
     连接读音频和按钮的地方，堵在那里等于播报期间用户按什么都没反应，连打断
     都做不到。所以 :meth:`accept` 只负责把 Future 解开，真正的播放留在
     :meth:`ring` 所在的分发器任务里。
+
+    **真推送（2026-12-05）**：同一轮里，登记过推送、此刻 WS 靠不住的手机经中继推一条
+    响铃，它算一个「虚拟目标」（拒接要等它也拒了才算全拒）。手机被叫醒连上来发
+    ``ringing``，:meth:`attach` 把虚拟目标换成那条真连接、补发 ``report``（手机这才知道
+    标题）；接听仍然是 ``hello.open_report`` / ``report_accept`` → :meth:`accept`。
+    WS 发出去 :data:`~voice_gateway.push.RING_ACK_TIMEOUT` 秒没收到那台设备的 ``ringing``，
+    也改推送（僵尸连接要 50 秒才认得出来）。没有推送设备时这里和以前逐字一样。
     """
 
     def __init__(self) -> None:
@@ -166,15 +184,30 @@ class ReportBroker:
     def pending(self, task_id: str) -> bool:
         return task_id in self._offers
 
+    def ring_id(self, task_id: str) -> str | None:
+        offer = self._offers.get(task_id)
+        return offer.ring_id if offer is not None else None
+
     async def ring(
         self,
         item: PendingAnnouncement,
         targets: list[ReportTarget],
         *,
         timeout: float = REPORT_ANSWER_TIMEOUT,
+        push: PushRinger | None = None,
+        push_ring: Iterable[str] = (),
+        push_notice: Iterable[str] = (),
+        escalate: Iterable[str] = (),
+        ack_timeout: float = RING_ACK_TIMEOUT,
     ) -> bool:
-        """给这几条连接响铃，等谁接，接了就在那条连接上念完。"""
-        if not targets:
+        """给这几条连接（和这几台推送设备）响铃，等谁接，接了就在那条连接上念完。"""
+        push_ring = list(push_ring) if push is not None else []
+        push_notice = list(push_notice) if push is not None else []
+        escalate = list(escalate) if push is not None else []
+        if not targets and not push_ring:
+            if push_notice and push is not None:
+                # 只发通知的一轮：发了就算这一轮处理完（和 Bark 一个意思）。
+                return await push.notice_round(item.task_id, item.status, push_notice)
             return False
         # 持续通话中的那条连接：用户就在电话上，不响铃、直接念（2026-09-28）。
         # 别的连接压根没响过铃，也就不用收铃。
@@ -183,45 +216,141 @@ class ReportBroker:
             log.info("有连接正在持续通话，播报直接念、不响铃", task=item.task_id)
             return await in_call[0].play_report(item)
         offer = _Offer(
-            future=asyncio.get_running_loop().create_future(), targets=list(targets)
+            future=asyncio.get_running_loop().create_future(),
+            targets=list(targets),
+            ring_id=make_ring_id(item.task_id),
+            item=item,
+            push=push,
         )
         self._offers[item.task_id] = offer
         try:
             for target in targets:
-                await target.send_report(item)
-            log.info(
-                "WsNotifier 推送 report",
-                task=item.task_id,
-                agent_session=item.agent_session_id,
-                kind=item.status,
-                连接数=len(targets),
-            )
+                await _send_report(target, item, offer.ring_id)
+            if targets:
+                log.info(
+                    "WsNotifier 推送 report",
+                    task=item.task_id,
+                    agent_session=item.agent_session_id,
+                    kind=item.status,
+                    连接数=len(targets),
+                )
+            if push is not None:
+                for device_id in push_notice:
+                    push.spawn(
+                        push.notice_round(item.task_id, item.status, [device_id])
+                    )
+                pushing = [
+                    asyncio.create_task(self._push_ring(offer, device_id))
+                    for device_id in push_ring
+                ]
+                offer.jobs.extend(pushing)
+                if not targets:
+                    # 只有推送目标：全都没推出去就别干等 60 秒（中继挂了、handle 失效）。
+                    results = await asyncio.gather(*pushing, return_exceptions=True)
+                    if not any(r is True for r in results) and not offer.future.done():
+                        log.info("推送响铃一个都没发出去，这一轮算没送达", task=item.task_id)
+                        return False
+                for device_id in escalate:
+                    if device_id in push_ring:
+                        continue
+                    offer.jobs.append(
+                        asyncio.create_task(self._escalate_after(offer, device_id, ack_timeout))
+                    )
             try:
                 winner: ReportTarget = await asyncio.wait_for(offer.future, timeout)
             except asyncio.TimeoutError:
                 log.info("播报无人接听", task=item.task_id, 等了=timeout)
-                await self._dismiss(targets, item.task_id, "timeout")
+                await self._dismiss(list(offer.targets), item.task_id, "timeout")
+                if push is not None and offer.pushed:
+                    push.missed(item.task_id, item.status, sorted(offer.pushed))
                 return False
             except _AllDeclined:
                 log.info("播报被拒接", task=item.task_id)
-                await self._dismiss(targets, item.task_id, "declined")
+                await self._dismiss(list(offer.targets), item.task_id, "declined")
                 return False
             except _Withdrawn as withdrawn:
                 # 铃还在响，用户已经在某台设备的会话页上看到了这条汇报的文字
                 # （2026-10-05）：收铃，算这条处理完了——返回 False 的话分发器会
                 # 转头去推 Bark，可用户已经知道了。
                 log.info("响铃中的播报已在 App 上看过，收铃", task=item.task_id, 原因=withdrawn.reason)
-                await self._dismiss(targets, item.task_id, withdrawn.reason)
+                await self._dismiss(list(offer.targets), item.task_id, withdrawn.reason)
                 return True
         finally:
             self._offers.pop(item.task_id, None)
+            for job in offer.jobs:
+                if not job.done():
+                    job.cancel()
 
         # 铃只该在一个地方响完：其余连接立刻收起来，否则用户会在另一台设备上
         # 接到一通已经被接走的"来电"。
         await self._dismiss(
-            [t for t in targets if t is not winner], item.task_id, "taken"
+            [t for t in offer.targets if t is not winner], item.task_id, "taken"
         )
         return await winner.play_report(item)
+
+    async def _push_ring(self, offer: _Offer, device_id: str) -> bool:
+        """推一条响铃。推出去了这台设备就是一个虚拟目标（拒接分母里算它一份）。"""
+        assert offer.push is not None
+        if offer.future.done() or device_id in offer.pushed:
+            return False
+        # 先占位：推送在路上时手机就可能连上来 attach / 拒接。
+        offer.virtual.add(device_id)
+        try:
+            ok = await offer.push.ring(device_id, offer.item.task_id, offer.ring_id)
+        except Exception:  # 推送炸了不该掀翻这一轮响铃
+            log.exception("推送响铃出错", task=offer.item.task_id)
+            ok = False
+        if ok:
+            offer.pushed.add(device_id)
+        else:
+            offer.virtual.discard(device_id)
+            # 少了一个目标：剩下的要是都已经拒了，这一轮就是全拒。
+            offer.check_all_declined()
+        return ok
+
+    async def _escalate_after(self, offer: _Offer, device_id: str, delay: float) -> None:
+        """WS 响铃发出去 ``delay`` 秒还没收到这台设备的 ``ringing``：改推送（§2.3）。"""
+        await asyncio.sleep(delay)
+        if offer.future.done() or device_id in offer.acked or device_id in offer.declined:
+            return
+        log.info(
+            "WS 响铃没收到回执，改推送",
+            task=offer.item.task_id,
+            device=device_short(device_id),
+            ring_id=offer.ring_id,
+            等了=delay,
+        )
+        await self._push_ring(offer, device_id)
+
+    async def attach(self, task_id: str, ring_id: str | None, client: ReportTarget) -> bool:
+        """``ringing {task_id, ring_id}``：这条连接说「这通铃我在响」。
+
+        - 有这一轮、ring_id 对得上：记成已回执（不再升级推送）；它要是被推送叫醒、
+          还不在目标里，就把那台设备的虚拟目标换成它、补发一帧 ``report``（手机这才
+          知道标题），之后收铃也能送到它。返回 True。
+        - 没有（这一轮已经结束、或是上一轮的推送迟到了）：返回 False，调用方回
+          ``report_taken {reason: "stale"}`` 让手机收铃。
+        """
+        offer = self._offers.get(task_id)
+        if offer is None or offer.future.done():
+            return False
+        if ring_id and ring_id != offer.ring_id:
+            return False
+        device_id = getattr(client, "device_id", None)
+        if device_id:
+            offer.acked.add(device_id)
+            offer.virtual.discard(device_id)
+        if any(t is client for t in offer.targets):
+            return True
+        offer.targets.append(client)
+        log.info(
+            "被推送叫醒的手机连上来了，补发 report",
+            task=task_id,
+            device=device_short(device_id),
+            ring_id=offer.ring_id,
+        )
+        await _send_report(client, offer.item, offer.ring_id)
+        return True
 
     def accept(self, task_id: str, target: ReportTarget) -> bool:
         """某条连接按了接听。返回它是不是抢到的那个。"""
@@ -242,13 +371,15 @@ class ReportBroker:
 
     def decline(self, task_id: str, target: ReportTarget) -> None:
         """某条连接按了「稍后」。**所有**响过铃的连接都拒了才算这次失败——
-        Mac 上顺手点掉「稍后」不该让手机那边的铃也停掉。"""
+        Mac 上顺手点掉「稍后」不该让手机那边的铃也停掉。
+
+        按「一方」计：同一台设备（``device_id``）的几条连接、以及它被推送响着的那一份
+        算一方；没有 device_id 的老连接一条一方（和以前一样）。"""
         offer = self._offers.get(task_id)
         if offer is None or offer.future.done():
             return
-        offer.declined.add(id(target))
-        if len(offer.declined) >= len(offer.targets):
-            offer.future.set_exception(_AllDeclined())
+        offer.declined.add(_party(target))
+        offer.check_all_declined()
 
     async def _dismiss(
         self, targets: Iterable[ReportTarget], task_id: str, reason: str
@@ -260,14 +391,51 @@ class ReportBroker:
                 log.exception("收铃失败", task=task_id)
 
 
+def _party(target: ReportTarget) -> object:
+    """拒接按「一方」计：有 device_id 按设备，没有按连接对象。"""
+    device_id = getattr(target, "device_id", None)
+    return device_id if device_id else id(target)
+
+
+async def _send_report(target: ReportTarget, item: PendingAnnouncement, ring_id: str) -> None:
+    """响铃帧。报了 device_id 的新 App 带上 ``ring_id``；老连接的帧和以前逐字节一样。"""
+    if getattr(target, "device_id", None):
+        await target.send_report(item, ring_id=ring_id)
+    else:
+        await target.send_report(item)
+
+
 @dataclass(slots=True)
 class _Offer:
     """一次响铃：等谁接的 Future、响给了谁、谁按了「稍后」。"""
 
     future: asyncio.Future
     targets: list[ReportTarget]
-    # 按 id() 记，连接对象本身不必可哈希。
-    declined: set[int] = field(default_factory=set)
+    ring_id: str = ""
+    item: PendingAnnouncement | None = None  # type: ignore[assignment]
+    push: PushRinger | None = None
+    # 拒接的「一方」：device_id，或老连接的 id()。
+    declined: set = field(default_factory=set)
+    # 推送响着、还没连上来的设备（拒接分母里各算一份）。
+    virtual: set[str] = field(default_factory=set)
+    # 这一轮真推出去过的设备（超时后给它们发「未接」）。
+    pushed: set[str] = field(default_factory=set)
+    # 回过 ``ringing`` 的设备（不再升级推送）。
+    acked: set[str] = field(default_factory=set)
+    # 推送和升级计时器，这一轮结束时一起取消。
+    jobs: list[asyncio.Task] = field(default_factory=list)
+
+    def parties(self) -> set:
+        return {_party(t) for t in self.targets} | set(self.virtual)
+
+    def check_all_declined(self) -> None:
+        if self.future.done() or not self.declined:
+            return
+        # 按个数比，不按「是不是同一批」比：和以前 ``len(declined) >= len(targets)`` 一个规矩——
+        # 老 App 响铃中重连、从新连接上按「稍后」，照旧算数。
+        parties = self.parties()
+        if parties and len(self.declined) >= len(parties):
+            self.future.set_exception(_AllDeclined())
 
 
 class _AllDeclined(Exception):
@@ -290,6 +458,11 @@ class WsNotifier:
     ``play_report`` 里（念完 → ``POST /tasks/{id}/announced``），推送本身只
     是响铃。拒接或 60 秒没人接就算这次失败，走和电话回拨同一套重试计数，
     试满了让给 Bark。
+
+    带 ``push``（2026-12-05）时，这一轮的目标由 :func:`voice_gateway.push.ring_plan`
+    定：WS 靠得住的连接照旧响 WS，后台的推送设备经中继响铃，``mode=notify`` 的只发
+    通知。WS 和推送合起来每轮只记一次尝试，次数、冷却都和以前一样（3 轮，120 秒）。
+    ``name`` 仍是 ``"ws"``，日志好对得上。
     """
 
     name = "ws"
@@ -302,26 +475,42 @@ class WsNotifier:
         *,
         timeout: float = REPORT_ANSWER_TIMEOUT,
         max_attempts: int = MAX_ANNOUNCE_ATTEMPTS,
+        push: PushRinger | None = None,
+        ack_timeout: float = RING_ACK_TIMEOUT,
     ) -> None:
         self._tasks = tasks
         self._targets = targets
         self._broker = broker
         self._timeout = timeout
         self._max_attempts = max_attempts
+        self._push = push
+        self._ack_timeout = ack_timeout
 
     def _live(self) -> list[ReportTarget]:
         return [t for t in self._targets() if t.can_report]
 
     async def ready(self) -> bool:
-        return bool(self._live())
+        if self._live():
+            return True
+        return self._push is not None and self._push.has_active_devices()
 
     def wants(self, item: PendingAnnouncement) -> bool:
         return item.attempts < self._max_attempts
 
     async def notify(self, item: PendingAnnouncement) -> bool:
-        targets = self._live()
-        if not targets:
-            return False
+        if self._push is None:
+            targets = self._live()
+            if not targets:
+                return False
+            plan = None
+        else:
+            plan = self._push.plan(self._targets())
+            if plan.empty:
+                return False
+            if plan.notice_only:
+                # 只有「只要通知」的设备：发一条就算这一轮处理完，不记响铃尝试（和 Bark 一样）。
+                return await self._push.notice_round(item.task_id, item.status, plan.push_notice)
+            targets = plan.ws_targets
         # 先记账再响铃。反过来的话，响铃这一路上任何异常都会漏记，重试次数
         # 永远到不了上限，"转 Bark"也就永远不会发生。和 SipNotifier 同理。
         try:
@@ -329,7 +518,18 @@ class WsNotifier:
         except TaskServerError as exc:
             log.warning("记录播报尝试失败，本轮跳过", task=item.task_id, error=str(exc))
             return False
-        return await self._broker.ring(item, targets, timeout=self._timeout)
+        if plan is None:
+            return await self._broker.ring(item, targets, timeout=self._timeout)
+        return await self._broker.ring(
+            item,
+            targets,
+            timeout=self._timeout,
+            push=self._push,
+            push_ring=plan.push_ring,
+            push_notice=plan.push_notice,
+            escalate=plan.escalate,
+            ack_timeout=self._ack_timeout,
+        )
 
 
 # ── Bark：App 不在线时的兜底 ───────────────────────────────
@@ -360,7 +560,9 @@ class BarkNotifier:
         level: str = "",
         timeout: float = BARK_TIMEOUT,
         client: httpx.AsyncClient | None = None,
+        push: PushRinger | None = None,
     ) -> None:
+        self._push = push
         self._base_url = base_url.rstrip("/")
         self._key = key.strip("/")
         self._sound = sound
@@ -374,6 +576,9 @@ class BarkNotifier:
         return bool(self._base_url and self._key)
 
     async def ready(self) -> bool:
+        # 有手机登记了真推送（2026-12-05）：叫人由推送管，Bark 让位，免得同一件事两条通知。
+        if self._push is not None and self._push.has_active_devices():
+            return False
         return self.configured
 
     def wants(self, item: PendingAnnouncement) -> bool:
@@ -523,37 +728,3 @@ class SipNotifier:
             channel=channel,
         )
         return True
-
-
-# ── 进阶方案的插槽 ────────────────────────────────────────
-
-
-class ApnsNotifier:
-    """**占位，不实现。** 付费 Developer Program 解锁后的第一层。
-
-    开通之后只动两处，架构不变（见方案文档「进阶方案」）：
-
-    1. App 加 PushKit handler：收到 VoIP push → ``reportNewIncomingCall`` →
-       连 WS。CallKit 那半边代码和 :class:`WsNotifier` 完全共用。
-    2. 这里实现 ``notify``：token-based auth（p8 密钥），HTTP/2 直连
-       ``api.push.apple.com``，``aioapns`` 百行内。``ready()`` 就是"手上有没有
-       这台设备的 device_token"（``hello`` 帧早就在收了，见
-       ``WsConnection.device_token``）；``wants()`` 和 WS 那条一样看重试次数。
-
-    届时它插在 :class:`WsNotifier` **之前**：APNs 能唤醒一个已经死掉的 App，
-    而 WS 直推的前提是进程还活着。第一层的保活 hack 和第二层 Bark 随之退役。
-
-    留这个空壳不是仪式感：接口长什么样、插在哪一顺位、``ready``/``wants``
-    各对应什么，是这次抽象的产物，不写下来三个月后要重新推一遍。
-    """
-
-    name = "apns"
-
-    async def ready(self) -> bool:
-        return False
-
-    def wants(self, item: PendingAnnouncement) -> bool:
-        return False
-
-    async def notify(self, item: PendingAnnouncement) -> bool:
-        raise NotImplementedError("APNs 是付费账号解锁后的进阶方案，M6 不做")

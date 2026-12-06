@@ -12,7 +12,7 @@
   =========  =====================================  ===================================
   方向       消息                                   语义
   =========  =====================================  ===================================
-  C→S        ``hello {token, platform?, device_token?, asr?, tts?}`` 鉴权 + 报平台（ios/macos）+ APNs 令牌（M4 才用）；``asr="client"`` = 想用手机本机识别（2026-10-20），网关认就回 ``asr_mode {mode: "client"}``；``tts="client"`` = 想用手机本机播报（2026-10-21），网关认就回 ``tts_mode {mode: "client"}``
+  C→S        ``hello {token, platform?, device_token?, device_id?, presence?, asr?, tts?}`` 鉴权 + 报平台（ios/macos）+ ``device_token``（从没填过，不用）；``device_id`` = 每次安装一个的随机 id（``^[A-Za-z0-9-]{8,64}$``，2026-12-05 真推送，不合规当没带），``presence {fg, keep}`` 同下面那帧；``asr="client"`` = 想用手机本机识别（2026-10-20），网关认就回 ``asr_mode {mode: "client"}``；``tts="client"`` = 想用手机本机播报（2026-10-21），网关认就回 ``tts_mode {mode: "client"}``
   C→S        ``talk_start`` / ``talk_end {reason?}`` 按住说话按钮按下 / 松开；``reason=forced`` = App 替用户松的手（切后台），这句丢弃不派活
   C→S        ``hotkey {key}``                        1/2/3/5/0 等热键，等价于电话按键
   C→S        ``session_open {session_id, after_seq, workdir?, provider?, model?, effort?}`` 绑定这条连接的当前 agent 会话；``session_id="new"`` 时 ``provider`` 是新会话钉哪家 AI 接口（2026-11-05，不带 = 默认那家），``model`` / ``effort`` 是选的模型和强度（2026-11-14，不带 = 那家的默认）
@@ -44,6 +44,11 @@
   C→S        ``image_discard {session_id?, image_id}`` 托盘上点 ✕：删一张待发的
   C→S        ``image_fetch {session_id?, image_id, variant}`` 取一张图（``variant`` = ``thumb`` / ``full``），托盘、transcript 缩略图、点开看大图都走它
   C→S        ``set_language {lang}``                 换这条连接的语言（2026-11-28，``zh`` / ``en``）：之后网关说的话、意图规则、给 task-server 的请求头都跟着换。网关回 ``language``。``hello.lang`` 是同一个意思，连上时就定
+  C→S        ``presence {fg, keep}``                 真推送（2026-12-05，需 ``push_v1``）：``fg`` = App 在前台，``keep`` = 进程在后台也一直活着（值守 / 通话中 / CallKit 在响）。后台且不保活、登记了推送的手机改走推送响铃
+  C→S        ``push_register {relay, env, mode, alert_ok, handles, app?}`` 真推送登记（需 ``push_v1``，每次连上都发、幂等）：``relay`` = 中继地址（https），``env`` = sandbox / production，``mode`` = ring / notify / off，``alert_ok`` = 有没有通知权限，``handles`` = ``[{kind: "voip"|"alert", handle, secret}]``。整条替换这台设备（``hello.device_id``）的记录，回 ``push_state``
+  C→S        ``push_unregister``                     撤销这台设备的推送登记（关了回拨 / 解除配对）
+  C→S        ``ringing {task_id, ring_id}``          「这通铃我在响」：收到 WS ``report`` 时的回执，或被推送叫醒连上来之后。这一轮还在就补发 ``report``（推送叫醒的那条），已经结束了回 ``report_taken {reason: "stale"}``
+  C→S        ``push_test {what}``                    设置页「发一条试试」：``what`` = ``notice``（``call`` 暂不支持）。回 ``push_test {what, ok, code?}``
   C→S        ``bye``                                 主动结束会话
   S→C        ``asr_partial {text}`` / ``asr_final``  实时字幕（只在火山识别时有；本机识别时字幕手机自己就有）
   S→C        ``capabilities {capabilities}``         握手后一帧：这个网关认哪些能力（2026-10-20，见 :data:`GATEWAY_CAPABILITIES`）。老 App 不认这一帧，忽略。2026-11-29 起还带 ``cloud_speech``（这台 Mac 配没配火山凭据）：``false`` 时网关这边听不了也说不了，只有手机本机识别 + 本机播报有声音；真用到时紧跟一帧 ``error {code: "cloud_speech_unavailable"}``（一条连接只发一次）
@@ -66,8 +71,10 @@
   S→C        ``image {session_id, image_id, variant, width, height, data}`` 答 ``image_fetch``；取不到时 ``image {session_id, image_id, variant, error}``
   S→C        ``permission_request {...}``            agent 卡在一次要授权的调用上（全量推）
   S→C        ``task_event {task}``                   任务状态变化
-  S→C        ``report {session_id, task_id, text, kind}`` 有播报要念，响铃
-  S→C        ``report_taken {task_id, reason}``      别人接走了 / 超时 / 被拒，收铃
+  S→C        ``report {session_id, task_id, text, kind, ring_id?}`` 有播报要念，响铃。``ring_id``（2026-12-05）只发给报了 ``device_id`` 的连接：同一轮的 WS 铃和推送铃共用它，App 拿它去重
+  S→C        ``report_taken {task_id, reason}``      别人接走了 / 超时 / 被拒，收铃（``reason=stale``：``ringing`` 来的时候这一轮已经结束了）
+  S→C        ``push_state {status, kinds, reason?}`` 真推送登记的状态（2026-12-05）：答 ``push_register``，以及连上时这台设备的记录不可用时发一次。``status`` = active / reregister（中继说某个 handle 失效了，去中继重新登记）/ disabled（网关关了推送）/ relay_refused（``reason`` = not_https / host_not_allowed）；``kinds`` = 网关手上还有的 handle 种类
+  S→C        ``push_test {what, ok, code?}``         答 ``push_test``
   S→C        ``status {count, clients, usage}``      状态快照，答上面那一帧（每行带 platform；usage 是今日花费）
   S→C        ``call_state {active, phase, auto_approve?, capabilities?}`` 持续通话状态：phase = connecting / listening / thinking / speaking / working / waiting；auto_approve = 自动批准开着没（查不到就不带）；capabilities = 这个网关认的通话能力（通话中才带，见 :data:`GATEWAY_CAPABILITIES`）
   S→C        ``auto_state {enabled}``               自动批准开关的真实值（2026-09-30）：连上时一帧、每次按 5 之后一帧、task-server 推 ``mode`` 事件（谁切的都算）时一帧。通话内外都有，App「自动」切换按钮照它显示
@@ -80,6 +87,11 @@
 
 ``hello`` 还可以带 ``open_report {task_id, session_id?}``：Bark 通知点开、
 URL scheme 冷启动那条路，等同于连上之后立刻 ``report_accept``。
+
+**真推送（2026-12-05，见 docs/2026-12-05-真推送设计.md）**：网关报了 ``push_v1`` 能力（``PUSH_ENABLED``
+默认开）App 才发 ``presence`` / ``push_register`` / ``push_unregister`` / ``ringing`` / ``push_test``。
+没有手机登记过推送时网关的行为和以前一样（只是多报一个能力）。推给中继的请求只有 handle、枚举和
+不透明的 id（task_id / ring_id / 配对指纹），没有标题、稿子、会话名。
 
 ``hello.platform``（2026-09-24）：``"ios"`` / ``"macos"``，存进 :class:`AppClient`，
 ``status`` 帧的每一行原样带出。Mac 控制台靠它回答「**手机**连上没」——
@@ -178,6 +190,22 @@ from .dialog import APP_DECISION_HELP, DialogRouter, decision_confirmation, rend
 from .gate import AGENT_WAITING
 from .i18n import LANG_EN, LANG_ZH, is_en, localize, normalize_lang, t
 from .logredact import said
+from .push import (
+    STATE_ACTIVE,
+    STATE_DISABLED,
+    STATE_REREGISTER,
+    STATUS_INVALID,
+    Presence,
+    PushRinger,
+    PushStore,
+    RelayClient,
+    auth_fingerprint,
+    device_short,
+    parse_presence,
+    parse_register,
+    relay_host,
+    valid_device_id,
+)
 from .notifier import (
     BarkNotifier,
     ReportBroker,
@@ -291,6 +319,12 @@ CONTROL_TYPES = frozenset(
         "projects_fetch",
         "project_favorite",
         "project_access_request",
+        # 真推送（2026-12-05）：前后台、登记 / 撤销、响铃回执、设置页试推。
+        "presence",
+        "push_register",
+        "push_unregister",
+        "ringing",
+        "push_test",
     }
 )
 
@@ -353,9 +387,20 @@ LANG_EN_CAPABILITY = "lang_en"
 # ``projects``（2026-11-28）：认 ``projects_fetch`` / ``project_favorite`` / ``project_access_request``、
 # ``session_open.project_id``，会回 ``projects`` / ``project_access``。App 只在网关报了它时才显示项目选择器。
 PROJECTS = "projects"
+# ``push_v1``（2026-12-05）：认 ``hello.device_id`` / ``presence`` / ``push_register`` / ``push_unregister`` /
+# ``ringing`` / ``push_test``，会发 ``push_state``、``report.ring_id``。App 只在网关报了它时才发这些帧。
+# ``PUSH_ENABLED=false`` 时不报（见 :func:`gateway_capabilities`）。
+PUSH_V1 = "push_v1"
 GATEWAY_CAPABILITIES: tuple[str, ...] = (
-    "mute", CLIENT_ASR, CLIENT_TTS, IMAGES, LANG_EN_CAPABILITY, PROJECTS,
+    "mute", CLIENT_ASR, CLIENT_TTS, IMAGES, LANG_EN_CAPABILITY, PROJECTS, PUSH_V1,
 )
+
+
+def gateway_capabilities() -> list[str]:
+    """这个进程此刻报的能力：:data:`GATEWAY_CAPABILITIES`，推送关着时去掉 ``push_v1``。"""
+    if settings.push_enabled:
+        return list(GATEWAY_CAPABILITIES)
+    return [c for c in GATEWAY_CAPABILITIES if c != PUSH_V1]
 
 # 英文需要手机本机语音时那帧 error 的 code（2026-11-28）。App 据此提示去开本机识别 / 播报。
 ERROR_CODE_LANG_SPEECH = "lang_needs_client_speech"
@@ -538,9 +583,13 @@ class WsConnection:
     def __init__(self, ws: ServerConnection) -> None:
         self._ws = ws
         self._closed = False
-        # hello 帧带上来的 APNs 设备令牌，进阶方案（ApnsNotifier）要用；
-        # M6 的免费账号方案不碰它，只是存着。
+        # hello 帧带上来的 device_token。两个平台从来都没填过（真推送用的是下面的
+        # device_id + 中继 handle，见 push.py），只是存着、当主叫号码的占位。
         self.device_token: str | None = None
+        # hello.device_id（2026-12-05）：每次安装一个的随机 id，真推送按它认设备。老 App 没有。
+        self.device_id: str | None = None
+        # hello.presence {fg, keep}（2026-12-05）。None = 没报（老 App），当前台。
+        self.presence: Presence | None = None
         # 冷启动直达：Bark 通知或 URL scheme 唤起 App 时，hello 会带上
         # 「我是来听这条播报的」。等同一次 report_accept，见 run_session。
         self.open_report: str | None = None
@@ -591,6 +640,8 @@ class WsConnection:
         self.device_token = token if isinstance(token, str) and token else None
         self.open_report = _open_report_task(msg.get("open_report"))
         self.platform = _platform(msg.get("platform"))
+        self.device_id = valid_device_id(msg.get("device_id"))
+        self.presence = parse_presence(msg.get("presence"))
         self.client_asr = msg.get("asr") == "client"
         self.client_tts = msg.get("tts") == "client"
         if "lang" in msg:
@@ -788,9 +839,12 @@ class AppClient:
         tasks: TaskClient,
         broker: ReportBroker | None = None,
         hub: EventHub | None = None,
+        push: PushRinger | None = None,
     ) -> None:
         self._conn = conn
         self._tasks = tasks
+        # 真推送（2026-12-05）。不传就用进程里那一个（推送关着时是 None），用到时才取。
+        self._push = push
         # 扇出中心。**只为了答 status 帧**（"这个网关上还有谁连着"）——
         # 那个问题只有 hub 答得出来，它才是持有全部连接的那一个。留成可选是
         # 为了单测能不起 hub 就造一个 AppClient；没有 hub 时 status 只报自己。
@@ -804,6 +858,11 @@ class AppClient:
         # 不该让一条连着的连接显示成"连了 -3 小时"。
         self.peer = conn.peer
         self.platform = conn.platform
+        # 真推送（2026-12-05）：哪台设备、在不在前台。getattr：单测里的假连接没有这两个。
+        self.device_id: str | None = getattr(conn, "device_id", None)
+        self.presence: Presence | None = getattr(conn, "presence", None)
+        # push_test 的节流：上一次的时刻（monotonic）。
+        self._last_push_test = 0.0
         # 这条连接发起的访问申请 id（选项目，2026-11-28）：结果只推给发起的那条连接。
         self._access_requests: set[str] = set()
         self.connected_at = time.monotonic()
@@ -894,7 +953,7 @@ class AppClient:
         ``docs/2026-09-16-Mac控制台方案.md`` 的「已知缺口」。
         """
         now = time.monotonic() if now is None else now
-        return {
+        row = {
             "peer": self.peer,
             # ios / macos / None。控制台据此认出哪条是手机（Mac app 自己不算）。
             "platform": self.platform,
@@ -903,6 +962,13 @@ class AppClient:
             # 亚秒精度没人看，负数只会让人以为读错了。
             "connected_seconds": max(0, int(now - self.connected_at)),
         }
+        if self.device_id:
+            # 真推送（2026-12-05）：报了 device_id 的新 App 才多这两个键（老连接一行不变）。
+            # device_id 只给前 8 位；push = 这台设备此刻能不能被推送叫醒。
+            push = self.push_service
+            row["device_id"] = device_short(self.device_id)
+            row["push"] = bool(push is not None and push.device_ready(self.device_id))
+        return row
 
     async def send_status(self) -> None:
         """答一帧 ``status``：这个网关进程上此刻谁连着（Mac 控制台，2026-09-16）。
@@ -1178,7 +1244,9 @@ class AppClient:
     def in_call(self) -> bool:
         return self.call_probe is not None and self.call_probe()
 
-    async def send_report(self, item: PendingAnnouncement) -> None:
+    async def send_report(
+        self, item: PendingAnnouncement, *, ring_id: str | None = None
+    ) -> None:
         """响铃：告诉 App「有一条播报等着念给你听」。
 
         ``kind`` 直接用任务状态（done / failed / needs_confirm / needs_plan /
@@ -1186,13 +1254,16 @@ class AppClient:
         换个说法。分成两条帧会让 App 要维护两套响铃逻辑，而它们的交互
         （响铃、接听、在会话页里念）一模一样。
         """
-        await self._conn.send_text(
-            "report",
-            session_id=item.agent_session_id,
-            task_id=item.task_id,
-            text=item.announcement,
-            kind=item.status,
-        )
+        fields: dict[str, object] = {
+            "session_id": item.agent_session_id,
+            "task_id": item.task_id,
+            "text": item.announcement,
+            "kind": item.status,
+        }
+        if ring_id is not None:
+            # 同一轮的 WS 铃和推送铃共用它（2026-12-05）。老连接收不到这个键。
+            fields["ring_id"] = ring_id
+        await self._conn.send_text("report", **fields)
 
     async def send_notice(self, message: str, *, code: str) -> None:
         """一条横幅（``error`` 帧带 ``code``：App 显示 message，不念、不断线）。"""
@@ -1434,6 +1505,16 @@ class AppClient:
                 await self._reports_seen(msg)
             elif kind == "set_language":
                 await self.set_language(msg.get("lang"))
+            elif kind == "presence":
+                self._presence(msg)
+            elif kind == "push_register":
+                await self._push_register(msg)
+            elif kind == "push_unregister":
+                self._push_unregister()
+            elif kind == "ringing":
+                await self._ringing(msg)
+            elif kind == "push_test":
+                await self._push_test(msg)
             elif kind in SESSION_OPS:
                 await self._session_op(kind, msg)
         except TaskServerError as exc:
@@ -1642,6 +1723,125 @@ class AppClient:
         await self._conn.send_text(
             "session_op", op="model", session_id=session_id, ok=True, session=session.as_dict()
         )
+
+    # ── 真推送（2026-12-05）──────────────────────────────
+
+    @property
+    def push_service(self) -> PushRinger | None:
+        return self._push if self._push is not None else push_service()
+
+    def _presence(self, msg: dict) -> None:
+        """``presence {fg, keep}``：前后台变了。变了就戳一下分发器（和 ``viewing`` 一样）。"""
+        presence = parse_presence(msg)
+        if presence is None:
+            log.warning("presence 帧的 fg / keep 不是布尔值，忽略")
+            return
+        if presence == self.presence:
+            return
+        log.info(
+            "App 前后台变了",
+            device=device_short(self.device_id),
+            前台=presence.fg,
+            保活=presence.keep,
+        )
+        self.presence = presence
+        poke_dispatcher()
+
+    async def _send_push_state(self, status: str, kinds: list[str], reason: str | None = None) -> None:
+        fields: dict[str, object] = {"status": status, "kinds": kinds}
+        if reason:
+            fields["reason"] = reason
+        await self._conn.send_text("push_state", **fields)
+
+    async def _push_register(self, msg: dict) -> None:
+        push = self.push_service
+        if push is None:
+            await self._send_push_state(STATE_DISABLED, [])
+            return
+        if not self.device_id:
+            log.warning("push_register 但 hello 里没有合规的 device_id，忽略")
+            return
+        registration, state, reason = parse_register(
+            msg,
+            allowed_hosts=settings.push_relay_hosts,
+            allow_insecure=settings.push_allow_insecure_relay,
+        )
+        if registration is None:
+            if state is None:
+                # 帧本身坏了：App 的 bug，只记一行（不带帧内容，里面有凭据）。
+                log.warning("push_register 帧不合规，忽略", device=device_short(self.device_id), 原因=reason)
+                return
+            log.warning(
+                "push_register 的中继地址不被接受",
+                device=device_short(self.device_id),
+                原因=reason,
+            )
+            await self._send_push_state(state, [], reason)
+            return
+        record = push.register(
+            self.device_id, registration, platform=self.platform, lang=self.lang
+        )
+        await self._send_push_state(STATE_ACTIVE, record.kinds)
+        poke_dispatcher()
+
+    def _push_unregister(self) -> None:
+        push = self.push_service
+        if push is None or not self.device_id:
+            return
+        push.unregister(self.device_id)
+
+    async def push_hello(self) -> None:
+        """连上之后：记一下这台设备又来了；它的记录不能用了就发一帧 ``push_state``。"""
+        if not self.device_id:
+            return
+        push = self.push_service
+        if push is None:
+            # 推送关着：什么都不发（App 看不到 push_v1，本来就不会登记）。
+            return
+        record = push.store.touch(self.device_id)
+        if record is not None and record.status == STATUS_INVALID:
+            await self._send_push_state(STATE_REREGISTER, record.kinds)
+
+    async def _ringing(self, msg: dict) -> None:
+        """``ringing {task_id, ring_id}``：这通铃我在响（回执 / 被推送叫醒后报到）。"""
+        task_id = msg.get("task_id")
+        ring_id = msg.get("ring_id")
+        if not isinstance(task_id, str) or not task_id.strip():
+            log.warning("ringing 帧缺 task_id，忽略")
+            return
+        task_id = task_id.strip()[:128]
+        ring_id = ring_id.strip()[:160] if isinstance(ring_id, str) and ring_id.strip() else None
+        if await self._broker.attach(task_id, ring_id, self):
+            log.info("App 报到：这通铃在响", task=task_id, ring_id=ring_id, device=device_short(self.device_id))
+            return
+        log.info("ringing 来的时候这一轮已经结束了，让 App 收铃", task=task_id, ring_id=ring_id)
+        await self.send_report_taken(task_id, "stale")
+
+    async def _push_test(self, msg: dict) -> None:
+        """设置页「发一条试试」。只支持 ``notice``；每台设备 10 秒最多一次。"""
+        what = msg.get("what")
+        what = what if what in ("notice", "call") else None
+        push = self.push_service
+        code: str | None = None
+        ok = False
+        if what is None:
+            code = "bad_request"
+        elif push is None:
+            code = "disabled"
+        elif not self.device_id or push.store.get(self.device_id) is None:
+            code = "not_registered"
+        elif what == "call":
+            code = "unsupported"
+        elif time.monotonic() - self._last_push_test < PUSH_TEST_INTERVAL:
+            code = "too_soon"
+        else:
+            self._last_push_test = time.monotonic()
+            ok = await push.notice(self.device_id, "test", None)
+            code = None if ok else "relay_failed"
+        fields: dict[str, object] = {"what": what or "", "ok": ok}
+        if code:
+            fields["code"] = code
+        await self._conn.send_text("push_test", **fields)
 
     def _viewing(self, msg: dict) -> None:
         """``viewing {session_id | null}``：这条连接此刻在前台看着哪个会话（2026-10-05）。
@@ -2074,7 +2274,7 @@ def gateway_health(now: float | None = None) -> dict:
         # 今日花费（2026-09-28）。控制台「服务状态」那一行显示它。
         "usage": process_ledger().snapshot(),
         # 这个进程认哪些通话能力（2026-10-13）：控制台据此看出网关是不是老进程。
-        "capabilities": list(GATEWAY_CAPABILITIES),
+        "capabilities": gateway_capabilities(),
     }
 
 
@@ -2106,6 +2306,30 @@ def report_broker() -> ReportBroker:
     return _broker
 
 
+# 进程内唯一的真推送服务（2026-12-05）。推送关着（PUSH_ENABLED=false）时是 None。
+# 惰性创建：设备表文件不存在时什么都不建，中继的 HTTP 客户端要到第一次推送才开。
+_push: PushRinger | None = None
+
+# push_test 每台设备最少隔多少秒。
+PUSH_TEST_INTERVAL = 10.0
+
+
+def push_service() -> PushRinger | None:
+    global _push
+    if not settings.push_enabled:
+        return None
+    if _push is None:
+        _push = PushRinger(
+            PushStore(
+                settings.push_store_path,
+                auth=auth_fingerprint(settings.ws_auth_token),
+                ttl_days=settings.push_device_ttl_days,
+            ),
+            RelayClient(timeout=settings.push_timeout),
+        )
+    return _push
+
+
 # 这个进程里的播报分发器（serve_forever 起的那一个）。进入持续通话时戳它一下：
 # 挂断时没念完的汇报，重拨进来当场接着念（2026-09-30 问题 2）。
 _dispatcher: AnnouncementDispatcher | None = None
@@ -2117,7 +2341,7 @@ def poke_dispatcher() -> None:
 
 
 def app_dispatcher(hub: EventHub, tasks: TaskClient) -> AnnouncementDispatcher:
-    """这个进程里的播报分发器：WS 直推 → Bark 兜底。
+    """这个进程里的播报分发器：响铃（WS 直推 + 真推送）→ Bark 兜底（没有推送设备时）。
 
     **没有 SipNotifier**：拨电话要 ARI，那是 launchd 那个网关进程的事
     （:mod:`voice_gateway.__main__`）。两个进程各挂各的通道、各跑一个分发器，
@@ -2127,15 +2351,27 @@ def app_dispatcher(hub: EventHub, tasks: TaskClient) -> AnnouncementDispatcher:
     这样分而不是"一个进程挂三条通道"，是因为两个进程本来就得同时活着：
     电话入口在 Zoiper 退役前不能停，而 App 的 WS 服务端联调时要能随手重启。
     """
+    push = push_service()
+    if push is not None:
+        relays = push.store.relays()
+        log.info(
+            "真推送已开",
+            登记设备数=len(push.devices()),
+            中继=[relay_host(r) for r in relays],
+        )
+    else:
+        log.info("真推送关着（PUSH_ENABLED=false）")
     dispatcher = AnnouncementDispatcher(
         tasks,
         [
-            WsNotifier(tasks, lambda: hub.clients, report_broker()),
+            # 响铃：WS 和真推送目标在同一轮里（2026-12-05）。
+            WsNotifier(tasks, lambda: hub.clients, report_broker(), push=push),
             BarkNotifier(
                 settings.bark_url,
                 settings.bark_key,
                 sound=settings.bark_sound,
                 level=settings.bark_level,
+                push=push,
             ),
         ],
         owner="app",
@@ -2252,7 +2488,7 @@ def _call_state_notifier(conn: WsConnection, tasks: TaskClient | None = None):
     async def on_call_state(active: bool, phase: str) -> None:
         fields: dict[str, object] = {"active": active, "phase": phase}
         if active:
-            fields["capabilities"] = list(GATEWAY_CAPABILITIES)
+            fields["capabilities"] = gateway_capabilities()
         if active and tasks is not None:
             try:
                 fields["auto_approve"] = await tasks.auto_enabled()
@@ -2648,8 +2884,11 @@ async def run_session(conn: WsConnection) -> None:
         # cloud_speech（2026-11-29）：这台 Mac 配没配火山凭据，没配 = 只有手机本机语音有声音。
         cloud_speech = settings.volc_configured
         await conn.send_text(
-            "capabilities", capabilities=list(GATEWAY_CAPABILITIES), cloud_speech=cloud_speech
+            "capabilities", capabilities=gateway_capabilities(), cloud_speech=cloud_speech
         )
+        # 真推送（2026-12-05）：这台设备又来了，记一下；它的登记要是不能用了（中继说 handle
+        # 失效），告诉它去重新登记。
+        await client.push_hello()
 
         async def on_asr_fatal(error: AsrFatalError) -> None:
             """ASR 撞上永久性错误（配额没了、鉴权不过）：立刻告诉用户。
@@ -2998,6 +3237,7 @@ async def _handle(ws: ServerConnection) -> None:
         peer=conn.peer,
         platform=conn.platform,
         带设备令牌=bool(conn.device_token),
+        device=device_short(conn.device_id),
     )
     try:
         await run_session(conn)
@@ -3083,12 +3323,27 @@ def log_cloud_speech_status() -> bool:
     return False
 
 
+async def check_push_relays() -> None:
+    """启动时看一眼登记过的手机用的那几个中继（``GET /v1/info``）。没有登记就什么都不做。"""
+    push = push_service()
+    if push is None:
+        return
+    for relay in push.store.relays():
+        status = await push.client.info(relay)
+        if status == 200:
+            log.info("推送中继在线", relay=relay_host(relay))
+        else:
+            log.warning("推送中继连不上或不对劲", relay=relay_host(relay), status=status)
+
+
 async def serve_forever(host: str, port: int) -> None:
     cloud_speech = log_cloud_speech_status()
 
     hub = event_hub()
     dispatcher = app_dispatcher(hub, TaskClient(settings.task_server_url))
     announcer = asyncio.create_task(dispatcher.run_forever(), name="app-announcer")
+    # 登记过的手机用的中继在不在（2026-12-05）：启动时 GET /v1/info 看一眼，只记状态码。
+    relay_check = asyncio.create_task(check_push_relays(), name="push-relay-check")
     try:
         async with serve(
             _handle,
@@ -3108,9 +3363,12 @@ async def serve_forever(host: str, port: int) -> None:
             )
             await asyncio.Future()  # 一直跑到进程被取消
     finally:
+        relay_check.cancel()
         announcer.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await announcer
+        with contextlib.suppress(asyncio.CancelledError, Exception):
+            await relay_check
         process_ledger().flush()
 
 

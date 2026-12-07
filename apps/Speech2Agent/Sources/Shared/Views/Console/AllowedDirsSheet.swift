@@ -86,7 +86,9 @@ struct AllowedDirsSheet: View {
             guard !folders.isEmpty else {
                 return false
             }
-            Task { for url in folders { await console.add(path: url.path) } }
+            // 访达拖进来的可能是「文件引用」写法的地址（file:///.file/id=…），`path` 不是真路径：先换成路径写法。
+            let paths = folders.map { DroppedFolder.path(of: $0) }
+            Task { for path in paths { await console.add(path: path) } }
             return true
         } isTargeted: { dropTargeted = $0 }
         .task { await console.load(model.consoleAPI()) }
@@ -151,11 +153,18 @@ struct AllowedDirsSheet: View {
         panel.message = String(localized: "选要让手机上的会话读写的文件夹")
         guard panel.runModal() == .OK else { return }
         let urls = panel.urls
-        Task { for url in urls { await console.add(path: url.path) } }
+        Task { for url in urls { await console.add(path: DroppedFolder.path(of: url)) } }
     }
 
     private func isDirectory(_ url: URL) -> Bool {
         (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true
+    }
+}
+
+/// 拖进来 / 选中的文件夹 → 发给任务服务的绝对路径（2026-12-07）。
+enum DroppedFolder {
+    static func path(of url: URL) -> String {
+        ((url as NSURL).filePathURL ?? url).standardizedFileURL.path
     }
 }
 #endif

@@ -86,18 +86,73 @@ struct ConsoleFailure: Equatable, Sendable {
         // 没有 `code` 的 403 / 404 = 不是我们的接口（旧版任务服务回的是框架自带的 Not Found），
         // 不拿那句英文原话给人看，走 `text` 里的说明。
         let hasCode = object?["code"]?.stringValue != nil
-        message = (!hasCode && (status == 403 || status == 404)) ? "" : (object?["detail"]?.stringValue ?? "")
+        // `console_only`（2026-12-07）：服务端那句是「这个操作只能在这台 Mac 的控制台上做」——可发请求的就是
+        // 这台 Mac 的控制台，照搬给人看只会让人以为「不能在这里加」。真正的意思是「它不认我们带的口令」，
+        // 走 `text` 里自己的说明（`ConsoleRejection`）。
+        let rejected = status == 403 && code == Self.consoleOnlyCode
+        message = (rejected || (!hasCode && (status == 403 || status == 404))) ? "" : (object?["detail"]?.stringValue ?? "")
         needsConfirm = object?["needs_confirm"]?.boolValue ?? (object?["code"]?.stringValue == "path_is_broad")
+    }
+
+    /// 服务端 `require_console` 拒绝时的错误码（`task_server/api.py`）。
+    static let consoleOnlyCode = "console_only"
+
+    /// 任务服务没把这个请求当成本机控制台的（口令对不上）：`console_only`，或者不带 `code` 的 403。
+    var consoleRejected: Bool {
+        status == 403 && (code == nil || code == Self.consoleOnlyCode)
     }
 
     /// 给人看的那句。服务端没带 `detail` 时按状态码补一句。
     var text: String {
         if !message.isEmpty { return message }
         switch status {
-        case 403: return String(localized: "任务服务不认这个口令（它是不是换了一份数据目录？）")
+        case 403: return ConsoleRejection.text(ownServiceRunning: nil, port: nil, mode: .repository)
         case 404: return String(localized: "任务服务是旧版，没有「允许的文件夹」：在「…」菜单里重启任务服务")
         default: return String(localized: "任务服务出错了（HTTP \(String(status))）")
         }
+    }
+}
+
+/// 任务服务不认这台 Mac 的本机口令时怎么说（2026-12-07）。
+///
+/// 真机（打包模式、全新账号）：在「允许的文件夹」里加桌面上的文件夹，看到的是服务端那句「这个操作只能在这台 Mac
+/// 的控制台上做」。服务端只有一处会回它（`require_console`：不是回环 / 带了代理或浏览器的头 / 口令对不上），
+/// 而 Mac 控制台的请求只可能栽在「口令对不上」——也就是**应答的那个进程手里的口令，不是我们从数据目录读到的那份**：
+/// - 端口上是另一份任务服务（另一份安装、这台 Mac 上另一个用户的 Ahoy），自己这份因为端口被占起不来；
+/// - 或者自己这份启动之后，数据目录被换过（口令文件是新的，进程手里还是旧的）。
+/// 两种都不是「不能在这里加」，所以不照搬服务端那句，说清是哪一种、怎么办。
+enum ConsoleRejection {
+    /// - `ownServiceRunning`：自己这份任务服务此刻在不在跑（launchd 说的）；nil = 没查 / 查不出。
+    /// - `port`：请求发去的端口（给人对照用），nil 就不提。
+    static func text(ownServiceRunning: Bool?, port: Int?, mode: ServiceMode) -> String {
+        let where_ = port.map { String(localized: "端口 \(String($0)) 上") } ?? String(localized: "这个端口上")
+        if ownServiceRunning == false {
+            let fix: String
+            switch mode {
+            case .bundled:
+                fix = String(localized: "关掉占着端口的那一份（另一份 Ahoy，或这台 Mac 上别的用户开着的 Ahoy），或者在「…」菜单的「高级设置…」里给任务服务换一个端口，然后重启任务服务。")
+            case .repository:
+                fix = String(localized: "关掉占着端口的那一份，或者把 .env 里的 TASK_SERVER_PORT 和 TASK_SERVER_URL 换一个端口，然后重启任务服务。")
+            }
+            return String(localized: "\(where_)应答的不是 Ahoy 自己的任务服务（自己这份没在运行），它不认这台 Mac 的口令。") + fix
+        }
+        return String(localized: "\(where_)的任务服务不认这台 Mac 的本机口令：它可能不是 Ahoy 自己这一份（另一份安装或别的用户占着同一个端口），也可能启动之后数据目录换过。在「…」菜单里重启任务服务再试。")
+    }
+
+    /// `http://127.0.0.1:8091` → 8091。
+    static func port(of baseURL: String) -> Int? {
+        URLComponents(string: baseURL)?.port
+    }
+
+    /// 进日志的那一行。**不含口令、不含路径。**
+    static func logLine(ownServiceRunning: Bool?, port: Int?) -> String {
+        let own: String
+        switch ownServiceRunning {
+        case true?: own = "在跑"
+        case false?: own = "没在跑"
+        case nil: own = "状态不明"
+        }
+        return "本机管理接口被拒（console_only）：端口 \(port.map(String.init) ?? "?")，自己的任务服务\(own)——应答的进程手里的口令和数据目录里的不一样"
     }
 }
 

@@ -3,7 +3,8 @@ import Foundation
 
 // ── 配对码能不能出（Mac 端，2026-09-24）─────────────────────────
 //
-// 出码要三样东西：这台 Mac 的 MagicDNS 名字（问 Tailscale CLI）、网关端口和
+// 出码要三样东西：这台 Mac 的地址（连着 tailnet 才问 Tailscale CLI 要 MagicDNS 名字，见 `TailscalePresence`；
+// 否则用局域网名字 + 远程服务的 id）、网关端口和
 // token（读 `<repoRoot>/.env`）。真正跑命令、读文件在 `PairingSource`（macOS
 // only）；这里只放**纯判断**，好编进单测：`.env` 怎么解析、Tailscale 的 JSON
 // 怎么读、什么情况下不出码、出码时要附带什么提醒。
@@ -75,9 +76,57 @@ struct TailscaleSelf: Equatable, Sendable {
 enum TailscaleProbe: Equatable, Sendable {
     /// `/Applications/Tailscale.app` 不在。
     case notInstalled
+    /// 装了，但这台 Mac 此刻没有 tailnet 地址（没开 / 没登录）：**没去问它**（2026-12-07，见 `TailscalePresence`）。
+    case inactive
     /// 装了，但命令跑失败了 / 输出解析不了。
     case failed(String)
     case status(TailscaleSelf)
+}
+
+extension TailscaleProbe {
+    /// 这台 Mac 上压根没在用 Tailscale（没装，或装了但没开 / 没登录）。打包模式下这时界面上一个字都不提它。
+    var isAbsent: Bool {
+        switch self {
+        case .notInstalled, .inactive: return true
+        case .failed, .status: return false
+        }
+    }
+}
+
+/// 要不要去跑 Tailscale 的命令行（2026-12-07）。
+///
+/// 真机（全新账号、装了 Tailscale 但没登录）：Ahoy 一启动、一出配对码，Tailscale 就弹出来要登录。原因是
+/// `PairingSource.probeTailscale` 每次都去执行 `Tailscale.app` 里的命令行——那个可执行文件就是 Tailscale 的
+/// 图形程序本身，跑它会把程序叫起来，没登录的账号上它就弹登录。
+///
+/// 现在先**被动**看一眼网卡（`getifaddrs`，不执行任何东西）：有一块开着的网卡拿着 100.64.0.0/10 的地址
+/// （Tailscale 给每台设备分的那段），说明 tailnet 已经连着、账号已经登录，这时候再去问名字不会弹任何东西。
+/// 没有这样的地址就不问：没装、没开、没登录在出码这件事上是一回事（都走 iroh + 局域网）。
+enum TailscalePresence {
+    /// 100.64.0.0/10（RFC 6598）。
+    static func isTailnetIPv4(_ address: String) -> Bool {
+        let parts = address.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 4 else { return false }
+        var octets: [Int] = []
+        for part in parts {
+            guard !part.isEmpty, part.count <= 3, part.allSatisfy({ $0.isASCII && $0.isNumber }),
+                  let value = Int(part), value <= 255 else { return false }
+            octets.append(value)
+        }
+        return octets[0] == 100 && (64...127).contains(octets[1])
+    }
+
+    /// 这台 Mac 此刻连着 tailnet（可以去问它的 MagicDNS 名字）。
+    static func isActive(_ interfaces: [NetworkInterfaceAddress]) -> Bool {
+        interfaces.contains { $0.isUp && isTailnetIPv4($0.ipv4) }
+    }
+
+    /// 不执行命令行时的结论：`installed` = `Tailscale.app` 在不在（只看文件，不执行）。
+    /// 返回 nil = 连着 tailnet，可以去问。
+    static func passive(interfaces: [NetworkInterfaceAddress], installed: Bool) -> TailscaleProbe? {
+        guard installed else { return .notInstalled }
+        return isActive(interfaces) ? nil : .inactive
+    }
 }
 
 /// 面板上「显示配对码」按下去之后显示什么。
@@ -168,10 +217,18 @@ enum PairingReadiness {
         case .unavailable(let gap):
             why = gap
         }
+        // 打包模式、这台 Mac 上没在用 Tailscale（2026-12-07）：不需要它（在外面走远程服务），界面上一个字都不提。
+        let quiet = mode == .bundled && tailscale.isAbsent
 
         // Tailscale 不在（2026-10-25，D9）：以前这里一律挡着不出码；现在退到局域网码，
         // 码下面写明「只在同一个 Wi-Fi 下能用」和怎么换成在外面也能用的码。
         guard let lanIP = LANAddress.primaryIPv4(lan.interfaces, primaryInterface: lan.primaryInterface) else {
+            if quiet {
+                return .blocked(
+                    title: String(localized: "这台 Mac 没连局域网"),
+                    detail: String(localized: "Mac 现在没有局域网地址（Wi-Fi、网线都没连上），配对码出不了。连上和 iPhone 同一个 Wi-Fi 再点一次显示配对码。")
+                )
+            }
             return .blocked(
                 title: String(localized: "\(why.title)，这台 Mac 也没连局域网"),
                 detail: String(localized: "Mac 现在没有局域网地址（Wi-Fi、网线都没连上），同一个 Wi-Fi 下的码也出不了。")
@@ -186,7 +243,9 @@ enum PairingReadiness {
             guard rawBind == lanIP.ipv4 else {
                 return .blocked(
                     title: String(localized: "网关只监听 \(rawBind)，同一个 Wi-Fi 下的手机连不上"),
-                    detail: String(localized: "\(why.title)，只能出局域网码，可网关没在这台 Mac 的局域网地址 \(lanIP.ipv4) 上听。")
+                    detail: (quiet
+                        ? String(localized: "网关没在这台 Mac 的局域网地址 \(lanIP.ipv4) 上听。")
+                        : String(localized: "\(why.title)，只能出局域网码，可网关没在这台 Mac 的局域网地址 \(lanIP.ipv4) 上听。"))
                         + (mode == .bundled
                             ? String(localized: "把 Ahoy 设置文件（~/Library/Application Support/Ahoy/.env）里的 WS_HOST 改成 0.0.0.0，再在「更多」里重启网关。")
                             : String(localized: "把 .env 里的 WS_HOST 改成 0.0.0.0（或删掉这一行，代码默认就是 0.0.0.0），再在「更多」里重启网关。"))
@@ -197,17 +256,33 @@ enum PairingReadiness {
         // 远程服务在线（2026-10-30）：在外面也能连，「只在同一个 Wi-Fi 下能用」那条提醒就是错的，不加。
         // 不在线：照旧提醒，办法里先说远程服务（不用两头都装 Tailscale）。
         if !iroh.isOnline {
-            let fix: String
-            if iroh == .absent {
-                fix = why.fix
+            if quiet {
+                notes.insert(remoteNotOnlineNote(iroh), at: 0)
             } else {
-                // 码里已经有 id：服务起来之后手机自己就走得通，不用重扫。
-                let rescan = irohID == nil ? String(localized: "，再点一次显示配对码") : String(localized: "（码不用重扫）")
-                fix = String(localized: "在「…」菜单里启动远程服务\(rescan)；或者\(why.fix)")
+                let fix: String
+                if iroh == .absent {
+                    fix = why.fix
+                } else {
+                    // 码里已经有 id：服务起来之后手机自己就走得通，不用重扫。
+                    let rescan = irohID == nil ? String(localized: "，再点一次显示配对码") : String(localized: "（码不用重扫）")
+                    fix = String(localized: "在「…」菜单里启动远程服务\(rescan)；或者\(why.fix)")
+                }
+                notes.insert(String(localized: "\(why.title)，这个码只在同一个 Wi-Fi 下能用（在家里）。要在外面也能用，\(fix)"), at: 0)
             }
-            notes.insert(String(localized: "\(why.title)，这个码只在同一个 Wi-Fi 下能用（在家里）。要在外面也能用，\(fix)"), at: 0)
         }
         return .ready(link(host), notes: notes)
+    }
+
+    /// 打包模式、没在用 Tailscale 时码下面那条提醒（2026-12-07）：只说远程服务，不提 Tailscale。
+    static func remoteNotOnlineNote(_ iroh: IrohRemote) -> String {
+        switch iroh {
+        case .starting:
+            return String(localized: "远程服务正在上线：这个码现在只在同一个 Wi-Fi 下能用，过一会儿在外面也能用（码不用重扫）。")
+        case .down(let id, _) where id != nil:
+            return String(localized: "远程服务没在跑，这个码只在同一个 Wi-Fi 下能用（在家里）。要在外面也能用，在「…」菜单里启动远程服务（码不用重扫）。")
+        case .absent, .down, .online:
+            return String(localized: "远程服务没在跑，这个码只在同一个 Wi-Fi 下能用（在家里）。要在外面也能用，在「…」菜单里启动远程服务，再点一次显示配对码。")
+        }
     }
 
     /// 「WS_PORT 不对」那句（2026-12-06：按模式说）。
@@ -236,6 +311,12 @@ enum PairingReadiness {
         switch tailscale {
         case .notInstalled:
             return .unavailable(TailnetGap(title: String(localized: "没装 Tailscale"), fix: install))
+        case .inactive:
+            // 被动看出来的（没执行命令行），所以说不出它具体是 Stopped 还是 NeedsLogin。
+            return .unavailable(TailnetGap(
+                title: String(localized: "Tailscale 没开"),
+                fix: String(localized: "先在菜单栏打开 Tailscale 并登录，再点一次显示配对码。")
+            ))
         case .failed(let why):
             return .unavailable(TailnetGap(title: String(localized: "读不到 Tailscale 的状态"), fix: String(localized: "先看看 Tailscale 怎么了（\(why)），好了再点一次显示配对码。")))
         case .status(let me):
@@ -286,6 +367,8 @@ enum PairingReadiness {
             why = gap
         }
         guard let ip = LANAddress.primaryIPv4(lan.interfaces, primaryInterface: lan.primaryInterface) else {
+            // 打包模式、没在用 Tailscale：不提它（2026-12-07）。
+            if mode == .bundled, tailscale.isAbsent { return .unavailable(String(localized: "这台 Mac 没连局域网")) }
             return .unavailable(String(localized: "\(why.title)，也没连局域网"))
         }
         return .lan("\(LANAddress.bonjourHost(localHostName: lan.localHostName) ?? ip.ipv4):\(port)")

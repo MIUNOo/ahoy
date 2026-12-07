@@ -314,6 +314,49 @@ final class ProjectPickerTests: XCTestCase {
         XCTAssertNotEqual(old.text, "Not Found")
     }
 
+    /// 2026-12-07 真机（打包模式）：在「允许的文件夹」里加文件夹，看到服务端那句「这个操作只能在这台 Mac 的控制台上做」。
+    /// 发请求的就是这台 Mac 的控制台——那句话照搬出来是错的；真实原因是应答的进程不认我们的口令。
+    func testConsoleOnlyIsNeverShownVerbatimToTheConsoleItself() {
+        let body = Data(#"{"detail":"这个操作只能在这台 Mac 的控制台上做","code":"console_only"}"#.utf8)
+        let rejected = ConsoleFailure(status: 403, body: body)
+        XCTAssertTrue(rejected.consoleRejected)
+        XCTAssertEqual(rejected.code, "console_only")
+        XCTAssertFalse(rejected.text.contains("只能在这台 Mac 的控制台上做"), rejected.text)
+        XCTAssertTrue(rejected.text.contains("口令"), rejected.text)
+        XCTAssertFalse(rejected.needsConfirm)
+        // 不带 code 的 403（别的程序回的）同样算。
+        XCTAssertTrue(ConsoleFailure(status: 403, body: Data(#"{"detail":"Forbidden"}"#.utf8)).consoleRejected)
+        // 真的硬拒绝（主目录、系统目录、读不了）不算：原因照服务端说的原样显示。
+        for code in ["path_is_home_or_above", "path_is_system", "path_is_sensitive", "path_no_access"] {
+            let hard = ConsoleFailure(status: 403, body: Data(#"{"detail":"原因","code":"\#(code)"}"#.utf8))
+            XCTAssertFalse(hard.consoleRejected, code)
+            XCTAssertEqual(hard.text, "原因")
+        }
+    }
+
+    func testConsoleRejectionSaysWhichServerAnswered() {
+        // 自己这份任务服务没在跑、端口上却有人应答：是别人的任务服务。
+        let foreign = ConsoleRejection.text(ownServiceRunning: false, port: 8091, mode: .bundled)
+        XCTAssertTrue(foreign.contains("8091"), foreign)
+        XCTAssertTrue(foreign.contains("不是 Ahoy 自己的任务服务"), foreign)
+        XCTAssertTrue(foreign.contains("高级设置"), foreign)
+        XCTAssertFalse(foreign.contains(".env"), foreign)
+        let foreignRepo = ConsoleRejection.text(ownServiceRunning: false, port: 8091, mode: .repository)
+        XCTAssertTrue(foreignRepo.contains("TASK_SERVER_PORT"), foreignRepo)
+        // 自己这份在跑 / 不知道：口令过期或端口上另有其人，重启任务服务。
+        for running in [true, nil] as [Bool?] {
+            let stale = ConsoleRejection.text(ownServiceRunning: running, port: 18091, mode: .bundled)
+            XCTAssertTrue(stale.contains("18091") && stale.contains("重启任务服务"), stale)
+        }
+        XCTAssertFalse(ConsoleRejection.text(ownServiceRunning: nil, port: nil, mode: .repository).isEmpty)
+        XCTAssertEqual(ConsoleRejection.port(of: "http://127.0.0.1:18091"), 18091)
+        XCTAssertNil(ConsoleRejection.port(of: "http://127.0.0.1"))
+        // 日志那一行：只有端口和状态。
+        let line = ConsoleRejection.logLine(ownServiceRunning: false, port: 8091)
+        XCTAssertTrue(line.contains("8091") && line.contains("没在跑"), line)
+        XCTAssertFalse(line.contains("/"), line)
+    }
+
     func testAccessRequestDecodeAndStale() throws {
         let body = Data("""
         {"requests":[{"id":"r1","state":"pending","name":"foo","path":"~/code/foo","full_path":"/Users/x/code/foo","project_id":"p_dddddddddddddddd","requested_at":1000,"expires_at":1300},{"id":"r2","state":"denied","name":"bar","path":"~/bar","requested_at":1000,"expires_at":1300}]}

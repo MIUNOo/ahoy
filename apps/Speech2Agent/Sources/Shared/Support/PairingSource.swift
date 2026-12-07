@@ -9,14 +9,14 @@ import SystemConfiguration
 /// 出配对码要的那几样东西从哪来（Mac 控制台，2026-09-24）。
 ///
 /// 判断都在 `PairingReadiness`（编进单测），这里只干有副作用的事：
-/// 跑 Tailscale CLI、读 `.env`、读网卡和 Bonjour 名字（`probeLAN`，2026-10-25，D9）。走法和 `GatewayCtl` 一样：`Process()`、显式
+/// 跑 Tailscale CLI（只在连着 tailnet 时，2026-12-07）、读 `.env`、读网卡和 Bonjour 名字（`probeLAN`，2026-10-25，D9）。走法和 `GatewayCtl` 一样：`Process()`、显式
 /// `PATH`、**先读干管道再 `waitUntilExit()`**（控制台方案风险 7 的两个坑）。
 enum PairingSource {
     /// Tailscale 官方给 Mac 的 CLI 用法就是这条路径（独立版和 App Store 版都在
     /// 这儿）。这台机器上 `tailscale` 不在 `PATH` 里，**必须用绝对路径**。
     static let tailscaleCLI = "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
 
-    /// 只在按「显示配对码」时跑一次（约 0.5 秒），不进轮询。顺带读一眼远程服务的状态
+    /// 只在按「显示配对码」时跑一次（连着 tailnet 时约 0.5 秒；否则不执行任何命令），不进轮询。顺带读一眼远程服务的状态
     /// （2026-10-30）：码里要不要带 iroh id、卡片上那一行怎么说，都看它。
     /// 配置经 `ServiceHome` 读（2026-12-06）。
     @MainActor
@@ -25,9 +25,10 @@ enum PairingSource {
         return await Task.detached(priority: .userInitiated) {
             let env = home.read(PairingReadiness.envKeys)
             let iroh = irohRemote(statusFile: statusFile)
+            let lan = probeLAN()
             let offer = PairingReadiness.evaluate(
-                tailscale: probeTailscale(),
-                lan: probeLAN(),
+                tailscale: probeTailscale(interfaces: lan.interfaces),
+                lan: lan,
                 env: env,
                 appToken: appToken,
                 iroh: iroh,
@@ -98,14 +99,15 @@ enum PairingSource {
         }
     }
 
-    /// 控制台「地址」那一行：问一次 Tailscale、读 `.env` 里的端口。**只读
+    /// 控制台「地址」那一行：看一眼网卡（连着 tailnet 才问 Tailscale）、读 `.env` 里的端口。**只读
     /// `WS_PORT`**，token 不碰。控制台出现时跑一次，不进轮询。
     @MainActor
     static func address(home: any ServiceHome) async -> ConsoleAddress {
         await Task.detached(priority: .utility) {
-            PairingReadiness.address(
-                tailscale: probeTailscale(),
-                lan: probeLAN(),
+            let lan = probeLAN()
+            return PairingReadiness.address(
+                tailscale: probeTailscale(interfaces: lan.interfaces),
+                lan: lan,
                 env: home.read(["WS_PORT"]),
                 mode: home.mode
             )
@@ -148,9 +150,14 @@ enum PairingSource {
         return result
     }
 
-    static func probeTailscale() -> TailscaleProbe {
-        guard FileManager.default.isExecutableFile(atPath: tailscaleCLI) else {
-            return .notInstalled
+    /// 问 Tailscale 这台 Mac 的 MagicDNS 名字。**只在这台 Mac 此刻连着 tailnet 时才执行它的命令行**
+    /// （2026-12-07，`TailscalePresence`）：那个可执行文件就是 Tailscale 的图形程序，跑它会把程序叫起来，
+    /// 没登录的账号上它会弹登录窗口——全新账号上 Ahoy 一启动就弹、出配对码时又弹一次，就是这里。
+    /// 没连着（没装 / 没开 / 没登录）只看文件在不在和网卡地址，不执行任何东西。
+    static func probeTailscale(interfaces: [NetworkInterfaceAddress]) -> TailscaleProbe {
+        let installed = FileManager.default.isExecutableFile(atPath: tailscaleCLI)
+        if let passive = TailscalePresence.passive(interfaces: interfaces, installed: installed) {
+            return passive
         }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: tailscaleCLI)

@@ -38,6 +38,7 @@ from .allowlist import (
     CODE_FROM_ENV,
     CODE_HOME,
     CODE_NOT_DIR,
+    CODE_NO_ACCESS,
     CODE_NOT_FOUND,
     CODE_NOT_LISTED,
     CODE_ROOT,
@@ -1316,6 +1317,7 @@ def create_app(
         table = {
             CODE_NOT_FOUND: (404, "allow_path_missing"),
             CODE_NOT_DIR: (400, "allow_path_not_dir"),
+            CODE_NO_ACCESS: (403, "allow_path_no_access"),
             CODE_ROOT: (403, "allow_path_root"),
             CODE_HOME: (403, "allow_path_home"),
             CODE_SYSTEM: (403, "allow_path_system"),

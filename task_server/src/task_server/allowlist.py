@@ -43,6 +43,9 @@ ONCE_TTL_SECONDS = 10 * 60
 # 添加时的拒绝原因（AllowlistError.code）。
 CODE_NOT_FOUND = "path_missing"
 CODE_NOT_DIR = "path_not_dir"
+# 文件夹在，但任务服务这个进程读不了它（2026-12-07）：权限不够，或 macOS 的隐私保护（桌面 / 文稿 / 下载）
+# 没放行。以前和「不存在」混在一起报，人照着「不存在」去找永远找不到原因。
+CODE_NO_ACCESS = "path_no_access"
 CODE_ROOT = "path_is_root"
 CODE_HOME = "path_is_home_or_above"
 CODE_SYSTEM = "path_is_system"
@@ -122,9 +125,16 @@ def check_addable(requested: str | Path) -> tuple[Path, list[str]]:
         raise AllowlistError(CODE_NOT_FOUND, path=raw)
     try:
         resolved = Path(raw).expanduser().resolve(strict=True)
+    except PermissionError as exc:
+        # EACCES / EPERM：路径在不在都说不准，只知道这个进程不许看。不是「不存在」。
+        raise AllowlistError(CODE_NO_ACCESS, path=raw) from exc
     except (OSError, RuntimeError) as exc:
         raise AllowlistError(CODE_NOT_FOUND, path=raw) from exc
-    if not resolved.is_dir():
+    try:
+        is_dir = resolved.is_dir()
+    except PermissionError as exc:
+        raise AllowlistError(CODE_NO_ACCESS, path=str(resolved)) from exc
+    if not is_dir:
         raise AllowlistError(CODE_NOT_DIR, path=str(resolved))
 
     if str(resolved) == os.sep:

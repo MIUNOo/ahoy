@@ -76,7 +76,16 @@ enum AppLog {
     }
 
     /// 每次启动切一刀，好认「这次运行」从哪开始。
-    static func startSession(_ note: String) {
+    /// 紧跟一行「这是哪一份 App」（2026-12-07，`LaunchRecord`）：版本、构建号、服务模式、包路径（家目录写成 `~`）。
+    static func startSession(_ note: String, mode: String? = nil, bundle: Bundle = .main) {
         write("INFO ", "──────── 启动 \(note) ────────")
+        let info = bundle.infoDictionary
+        write("INFO ", LaunchRecord.line(
+            version: info?["CFBundleShortVersionString"] as? String ?? "",
+            build: info?["CFBundleVersion"] as? String ?? "",
+            mode: mode,
+            bundlePath: bundle.bundlePath,
+            home: NSHomeDirectory()
+        ))
     }
 }

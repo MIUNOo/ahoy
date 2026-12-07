@@ -597,6 +597,92 @@ final class PairingReadinessTests: XCTestCase {
         }
     }
 
+    // ── 不为了出码去叫醒 Tailscale（2026-12-07）──────────────
+
+    /// 只有这台 Mac 连着 tailnet（有一块开着的网卡拿着 100.64/10 的地址）才去执行 Tailscale 的命令行。
+    /// 真机：全新账号、装了没登录，Ahoy 一启动 / 一出码 Tailscale 就弹登录——以前每次都执行它。
+    func testTailscaleIsOnlyAskedWhenTheTailnetIsUp() {
+        XCTAssertTrue(TailscalePresence.isTailnetIPv4("100.64.0.1"))
+        XCTAssertTrue(TailscalePresence.isTailnetIPv4("100.101.102.103"))
+        XCTAssertTrue(TailscalePresence.isTailnetIPv4("100.127.255.254"))
+        for other in ["100.63.0.1", "100.128.0.1", "192.168.1.20", "10.0.0.2", "169.254.3.4", "100.64.0", "", "100.64.0.999", "a.b.c.d"] {
+            XCTAssertFalse(TailscalePresence.isTailnetIPv4(other), other)
+        }
+        // 没装：不问。
+        XCTAssertEqual(TailscalePresence.passive(interfaces: home.interfaces, installed: false), .notInstalled)
+        // 装了但没开 / 没登录（只有局域网地址）：不问。
+        XCTAssertEqual(TailscalePresence.passive(interfaces: home.interfaces, installed: true), .inactive)
+        XCTAssertEqual(TailscalePresence.passive(interfaces: [], installed: true), .inactive)
+        // 那块网卡没开着：不算。
+        let down = [NetworkInterfaceAddress(name: "utun3", ipv4: "100.101.102.103", isUp: false)]
+        XCTAssertEqual(TailscalePresence.passive(interfaces: down, installed: true), .inactive)
+        // 连着 tailnet：nil = 可以去问（这时它已经登录，不会弹东西）。
+        let up = home.interfaces + [NetworkInterfaceAddress(name: "utun3", ipv4: "100.101.102.103")]
+        XCTAssertNil(TailscalePresence.passive(interfaces: up, installed: true))
+        // 有地址但没装 Tailscale.app（别家的 CGNAT 网卡）：没东西可问。
+        XCTAssertEqual(TailscalePresence.passive(interfaces: up, installed: false), .notInstalled)
+    }
+
+    /// 仓库模式、装了没开：和以前「Tailscale 没开」同一句（只是说不出它具体的状态了），照样退到局域网码。
+    func testAnInactiveTailscaleReadsLikeAStoppedOneInRepositoryMode() {
+        XCTAssertEqual(PairingReadiness.address(tailscale: .inactive, env: [:]), .unavailable("Tailscale 没开，也没连局域网"))
+        let offer = PairingReadiness.evaluate(tailscale: .inactive, lan: home, env: ["WS_AUTH_TOKEN": "tok"], appToken: "tok")
+        guard case .ready(let link, let notes) = offer else { return XCTFail("\(offer)") }
+        XCTAssertEqual(link.host, "your-mac.local")
+        XCTAssertEqual(notes.count, 1)
+        XCTAssertTrue(notes[0].contains("Tailscale 没开"), notes[0])
+    }
+
+    /// 打包模式、没在用 Tailscale（没装 / 装了没登录）：码照出（局域网名字 + 远程服务的 id），
+    /// 码下面、挡住时、地址那一行都**一个字不提 Tailscale**。
+    func testBundledModeNeverMentionsTailscaleWhenItIsNotInUse() {
+        let env = ["WS_AUTH_TOKEN": "tok"]
+        let id = String(repeating: "ab", count: 32)
+        let remotes: [IrohRemote] = [
+            .absent, .starting(id: id), .online(id: id, homeRelay: "https://r/"), .down(id: id, why: nil), .down(id: nil, why: "x"),
+        ]
+        for probe in [TailscaleProbe.notInstalled, .inactive] {
+            for iroh in remotes {
+                let offer = PairingReadiness.evaluate(tailscale: probe, lan: home, env: env, appToken: "tok", iroh: iroh, mode: .bundled)
+                guard case .ready(let link, let notes) = offer else { XCTFail("\(probe) \(iroh) → \(offer)"); continue }
+                XCTAssertEqual(link.host, "your-mac.local")
+                XCTAssertEqual(link.irohID, iroh.endpointID)
+                XCTAssertEqual(notes.count, iroh.isOnline ? 0 : 1, "\(iroh)")
+                for note in notes {
+                    XCTAssertFalse(note.localizedCaseInsensitiveContains("tailscale"), note)
+                    XCTAssertTrue(note.contains("远程服务"), note)
+                }
+            }
+            // 没连局域网：挡住，原因里也不提。
+            let blocked = PairingReadiness.evaluate(tailscale: probe, env: env, appToken: "tok", mode: .bundled)
+            guard case .blocked(let title, let detail) = blocked else { XCTFail("\(blocked)"); continue }
+            XCTAssertFalse((title + detail).localizedCaseInsensitiveContains("tailscale"), title + detail)
+            // 网关绑在别的地址上：同上。
+            let bound = PairingReadiness.evaluate(tailscale: probe, lan: home, env: ["WS_AUTH_TOKEN": "tok", "WS_HOST": "10.9.9.9"],
+                                                  appToken: "tok", mode: .bundled)
+            guard case .blocked(let boundTitle, let boundDetail) = bound else { XCTFail("\(bound)"); continue }
+            XCTAssertFalse((boundTitle + boundDetail).localizedCaseInsensitiveContains("tailscale"), boundTitle + boundDetail)
+            // 控制台「地址」那一行。
+            XCTAssertEqual(PairingReadiness.address(tailscale: probe, lan: home, env: [:], mode: .bundled), .lan("your-mac.local:8092"))
+            XCTAssertEqual(PairingReadiness.address(tailscale: probe, env: [:], mode: .bundled), .unavailable("这台 Mac 没连局域网"))
+        }
+        // 码不用重扫 / 要再点一次：看码里有没有 id。
+        XCTAssertTrue(PairingReadiness.remoteNotOnlineNote(.down(id: id, why: nil)).contains("码不用重扫"))
+        XCTAssertTrue(PairingReadiness.remoteNotOnlineNote(.absent).contains("再点一次显示配对码"))
+    }
+
+    /// 打包模式里真在用 Tailscale 的人（连着 tailnet）：和仓库模式一样出 MagicDNS 码；它出毛病时照旧说是它的事。
+    func testBundledModeKeepsTailscaleForPeopleWhoUseIt() {
+        let env = ["WS_AUTH_TOKEN": "tok"]
+        let ok = PairingReadiness.evaluate(tailscale: .status(running), lan: home, env: env, appToken: "tok", mode: .bundled)
+        XCTAssertEqual(ok, .ready(PairingLink(host: running.dnsName, port: 8092, token: "tok"), notes: []))
+        var noDNS = running
+        noDNS.magicDNSEnabled = false
+        guard case .ready(_, let notes) = PairingReadiness.evaluate(tailscale: .status(noDNS), lan: home, env: env, appToken: "tok", mode: .bundled)
+        else { return XCTFail() }
+        XCTAssertTrue(notes[0].contains("MagicDNS"), notes[0])
+    }
+
     /// Tailscale 好好的时候，局域网信息再全也不用：和以前一模一样出 MagicDNS 码。
     func testAHealthyTailscaleStillWins() {
         let offer = PairingReadiness.evaluate(tailscale: .status(running), lan: home, env: ["WS_AUTH_TOKEN": "tok"], appToken: "tok")

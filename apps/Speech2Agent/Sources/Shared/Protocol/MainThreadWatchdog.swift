@@ -204,6 +204,30 @@ enum LogPrivacy {
     }
 }
 
+/// 启动时记的「这是哪一份 App」那一行（2026-12-07）：版本、构建号、服务模式、App 包在哪。
+///
+/// 真机上丢过一个小时：同一个 bundle id 的另一份 App 被系统叫了起来，日志里看不出跑的是哪一份。
+/// **不含任何配置值和口令**；包路径里的家目录换成 `~`（日志里不留用户名）。
+enum LaunchRecord {
+    /// `/Users/me/Applications/Ahoy.app` → `~/Applications/Ahoy.app`；不在家目录里的原样。
+    static func tildePath(_ path: String, home: String) -> String {
+        var home = home
+        while home.count > 1, home.hasSuffix("/") { home.removeLast() }
+        guard !home.isEmpty, home != "/" else { return path }
+        if path == home { return "~" }
+        if path.hasPrefix(home + "/") { return "~" + path.dropFirst(home.count) }
+        return path
+    }
+
+    /// `mode`：`bundled` / `repository`（iOS 没有服务模式，给 nil 就不写这一段）。
+    static func line(version: String, build: String, mode: String?, bundlePath: String, home: String) -> String {
+        var parts = ["版本 \(version.isEmpty ? "?" : version)（\(build.isEmpty ? "?" : build)）"]
+        if let mode { parts.append("服务模式 \(mode)") }
+        parts.append("位置 \(tildePath(bundlePath, home: home))")
+        return parts.joined(separator: " · ")
+    }
+}
+
 /// `app.log` 的写入和轮转：超过 `limit` 就把当前文件挪成 `app.log.1`（顶掉更早的那份），
 /// 再从空文件写起。**只有一个写入点**：`AppLog` 那条串行队列上的这一个实例，所以挪文件和
 /// 追加之间不会有别人插进来。以前不轮转，「长到碍事手删一次」——开源以后不能指望每个用户手删。

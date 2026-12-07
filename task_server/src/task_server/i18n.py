@@ -317,6 +317,12 @@ MESSAGES: dict[str, dict[str, str]] = {
     },
     "allow_path_missing": {"zh": "这个文件夹不存在：{name}", "en": "That folder doesn't exist: {name}"},
     "allow_path_not_dir": {"zh": "这不是一个文件夹：{name}", "en": "That isn't a folder: {name}"},
+    "allow_path_no_access": {
+        "zh": "任务服务没有权限读这个文件夹：{name}。它要是在「桌面」「文稿」「下载」里，"
+        "到「系统设置 › 隐私与安全性 › 文件与文件夹」里允许 Ahoy 访问，再加一次。",
+        "en": "The task service isn't allowed to read this folder: {name}. If it's in Desktop, Documents "
+        "or Downloads, allow Ahoy under System Settings › Privacy & Security › Files and Folders, then add it again.",
+    },
     "allow_path_root": {"zh": "不能把根目录 / 加进来", "en": "The root folder / can't be added."},
     "allow_path_home": {
         "zh": "不能把主目录本身（或它的上层）加进来，请选里面的某个项目文件夹",

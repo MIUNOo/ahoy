@@ -41,6 +41,26 @@
         }
       }
     },
+    "%@应答的不是 Ahoy 自己的任务服务（自己这份没在运行），它不认这台 Mac 的口令。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@, the answer isn't coming from Ahoy's own task service (its own copy isn't running), and it doesn't accept this Mac's token. "
+          }
+        }
+      }
+    },
+    "%@的任务服务不认这台 Mac 的本机口令：它可能不是 Ahoy 自己这一份（另一份安装或别的用户占着同一个端口），也可能启动之后数据目录换过。在「…」菜单里重启任务服务再试。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@, the task service doesn't accept this Mac's local token: it may not be Ahoy's own copy (another install or another user is on the same port), or its data folder was replaced after it started. Restart the task service from the \"…\" menu and try again."
+          }
+        }
+      }
+    },
     "App 在后台时会被系统暂停。汇报会在你打开 App 时送到；如果配了通知（Bark），会先收到一条通知，点开就能听。" : {
       "localizations" : {
         "en" : {
@@ -61,6 +81,16 @@
         }
       }
     },
+    "Mac 现在没有局域网地址（Wi-Fi、网线都没连上），配对码出不了。连上和 iPhone 同一个 Wi-Fi 再点一次显示配对码。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The Mac has no local-network address right now (neither Wi-Fi nor Ethernet is connected), so a pairing code can't be shown. Connect to the same Wi-Fi as the iPhone and show the pairing code again."
+          }
+        }
+      }
+    },
     "云端语音没配，iPhone 的本机识别和本机播报不用它" : {
       "localizations" : {
         "en" : {
@@ -77,6 +107,36 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "The task service couldn't restart. Try again in a moment; if it still fails, check the log."
+          }
+        }
+      }
+    },
+    "先在菜单栏打开 Tailscale 并登录，再点一次显示配对码。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Open Tailscale in the menu bar and sign in first, then show the pairing code again."
+          }
+        }
+      }
+    },
+    "关掉占着端口的那一份（另一份 Ahoy，或这台 Mac 上别的用户开着的 Ahoy），或者在「…」菜单的「高级设置…」里给任务服务换一个端口，然后重启任务服务。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Quit whatever is holding the port (another copy of Ahoy, or Ahoy running under another user on this Mac), or give the task service a different port in Advanced Settings… in the \"…\" menu, then restart the task service."
+          }
+        }
+      }
+    },
+    "关掉占着端口的那一份，或者把 .env 里的 TASK_SERVER_PORT 和 TASK_SERVER_URL 换一个端口，然后重启任务服务。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Quit whatever is holding the port, or change TASK_SERVER_PORT and TASK_SERVER_URL in .env to another port, then restart the task service."
           }
         }
       }
@@ -257,6 +317,16 @@
         }
       }
     },
+    "端口 %@ 上" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "On port %@"
+          }
+        }
+      }
+    },
     "第 %@ 次重连，%@ 秒后" : {
       "localizations" : {
         "en" : {
@@ -293,6 +363,16 @@
         }
       }
     },
+    "网关没在这台 Mac 的局域网地址 %@ 上听。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The gateway isn't listening on this Mac's LAN address %@. "
+          }
+        }
+      }
+    },
     "网关没能关掉。稍等再拨一次开关，还不行就看看日志。" : {
       "localizations" : {
         "en" : {
@@ -323,6 +403,16 @@
         }
       }
     },
+    "这个端口上" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "On this port"
+          }
+        }
+      }
+    },
     "这台 Mac 没有配置云端语音，网关这边听不了、也念不了，文字照常显示。" : {
       "localizations" : {
         "en" : {
@@ -333,12 +423,52 @@
         }
       }
     },
+    "这台 Mac 没连局域网" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This Mac isn't on a local network"
+          }
+        }
+      }
+    },
     "这里不能用系统通话界面" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "The system call screen isn't available here"
+          }
+        }
+      }
+    },
+    "远程服务正在上线：这个码现在只在同一个 Wi-Fi 下能用，过一会儿在外面也能用（码不用重扫）。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The remote service is coming online: for now this code only works on the same Wi-Fi; in a moment it will work away from home too (no need to scan again)."
+          }
+        }
+      }
+    },
+    "远程服务没在跑，这个码只在同一个 Wi-Fi 下能用（在家里）。要在外面也能用，在「…」菜单里启动远程服务（码不用重扫）。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The remote service isn't running, so this code only works on the same Wi-Fi (at home). To use it away from home, start the remote service from the \"…\" menu (no need to scan again)."
+          }
+        }
+      }
+    },
+    "远程服务没在跑，这个码只在同一个 Wi-Fi 下能用（在家里）。要在外面也能用，在「…」菜单里启动远程服务，再点一次显示配对码。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The remote service isn't running, so this code only works on the same Wi-Fi (at home). To use it away from home, start the remote service from the \"…\" menu, then show the pairing code again."
           }
         }
       }
@@ -1846,16 +1976,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Task Service"
-          }
-        }
-      }
-    },
-    "任务服务不认这个口令（它是不是换了一份数据目录？）" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "The task service rejected the local token (did it switch to a different data folder?)"
           }
         }
       }

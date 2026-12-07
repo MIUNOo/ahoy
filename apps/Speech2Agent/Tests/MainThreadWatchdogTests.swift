@@ -60,6 +60,30 @@ final class MainThreadWatchdogTests: XCTestCase {
     }
 }
 
+/// 启动时记的「这是哪一份 App」（2026-12-07）：版本、构建号、服务模式、包路径（家目录写成 `~`）。
+final class LaunchRecordTests: XCTestCase {
+    func testHomeBecomesATilde() {
+        XCTAssertEqual(LaunchRecord.tildePath("/Users/me/Applications/Ahoy.app", home: "/Users/me"), "~/Applications/Ahoy.app")
+        XCTAssertEqual(LaunchRecord.tildePath("/Users/me/Applications/Ahoy.app", home: "/Users/me/"), "~/Applications/Ahoy.app")
+        XCTAssertEqual(LaunchRecord.tildePath("/Users/me", home: "/Users/me"), "~")
+        // 不在家目录里的原样；名字只是前缀相同的别人家不算。
+        XCTAssertEqual(LaunchRecord.tildePath("/Applications/Ahoy.app", home: "/Users/me"), "/Applications/Ahoy.app")
+        XCTAssertEqual(LaunchRecord.tildePath("/Users/melon/Ahoy.app", home: "/Users/me"), "/Users/melon/Ahoy.app")
+        XCTAssertEqual(LaunchRecord.tildePath("/Applications/Ahoy.app", home: ""), "/Applications/Ahoy.app")
+        XCTAssertEqual(LaunchRecord.tildePath("/Applications/Ahoy.app", home: "/"), "/Applications/Ahoy.app")
+    }
+
+    func testTheLineSaysWhichCopyIsRunning() {
+        let line = LaunchRecord.line(version: "1.2.0", build: "42", mode: "bundled",
+                                     bundlePath: "/Users/me/Downloads/Ahoy.app", home: "/Users/me")
+        XCTAssertEqual(line, "版本 1.2.0（42） · 服务模式 bundled · 位置 ~/Downloads/Ahoy.app")
+        XCTAssertFalse(line.contains("/Users/me"))
+        // iOS 没有服务模式；读不到版本写问号。
+        XCTAssertEqual(LaunchRecord.line(version: "", build: "", mode: nil, bundlePath: "/x/Ahoy.app", home: "/Users/me"),
+                       "版本 ?（?） · 位置 /x/Ahoy.app")
+    }
+}
+
 /// 日志里的用户内容（2026-11-30，开源前）：Release 不记对话内容，文件夹、地址只记大概。
 /// 测试跑的是 Debug 构建，所以 Release 的那一半显式传 `include: false`。
 final class LogPrivacyTests: XCTestCase {

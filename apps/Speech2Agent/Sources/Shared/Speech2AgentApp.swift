@@ -50,7 +50,8 @@ struct Speech2AgentApp: App {
         _model = StateObject(wrappedValue: runtime.model)
         #endif
         #if os(macOS)
-        AppLog.startSession("macOS")
+        // 顺带记下这是哪一份 App、按哪种模式管服务（只看包里有没有运行时清单和开发者覆盖，不碰配置）。
+        AppLog.startSession("macOS", mode: ServiceHomes.mode(override: ServiceHomes.modeOverride()).rawValue)
         if migrated > 0 { AppLog.info("从 \(LegacyDefaultsMigration.legacyDomain) 搬来 \(migrated) 项设置") }
         #else
         AppLog.startSession("iOS")

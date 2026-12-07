@@ -15,6 +15,9 @@ struct ConsoleAPI: Sendable {
     var language: AppLanguage = .ui
     /// 仓库模式还是打包模式（2026-12-06，§1.3 F）：只决定「读不到口令」那几句怎么说（`ServiceTexts`）。
     var mode: ServiceMode = .repository
+    /// 自己这份任务服务此刻在不在跑（问 launchd，2026-12-07）。**只在被拒（`console_only`）时问一次**，
+    /// 用来说清是「端口上是别人的任务服务」还是「口令过期了」（`ConsoleRejection`）。nil = 不查。
+    var ownServiceRunning: (@Sendable () async -> Bool?)? = nil
 
     enum Outcome: Sendable {
         case ok(Data)
@@ -65,6 +68,32 @@ struct ConsoleAPI: Sendable {
         if case .status(200, _) = result { AppLog.info(line) } else { AppLog.warn(line) }
     }
 
+    /// 被拒时的诊断结果，留 15 秒（开着的页面每 3 秒轮询一次，不值得每次都去问 launchd）。
+    private static let rejection = RejectionBox()
+
+    private final class RejectionBox: @unchecked Sendable {
+        let lock = NSLock()
+        var cached: (key: String, running: Bool?, at: Date)?
+    }
+
+    private func rejectionText() async -> String {
+        let port = ConsoleRejection.port(of: baseURL)
+        guard let ownServiceRunning else {
+            return ConsoleRejection.text(ownServiceRunning: nil, port: port, mode: mode)
+        }
+        let box = Self.rejection
+        box.lock.lock()
+        let hit = box.cached.flatMap { $0.key == baseURL && Date().timeIntervalSince($0.at) < 15 ? $0 : nil }
+        box.lock.unlock()
+        if let hit { return ConsoleRejection.text(ownServiceRunning: hit.running, port: port, mode: mode) }
+        let running = await ownServiceRunning()
+        box.lock.lock()
+        box.cached = (baseURL, running, Date())
+        box.lock.unlock()
+        AppLog.warn(ConsoleRejection.logLine(ownServiceRunning: running, port: port))
+        return ConsoleRejection.text(ownServiceRunning: running, port: port, mode: mode)
+    }
+
     private func send(_ method: String, _ path: String, query: [URLQueryItem], body: [String: JSONValue]?,
                       timeout: TimeInterval) async -> Outcome {
         guard let token = readToken() else { return .noToken }
@@ -84,7 +113,12 @@ struct ConsoleAPI: Sendable {
             let (data, response) = try await URLSession.shared.data(for: request)
             let status = (response as? HTTPURLResponse)?.statusCode ?? 0
             if (200..<300).contains(status) { return .ok(data) }
-            return .failed(ConsoleFailure(status: status, body: data))
+            var failure = ConsoleFailure(status: status, body: data)
+            if failure.consoleRejected {
+                // 服务端那句「只能在这台 Mac 的控制台上做」对控制台自己是句错话：换成真实原因。
+                failure.message = await rejectionText()
+            }
+            return .failed(failure)
         } catch {
             return .unreachable
         }

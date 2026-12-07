@@ -1229,7 +1229,15 @@ final class AppModel: ObservableObject {
     /// 口令文件每个请求现问 `ServiceHome`（`TASK_DB_PATH` 改了跟得上）。
     func consoleAPI() -> ConsoleAPI {
         let home = serviceHome
-        return ConsoleAPI(baseURL: taskServerURL(), tokenFile: { home.consoleTokenFile() }, mode: home.mode)
+        return ConsoleAPI(
+            baseURL: taskServerURL(), tokenFile: { home.consoleTokenFile() }, mode: home.mode,
+            // 只在任务服务不认口令时才问一次（`ConsoleRejection`）：只读的状态查询，不启停任何东西。
+            ownServiceRunning: {
+                let outcome = await home.perform(.status, .taskServer)
+                if outcome.exitCode == ConsoleProblem.scriptNotRunExitCode { return nil }
+                return outcome.exitCode == 0
+            }
+        )
     }
     #endif
 
@@ -1257,7 +1265,7 @@ final class AppModel: ObservableObject {
     }
     #endif
 
-    /// 「显示配对码」按下去：问 Tailscale、读 `.env`，决定出不出码。
+    /// 「显示配对码」按下去：看网卡（连着 tailnet 才问 Tailscale）、读 `.env`，决定出不出码。
     /// 日志里只记结论和主机名，**不记 token**。
     func pairingOffer() async -> (PairingOffer, IrohRemote) {
         let (offer, iroh) = await PairingSource.offer(home: serviceHome, appToken: settings.token)

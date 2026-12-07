@@ -100,8 +100,9 @@ struct ConsoleView: View {
                 try? await Task.sleep(nanoseconds: seconds * 1_000_000_000)
             }
         }
-        // 地址：出现时问一次 Tailscale；网关刚打开时再问一次（开之前可能是
-        // Tailscale 没开，用户顺手一起开了）。
+        // 地址：出现时查一次；网关刚打开时再查一次（开之前可能是 Tailscale 没开，用户顺手一起开了）。
+        // 只在这台 Mac 连着 tailnet 时才会去执行 Tailscale 的命令行（2026-12-07，`TailscalePresence`）：
+        // 以前每次启动都执行，没登录 Tailscale 的账号上它会弹登录窗口。
         .task(id: model.console.switchState == .on) {
             address = await PairingSource.address(home: model.serviceHome)
             // 远程服务的状态也在这时读一眼（读一个小文件，不 fork 进程）；不进 3 秒那个刷新循环。

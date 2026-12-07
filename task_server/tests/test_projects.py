@@ -33,6 +33,7 @@ from task_server.allowlist import (
     CODE_SYSTEM,
     AllowList,
     AllowlistError,
+    CODE_NO_ACCESS,
     check_addable,
 )
 from task_server.api import ActiveProject, create_app
@@ -198,6 +199,30 @@ class TestCheckAddable:
         with pytest.raises(AllowlistError) as e:
             check_addable(f)
         assert e.value.code == CODE_NOT_DIR
+
+    def test_desktop_subfolder_is_addable_after_confirmation(self, home, tmp_path):
+        # 2026-12-07 真机：把桌面上的一个文件夹加进来被「拒绝」。服务端的规矩是「桌面 / 文稿 / 下载里的
+        # 任何位置都只是警告」——确认之后能加，不是硬拒绝。
+        proj = home / "Desktop" / "my-project"
+        proj.mkdir(parents=True)
+        resolved, warnings = check_addable(proj)
+        assert resolved == proj and warnings == ["broad"]
+        al = AllowList(tmp_path / "a.json", env=[])
+        al.add(proj, confirm_broad=True)
+        assert al.allows(proj) and not al.allows(home / "Desktop")
+
+    @pytest.mark.skipif(os.geteuid() == 0, reason="root 不受目录权限限制")
+    def test_unreadable_folder_is_not_reported_as_missing(self, home):
+        # 文件夹在、但这个进程不许看（权限 / macOS 隐私保护）：以前报成「不存在」。
+        locked = home / "Desktop"
+        (locked / "proj").mkdir(parents=True)
+        locked.chmod(0o000)
+        try:
+            with pytest.raises(AllowlistError) as e:
+                check_addable(locked / "proj")
+            assert e.value.code == CODE_NO_ACCESS
+        finally:
+            locked.chmod(0o700)
 
     def test_pytest_style_tmp_dirs_are_not_system(self, tmp_path, home):
         # macOS 的临时目录在 /private/var/folders 下：/var 只拒绝它自己，不拒绝整棵树。
@@ -678,6 +703,44 @@ class TestAllowedDirsApiAndLocalOnly:
         assert r.status_code == 200
         chk = env.post("/allowed-dirs/check", json={"path": str(home / "Documents")}, headers=CONSOLE).json()
         assert chk["warnings"] == ["broad"]
+
+    def test_desktop_subfolder_over_http_check_then_confirm(self, env, home):
+        # Mac 控制台的两步：预检（回 broad 警告，不是错误）→ 带 confirm_broad 再加。按钮和拖进来走的是同一条路。
+        proj = home / "Desktop" / "my-project"
+        proj.mkdir(parents=True)
+        chk = env.post("/allowed-dirs/check", json={"path": str(proj)}, headers=CONSOLE)
+        assert chk.status_code == 200 and chk.json()["warnings"] == ["broad"]
+        r = env.post("/allowed-dirs", json={"path": str(proj)}, headers=CONSOLE)
+        assert r.status_code == 409 and r.json()["code"] == "path_is_broad" and r.json()["needs_confirm"] is True
+        r = env.post("/allowed-dirs", json={"path": str(proj), "confirm_broad": True}, headers=CONSOLE)
+        assert r.status_code == 200 and env.al.allows(proj)
+
+    @pytest.mark.skipif(os.geteuid() == 0, reason="root 不受目录权限限制")
+    def test_unreadable_folder_says_so_over_http(self, env, home):
+        locked = home / "Desktop"
+        (locked / "proj").mkdir(parents=True)
+        locked.chmod(0o000)
+        try:
+            for path in ("/allowed-dirs/check", "/allowed-dirs"):
+                r = env.post(path, json={"path": str(locked / "proj")}, headers=CONSOLE)
+                assert r.status_code == 403 and r.json()["code"] == "path_no_access", r.text
+                assert "不存在" not in r.json()["detail"]
+        finally:
+            locked.chmod(0o700)
+        assert not env.al.allows(locked / "proj")
+
+    def test_a_token_from_another_data_dir_is_what_console_only_means(self, env, tmp_path):
+        """「这个操作只能在这台 Mac 的控制台上做」对一台真 Mac 控制台只有一种来法：它带的口令不是应答的
+        这个进程手里的那份——另一份任务服务占着端口，或者数据目录在进程启动之后被换过（2026-12-07 真机）。
+        服务端这道检查不放宽；Mac 那边据此说真实原因（``ConsoleRejection``）。"""
+        from task_server.api import load_console_token
+
+        other = load_console_token(tmp_path / "another-install" / "data" / "console_token")
+        assert other != TOKEN
+        r = env.post("/allowed-dirs/check", json={"path": "/tmp"}, headers={"X-Console-Token": other})
+        assert r.status_code == 403 and r.json()["code"] == "console_only"
+        # 口令对了就过：桌面上的文件夹并不在「只能在控制台做」的理由里。
+        assert env.get("/allowed-dirs", headers=CONSOLE).status_code == 200
 
     MANAGEMENT = [
         ("get", "/allowed-dirs", None),

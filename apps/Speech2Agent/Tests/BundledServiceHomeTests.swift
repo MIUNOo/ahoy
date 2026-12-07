@@ -268,6 +268,65 @@ final class BundledServiceHomeTests: XCTestCase {
         XCTAssertFalse(again.configCreated)
     }
 
+    private var allPlists: [String] {
+        ["com.speech2agent.app.taskserver.plist", "com.speech2agent.app.wsgateway.plist", "com.speech2agent.app.irohbridge.plist"]
+    }
+
+    /// 真机日志（2026-12-07）：全新账号上 SMAppService 对三个从没注册过的服务都报 `.notFound`，plist 明明在包里。
+    /// 以前当成「包里没有 plist」退 -1、一个都不注册；现在照常注册。
+    func testFirstRunRegistersWhenSMAppServiceSaysNotFound() async throws {
+        registry.plistInBundle = true
+        for plist in allPlists { registry.set(plist, .notFound) }
+        registry.onRegister = { [launchctl, running] plist in
+            launchctl?.set(String(plist.dropLast(".plist".count)), [running])
+        }
+        let home = make()
+        let report = await home.prepare(settingsRepoRoot: nil)
+        XCTAssertTrue(report.configCreated)
+        XCTAssertEqual(registry.recorded, allPlists.map { "register \($0)" })
+        XCTAssertEqual(ServiceID.allCases.map { report.outcomes[$0]?.exitCode }, [0, 0, 0])
+        XCTAssertEqual(report.facts.registration, .enabled)
+        XCTAssertEqual(report.progress.step, .servicesHealthy)
+        XCTAssertEqual(home.readState()?.setupCompleted, true)
+    }
+
+    /// plist 在包里、`register()` 抛了错：报那个真错（退出码 1），不说「包里没有 plist」，清单也不出「安装不完整」。
+    func testRegisterErrorIsReportedAsItIs() async throws {
+        try writeConfig()
+        registry.plistInBundle = true
+        for plist in allPlists { registry.set(plist, .notFound) }
+        let text = "SMAppServiceErrorDomain 1: Operation not permitted"
+        registry.registerResult = BundledControl.classifyRegister(
+            errorCode: 1, errorText: text,
+            statusAfter: BundledControl.resolveRegistration(reported: .notFound, plistInBundle: true))
+        let home = make()
+        let outcome = await home.perform(.start, .gateway)
+        XCTAssertEqual(registry.recorded, ["register \(wsPlist)"])
+        XCTAssertEqual(outcome.exitCode, 1)
+        XCTAssertTrue(outcome.output.contains(text), outcome.output)
+        XCTAssertFalse(outcome.output.contains("包里没有"), outcome.output)
+
+        let report = await home.prepare(settingsRepoRoot: nil)
+        XCTAssertEqual(report.facts.registration, .notRegistered)
+        XCTAssertEqual(report.progress.step, .createServices)
+        XCTAssertNotEqual(home.readState()?.setupCompleted, true)
+    }
+
+    /// plist 文件真的不在包里：才是包坏了——不注册，退 -1，清单出「安装不完整」。
+    func testMissingPlistFileIsABrokenInstall() async throws {
+        registry.plistInBundle = false
+        for plist in allPlists { registry.set(plist, .notFound) }
+        let home = make()
+        let report = await home.prepare(settingsRepoRoot: nil)
+        XCTAssertEqual(registry.recorded, [])
+        XCTAssertEqual(ServiceID.allCases.map { report.outcomes[$0]?.exitCode },
+                       Array(repeating: ConsoleProblem.scriptNotRunExitCode, count: 3))
+        XCTAssertEqual(report.facts.registration, .notFound)
+        XCTAssertEqual(SetupChecklist.card(SetupChecklist.Input(base: report.facts)), .special(.brokenInstall))
+        let status = await home.perform(.status, .gateway)
+        XCTAssertEqual(status.exitCode, ConsoleProblem.scriptNotRunExitCode)
+    }
+
     /// 这台 Mac 上有脚本装的老服务（8091/8092 被它们占着）：不生成配置、不换端口、不注册，报「发现老安装」。
     func testFirstRunWithScriptInstallStops() async throws {
         let repo = home.appendingPathComponent("Projects/speech2agent", isDirectory: true)

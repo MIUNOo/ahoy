@@ -9,7 +9,7 @@ import Foundation
 //
 // | 控制台动作 | 打包模式 | 退出码 |
 // |---|---|---|
-// | start | 位置不对 / 另一种模式占着 / 没配置 → 拒绝；没注册 → `register()`；注册了没加载 → 注销再注册；加载了没跑 → `kickstart`；等它 `state = running`（≤5 秒） | 0 = 在跑；1 = 没起来 / 被拒（`detail` 说为什么）；-1 = 包里没这个 plist |
+// | start | 位置不对 / 另一种模式占着 / 没配置 → 拒绝；没注册 → `register()`；注册了没加载 → 注销再注册；加载了没跑 → `kickstart`；等它 `state = running`（≤5 秒） | 0 = 在跑；1 = 没起来 / 被拒（`detail` 说为什么）；-1 = 包里没这个 plist（**看文件在不在**，不看 SMAppService 的 `.notFound`，见 `resolveRegistration`） |
 // | stop | 注册着 → `unregister()`（之后登录也不会再起，= 「一直关到你再打开」）；等 launchd 手上的进程没了（≤10 秒，5 秒还在就 `bootout` 兜底） | 0 = 真没了；1 = 还在 |
 // | restart | 没注册 / 要批准 → 拒绝（关着的不偷偷打开，同 `gatewayctl restart`）；否则 `kickstart -k` | `kickstart` 的退出码 |
 // | status | 注册状态不是 enabled → 1；launchd 说 `state = running` → 0；否则 1 | 0 / 1 |
@@ -46,12 +46,43 @@ enum BundledControl {
     static let launchDeniedByUserCode = 11
     static let alreadyRegisteredCode = 12
 
+    // ── 「包里有没有这个 plist」看文件，不看 SMAppService ────────────
+
+    /// App 包里放 LaunchAgent plist 的地方（`SMAppService.agent(plistName:)` 就从这里找）。
+    static let launchAgentsSubpath = "Contents/Library/LaunchAgents"
+
+    static func bundledPlistPath(bundlePath: String, plistName: String) -> String {
+        URL(fileURLWithPath: bundlePath, isDirectory: true)
+            .appendingPathComponent(launchAgentsSubpath, isDirectory: true)
+            .appendingPathComponent(plistName).path
+    }
+
+    /// 把 SMAppService 报的状态和「plist 文件在不在包里」合成我们的状态（2026-12-07，真机日志）。
+    ///
+    /// **从来没注册过的服务，`SMAppService.status` 报的是 `.notFound`**，不是 `.notRegistered`（后者一般要注册、
+    /// 注销过一轮才出现）。以前把 `.notFound` 当成「包坏了」，于是全新安装永远不去 `register()`。所以：
+    /// - 文件在：`.notFound` 就是「没注册」，照常去注册；注册抛了错就报那个真错。
+    /// - 文件不在：才是「包坏了」（`.notFound`），哪怕 SMAppService 说的是 `.notRegistered`。
+    /// - `.enabled` / `.requiresApproval`：launchd 手上已经有它，照原样。
+    static func resolveRegistration(reported: ServiceRegistration, plistInBundle: Bool) -> ServiceRegistration {
+        switch reported {
+        case .enabled, .requiresApproval: return reported
+        case .notRegistered, .notFound: return plistInBundle ? .notRegistered : .notFound
+        }
+    }
+
     // ── register / unregister 归类 ──────────────────────────
 
-    /// `errorCode == nil` = 没抛错。`statusAfter` = 调用之后再读一次的 `SMAppService.status`。
+    /// `errorCode == nil` = 没抛错。`statusAfter` = 调用之后再读一次的 `SMAppService.status`，**已经过
+    /// `resolveRegistration`**：这里的 `.notFound` 只表示 plist 文件真的不在包里。文件在而注册抛了错，
+    /// `statusAfter` 是 `.notRegistered`，走下面那条把真错（错误码 + 文字）报出去。
     static func classifyRegister(errorCode: Int?, errorText: String?, statusAfter: ServiceRegistration) -> RegisterResult {
         guard let errorCode else {
-            return statusAfter == .requiresApproval ? .requiresApproval : .registered
+            switch statusAfter {
+            case .requiresApproval: return .requiresApproval
+            case .notFound: return .notFound  // 没抛错但文件不在：还是包坏了，别当成注册成了
+            case .enabled, .notRegistered: return .registered
+            }
         }
         switch statusAfter {
         case .enabled: return .registered  // 已经注册过（kSMErrorAlreadyRegistered）：对「打开」来说就是成了
@@ -96,9 +127,11 @@ enum BundledControl {
         configExists ? nil : ServiceOutcome(exitCode: 1, output: "配置文件还没生成，先不启动", detail: .notConfigured)
     }
 
-    /// 包里没有这个 plist：和「控制脚本没能运行」一样是 -1（控制台说「后台服务没法控制」，打开日志文件夹）。
+    /// 包里没有这个 plist（文件真的不在，见 `resolveRegistration`）：和「控制脚本没能运行」一样是 -1
+    /// （控制台说「后台服务没法控制」，打开日志文件夹）。
     static func notFoundOutcome(_ label: String) -> ServiceOutcome {
-        ServiceOutcome(exitCode: ConsoleProblem.scriptNotRunExitCode, output: "App 包里没有 \(label).plist（SMAppService: notFound）")
+        ServiceOutcome(exitCode: ConsoleProblem.scriptNotRunExitCode,
+                       output: "App 包里没有 \(label).plist（\(launchAgentsSubpath) 下找不到这个文件）")
     }
 
     // ── start ─────────────────────────────────────────────

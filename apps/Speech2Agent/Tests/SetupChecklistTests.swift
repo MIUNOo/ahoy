@@ -163,8 +163,13 @@ final class SetupChecklistTests: XCTestCase {
         input.blocker = .noRandomness
         XCTAssertEqual(SetupChecklist.card(input), .special(.noRandomness))
         input = ready()
-        input.base.registration = .notFound
+        // 「安装不完整」只在 plist 文件真的不在包里时出现。
+        input.base.registration = BundledControl.resolveRegistration(reported: .notFound, plistInBundle: false)
         XCTAssertEqual(SetupChecklist.card(input), .special(.brokenInstall))
+        // 全新安装（SMAppService 报 `.notFound`，文件在）不是包坏了。
+        input = ready()
+        input.base.registration = BundledControl.resolveRegistration(reported: .notFound, plistInBundle: true)
+        XCTAssertNotEqual(SetupChecklist.card(input), .special(.brokenInstall))
     }
 
     func testChoiceTexts() {

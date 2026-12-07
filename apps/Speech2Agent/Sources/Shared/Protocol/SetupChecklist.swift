@@ -131,6 +131,7 @@ enum SetupChecklist {
         default:
             break
         }
+        // `.notFound` = plist 文件真的不在包里（`BundledControl.resolveRegistration`），不是 SMAppService 的 `.notFound`。
         if facts.registration == .notFound { return .special(.brokenInstall) }
 
         let rows = rows(facts: facts, progress: progress, localName: input.live?.localAgentName)

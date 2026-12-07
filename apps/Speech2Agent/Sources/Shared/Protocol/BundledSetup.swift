@@ -163,7 +163,7 @@ struct FirstRunPlan: Equatable, Sendable {
         return facts
     }
 
-    /// 三个都 enabled 才算 enabled；有一个要批准就是要批准；有一个包里没有就是 notFound；其余没注册。
+    /// 三个都 enabled 才算 enabled；有一个要批准就是要批准；有一个包里没有（文件真的不在）就是 notFound；其余没注册。
     static func aggregate(_ registrations: [ServiceID: ServiceRegistration]) -> ServiceRegistration {
         let all = ServiceID.allCases.map { registrations[$0] ?? .notRegistered }
         if all.allSatisfy({ $0 == .enabled }) { return .enabled }

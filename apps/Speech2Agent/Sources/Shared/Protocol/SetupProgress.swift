@@ -39,7 +39,8 @@ enum ServiceRegistration: Equatable, Sendable {
     /// 用户在「系统设置 › 登录项」里把 Ahoy 关了。
     case requiresApproval
     case enabled
-    /// App 包里没有这个 plist（包坏了 / 不是带运行时的包）。`SMAppService.Status.notFound`（WP7 加）。
+    /// App 包里没有这个 plist（包坏了 / 不是带运行时的包）。**按文件在不在定**，不是 `SMAppService.Status.notFound`
+    /// ——那个状态从没注册过的服务也会报（`BundledControl.resolveRegistration`）。
     case notFound
 }
 

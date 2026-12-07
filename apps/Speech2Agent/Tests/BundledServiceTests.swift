@@ -64,6 +64,9 @@ final class FakeRegistry: AgentRegistry, @unchecked Sendable {
     private var statuses: [String: ServiceRegistration] = [:]
     private var calls: [String] = []
     var registerResult: RegisterResult = .registered
+    /// 不是 nil 时学真的 `SMAppServiceRegistry`：`set` 进来的当成 SMAppService 报的原始状态，再按「plist 文件
+    /// 在不在包里」过一遍 `BundledControl.resolveRegistration`。
+    var plistInBundle: Bool?
     /// 注册之后 launchctl 里出现的状态（nil = 不动 launchctl）。
     var onRegister: ((String) -> Void)?
     var onUnregister: ((String) -> Void)?
@@ -80,7 +83,9 @@ final class FakeRegistry: AgentRegistry, @unchecked Sendable {
 
     func status(_ plistName: String) -> ServiceRegistration {
         lock.lock(); defer { lock.unlock() }
-        return statuses[plistName] ?? .notRegistered
+        let reported = statuses[plistName] ?? .notRegistered
+        guard let plistInBundle else { return reported }
+        return BundledControl.resolveRegistration(reported: reported, plistInBundle: plistInBundle)
     }
 
     func register(_ plistName: String) -> RegisterResult {
@@ -119,8 +124,57 @@ final class BundledControlTests: XCTestCase {
         XCTAssertEqual(BundledControl.classifyRegister(errorCode: 12, errorText: "already", statusAfter: .notRegistered), .registered)
         XCTAssertEqual(BundledControl.classifyRegister(errorCode: 11, errorText: "denied", statusAfter: .notRegistered), .requiresApproval)
         XCTAssertEqual(BundledControl.classifyRegister(errorCode: 1, errorText: "x", statusAfter: .requiresApproval), .requiresApproval)
+        // 这里的 `.notFound` 已经是「文件真的不在包里」（过了 `resolveRegistration`）：包坏了。
         XCTAssertEqual(BundledControl.classifyRegister(errorCode: 8, errorText: "x", statusAfter: .notFound), .notFound)
+        XCTAssertEqual(BundledControl.classifyRegister(errorCode: nil, errorText: nil, statusAfter: .notFound), .notFound)
         XCTAssertEqual(BundledControl.classifyRegister(errorCode: 3, errorText: "bad sig", statusAfter: .notRegistered), .failed("bad sig"))
+        XCTAssertEqual(BundledControl.classifyRegister(errorCode: nil, errorText: nil, statusAfter: .notRegistered), .registered)
+    }
+
+    /// 真机日志（2026-12-07）：从没注册过的服务，SMAppService 报 `.notFound`。包里有没有 plist 看文件，不看它。
+    func testNotFoundFromSMAppServiceIsNotABrokenInstall() {
+        // 文件在：`.notFound` = 没注册（去注册）。
+        XCTAssertEqual(BundledControl.resolveRegistration(reported: .notFound, plistInBundle: true), .notRegistered)
+        XCTAssertEqual(BundledControl.resolveRegistration(reported: .notRegistered, plistInBundle: true), .notRegistered)
+        // 文件不在：才是包坏了，SMAppService 说没注册也一样。
+        XCTAssertEqual(BundledControl.resolveRegistration(reported: .notFound, plistInBundle: false), .notFound)
+        XCTAssertEqual(BundledControl.resolveRegistration(reported: .notRegistered, plistInBundle: false), .notFound)
+        // launchd 手上已经有它：照原样。
+        for inBundle in [true, false] {
+            XCTAssertEqual(BundledControl.resolveRegistration(reported: .enabled, plistInBundle: inBundle), .enabled)
+            XCTAssertEqual(BundledControl.resolveRegistration(reported: .requiresApproval, plistInBundle: inBundle), .requiresApproval)
+        }
+
+        let label = "com.speech2agent.app.wsgateway"
+        let fresh = BundledControl.resolveRegistration(reported: .notFound, plistInBundle: true)
+        XCTAssertEqual(BundledControl.startStep(registration: fresh, lookup: .notLoaded, label: label), .register)
+        XCTAssertEqual(BundledControl.status(registration: fresh, lookup: .notLoaded, label: label).exitCode, 1)
+        XCTAssertEqual(BundledControl.status(registration: fresh, lookup: .notLoaded, label: label).detail, .notRegistered)
+        XCTAssertEqual(BundledControl.stopStep(registration: fresh, label: label), .waitOnly)
+
+        // 文件在、`register()` 抛了错、之后还是报 `.notFound`：报那个真错，不说「包里没有 plist」。
+        let text = "SMAppServiceErrorDomain 1: Operation not permitted"
+        let failed = BundledControl.classifyRegister(errorCode: 1, errorText: text, statusAfter: fresh)
+        XCTAssertEqual(failed, .failed(text))
+        let outcome = BundledControl.registerFailure(failed, label: label)
+        XCTAssertEqual(outcome?.exitCode, 1)
+        XCTAssertEqual(outcome?.output.contains(text), true)
+        XCTAssertEqual(outcome?.output.contains("包里没有"), false)
+        // 错误码该怎么认还怎么认。
+        XCTAssertEqual(BundledControl.classifyRegister(errorCode: 12, errorText: "already", statusAfter: fresh), .registered)
+        XCTAssertEqual(BundledControl.classifyRegister(errorCode: 11, errorText: "denied", statusAfter: fresh), .requiresApproval)
+
+        // 文件不在：拒绝，-1。
+        let broken = BundledControl.resolveRegistration(reported: .notFound, plistInBundle: false)
+        XCTAssertEqual(BundledControl.classifyRegister(errorCode: 1, errorText: text, statusAfter: broken), .notFound)
+        XCTAssertEqual(BundledControl.restartRefusal(registration: broken, label: label)?.exitCode, ConsoleProblem.scriptNotRunExitCode)
+    }
+
+    func testBundledPlistPath() {
+        XCTAssertEqual(BundledControl.bundledPlistPath(bundlePath: "/Applications/Ahoy.app", plistName: "com.speech2agent.app.wsgateway.plist"),
+                       "/Applications/Ahoy.app/Contents/Library/LaunchAgents/com.speech2agent.app.wsgateway.plist")
+        XCTAssertEqual(BundledControl.bundledPlistPath(bundlePath: "/Applications/Ahoy.app/", plistName: "a.plist"),
+                       "/Applications/Ahoy.app/Contents/Library/LaunchAgents/a.plist")
     }
 
     func testClassifyUnregister() {
@@ -145,6 +199,9 @@ final class BundledControlTests: XCTestCase {
             return XCTFail("包里没 plist")
         }
         XCTAssertEqual(missing.exitCode, ConsoleProblem.scriptNotRunExitCode)
+        // 说的是文件不在，不再拿 SMAppService 的状态当理由。
+        XCTAssertTrue(missing.output.contains("Contents/Library/LaunchAgents"))
+        XCTAssertFalse(missing.output.contains("SMAppService"))
     }
 
     /// 和 `gatewayctl.sh status` 同一个退出码约定：0 = 在跑，其余 1。
@@ -395,6 +452,9 @@ final class FirstRunPlanTests: XCTestCase {
         XCTAssertEqual(FirstRunPlan.aggregate([.gateway: .enabled, .taskServer: .requiresApproval, .remote: .enabled]), .requiresApproval)
         XCTAssertEqual(FirstRunPlan.aggregate([.gateway: .enabled]), .notRegistered)
         XCTAssertEqual(FirstRunPlan.aggregate([.gateway: .notFound, .taskServer: .enabled, .remote: .enabled]), .notFound)
+        // 全新安装：SMAppService 三个都报 `.notFound`，文件都在 → 汇总是「没注册」，不是包坏了。
+        let fresh = BundledControl.resolveRegistration(reported: .notFound, plistInBundle: true)
+        XCTAssertEqual(FirstRunPlan.aggregate([.gateway: fresh, .taskServer: fresh, .remote: fresh]), .notRegistered)
 
         let blocked = FirstRunPlan(blocker: .existingInstall(nil))
         let facts = FirstRunPlan.facts(plan: blocked, location: .ok, configExists: false, registrations: [:])

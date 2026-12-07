@@ -46,17 +46,27 @@ struct AllowedDirsSheet: View {
 
             // 范围很大的文件夹要再确认一次。直接写在这一页里，不弹 alert：
             // 2026-12-06 真机上 alert 弹不出来（预检过了却没有下一步），绑定的 set 还在视图更新里改状态。
+            // 2026-12-07：桌面 / 文稿 / 下载里的任何文件夹都会走到这里（任务服务的规矩），所以这张卡片读起来得是
+            // 「再确认一次」而不是「不让加」：说清允许的是哪个、允许了会怎样、为什么问；主按钮就是「仍然允许」。
+            // 一次拖进来几个就排着队一个个问（`BroadConfirmQueue`）。
             if let pending = console.confirmBroad {
                 VStack(alignment: .leading, spacing: Theme.Space.m) {
-                    Label("范围很大", systemImage: "exclamationmark.triangle.fill")
-                        .font(.headline).foregroundStyle(StatusTone.waiting.color)
+                    Label(pending.title, systemImage: "questionmark.folder.fill")
+                        .font(.headline)
+                        .fixedSize(horizontal: false, vertical: true)
                     Text(pending.message)
                         .font(.callout)
                         .fixedSize(horizontal: false, vertical: true)
                     HStack {
+                        if let note = console.broadQueue.waitingNote {
+                            Text(note).font(.caption).foregroundStyle(.secondary)
+                        }
                         Spacer()
-                        Button("取消", role: .cancel) { console.confirmBroad = nil }
-                        Button("仍然允许", role: .destructive) { Task { await console.confirmBroadAdd() } }
+                        Button("取消", role: .cancel) { console.cancelBroad() }
+                            .disabled(console.busy)
+                        Button("仍然允许") { Task { await console.confirmBroadAdd() } }
+                            .buttonStyle(.borderedProminent)
+                            .disabled(console.busy)
                     }
                 }
                 .padding(Theme.Space.l)

@@ -124,6 +124,21 @@ final class IrohRemoteTests: XCTestCase {
     func testMenuLines() {
         let online = IrohRemote.online(id: macID, homeRelay: "https://aps1-1.relay.n0.iroh.link./")
         XCTAssertEqual(online.statusLine, "远程服务：已上线 · 0123456789")
+
+        // 仓库模式：和以前一字不差。
+        XCTAssertEqual(IrohRemote.absent.statusLine(mode: .repository), "远程服务：没装")
+        XCTAssertEqual(IrohRemote.absent.statusLine(mode: .repository, busy: true, failed: true), "远程服务：没装")
+        XCTAssertEqual(IrohRemote.down(id: macID, why: nil).statusLine(mode: .repository), "远程服务：没在跑")
+        // 打包模式（2026-12-07）：它一直带在包里，从不说「没装」；按服务此刻的状态说。
+        XCTAssertEqual(IrohRemote.absent.statusLine(mode: .bundled), "远程服务：没在跑")
+        XCTAssertEqual(IrohRemote.absent.statusLine(mode: .bundled, busy: true), "远程服务：正在启动…")
+        XCTAssertEqual(IrohRemote.absent.statusLine(mode: .bundled, failed: true), "远程服务：没能启动")
+        XCTAssertEqual(IrohRemote.absent.statusLine(mode: .bundled, busy: true, failed: true), "远程服务：正在启动…")
+        XCTAssertEqual(IrohRemote.down(id: nil, why: nil).statusLine(mode: .bundled, failed: true), "远程服务：没能启动")
+        XCTAssertEqual(online.statusLine(mode: .bundled, busy: true, failed: true), online.statusLine)
+        XCTAssertEqual(IrohRemote.starting(id: macID).statusLine(mode: .bundled), IrohRemote.starting(id: macID).statusLine)
+        XCTAssertEqual(IrohRemote.absent.pairingSummary(tailnet: false, mode: .bundled),
+                       PairingSummary(text: "只在同一个 Wi-Fi 下能用（远程服务没在跑）", ok: false))
         XCTAssertEqual(online.relayLine(configured: ""), "中继：aps1-1.relay.n0.iroh.link")
         XCTAssertEqual(IrohRemote.down(id: macID, why: nil).relayLine(configured: "https://relay.example.hk"), "中继：relay.example.hk（自建）")
         XCTAssertEqual(IrohRemote.absent.relayLine(configured: ""), "中继：n0 公共中继")

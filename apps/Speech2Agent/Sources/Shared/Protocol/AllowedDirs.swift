@@ -156,6 +156,70 @@ enum ConsoleRejection {
     }
 }
 
+/// 「范围很大」的文件夹要用户再点一次才加（2026-12-07）：一次拖进来几个时**一个个问**。
+///
+/// 以前只有一个「待确认」的位置，后来的把先来的盖掉——拖三个进来，只问最后一个，前两个悄悄没了。
+/// 现在排队：最前面那个显示在页面上，「仍然允许」/「取消」之后轮到下一个。纯值，单测钉着。
+///
+/// 哪些算「范围很大」是任务服务定的（`task_server/allowlist.py` 的 `check_addable`）：主目录的直接子目录，
+/// `~/Desktop`、`~/Documents`、`~/Downloads`（还有 Pictures / Movies / Music）**里面任何一层**的文件夹，以及
+/// `/Volumes/<盘>` 整个盘。所以桌面上一个很小的项目文件夹也会走到这里——卡片上的话要读起来是「再确认一次」，
+/// 不是「不让加」。
+struct BroadConfirmQueue: Equatable, Sendable {
+    struct Item: Equatable, Identifiable, Sendable {
+        /// 发给任务服务的绝对路径。
+        var path: String
+        /// 给人看的写法（`~/Desktop/foo`）；预检没给就是路径本身。
+        var display: String
+        var id: String { path }
+
+        init(path: String, display: String? = nil) {
+            self.path = path
+            self.display = display.flatMap { $0.isEmpty ? nil : $0 } ?? path
+        }
+
+        /// 卡片标题：问的是哪个。
+        var title: String { String(localized: "要允许「\(display)」吗？") }
+
+        /// 卡片正文：允许了会怎样、为什么多问这一句。
+        var message: String {
+            String(localized: "允许后，手机上的会话能读写这个文件夹里的所有文件，包括里面的子文件夹。")
+                + String(localized: "多问这一句，是因为它在桌面、文稿、下载这类常放私人文件的地方，或者它本身范围很大。确认里面只有你愿意交给 AI 的东西，再点「仍然允许」。")
+        }
+    }
+
+    private(set) var items: [Item] = []
+
+    /// 现在该问的那个。
+    var current: Item? { items.first }
+
+    /// 这个问完之后还有几个在等。
+    var waiting: Int { max(0, items.count - 1) }
+
+    var isEmpty: Bool { items.isEmpty }
+
+    /// 「还有 N 个文件夹等你确认」；后面没有了就是 nil。
+    var waitingNote: String? {
+        waiting > 0 ? String(localized: "这个之后还有 \(waiting) 个文件夹等你确认。") : nil
+    }
+
+    /// 排到队尾。同一个路径已经在等就不重复排（同一个文件夹拖了两次）。
+    mutating func enqueue(_ item: Item) {
+        guard !items.contains(where: { $0.path == item.path }) else { return }
+        items.append(item)
+    }
+
+    /// 最前面那个有了答案（允许或取消都一样）：拿走它，轮到下一个。返回被拿走的那个。
+    @discardableResult
+    mutating func resolveCurrent() -> Item? {
+        items.isEmpty ? nil : items.removeFirst()
+    }
+
+    mutating func clear() {
+        items.removeAll()
+    }
+}
+
 /// 手机发来的访问申请（Mac 控制台看到的版本：带 `~/…` 缩写，不带手机那边的东西）。
 struct AccessRequest: Equatable, Identifiable, Sendable {
     var id: String

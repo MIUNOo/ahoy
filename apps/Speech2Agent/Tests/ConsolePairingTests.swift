@@ -48,6 +48,26 @@ final class GatewaySwitchTests: XCTestCase {
         XCTAssertNil(console.failure)
     }
 
+    /// 等了 30 秒没连回来、控制器查出是网关的端口被别人占着：说这个（指向「高级设置…」），不说「检查设置页的地址和 token」。
+    func testGaveUpWaitingSaysPortTakenWhenKnown() {
+        var console = GatewayConsole()
+        console.begin(.start)
+        console.finished(exitCode: 0)
+        XCTAssertTrue(console.isWaitingForReconnect)
+        console.gaveUpWaiting(serviceDetail: .portTaken(8092))
+        XCTAssertTrue(console.isIdle)
+        XCTAssertEqual(console.failure?.text, ServiceDetail.portTaken(8092).userText)
+        XCTAssertTrue(console.failure?.text.contains("高级设置") == true)
+        XCTAssertFalse(console.failure?.text.contains("token") == true)
+
+        // 查不出原因：还是原来那句。
+        var plain = GatewayConsole()
+        plain.begin(.restart)
+        plain.finished(exitCode: 0)
+        plain.gaveUpWaiting()
+        XCTAssertEqual(plain.failure?.text, GatewayConsole.Action.restart.gaveUpText)
+    }
+
     /// 那个记号只管一次：下一次启动照常要等。
     func testEarlyReconnectDoesNotLeakIntoTheNextAction() {
         var console = GatewayConsole()

@@ -48,6 +48,120 @@ final class BundledServiceHomeTests: XCTestCase {
     private var wsPlist: String { ws + ".plist" }
     private let running = LaunchdJob(state: "running", pid: 4242)
 
+    // ── 端口被别人占了（2026-12-07）────────────────────────
+
+    private let task = "com.speech2agent.app.taskserver"
+    private var taskPlist: String { task + ".plist" }
+    private let fullConfig = "# mine\nWS_HOST=0.0.0.0\nWS_PORT=8092\nWS_AUTH_TOKEN=secret-token\nTASK_SERVER_HOST=127.0.0.1\n"
+        + "TASK_SERVER_PORT=8091\nTASK_SERVER_URL=http://127.0.0.1:8091\nEXTRA=keep me\n"
+
+    /// 自己这份注册着、launchd 说没在跑（反复被拉起）、端口被占：是别人。只读，一条改状态的命令都没有。
+    func testTaskPortObservationSeesForeignResponder() async throws {
+        try writeConfig(fullConfig)
+        registry.set(taskPlist, .enabled)
+        launchctl.set(task, [LaunchdJob(state: "spawn scheduled", lastExitCode: "1")])
+        busy = [8091]
+        let observation = await make().taskPortObservation(busy: false)
+        XCTAssertEqual(observation, TaskPortRepair.Observation(mode: .bundled, registration: .enabled, ownRunning: false, portBusy: true))
+        XCTAssertTrue(observation.foreignResponder)
+        XCTAssertEqual(launchctl.mutating, [])
+        XCTAssertEqual(registry.recorded, [])
+    }
+
+    func testTaskPortObservationLeavesHealthyAndStoppedServicesAlone() async throws {
+        try writeConfig(fullConfig)
+        busy = [8091]
+        // 在跑：端口是它自己占的，不去试。
+        registry.set(taskPlist, .enabled)
+        launchctl.set(task, [running])
+        var observation = await make().taskPortObservation(busy: false)
+        XCTAssertEqual(observation.ownRunning, true)
+        XCTAssertFalse(observation.foreignResponder)
+        // 用户停掉的（注销了）。
+        registry.set(taskPlist, .notRegistered)
+        observation = await make().taskPortObservation(busy: false)
+        XCTAssertFalse(observation.foreignResponder)
+        // App 自己正在重启它。
+        registry.set(taskPlist, .enabled)
+        launchctl.set(task, [LaunchdJob(state: "not running")])
+        observation = await make().taskPortObservation(busy: true)
+        XCTAssertFalse(observation.foreignResponder)
+        // 没在跑、端口空着：别的原因。
+        busy = []
+        observation = await make().taskPortObservation(busy: false)
+        XCTAssertEqual(observation.ownRunning, false)
+        XCTAssertFalse(observation.foreignResponder)
+    }
+
+    /// 仓库模式的任务服务加载着：不换端口（两种模式不抢，§1.2）。
+    func testTaskPortObservationDefersToScriptAgent() async throws {
+        try writeConfig(fullConfig)
+        registry.set(taskPlist, .enabled)
+        launchctl.set(task, [LaunchdJob(state: "not running")])
+        launchctl.set("com.speech2agent.taskserver", [running])
+        busy = [8091]
+        let observation = await make().taskPortObservation(busy: false)
+        XCTAssertTrue(observation.scriptAgentLoaded)
+        XCTAssertFalse(observation.foreignResponder)
+    }
+
+    /// 换端口只改那两行：口令、网关端口、别的行、注释原样；不重启、不注册任何东西（那是 `AppModel` 的事）。
+    func testRepairTaskPortRewritesOnlyTheTaskKeys() async throws {
+        try writeConfig(fullConfig)
+        registry.set(wsPlist, .enabled)
+        launchctl.set(ws, [running])
+        busy = [8091]
+        let home = make()
+        let result = await home.repairTaskPort()
+        guard case .changed(let from, let to, let plan) = result else { return XCTFail("\(result)") }
+        XCTAssertEqual(from, 8091)
+        XCTAssertEqual(to, 18091)
+        XCTAssertEqual(plan.restarts, [.gateway, .taskServer])
+        XCTAssertFalse(plan.repairPhones)
+        let text = try String(contentsOf: root.appendingPathComponent(".env"), encoding: .utf8)
+        XCTAssertEqual(text, fullConfig
+            .replacingOccurrences(of: "TASK_SERVER_PORT=8091", with: "TASK_SERVER_PORT=18091")
+            .replacingOccurrences(of: "TASK_SERVER_URL=http://127.0.0.1:8091", with: "TASK_SERVER_URL=http://127.0.0.1:18091"))
+        XCTAssertEqual(home.taskServerURL(), "http://127.0.0.1:18091")
+        XCTAssertEqual(launchctl.mutating, [])
+        XCTAssertEqual(registry.recorded, [])
+    }
+
+    func testRepairTaskPortGivesUpWhenEveryCandidateIsBusy() async throws {
+        try writeConfig(fullConfig)
+        busy = [8091, 18091, 28091]
+        let result = await make().repairTaskPort()
+        XCTAssertEqual(result, .noFreePort(current: 8091))
+        XCTAssertEqual(try String(contentsOf: root.appendingPathComponent(".env"), encoding: .utf8), fullConfig)
+    }
+
+    /// 网关起不来、它的端口被别人占着：`start` 说得出原因（指向「高级设置…」），而且**不换端口**。
+    func testStartReportsPortTakenForGateway() async throws {
+        try writeConfig(fullConfig)
+        launchctl.set(ws, [LaunchdJob(state: "spawn scheduled", lastExitCode: "1")])
+        busy = [8092]
+        let outcome = await make().perform(.start, .gateway)
+        XCTAssertEqual(outcome.exitCode, 1)
+        XCTAssertEqual(outcome.detail, .portTaken(8092))
+        XCTAssertEqual(try String(contentsOf: root.appendingPathComponent(".env"), encoding: .utf8), fullConfig)
+        XCTAssertTrue(ServiceDetail.portTaken(8092).userText.contains("8092"))
+    }
+
+    func testPortConflictOnlyWhenOwnServiceIsDown() async throws {
+        try writeConfig(fullConfig)
+        busy = [8092, 8091]
+        launchctl.set(ws, [running])
+        var port = await make().portConflict(.gateway)
+        XCTAssertNil(port)
+        launchctl.set(ws, [LaunchdJob(state: "not running")])
+        port = await make().portConflict(.gateway)
+        XCTAssertEqual(port, 8092)
+        port = await make().portConflict(.taskServer)
+        XCTAssertEqual(port, 8091)
+        port = await make().portConflict(.remote)
+        XCTAssertNil(port)
+    }
+
     // ── start ─────────────────────────────────────────────
 
     func testStartRegistersAndWaitsUntilRunning() async throws {

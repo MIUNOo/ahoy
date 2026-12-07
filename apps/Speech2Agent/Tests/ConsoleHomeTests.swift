@@ -230,6 +230,65 @@ final class MenuBarSummaryTests: XCTestCase {
     }
 }
 
+/// 「范围很大」的确认排队（2026-12-07）：一次拖进来几个，一个个问，不再后来的盖掉先来的。
+final class BroadConfirmQueueTests: XCTestCase {
+    func testAsksOneAtATimeInArrivalOrder() {
+        var queue = BroadConfirmQueue()
+        XCTAssertNil(queue.current)
+        XCTAssertTrue(queue.isEmpty)
+        queue.enqueue(.init(path: "/Users/u/Desktop/a", display: "~/Desktop/a"))
+        queue.enqueue(.init(path: "/Users/u/Documents/b", display: "~/Documents/b"))
+        queue.enqueue(.init(path: "/Users/u/Downloads/c"))
+        // 后来的不盖掉先来的。
+        XCTAssertEqual(queue.current?.path, "/Users/u/Desktop/a")
+        XCTAssertEqual(queue.waiting, 2)
+        XCTAssertNotNil(queue.waitingNote)
+
+        // 允许 / 取消都是「这个有答案了」：拿走它，轮到下一个。
+        XCTAssertEqual(queue.resolveCurrent()?.path, "/Users/u/Desktop/a")
+        XCTAssertEqual(queue.current?.path, "/Users/u/Documents/b")
+        XCTAssertEqual(queue.waiting, 1)
+        XCTAssertEqual(queue.resolveCurrent()?.path, "/Users/u/Documents/b")
+        XCTAssertEqual(queue.current?.display, "/Users/u/Downloads/c", "预检没给显示名就用路径")
+        XCTAssertEqual(queue.waiting, 0)
+        XCTAssertNil(queue.waitingNote)
+        XCTAssertEqual(queue.resolveCurrent()?.path, "/Users/u/Downloads/c")
+        XCTAssertNil(queue.current)
+        XCTAssertNil(queue.resolveCurrent())
+    }
+
+    /// 同一个文件夹拖了两次：只问一次。问完之后再拖进来，照常再问。
+    func testSamePathIsNotQueuedTwice() {
+        var queue = BroadConfirmQueue()
+        queue.enqueue(.init(path: "/Users/u/Desktop/a", display: "~/Desktop/a"))
+        queue.enqueue(.init(path: "/Users/u/Desktop/a", display: "~/Desktop/a"))
+        XCTAssertEqual(queue.items.count, 1)
+        queue.resolveCurrent()
+        queue.enqueue(.init(path: "/Users/u/Desktop/a"))
+        XCTAssertEqual(queue.items.count, 1)
+    }
+
+    /// 新来的排在正在问的那个后面，不打断它。
+    func testEnqueueWhileAskingKeepsCurrent() {
+        var queue = BroadConfirmQueue()
+        queue.enqueue(.init(path: "/a/1"))
+        let asking = queue.current
+        queue.enqueue(.init(path: "/a/2"))
+        XCTAssertEqual(queue.current, asking)
+        queue.clear()
+        XCTAssertTrue(queue.isEmpty)
+    }
+
+    /// 卡片上的话是「再确认一次」：说得出是哪个文件夹、允许了会怎样、主按钮叫什么；不是一句「范围很大」的拒绝。
+    func testCardReadsAsAConfirmation() {
+        let item = BroadConfirmQueue.Item(path: "/Users/u/Desktop/demo", display: "~/Desktop/demo")
+        XCTAssertTrue(item.title.contains("~/Desktop/demo"))
+        XCTAssertTrue(item.message.contains("仍然允许"))
+        XCTAssertTrue(item.message.contains("读写"))
+        XCTAssertEqual(BroadConfirmQueue.Item(path: "/x", display: "").display, "/x")
+    }
+}
+
 final class ConsoleAddressTests: XCTestCase {
     private func running(_ name: String = "your-mac.your-tailnet.ts.net") -> TailscaleProbe {
         .status(TailscaleSelf(backendState: "Running", dnsName: name, magicDNSEnabled: true))

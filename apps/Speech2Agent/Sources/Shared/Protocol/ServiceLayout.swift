@@ -76,6 +76,8 @@ enum ServiceDetail: Equatable, Sendable {
     case foreignOwner(String)
     /// 配置文件还没生成（首启没走完：发现了老安装、端口全被占……），先不启动（2026-12-06 加）。
     case notConfigured
+    /// 这个服务要用的端口被别的进程占着（另一份 Ahoy、这台 Mac 上别的用户开着的 Ahoy……），自己起不来（2026-12-07 加）。
+    case portTaken(Int)
 }
 
 /// 东西都在哪。纯数据，由（模式、根目录、家目录）算出来。

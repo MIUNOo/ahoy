@@ -13,8 +13,12 @@ final class AllowedDirsConsole: ObservableObject {
     /// 添加 / 移除没成的那句（硬拒绝的原因原样来自服务端）。
     @Published private(set) var actionError: String?
     @Published private(set) var busy = false
-    /// 范围很宽、等用户确认的那个文件夹（显示名 + 绝对路径）。nil = 没在问。
-    @Published var confirmBroad: (display: String, path: String, message: String)?
+    /// 范围很宽、等用户确认的文件夹，按来的顺序排着（`BroadConfirmQueue`，2026-12-07：一次拖进来几个时一个个问，
+    /// 不再后来的盖掉先来的）。页面上显示最前面那个。**只有用户在这台 Mac 上点「仍然允许」才会真的加。**
+    @Published private(set) var broadQueue = BroadConfirmQueue()
+
+    /// 现在该问的那个；nil = 没在问。
+    var confirmBroad: BroadConfirmQueue.Item? { broadQueue.current }
 
     private var api: ConsoleAPI?
 
@@ -51,14 +55,14 @@ final class AllowedDirsConsole: ObservableObject {
             let warnings = (object?["warnings"]?.arrayValue ?? []).compactMap(\.stringValue)
             let display = object?["display"]?.stringValue ?? path
             if warnings.contains("broad") {
-                confirmBroad = (display, path, String(localized: "「\(display)」范围很大，里面什么都有。手机上的会话能读写这里的所有文件。确定要允许吗？"))
+                broadQueue.enqueue(.init(path: path, display: display))
                 return
             }
             await commit(path: path, confirmBroad: false)
         case .failed(let failure):
             // 预检时 broad 也可能直接回 409 needs_confirm。
             if failure.needsConfirm {
-                confirmBroad = (path, path, String(localized: "这个文件夹范围很大，里面什么都有。手机上的会话能读写这里的所有文件。确定要允许吗？"))
+                broadQueue.enqueue(.init(path: path))
             } else {
                 actionError = failure.text
             }
@@ -67,13 +71,17 @@ final class AllowedDirsConsole: ObservableObject {
         }
     }
 
-    /// 用户在确认框里点了「仍然允许」。
+    /// 用户在确认卡片里点了「仍然允许」：加最前面那个，然后轮到下一个（还有的话）。
     func confirmBroadAdd() async {
-        guard let pending = confirmBroad else { return }
-        confirmBroad = nil
+        guard !busy, let pending = broadQueue.resolveCurrent() else { return }
         busy = true
         defer { busy = false }
         await commit(path: pending.path, confirmBroad: true)
+    }
+
+    /// 用户点了「取消」：最前面那个不加，轮到下一个。
+    func cancelBroad() {
+        broadQueue.resolveCurrent()
     }
 
     private func commit(path: String, confirmBroad: Bool) async {

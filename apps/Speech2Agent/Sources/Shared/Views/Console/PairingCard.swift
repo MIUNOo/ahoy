@@ -23,6 +23,8 @@ struct PairingCard: View {
     let phase: Phase
     /// 二维码边长。窗口里给大一点，手机隔着半米也扫得上。
     var qrSide: CGFloat = 240
+    /// 仓库模式还是打包模式：只影响「远程服务没装 / 没在跑」那几个字（2026-12-07）。
+    var mode: ServiceMode = .repository
     let onDismiss: () -> Void
 
     var body: some View {
@@ -69,7 +71,7 @@ struct PairingCard: View {
             // **只有这一行总结**（2026-10-30，用户定的）：在外面能不能连。远程服务的细节
             // （id、中继、中转地址）在「…」菜单的「远程连接」里，不往这儿堆。
             // 局域网码只在同一个 Wi-Fi 下能用时，为什么、怎么办在下面第一条提醒里（D9）。
-            let summary = remote.pairingSummary(tailnet: PairingLink.hostKind(link.host) == .tailnet)
+            let summary = remote.pairingSummary(tailnet: PairingLink.hostKind(link.host) == .tailnet, mode: mode)
             Label(summary.text, systemImage: summary.ok ? "checkmark.circle.fill" : "wifi")
                 .font(summary.ok ? .caption : .caption.weight(.semibold))
                 .foregroundStyle(summary.ok ? .green : .orange)

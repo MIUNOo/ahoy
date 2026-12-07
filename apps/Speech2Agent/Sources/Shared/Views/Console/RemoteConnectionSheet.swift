@@ -23,7 +23,7 @@ struct RemoteConnectionSheet: View {
 
             let remote = model.irohRemote ?? .absent
             VStack(alignment: .leading, spacing: Theme.Space.xs) {
-                Text(remote.statusLine)
+                Text(remote.statusLine(mode: model.serviceHome.mode, busy: model.irohBusy, failed: model.irohProblem != nil))
                 Text(remote.relayLine(configured: model.irohRelayConfigured))
                     .foregroundStyle(.secondary)
                 if case .down(_, let why?) = remote {

@@ -27,7 +27,7 @@ struct BundledServiceEnvironment: Sendable {
     var sleep: @Sendable (Double) async -> Void
     /// 某个路径上的 App 的 bundle id（另一份 App 还在不在，§2.5）。
     var bundleIdentifier: @Sendable (String) -> String?
-    /// 候选端口里哪些被占了（首启挑端口，§3.1）。
+    /// 候选端口里哪些被占了（首启挑端口，§3.1；之后只在自己的服务没在跑时用来看「端口是不是被别人占了」）。
     var busyPorts: @Sendable ([Int]) -> Set<Int>
     /// 新口令（`ServiceConfigSchema.randomToken`）。
     var randomToken: @Sendable () -> String?
@@ -159,7 +159,97 @@ final class BundledServiceHome: ServiceHome {
             waited += BundledControl.startPollInterval
             current = lookup(label)
         }
-        return BundledControl.startResult(current, label: label)
+        var result = BundledControl.startResult(current, label: label)
+        // 没起来：看看是不是它的端口被别人占着（说得出原因就别只说「没能打开」）。
+        if result.exitCode != 0, result.detail == nil, let port = portTakenByOther(service) {
+            result.detail = .portTaken(port)
+        }
+        return result
+    }
+
+    // ── 端口被别人占了（2026-12-07，`TaskPortRepair`）──────────────
+
+    /// 这个服务要听的端口（远程服务不听端口）。
+    private func configuredPort(_ service: ServiceID) -> Int? {
+        switch service {
+        case .gateway:
+            let raw = read(["WS_PORT"])["WS_PORT"]?.trimmingCharacters(in: .whitespaces) ?? ""
+            return Int(raw).flatMap { (1...65535).contains($0) ? $0 : nil } ?? PairingReadiness.defaultPort
+        case .taskServer:
+            return TaskPortRepair.currentPort(config: read(TaskPortRepair.keys))
+        case .remote:
+            return nil
+        }
+    }
+
+    /// 自己这份没在跑（launchd 说的）、它的端口却被占着 → 那个端口；否则 nil。只读：一次 `launchctl print`，
+    /// 没在跑时再试着绑一下端口（不连任何人）。**在跑的时候不去绑**——那是它自己占着的。会阻塞，别在主线程调。
+    func portTakenByOther(_ service: ServiceID) -> Int? {
+        guard let port = configuredPort(service), !lookup(layout.label(service)).isRunning else { return nil }
+        return env.busyPorts([port]).contains(port) ? port : nil
+    }
+
+    /// `portTakenByOther` 挪到后台线程的版本（`AppModel` 用）。
+    func portConflict(_ service: ServiceID) async -> Int? {
+        await Task.detached(priority: .utility) { [self] in portTakenByOther(service) }.value
+    }
+
+    /// 任务服务那个端口此刻的事实（给 `TaskPortRepair.Tracker`）。只读。`busy`：App 自己正在动任务服务。
+    func taskPortObservation(busy: Bool) async -> TaskPortRepair.Observation {
+        await Task.detached(priority: .utility) { [self] in
+            let registration = env.registry.status(plistName(.taskServer))
+            // 没注册（用户停掉的 / 还没装好）就不用往下看了。
+            guard registration == .enabled, !busy else {
+                return TaskPortRepair.Observation(mode: .bundled, registration: registration, ownRunning: nil,
+                                                  portBusy: false, busy: busy)
+            }
+            let own = lookup(layout.label(.taskServer))
+            let ownRunning: Bool?
+            switch own {
+            case .loaded(let job): ownRunning = job.isRunning
+            case .notLoaded: ownRunning = false
+            case .failed: ownRunning = nil
+            }
+            guard ownRunning == false else {
+                return TaskPortRepair.Observation(mode: .bundled, registration: registration, ownRunning: ownRunning,
+                                                  portBusy: false)
+            }
+            let port = TaskPortRepair.currentPort(config: read(TaskPortRepair.keys))
+            return TaskPortRepair.Observation(
+                mode: .bundled, registration: registration, ownRunning: false,
+                portBusy: env.busyPorts([port]).contains(port),
+                scriptAgentLoaded: lookup(ForeignOwner.label(for: .taskServer, mode: .bundled)).isLoaded
+            )
+        }.value
+    }
+
+    enum TaskPortRepairResult: Equatable, Sendable {
+        /// 配置已改（只动了 `plan.writes` 那两行）；`plan.restarts` 是接下来要重启的。
+        case changed(from: Int, to: Int, plan: ConfigChangePlan)
+        /// 候选端口全被占了。
+        case noFreePort(current: Int)
+        case failed(String)
+    }
+
+    /// 给任务服务换一个空着的端口：只改 `TASK_SERVER_PORT` / `TASK_SERVER_URL` 两行（原子写，别的行原样）。
+    /// **不重启任何东西**（那是 `AppModel` 的事，网关的重启要经过控制台的状态机），**不碰 `WS_*`**。
+    func repairTaskPort() async -> TaskPortRepairResult {
+        await Task.detached(priority: .utility) { [self] in
+            let current = read(TaskPortRepair.keys)
+            let from = TaskPortRepair.currentPort(config: current)
+            let busy = env.busyPorts(PortPlan.taskCandidates)
+            guard let to = TaskPortRepair.newPort(current: from, config: current, busy: busy) else {
+                return .noFreePort(current: from)
+            }
+            let plan = TaskPortRepair.plan(port: to, current: current,
+                                           gatewayRunning: lookup(layout.label(.gateway)).isRunning)
+            do {
+                try write(plan.writes)
+            } catch {
+                return .failed("\(error)")
+            }
+            return .changed(from: from, to: to, plan: plan)
+        }.value
     }
 
     /// 记下「服务是这一份 App 注册的」（§2.5，另一份 App 据此知道自己是第二份）。写不进去不算失败。

@@ -182,14 +182,14 @@ enum PairingReadiness {
                 title: String(localized: "网关只监听本机，手机连不上"),
                 // 删掉这一行也行：代码默认 0.0.0.0，局域网和 Tailscale 两边都进得来（2026-10-25，D9）。
                 detail: mode == .bundled
-                    ? String(localized: "Ahoy 的设置文件（~/Library/Application Support/Ahoy/.env）里写的是 WS_HOST=\(bind)，只让这台 Mac 自己连。改成 WS_HOST=0.0.0.0，再在「更多」里重启网关。")
+                    ? String(localized: "Ahoy 现在设成了只让这台 Mac 自己连（网络范围是 \(bind)），手机连不进来。") + networkRangeFix
                     : String(localized: "把 .env 里的 WS_HOST=\(bind) 改成 WS_HOST=0.0.0.0（或删掉这一行，代码默认就是 0.0.0.0），再在「更多」里重启网关。")
             )
         }
         let port: Int
         if let raw = env["WS_PORT"], !raw.isEmpty {
             guard let value = Int(raw), (1...65535).contains(value) else {
-                return .blocked(title: badPortTitle(mode), detail: String(localized: "现在是 \(raw)，应该是一个端口号，比如 8092。"))
+                return .blocked(title: badPortTitle(mode), detail: badPortDetail(raw, mode))
             }
             port = value
         } else {
@@ -247,7 +247,7 @@ enum PairingReadiness {
                         ? String(localized: "网关没在这台 Mac 的局域网地址 \(lanIP.ipv4) 上听。")
                         : String(localized: "\(why.title)，只能出局域网码，可网关没在这台 Mac 的局域网地址 \(lanIP.ipv4) 上听。"))
                         + (mode == .bundled
-                            ? String(localized: "把 Ahoy 设置文件（~/Library/Application Support/Ahoy/.env）里的 WS_HOST 改成 0.0.0.0，再在「更多」里重启网关。")
+                            ? networkRangeFix
                             : String(localized: "把 .env 里的 WS_HOST 改成 0.0.0.0（或删掉这一行，代码默认就是 0.0.0.0），再在「更多」里重启网关。"))
                 )
             }
@@ -260,7 +260,8 @@ enum PairingReadiness {
                 notes.insert(remoteNotOnlineNote(iroh), at: 0)
             } else {
                 let fix: String
-                if iroh == .absent {
+                // 仓库模式的「没装」：只能说 Tailscale。打包模式远程服务一直带着，没状态文件 = 还没启动过，照样说怎么启动。
+                if iroh == .absent, mode == .repository {
                     fix = why.fix
                 } else {
                     // 码里已经有 id：服务起来之后手机自己就走得通，不用重扫。
@@ -285,12 +286,26 @@ enum PairingReadiness {
         }
     }
 
-    /// 「WS_PORT 不对」那句（2026-12-06：按模式说）。
+    /// 「WS_PORT 不对」那句（2026-12-06：按模式说）。打包模式不提设置文件（2026-12-07）：端口在「高级设置…」里改。
     static func badPortTitle(_ mode: ServiceMode) -> String {
         switch mode {
         case .repository: return String(localized: ".env 里的 WS_PORT 不对")
-        case .bundled: return String(localized: "Ahoy 设置文件里的网关端口（WS_PORT）不对")
+        case .bundled: return String(localized: "网关端口不对")
         }
+    }
+
+    static func badPortDetail(_ raw: String, _ mode: ServiceMode) -> String {
+        let what = String(localized: "现在是 \(raw)，应该是一个端口号，比如 8092。")
+        switch mode {
+        case .repository: return what
+        case .bundled: return what + String(localized: "在「…」菜单的「高级设置…」里改「网关端口」，保存后再点一次显示配对码。")
+        }
+    }
+
+    /// 打包模式里「网关没对局域网开放」怎么修（2026-12-07）：以前叫人去手改 `~/Library/Application Support/Ahoy/.env`
+    /// 里的 `WS_HOST`——那个设置在「高级设置…」里就有（「网络范围」），保存时网关会自己重启。
+    static var networkRangeFix: String {
+        String(localized: "在「…」菜单的「高级设置…」里把「网络范围」改成「\(NetworkRange.lan.label)」，保存后网关会自动重启，再点一次显示配对码。")
     }
 
     /// Tailscale 为什么出不了 MagicDNS 码。`title` 是一句状态，`fix` 接在

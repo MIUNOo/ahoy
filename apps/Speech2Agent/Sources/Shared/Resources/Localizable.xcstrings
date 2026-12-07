@@ -675,16 +675,6 @@
         }
       }
     },
-    "「%@」范围很大，里面什么都有。手机上的会话能读写这里的所有文件。确定要允许吗？" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "“%@” is very broad and holds everything. Sessions started from your phone could read and write all of it. Allow it anyway?"
-          }
-        }
-      }
-    },
     "%.1f 倍" : {
       "localizations" : {
         "en" : {
@@ -6614,16 +6604,6 @@
         }
       }
     },
-    "范围很大" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Very Broad Folder"
-          }
-        }
-      }
-    },
     "菜单栏里启停网关要用它拼出 scripts/gatewayctl.sh 的绝对路径。填错了按钮会报「起不来」。" : {
       "localizations" : {
         "en" : {
@@ -7068,16 +7048,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "This folder can’t be found any more"
-          }
-        }
-      }
-    },
-    "这个文件夹范围很大，里面什么都有。手机上的会话能读写这里的所有文件。确定要允许吗？" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "This folder is very broad and holds everything. Sessions started from your phone could read and write all of it. Allow it anyway?"
           }
         }
       }
@@ -8692,32 +8662,12 @@
         }
       }
     },
-    "Ahoy 的设置文件（~/Library/Application Support/Ahoy/.env）里写的是 WS_HOST=%@，只让这台 Mac 自己连。改成 WS_HOST=0.0.0.0，再在「更多」里重启网关。" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Ahoy's settings file (~/Library/Application Support/Ahoy/.env) has WS_HOST=%@, which only lets this Mac connect. Change it to WS_HOST=0.0.0.0, then restart the gateway under \"More\"."
-          }
-        }
-      }
-    },
     "Ahoy 的设置里缺了连接密钥。退出 Ahoy 再打开一次（会自动补上），然后在「更多」里重启网关，再点一次显示配对码。" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Ahoy's settings are missing the connection key. Quit Ahoy and open it again (it adds one automatically), then restart the gateway under \"More\" and show the pairing code again."
-          }
-        }
-      }
-    },
-    "Ahoy 设置文件里的网关端口（WS_PORT）不对" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "The gateway port (WS_PORT) in Ahoy's settings file is wrong"
           }
         }
       }
@@ -8748,16 +8698,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Couldn't write Ahoy's settings file: %@"
-          }
-        }
-      }
-    },
-    "把 Ahoy 设置文件（~/Library/Application Support/Ahoy/.env）里的 WS_HOST 改成 0.0.0.0，再在「更多」里重启网关。" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Change WS_HOST in Ahoy's settings file (~/Library/Application Support/Ahoy/.env) to 0.0.0.0, then restart the gateway under \"More\"."
           }
         }
       }
@@ -10418,6 +10358,128 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "That didn't work. Putting everything back…"
+          }
+        }
+      }
+    },
+    "端口 %@ 被别的程序占着（另一份 Ahoy，或这台 Mac 上别的用户开着的 Ahoy），这个服务起不来。关掉占着端口的那一份再试；或者在「…」菜单的「高级设置…」里换一个端口——换了网关的端口，手机要重新扫一次配对码。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Port %@ is in use by another program (another copy of Ahoy, or Ahoy running under another user on this Mac), so this service can't start. Quit whatever is using the port and try again; or pick a different port in \"…\" › Advanced Settings… — if you change the gateway port, the iPhone has to scan the pairing code again."
+          }
+        }
+      }
+    },
+    "Ahoy 现在设成了只让这台 Mac 自己连（网络范围是 %@），手机连不进来。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ahoy is currently set to accept connections from this Mac only (Network Access is %@), so the iPhone can't get in. "
+          }
+        }
+      }
+    },
+    "在「…」菜单的「高级设置…」里改「网关端口」，保存后再点一次显示配对码。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : " Change \"Gateway port\" in \"…\" › Advanced Settings…, save, then click Show Pairing Code again."
+          }
+        }
+      }
+    },
+    "在「…」菜单的「高级设置…」里把「网络范围」改成「%@」，保存后网关会自动重启，再点一次显示配对码。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "In \"…\" › Advanced Settings…, set \"Network Access\" to \"%@\". The gateway restarts by itself when you save; then click Show Pairing Code again."
+          }
+        }
+      }
+    },
+    "网关端口不对" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The gateway port isn't valid"
+          }
+        }
+      }
+    },
+    "远程服务：正在启动…" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Remote service: starting…"
+          }
+        }
+      }
+    },
+    "远程服务：没能启动" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Remote service: couldn't start"
+          }
+        }
+      }
+    },
+    "要允许「%@」吗？" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Allow \"%@\"?"
+          }
+        }
+      }
+    },
+    "允许后，手机上的会话能读写这个文件夹里的所有文件，包括里面的子文件夹。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Once allowed, sessions started from your phone can read and write every file in this folder, including its subfolders. "
+          }
+        }
+      }
+    },
+    "多问这一句，是因为它在桌面、文稿、下载这类常放私人文件的地方，或者它本身范围很大。确认里面只有你愿意交给 AI 的东西，再点「仍然允许」。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ahoy asks first because the folder is inside Desktop, Documents, Downloads or a similar place where personal files tend to live, or because it is very broad itself. Make sure it only holds things you're happy to hand to the AI, then click Allow Anyway."
+          }
+        }
+      }
+    },
+    "这个之后还有 %lld 个文件夹等你确认。" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld more folder is waiting for your answer after this one."
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld more folders are waiting for your answer after this one."
+                }
+              }
+            }
           }
         }
       }

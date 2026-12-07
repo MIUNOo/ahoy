@@ -205,7 +205,7 @@ struct ConsoleView: View {
             // 远程连接（2026-10-30）：状态两行 + 启停 + 改中转地址。细节只在这里，首页不放。
             Section("远程连接") {
                 let remote = model.irohRemote ?? .absent
-                Text(remote.statusLine)
+                Text(remote.statusLine(mode: model.serviceHome.mode, busy: model.irohBusy, failed: model.irohProblem != nil))
                 Text(remote.relayLine(configured: model.irohRelayConfigured))
                 Button("中转地址…") { showRemote = true }
                 switch remote {
@@ -277,7 +277,7 @@ struct ConsoleView: View {
             }
             addressRow
             if let pairing {
-                PairingCard(phase: pairing, qrSide: 240, onDismiss: { hidePairing(.dismissed) })
+                PairingCard(phase: pairing, qrSide: 240, mode: model.serviceHome.mode, onDismiss: { hidePairing(.dismissed) })
                     .padding(Theme.Space.xl)
                     .background(.background, in: RoundedRectangle(cornerRadius: Theme.Radius.medium, style: .continuous))
             } else {

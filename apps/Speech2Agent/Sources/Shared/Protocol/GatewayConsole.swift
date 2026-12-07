@@ -616,10 +616,18 @@ struct GatewayConsole: Equatable {
 
     /// 等太久了还没连回来。**不把 run 改成 stopped**：网关可能好好地跑着，
     /// 连不上的原因在别处（地址改了、token 不对）。只说清楚"没连回来"。
-    mutating func gaveUpWaiting() {
+    ///
+    /// `serviceDetail`（2026-12-07）：控制器查出了具体原因（打包模式：网关的端口被别的进程占着，自己这份没在跑）
+    /// 就说它，不说「检查设置页的地址和 token」——那时地址和 token 都没错。
+    mutating func gaveUpWaiting(serviceDetail: ServiceDetail? = nil) {
         guard case .waitingForReconnect(let action) = phase else { return }
         phase = .idle
-        failure = ConsoleProblem(text: action.gaveUpText, diagnostic: nil, log: .gateway)
+        if let serviceDetail {
+            failure = ConsoleProblem(text: serviceDetail.userText, diagnostic: action.gaveUpText,
+                                     log: serviceDetail.log ?? .gateway)
+        } else {
+            failure = ConsoleProblem(text: action.gaveUpText, diagnostic: nil, log: .gateway)
+        }
     }
 
     var isIdle: Bool { phase == .idle }

@@ -140,6 +140,22 @@ enum IrohRemote: Equatable, Sendable {
         }
     }
 
+    /// 同一行，按模式说（2026-12-07）。仓库模式和上面一字不差。打包模式里远程服务一直带在 App 包里，没有「没装」
+    /// 这回事：没有状态文件（`.absent`）只说明它还没跑起来过，所以按服务此刻的状态说——
+    /// `busy`（App 正在启动 / 重启它）→ 正在启动；`failed`（上一次启动没成，`AppModel.irohProblem`）→ 没能启动；
+    /// 其余 → 没在跑。
+    func statusLine(mode: ServiceMode, busy: Bool = false, failed: Bool = false) -> String {
+        guard mode == .bundled else { return statusLine }
+        switch self {
+        case .starting, .online:
+            return statusLine
+        case .absent, .down:
+            if busy { return String(localized: "远程服务：正在启动…") }
+            if failed { return String(localized: "远程服务：没能启动") }
+            return String(localized: "远程服务：没在跑")
+        }
+    }
+
     /// 「…」菜单里中继那一行。
     func relayLine(configured: String) -> String {
         if case .online(_, let home) = self { return String(localized: "中继：\(RelayAddress.host(of: home))") }
@@ -149,10 +165,12 @@ enum IrohRemote: Equatable, Sendable {
 
     /// 配对卡片上那一行（**只有一行**，用户定的，2026-10-30）。`tailnet`：码里的地址是
     /// Tailscale 的名字（不是局域网码）。
-    func pairingSummary(tailnet: Bool) -> PairingSummary {
+    /// `mode`（2026-12-07）：打包模式不说「没装」（它一直带着），说「没在跑」。
+    func pairingSummary(tailnet: Bool, mode: ServiceMode = .repository) -> PairingSummary {
         if isOnline { return PairingSummary(text: String(localized: "同一 Wi-Fi 和在外面都能连"), ok: true) }
         let why: String
         switch self {
+        case .absent where mode == .bundled: why = String(localized: "远程服务没在跑")
         case .absent: why = String(localized: "远程服务没装")
         case .starting: why = String(localized: "远程服务正在上线")
         case .online, .down: why = String(localized: "远程服务没在跑")

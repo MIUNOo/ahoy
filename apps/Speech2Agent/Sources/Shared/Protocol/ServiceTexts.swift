@@ -94,13 +94,16 @@ extension ServiceDetail {
             return String(localized: "这台 Mac 上已经有一套之前装的 Ahoy 服务在运行（\(label)）。Ahoy 不会和它抢；先停掉那一套再试。")
         case .notConfigured:
             return String(localized: "Ahoy 的后台服务还没设置好（发现了之前的安装，或者需要的端口被占用了），暂时不能启动。")
+        case .portTaken(let port):
+            // 网关的端口写在配对码里，Ahoy 不会自己换（任务服务的端口会自己换，`TaskPortRepair`）。
+            return String(localized: "端口 \(String(port)) 被别的程序占着（另一份 Ahoy，或这台 Mac 上别的用户开着的 Ahoy），这个服务起不来。关掉占着端口的那一份再试；或者在「…」菜单的「高级设置…」里换一个端口——换了网关的端口，手机要重新扫一次配对码。")
         }
     }
 
     /// 「打开日志」打开哪份：位置 / 登录项 / 别的安装这些和日志无关，开文件夹。
     var log: ConsoleProblem.Log? {
         switch self {
-        case .requiresApproval, .wrongCopy, .translocated, .notInApplications, .foreignOwner, .notConfigured: return .folder
+        case .requiresApproval, .wrongCopy, .translocated, .notInApplications, .foreignOwner, .notConfigured, .portTaken: return .folder
         case .notRegistered: return nil
         }
     }

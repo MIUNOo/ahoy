@@ -617,11 +617,31 @@ final class ServiceTextsTests: XCTestCase {
         let loopback = PairingReadiness.evaluate(tailscale: .notInstalled, env: ["WS_AUTH_TOKEN": "t", "WS_HOST": "127.0.0.1"],
                                                  appToken: "t", mode: .bundled)
         guard case .blocked(_, let loopDetail) = loopback else { return XCTFail() }
-        XCTAssertTrue(loopDetail.contains("Application Support/Ahoy"))
+        // 2026-12-07：不再叫人去手改设置文件，指到「高级设置…」里的「网络范围」。
+        XCTAssertTrue(loopDetail.contains("高级设置"))
+        XCTAssertFalse(loopDetail.contains("Application Support/Ahoy"))
         XCTAssertFalse(loopDetail.contains("仓库"))
 
         XCTAssertEqual(PairingReadiness.badPortTitle(.repository), String(localized: ".env 里的 WS_PORT 不对"))
         XCTAssertFalse(PairingReadiness.badPortTitle(.bundled).contains(".env"))
+        // 2026-12-07：打包模式不叫人去改设置文件，指到「高级设置…」。仓库模式的话一字不差。
+        XCTAssertFalse(PairingReadiness.badPortTitle(.bundled).contains("设置文件"))
+        XCTAssertEqual(PairingReadiness.badPortDetail("abc", .repository), "现在是 abc，应该是一个端口号，比如 8092。")
+        XCTAssertTrue(PairingReadiness.badPortDetail("abc", .bundled).contains("高级设置"))
+        XCTAssertTrue(PairingReadiness.networkRangeFix.contains("高级设置") && PairingReadiness.networkRangeFix.contains(NetworkRange.lan.label))
+        for bind in ["127.0.0.1", "192.168.9.9"] {
+            let env = ["WS_AUTH_TOKEN": "t", "WS_HOST": bind]
+            let lan = LANProbe(localHostName: "mac", primaryInterface: "en0", interfaces: [NetworkInterfaceAddress(name: "en0", ipv4: "192.168.1.5", isUp: true)])
+            guard case .blocked(_, let detail) = PairingReadiness.evaluate(tailscale: .notInstalled, lan: lan, env: env, appToken: "t", mode: .bundled) else {
+                return XCTFail("WS_HOST=\(bind) 应该出不了码")
+            }
+            XCTAssertTrue(detail.contains("高级设置") && detail.contains("网络范围"), detail)
+            XCTAssertFalse(detail.contains(".env") || detail.contains("Application Support") || detail.contains("WS_HOST"), detail)
+            guard case .blocked(_, let repo) = PairingReadiness.evaluate(tailscale: .notInstalled, lan: lan, env: env, appToken: "t", mode: .repository) else {
+                return XCTFail("仓库模式 WS_HOST=\(bind) 应该出不了码")
+            }
+            XCTAssertTrue(repo.contains(".env") && repo.contains("WS_HOST"), repo)
+        }
         XCTAssertEqual(PairingReadiness.address(tailscale: .notInstalled, env: ["WS_PORT": "x"], mode: .bundled),
                        .unavailable(PairingReadiness.badPortTitle(.bundled)))
 

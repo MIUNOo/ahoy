@@ -298,6 +298,13 @@ final class AppModel: ObservableObject {
     /// 检查跑着的时候又来了一次（比如网关刚报了版本）：跑完再来一遍，别把那次丢了。
     private var versionCheckAgain = false
     private var bundledPrepareRunning = false
+    /// 任务服务的端口被别人占了没有、这次启动换过端口没有（`TaskPortRepair`，打包模式）。
+    private var taskPortTracker = TaskPortRepair.Tracker()
+    private var taskPortCheckRunning = false
+    private var taskPortLastCheck: Date?
+    private var taskPortRecheck: Task<Void, Never>?
+    /// 上一次记进日志的结论（同一个结论不重复记）。
+    private var taskPortLastStep = TaskPortRepair.Step.none
     #endif
 
     /// 断线横幅该不该改口。只有我自己按出来的那次断线才有值（见
@@ -1032,7 +1039,11 @@ final class AppModel: ObservableObject {
         // 只证明握手成功过一次，网关崩了之后它要滞后十几秒才翻脸。只看
         // `gatewayctl.sh status ws` 的退出码，不碰它打印的中文。
         await queryGatewayStatus(reason: "刷新")
-        taskServerProbe = await TaskServerHealth.check(baseURL: taskServerURL())
+        taskServerProbe = await probeTaskServer()
+        // 打包模式：顺带看一眼任务端口是不是被别人占了（几秒内看过就不再看；仓库模式第一行就返回）。
+        if serviceHome.mode == .bundled {
+            Task { @MainActor [weak self] in await self?.checkTaskPort(reason: "刷新") }
+        }
         // 打包模式：任务服务等着更新、任务刚做完了，现在换新（§6.3；仓库模式 `pendingTaskServerUpdate` 恒为 nil）。
         if pendingTaskServerUpdate != nil, TaskServerRestart.confirmation(for: taskServerProbe) == nil {
             Task { @MainActor [weak self] in await self?.checkServiceVersions(reason: "任务做完了") }
@@ -1232,9 +1243,13 @@ final class AppModel: ObservableObject {
         return ConsoleAPI(
             baseURL: taskServerURL(), tokenFile: { home.consoleTokenFile() }, mode: home.mode,
             // 只在任务服务不认口令时才问一次（`ConsoleRejection`）：只读的状态查询，不启停任何东西。
-            ownServiceRunning: {
+            ownServiceRunning: { [weak self] in
                 let outcome = await home.perform(.status, .taskServer)
                 if outcome.exitCode == ConsoleProblem.scriptNotRunExitCode { return nil }
+                if outcome.exitCode != 0 {
+                    // 被拒、自己这份又没在跑：多半是端口被别人占了。打包模式会自己换端口（`TaskPortRepair`）。
+                    Task { @MainActor [weak self] in await self?.checkTaskPort(reason: "本机管理接口被拒", force: true) }
+                }
                 return outcome.exitCode == 0
             }
         )
@@ -1370,8 +1385,17 @@ final class AppModel: ObservableObject {
             // 一次**正常**的退避等待中间误报「没连回来」。
             try? await Task.sleep(nanoseconds: 30_000_000_000)
             guard let self, !Task.isCancelled else { return }
-            self.console.gaveUpWaiting()
-            AppLog.warn("网关启停后 30 秒没能重连上")
+            // 打包模式：先看是不是网关的端口被别人占着（自己这份起不来，连上的是别人的网关）。是的话照实说，
+            // 别叫人去「检查设置页的地址和 token」。**不自动换**：这个端口在配对码里。
+            var portTaken: Int?
+            #if os(macOS)
+            if let home = self.serviceHome as? BundledServiceHome {
+                portTaken = await home.portConflict(.gateway)
+                guard !Task.isCancelled else { return }
+            }
+            #endif
+            self.console.gaveUpWaiting(serviceDetail: portTaken.map { .portTaken($0) })
+            AppLog.warn("网关启停后 30 秒没能重连上" + (portTaken.map { "：端口 \($0) 被别的进程占着，自己这份网关没在跑" } ?? ""))
             await self.refreshGateway()
         }
     }
@@ -4602,7 +4626,101 @@ extension AppModel {
             if !report.outcomes.isEmpty { await self.refreshGateway() }
             // 首启清单（WP9）：AI 接口、允许的文件夹、搬家记录也跟着看一眼。
             await self.refreshSetupFacts()
+            await self.checkTaskPort(reason: reason, force: true)
             await self.checkServiceVersions(reason: reason)
+        }
+    }
+
+    // ── 任务服务的端口被别人占了（2026-12-07，`TaskPortRepair`）──────────────
+
+    /// `/health`，但不轻信：打包模式里 launchd 说自己这份任务服务没在跑、端口却有人应答时，那个 200 是别人的
+    /// （另一个账号的任务服务……），算「没在跑」——不然界面显示「正常」，实际上每个请求都被它拒。
+    /// 仓库模式 `taskPortTracker.foreign` 恒为 false。
+    private func probeTaskServer() async -> TaskServerProbe {
+        let probe = await TaskServerHealth.check(baseURL: taskServerURL())
+        return taskPortTracker.foreign && probe.reachable ? .unreachable : probe
+    }
+
+    /// 看一眼任务端口上是不是别人；连着两次（隔几秒）都是，就自动换一个端口（每次启动 App 最多一次）。
+    /// 启动检查完、控制台刷新时（5 秒内看过就跳过）、本机管理接口被拒时调。**只在打包模式做事。**
+    func checkTaskPort(reason: String, force: Bool = false) async {
+        guard let home = serviceHome as? BundledServiceHome, !taskPortCheckRunning else { return }
+        let now = Date()
+        if !force, let last = taskPortLastCheck, now.timeIntervalSince(last) < 5 { return }
+        taskPortCheckRunning = true
+        taskPortLastCheck = now
+        defer { taskPortCheckRunning = false }
+
+        var busy = taskServerRestarting || bundledPrepareRunning
+        if case .running? = migrationRun { busy = true }
+        let observation = await home.taskPortObservation(busy: busy)
+        let step = taskPortTracker.observe(observation, now: Date())
+        if taskPortTracker.foreign, taskServerProbe?.reachable == true { taskServerProbe = .unreachable }
+        let changed = step != taskPortLastStep
+        taskPortLastStep = step
+        switch step {
+        case .none:
+            taskPortRecheck?.cancel()
+            taskPortRecheck = nil
+        case .watch:
+            if changed { AppLog.warn("任务端口（\(reason)）：自己这份任务服务没在跑、端口却被占着，过几秒再确认一次") }
+            // 面板关着时没人来刷新：自己约一次。
+            guard taskPortRecheck == nil else { return }
+            taskPortRecheck = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(TaskPortRepair.Tracker.confirmAfter + 0.5))
+                guard let self, !Task.isCancelled else { return }
+                self.taskPortRecheck = nil
+                await self.checkTaskPort(reason: "再确认", force: true)
+            }
+        case .repair:
+            taskPortTracker.attempted()
+            await repairTaskPort(home: home)
+        case .gaveUp:
+            if changed { AppLog.warn("任务端口（\(reason)）：这次启动已经自动换过一次端口，还是被占着，不再换（在「高级设置…」里手动改）") }
+        }
+    }
+
+    /// 换端口：改配置（只那两行）→ App 自己的地址跟上 → 重启任务服务 → 网关在跑就重启网关（它靠 `TASK_SERVER_URL` 找任务服务）。
+    private func repairTaskPort(home: BundledServiceHome) async {
+        switch await home.repairTaskPort() {
+        case .noFreePort(let current):
+            AppLog.warn("任务端口 \(current) 被别的进程占着，候选端口也全被占了，换不了")
+        case .failed(let why):
+            AppLog.warn("任务端口被占，想换端口但设置文件没写成：\(why)")
+        case .changed(let from, let to, let plan):
+            AppLog.warn(TaskPortRepair.logLine(from: from, to: to, restarts: plan.restarts))
+            invalidateTaskServerURLCache()
+            taskServerRestarting = true
+            let outcome = await home.perform(.restart, .taskServer)
+            // 起来、绑上端口要一两秒（和 `restartTaskServer` 一样）。
+            if outcome.exitCode == 0 { try? await Task.sleep(for: .seconds(2)) }
+            taskServerRestarting = false
+            if outcome.exitCode != 0 {
+                AppLog.warn("任务端口换成 \(to) 之后重启任务服务退出码 \(outcome.exitCode)\(outcome.detail.map { "（\($0)）" } ?? "")")
+            }
+            if plan.restarts.contains(.gateway) {
+                // 控制台正忙（用户刚拨了开关）就等它一下，最多 10 秒。
+                var waited = 0.0
+                while !console.isIdle, waited < 10 {
+                    try? await Task.sleep(for: .milliseconds(500))
+                    waited += 0.5
+                }
+                if console.isIdle {
+                    controlGateway(.restart)
+                } else {
+                    AppLog.warn("任务端口换了，但控制台一直在忙，网关没重启：它还指着旧端口，在「…」菜单里重启一次网关")
+                }
+            }
+            // 换完再看一眼：好了就不再把 `/health` 当成别人的（不然要等下一轮检查，界面多显示几秒「异常」）。
+            let after = taskPortTracker.observe(await home.taskPortObservation(busy: false), now: Date())
+            taskPortLastStep = after
+            if after == .none {
+                AppLog.info("任务端口换成 \(to) 之后，自己这份任务服务在跑了")
+            } else {
+                AppLog.warn("任务端口换成 \(to) 之后，自己这份任务服务还是没起来；这次启动不再自动换")
+            }
+            await refreshGateway()
+            await refreshSetupFacts()
         }
     }
 
@@ -4662,7 +4780,7 @@ extension AppModel {
             reported[.gateway] = .unknown
         }
         // 任务服务：`/health` 的 version / build。
-        let probe = await TaskServerHealth.check(baseURL: taskServerURL())
+        let probe = await probeTaskServer()
         taskServerProbe = probe
         reported[.taskServer] = probe.reachable ? .reports(.init(version: probe.version, build: probe.build)) : .notRunning
         // 远程服务：状态文件里的 service_version / service_build。

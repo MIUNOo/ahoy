@@ -186,6 +186,112 @@ final class PortPlanTests: XCTestCase {
     }
 }
 
+/// 任务服务的端口被别人占了：什么时候算、换到哪、写什么、重启谁、怎么不来回折腾（2026-12-07）。
+final class TaskPortRepairTests: XCTestCase {
+    private func observation(mode: ServiceMode = .bundled, registration: ServiceRegistration = .enabled,
+                             ownRunning: Bool? = false, portBusy: Bool = true, scriptAgentLoaded: Bool = false,
+                             busy: Bool = false) -> TaskPortRepair.Observation {
+        TaskPortRepair.Observation(mode: mode, registration: registration, ownRunning: ownRunning, portBusy: portBusy,
+                                   scriptAgentLoaded: scriptAgentLoaded, busy: busy)
+    }
+
+    func testForeignResponderNeedsEveryCondition() {
+        XCTAssertTrue(observation().foreignResponder)
+        // 仓库模式从不管。
+        XCTAssertFalse(observation(mode: .repository).foreignResponder)
+        // 用户停掉的（注销了）/ 登录项里关了的：不是「被占」。
+        XCTAssertFalse(observation(registration: .notRegistered).foreignResponder)
+        XCTAssertFalse(observation(registration: .requiresApproval).foreignResponder)
+        // 自己这份在跑 / 查不出：不动。
+        XCTAssertFalse(observation(ownRunning: true).foreignResponder)
+        XCTAssertFalse(observation(ownRunning: nil).foreignResponder)
+        // 没在跑但端口空着（别的原因起不来）：换端口没用。
+        XCTAssertFalse(observation(portBusy: false).foreignResponder)
+        // 仓库模式的任务服务加载着：那是「两种模式不抢」的事。
+        XCTAssertFalse(observation(scriptAgentLoaded: true).foreignResponder)
+        // App 自己正在重启它。
+        XCTAssertFalse(observation(busy: true).foreignResponder)
+    }
+
+    func testTrackerRepairsOnlyAfterTwoObservationsApart() {
+        var tracker = TaskPortRepair.Tracker()
+        let t0 = Date(timeIntervalSince1970: 1000)
+        XCTAssertEqual(tracker.observe(observation(), now: t0), .watch)
+        XCTAssertTrue(tracker.foreign)
+        // 3 秒后（面板的轮询）：还不够久。
+        XCTAssertEqual(tracker.observe(observation(), now: t0.addingTimeInterval(3)), .watch)
+        XCTAssertEqual(tracker.observe(observation(), now: t0.addingTimeInterval(TaskPortRepair.Tracker.confirmAfter)), .repair)
+    }
+
+    /// 中间有一次说「没事」（launchd 刚把它拉起来 / 重启的那一瞬间过去了）：从头算。
+    func testTrackerResetsWhenItRecovers() {
+        var tracker = TaskPortRepair.Tracker()
+        let t0 = Date(timeIntervalSince1970: 1000)
+        XCTAssertEqual(tracker.observe(observation(), now: t0), .watch)
+        XCTAssertEqual(tracker.observe(observation(ownRunning: true), now: t0.addingTimeInterval(4)), .none)
+        XCTAssertFalse(tracker.foreign)
+        XCTAssertEqual(tracker.observe(observation(), now: t0.addingTimeInterval(8)), .watch)
+        XCTAssertEqual(tracker.observe(observation(), now: t0.addingTimeInterval(15)), .repair)
+    }
+
+    /// 每次启动 App 最多自动换一次：换过还被占，就不再换（界面照实说）。
+    func testTrackerGivesUpAfterOneAttempt() {
+        var tracker = TaskPortRepair.Tracker()
+        let t0 = Date(timeIntervalSince1970: 1000)
+        _ = tracker.observe(observation(), now: t0)
+        XCTAssertEqual(tracker.observe(observation(), now: t0.addingTimeInterval(10)), .repair)
+        tracker.attempted()
+        XCTAssertEqual(tracker.attempts, 1)
+        // 换完好了：没事。
+        XCTAssertEqual(tracker.observe(observation(ownRunning: true), now: t0.addingTimeInterval(20)), .none)
+        // 又被占：不再换，多久都不换。
+        XCTAssertEqual(tracker.observe(observation(), now: t0.addingTimeInterval(30)), .gaveUp)
+        XCTAssertEqual(tracker.observe(observation(), now: t0.addingTimeInterval(300)), .gaveUp)
+        XCTAssertTrue(tracker.foreign)
+    }
+
+    func testCurrentPort() {
+        XCTAssertEqual(TaskPortRepair.currentPort(config: ["TASK_SERVER_PORT": "18091"]), 18091)
+        XCTAssertEqual(TaskPortRepair.currentPort(config: ["TASK_SERVER_PORT": " 8091 "]), 8091)
+        XCTAssertEqual(TaskPortRepair.currentPort(config: ["TASK_SERVER_URL": "http://127.0.0.1:28091"]), 28091)
+        XCTAssertEqual(TaskPortRepair.currentPort(config: ["TASK_SERVER_PORT": "x", "TASK_SERVER_URL": "http://127.0.0.1:9000"]), 9000)
+        XCTAssertEqual(TaskPortRepair.currentPort(config: [:]), 8091)
+        XCTAssertEqual(TaskPortRepair.currentPort(config: ["TASK_SERVER_PORT": "0"]), 8091)
+    }
+
+    func testNewPortSkipsCurrentBusyAndGatewayPort() {
+        XCTAssertEqual(TaskPortRepair.newPort(current: 8091, config: [:], busy: [8091]), 18091)
+        XCTAssertEqual(TaskPortRepair.newPort(current: 8091, config: [:], busy: [8091, 18091]), 28091)
+        XCTAssertEqual(TaskPortRepair.newPort(current: 18091, config: [:], busy: [18091]), 8091)
+        // 现在这个就算试的时候刚好空了也不选（它刚被占过）。
+        XCTAssertEqual(TaskPortRepair.newPort(current: 8091, config: [:], busy: []), 18091)
+        // 网关（手动）用着的端口不选。
+        XCTAssertEqual(TaskPortRepair.newPort(current: 8091, config: ["WS_PORT": "18091"], busy: []), 28091)
+        XCTAssertNil(TaskPortRepair.newPort(current: 8091, config: [:], busy: [18091, 28091]))
+    }
+
+    /// 只写任务服务那两行，从不碰网关的端口（它在配对码里）；重启任务服务，网关在跑才重启；不用重新配对、不用确认。
+    func testPlanWritesOnlyTaskKeysAndNeverRepairsPhones() {
+        let current = ["TASK_SERVER_PORT": "8091", "TASK_SERVER_URL": "http://127.0.0.1:8091", "WS_PORT": "8092"]
+        let plan = TaskPortRepair.plan(port: 18091, current: current, gatewayRunning: true)
+        XCTAssertEqual(plan.writes, ["TASK_SERVER_PORT": "18091", "TASK_SERVER_URL": "http://127.0.0.1:18091"])
+        XCTAssertEqual(plan.restarts, [.gateway, .taskServer])
+        XCTAssertFalse(plan.repairPhones)
+        XCTAssertNil(plan.needsConfirm)
+        XCTAssertTrue(ConfigChangePlan.pairingKeys.isDisjoint(with: plan.writes.keys))
+        XCTAssertFalse(plan.writes.keys.contains { $0.hasPrefix("WS_") })
+
+        let stopped = TaskPortRepair.plan(port: 18091, current: current, gatewayRunning: false)
+        XCTAssertEqual(stopped.restarts, [.taskServer])
+        XCTAssertFalse(stopped.restarts.contains(.remote))
+    }
+
+    func testLogLineHasPortsAndNoSecrets() {
+        let line = TaskPortRepair.logLine(from: 8091, to: 18091, restarts: [.gateway, .taskServer])
+        XCTAssertTrue(line.contains("8091") && line.contains("18091") && line.contains("ws,task"))
+    }
+}
+
 final class ConfigChangePlanTests: XCTestCase {
     private let all: Set<ServiceID> = [.gateway, .taskServer, .remote]
 

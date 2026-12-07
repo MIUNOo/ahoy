@@ -49,6 +49,131 @@ struct PortPlan: Equatable, Sendable {
     }
 }
 
+/// 任务服务的端口被别人占了：自动换一个（打包模式，2026-12-07）。
+///
+/// 真机上出过：端口只在第一次生成配置时挑（`BundledServiceHome.prepareNow`）。之后另一个进程（快速用户切换下
+/// 另一个 macOS 账号的任务服务）占了 127.0.0.1:8091——自己这份任务服务起不来、被 launchd 一遍遍拉起，App 却照常和
+/// 端口上那一份说话（`/health` 回 200），控制台的每个请求都被它拒掉（`console_only`）。
+///
+/// 任务服务的端口是**内部的**：只有网关（`TASK_SERVER_URL`）和 Mac App 用，不在配对码里，换了不用重新配对。
+/// 所以能自动修：挑一个空着的候选端口，只改 `TASK_SERVER_PORT` / `TASK_SERVER_URL` 两行，重启任务服务和网关。
+/// **网关的端口（`WS_PORT`）在配对码里，从不自动换**——那个只给一句实话（`ServiceDetail.portTaken`，指到「高级设置…」）。
+/// 仓库模式从不做这件事（`.env` 是开发者自己的）。
+///
+/// 这里全是判断（纯函数 + 一个纯值的状态机）；看 launchd、试端口、写配置、重启在 `BundledServiceHome` / `AppModel`。
+enum TaskPortRepair {
+    /// 看一眼得到的事实。
+    struct Observation: Equatable, Sendable {
+        var mode: ServiceMode
+        /// 自己这份任务服务在 SMAppService 那里的注册状态（用户「停止」= 注销，那时什么都不做）。
+        var registration: ServiceRegistration
+        /// launchd 说自己这份在不在跑；nil = 查不出。
+        var ownRunning: Bool?
+        /// 配置里的任务端口此刻有人占着（绑不上）。
+        var portBusy: Bool
+        /// 仓库模式的任务服务（`com.speech2agent.taskserver`）加载着：那是「两种模式不抢」的事（§1.2），不换端口。
+        var scriptAgentLoaded: Bool
+        /// App 自己正在动任务服务（重启、首启注册、搬家）：这时「没在跑」是正常的一瞬间。
+        var busy: Bool
+
+        init(mode: ServiceMode, registration: ServiceRegistration, ownRunning: Bool?, portBusy: Bool,
+             scriptAgentLoaded: Bool = false, busy: Bool = false) {
+            self.mode = mode
+            self.registration = registration
+            self.ownRunning = ownRunning
+            self.portBusy = portBusy
+            self.scriptAgentLoaded = scriptAgentLoaded
+            self.busy = busy
+        }
+
+        /// 端口上是别人：自己这份注册着、launchd 说没在跑，端口却被占着。
+        var foreignResponder: Bool {
+            mode == .bundled && registration == .enabled && ownRunning == false && portBusy
+                && !scriptAgentLoaded && !busy
+        }
+    }
+
+    enum Step: Equatable, Sendable {
+        /// 没事（或者不归这里管）。
+        case none
+        /// 看着像被占了，过几秒再看一次（launchd 正在拉起 / 刚重启的那一瞬间也长这样）。
+        case watch
+        /// 连着两次都是：换端口。
+        case repair
+        /// 这次启动已经换过一次了还是不行：不再换，界面照实说（`ConsoleRejection`）。
+        case gaveUp
+    }
+
+    /// 防来回折腾的状态机（纯值，`AppModel` 里放一份）：隔 `confirmAfter` 秒的两次观察都说「是别人」才换；
+    /// 每次启动 App 最多自动换 `maxAttempts` 次。
+    struct Tracker: Equatable, Sendable {
+        static let confirmAfter: TimeInterval = 6
+        static let maxAttempts = 1
+
+        private(set) var suspectedSince: Date?
+        private(set) var attempts = 0
+
+        /// 端口上此刻是别人（最近一次观察）。界面拿它决定「任务服务」那一行信不信 `/health`。
+        private(set) var foreign = false
+
+        mutating func observe(_ observation: Observation, now: Date) -> Step {
+            foreign = observation.foreignResponder
+            guard foreign else {
+                suspectedSince = nil
+                return .none
+            }
+            guard let since = suspectedSince else {
+                suspectedSince = now
+                return attempts >= Self.maxAttempts ? .gaveUp : .watch
+            }
+            if attempts >= Self.maxAttempts { return .gaveUp }
+            return now.timeIntervalSince(since) >= Self.confirmAfter ? .repair : .watch
+        }
+
+        /// 真的动手换了一次（不管成没成）。
+        mutating func attempted() {
+            attempts += 1
+            suspectedSince = nil
+        }
+    }
+
+    /// 要读的键。
+    static let keys: Set<String> = ["TASK_SERVER_PORT", "TASK_SERVER_URL", "WS_PORT"]
+
+    /// 配置里的任务端口：`TASK_SERVER_PORT`，没有 / 不合法就看 `TASK_SERVER_URL`，再没有就是默认的 8091。
+    static func currentPort(config: [String: String]) -> Int {
+        if let raw = config["TASK_SERVER_PORT"]?.trimmingCharacters(in: .whitespaces), let port = Int(raw),
+           (1...65535).contains(port) { return port }
+        if let url = config["TASK_SERVER_URL"], let port = URLComponents(string: url)?.port { return port }
+        return PortPlan.standard.task
+    }
+
+    /// 换到哪个：第一个没被占、不是现在这个、也不是网关端口的候选。nil = 候选全被占了。
+    static func newPort(current: Int, config: [String: String], busy: Set<Int>) -> Int? {
+        let ws = config["WS_PORT"].flatMap { Int($0.trimmingCharacters(in: .whitespaces)) }
+        return PortPlan.taskCandidates.first { $0 != current && $0 != ws && !busy.contains($0) }
+    }
+
+    /// 要写的两行（任务服务读 `TASK_SERVER_PORT`，网关读 `TASK_SERVER_URL`）。**不碰 `WS_*`。**
+    static func changes(port: Int) -> [String: String] {
+        ["TASK_SERVER_PORT": String(port), "TASK_SERVER_URL": PortPlan(ws: 0, task: port).taskServerURL]
+    }
+
+    /// 写什么、重启谁：走 `ConfigChangePlan`（键 → 服务的那张表）。任务服务一定重启（它正被 launchd 反复拉起，
+    /// 让它马上读新端口）；网关在跑才重启。不用确认：自己这份任务服务没在跑，手上没有会被打断的活。
+    static func plan(port: Int, current: [String: String], gatewayRunning: Bool) -> ConfigChangePlan {
+        var running: Set<ServiceID> = [.taskServer]
+        if gatewayRunning { running.insert(.gateway) }
+        return ConfigChangePlan.plan(changes: changes(port: port), current: current, running: running, taskProbe: nil)
+    }
+
+    /// 进日志的那一行（端口号不是秘密）。
+    static func logLine(from: Int, to: Int, restarts: [ServiceID]) -> String {
+        "任务服务的端口 \(from) 被别的进程占着（自己这份起不来），自动换成 \(to)；重启 "
+            + restarts.map(\.rawValue).joined(separator: ",") + "。配对码不受影响（网关端口没动）"
+    }
+}
+
 /// 打包模式首启生成的 `.env`（§3.1 那张表）。**只写这些键**；火山、Bark、SIP/ARI 的键不写（代码默认 = 关），
 /// `ALLOWED_DIRS` 不写（文件夹在控制台里管）。
 enum ServiceConfigSchema {

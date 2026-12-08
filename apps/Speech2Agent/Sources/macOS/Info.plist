@@ -45,5 +45,17 @@
 	</dict>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>你跟 agent 说话时，Ahoy 需要用麦克风录音。语音会在这台设备上，或在你自己的 Mac 上转成文字。</string>
+	<key>SUAllowsAutomaticUpdates</key>
+	<false/>
+	<key>SUAutomaticallyUpdate</key>
+	<false/>
+	<key>SUEnableAutomaticChecks</key>
+	<true/>
+	<key>SUFeedURL</key>
+	<string>$(AHOY_UPDATE_FEED_URL)</string>
+	<key>SUPublicEDKey</key>
+	<string>$(AHOY_UPDATE_PUBLIC_KEY)</string>
+	<key>SUScheduledCheckInterval</key>
+	<integer>86400</integer>
 </dict>
 </plist>

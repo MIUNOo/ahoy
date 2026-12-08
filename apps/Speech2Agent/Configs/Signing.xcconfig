@@ -1,9 +1,10 @@
-// 进仓库。三件事：
+// 进仓库。四件事：
 // 1. 给 iPhone App 的 bundle id 一个默认值。bundle id 在所有 Apple 开发团队之间唯一，
 //    默认这个注册在维护者名下；别人自己编真机版时，在 Local.xcconfig 里写一行
 //    AHOY_IOS_BUNDLE_ID = com.yourname.ahoy.ios 盖掉它，不用改 project.yml。
 // 2. 真推送开关和中继地址的默认值（关、空），见下面。
-// 3. 可选地引入本机的 Local.xcconfig（不进仓库）。必须放在默认值后面，后写的才盖得住。
+// 3. Mac App 自动更新的地址和公钥的默认值（空），见下面。
+// 4. 可选地引入本机的 Local.xcconfig（不进仓库）。必须放在默认值后面，后写的才盖得住。
 //    `#include?` 带问号 = 文件不存在就当没这行，新 clone 下来照样能编模拟器。
 AHOY_IOS_BUNDLE_ID = io.github.miunoo.ahoy
 
@@ -16,4 +17,13 @@ AHOY_PUSH = NO
 // 中继地址，进 Info.plist 的 AhoyPushRelayURL。xcconfig 里 `//` 是注释开头，写地址要拆成
 // https:/$()/relay.example.com（`$()` 展开成空）。空 = 没有中继，推送不登记。
 AHOY_PUSH_RELAY_URL =
+
+// Mac App 的自动更新（Sparkle，2026-12-07）：默认都是空 = 这个包不查更新、菜单里没有「检查更新…」
+// （规则见 Sources/Shared/Protocol/UpdaterGate.swift）。自己编的包就该是空的：它和官方包同一个 bundle id，
+// 指到官方的更新地址会被「更新」成官方包。官方包出包时由 scripts/release-mac.sh 的
+// --update-feed / --update-key 给（也可以写在 Local.xcconfig 里）。
+// 地址进 Info.plist 的 SUFeedURL，写法同上：https:/$()/github.com/<owner>/<repo>/releases/latest/download/appcast.xml
+// 公钥进 SUPublicEDKey：Sparkle 的 generate_keys 打印的那串 base64（是公钥，不是秘密；私钥留在钥匙串里）。
+AHOY_UPDATE_FEED_URL =
+AHOY_UPDATE_PUBLIC_KEY =
 #include? "Local.xcconfig"

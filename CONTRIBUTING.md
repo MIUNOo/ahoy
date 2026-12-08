@@ -60,6 +60,32 @@ App 部分要 Xcode 26 或更新。改了 `apps/Speech2Agent/project.yml`、或�
 - 对外显示的产品名是 Ahoy；目录名、Python 包名、`speech2agent://`、`com.speech2agent.*`、
   钥匙串条目名、环境变量名这些内部标识符保持原样，不要改。
 
+### 发布 Mac 版（维护者）
+
+下载版的 Ahoy.app 用 [Sparkle](https://sparkle-project.org) 自动更新。自己编的包不带更新地址和公钥，从不检查更新。
+
+1. **只做一次：生成更新签名用的 EdDSA 密钥。** 私钥存进登录钥匙串，命令只打印公钥：
+
+   ```bash
+   xcodebuild -resolvePackageDependencies -project apps/Speech2Agent/Speech2Agent.xcodeproj \
+     -scheme Speech2Agent -derivedDataPath build/sparkle-tools
+   build/sparkle-tools/SourcePackages/artifacts/sparkle/Sparkle/bin/generate_keys
+   ```
+
+   私钥另存一份离线备份（`generate_keys -x <文件>`），不要放进仓库或 CI。
+2. 改版本号（`scripts/bump-version.sh`）并提交。构建号默认是提交数，Sparkle 只比构建号，所以每次发布都要比上一次大。
+3. 出包（签名、公证、DMG、appcast）：
+
+   ```bash
+   bash ./scripts/release-mac.sh --sign "Developer ID Application: …" --notarize <钥匙串档案名> --dmg --appcast \
+     --update-feed https://github.com/<owner>/<repo>/releases/latest/download/appcast.xml \
+     --update-key <第 1 步打印的公钥>
+   ```
+
+   更新地址和公钥也可以写在不进仓库的 `Configs/Local.xcconfig` 里（`AHOY_UPDATE_FEED_URL`、`AHOY_UPDATE_PUBLIC_KEY`）。
+4. 建 GitHub Release `v<版本>`（不是草稿、不是预发布），先传 `Ahoy-<版本>.dmg`，再传 `appcast.xml`。
+   两个文件都在 `build/mac-release/<版本>-<构建号>/` 里。
+
 ### 安全问题
 
 发现安全漏洞（比如能绕过 `WS_AUTH_TOKEN` 派活）请不要公开提 Issue，通过 GitHub 私下报告：
@@ -134,6 +160,40 @@ change.
   original names and should not be renamed: directory and Python package names,
   `speech2agent://`, `com.speech2agent.*`, Keychain item names and environment
   variable names.
+
+### Releasing the Mac app (maintainers)
+
+The downloadable Ahoy.app updates itself with [Sparkle](https://sparkle-project.org).
+Builds you make yourself carry no feed URL or public key, so they never check
+for updates.
+
+1. **Once: create the EdDSA key that signs updates.** The private key goes into
+   your login keychain. The command prints only the public key:
+
+   ```bash
+   xcodebuild -resolvePackageDependencies -project apps/Speech2Agent/Speech2Agent.xcodeproj \
+     -scheme Speech2Agent -derivedDataPath build/sparkle-tools
+   build/sparkle-tools/SourcePackages/artifacts/sparkle/Sparkle/bin/generate_keys
+   ```
+
+   Keep an offline backup of the private key (`generate_keys -x <file>`). Never
+   put it in the repository or in CI.
+2. Bump the version (`scripts/bump-version.sh`) and commit. The build number
+   defaults to the commit count. Sparkle compares build numbers only, so each
+   release must have a higher one than the last.
+3. Build, sign, notarize, and create the DMG and the appcast:
+
+   ```bash
+   bash ./scripts/release-mac.sh --sign "Developer ID Application: …" --notarize <keychain profile> --dmg --appcast \
+     --update-feed https://github.com/<owner>/<repo>/releases/latest/download/appcast.xml \
+     --update-key <public key from step 1>
+   ```
+
+   You can also set the feed URL and public key in the untracked
+   `Configs/Local.xcconfig` (`AHOY_UPDATE_FEED_URL`, `AHOY_UPDATE_PUBLIC_KEY`).
+4. Create the GitHub release `v<version>` (not a draft, not a pre-release).
+   Upload `Ahoy-<version>.dmg` first, then `appcast.xml`. Both files are in
+   `build/mac-release/<version>-<build>/`.
 
 ### Security issues
 

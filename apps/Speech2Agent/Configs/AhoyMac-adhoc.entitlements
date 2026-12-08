@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  SPDX-License-Identifier: AGPL-3.0-only
+  Mac App **ad-hoc** 签名时的 entitlements（2026-12-07）：Xcode 里编的 Release、`scripts/release-mac.sh` 不带
+  真身份出的包。比 AhoyMac.entitlements 多一条 disable-library-validation。
+
+  为什么：ad-hoc 签名没有 Team ID，hardened runtime 的库校验只放行「同一个 Team ID」或 Apple 签的库，
+  于是 ad-hoc 的 App 加载 ad-hoc 的 Sparkle.framework 会被 dyld 拒掉（App 一启动就崩）。这一条只是 ad-hoc 的
+  替身；Developer ID 签名用 AhoyMac.entitlements（不带它，库校验照常）。同一个道理见
+  apps/AhoyServices/AhoyServices-adhoc.entitlements。
+
+  audio-input：同 AhoyMac.entitlements。
+-->
+<plist version="1.0">
+<dict>
+	<key>com.apple.security.device.audio-input</key>
+	<true/>
+	<key>com.apple.security.cs.disable-library-validation</key>
+	<true/>
+</dict>
+</plist>

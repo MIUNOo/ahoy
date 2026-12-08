@@ -30,6 +30,12 @@ packages:
   IrohFFI:
     url: https://github.com/n0-computer/iroh-ffi.git
     exactVersion: 1.2.0
+  # 自动更新（2026-12-07）：Sparkle 2，预编译的 xcframework（MIT）。**只给 Mac target**。钉死版本：
+  # `scripts/release-mac.sh` 按这一版的目录结构给它里面的程序重新签名，升级时那边要跟着核一遍。
+  # 什么时候真的去查更新见 `Sources/Shared/Protocol/UpdaterGate.swift`（Debug 和自己出的包从不查）。
+  Sparkle:
+    url: https://github.com/sparkle-project/Sparkle.git
+    exactVersion: 2.10.1
 
 # 版本号（2026-12-06）：MARKETING_VERSION 在 Configs/Version.xcconfig，工程级挂上，两个 App target 都从这继承。
 # 唯一来源是仓库根的 VERSION（`scripts/bump-version.sh` 改、`scripts/check-version.sh` 查），这里别再写。
@@ -65,6 +71,16 @@ targets:
     # sources；Sources/macOS 目录只装 XcodeGen 生成的 Info.plist。
     sources:
       - path: Sources/Shared
+    dependencies:
+      # 自动更新（`Sources/Shared/Support/AppUpdater.swift`，整个文件包在 `#if os(macOS)` 里）。
+      - package: Sparkle
+        product: Sparkle
+    # 和 iOS target 挂同一份（2026-12-07）：为的是里面 AHOY_UPDATE_* 的默认值（空）和可选的 Local.xcconfig。
+    # 里面的 DEVELOPMENT_TEAM / AHOY_PUSH 对这个 target 不起作用：下面 settings 里写死了 ad-hoc、不带 Team，
+    # target 设置盖得住 xcconfig。
+    configFiles:
+      Debug: Configs/Signing.xcconfig
+      Release: Configs/Signing.xcconfig
     info:
       path: Sources/macOS/Info.plist
       properties:
@@ -95,6 +111,21 @@ targets:
         # 照 iOS target 那条注释的思路照抄一份即可。
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
+        # 自动更新（2026-12-07，Sparkle 2）。SUFeedURL（appcast 地址）和 SUPublicEDKey（验更新包的 EdDSA 公钥）
+        # 来自构建设置，默认都是空（`Configs/Signing.xcconfig`）；空着的包不建更新器、从不联网查更新
+        # （`UpdaterGate`）。官方包出包时由 `scripts/release-mac.sh --update-feed … --update-key …` 给。
+        SUFeedURL: "$(AHOY_UPDATE_FEED_URL)"
+        SUPublicEDKey: "$(AHOY_UPDATE_PUBLIC_KEY)"
+        # 自动查更新默认就开，不走 Sparkle「第二次启动时问一句」那条路：首次引导里已经有麦克风、通知、
+        # 登录项几个系统弹框，再多一个没必要；查更新只是每天向更新地址要一次 appcast，不带任何设备信息
+        # （SUEnableSystemProfiling 没开）。
+        SUEnableAutomaticChecks: true
+        # 一天查一次（秒）。
+        SUScheduledCheckInterval: 86400
+        # 不静默安装：有更新时弹 Sparkle 的窗口，用户点了才装。SUAllowsAutomaticUpdates = NO 把窗口里
+        # 「以后自动下载并安装」那个勾也拿掉——安装会重启 App、接着换掉后台服务，不能在通话中途悄悄发生。
+        SUAutomaticallyUpdate: false
+        SUAllowsAutomaticUpdates: false
         # 回拨的冷启动直达：Bark 通知 / 命令行 `open speech2agent://report?...`
         # 都靠这个 scheme 把 App 叫起来并直达那一条播报（M6）。
         CFBundleURLTypes:
@@ -125,10 +156,13 @@ targets:
       configs:
         # Release（2026-12-06，下载即用的 Ahoy.app）：hardened runtime + entitlements（麦克风）。公证要求
         # hardened runtime，而 hardened runtime 下没有 audio-input 麦克风会静默失效。`scripts/release-mac.sh`
-        # 最后还会用同一个 entitlements 文件重签整个 App。Debug 照旧 ad-hoc、不开 runtime：贡献者和 CI 不受影响。
+        # 最后还会重签整个 App。Debug 照旧 ad-hoc、不开 runtime：贡献者和 CI 不受影响。
+        # 2026-12-07（Sparkle）：这里编出来的 Release 是 ad-hoc 签的，用 AhoyMac-adhoc.entitlements（多一条
+        # disable-library-validation，不然 ad-hoc 的 App 加载不了 ad-hoc 的 Sparkle.framework，一启动就崩）。
+        # 真身份出包时 release-mac.sh 用不带那一条的 AhoyMac.entitlements 重签。
         Release:
           ENABLE_HARDENED_RUNTIME: YES
-          CODE_SIGN_ENTITLEMENTS: Configs/AhoyMac.entitlements
+          CODE_SIGN_ENTITLEMENTS: Configs/AhoyMac-adhoc.entitlements
 
   # ── iOS：本次只保证能编过，真机安装留给用户 ─────────────
   Speech2Agent-iOS:

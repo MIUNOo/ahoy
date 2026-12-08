@@ -16,6 +16,21 @@ final class MacAppDelegate: NSObject, NSApplicationDelegate {
 }
 #endif
 
+#if os(macOS)
+/// 菜单项「检查更新…」。单独成一个 View 是为了让它跟着 `canCheckForUpdates` 刷新
+/// （直接写在 `.commands` 里读不到 ObservableObject 的变化）。
+private struct CheckForUpdatesCommand: View {
+    @ObservedObject var updater: AppUpdater
+
+    var body: some View {
+        if updater.isAvailable {
+            Button("检查更新…") { updater.checkForUpdates() }
+                .disabled(!updater.canCheckForUpdates)
+        }
+    }
+}
+#endif
+
 /// 两个 target 共用同一个入口。平台差异（窗口大小、导航样式）就地用
 /// `#if os(macOS)` 分叉 —— 为此各写一份 App 结构体的话，以后每加一个
 /// 场景修饰符都要记得改两处。
@@ -29,6 +44,8 @@ struct Speech2AgentApp: App {
     /// 主窗口侧栏选中哪一项。菜单栏的「打开控制台」要切它，所以放在 App 级。
     @StateObject private var navigation = MainNavigation()
     @NSApplicationDelegateAdaptor(MacAppDelegate.self) private var appDelegate
+    /// 自动更新（Sparkle）。只有官方出的包才真的有更新器，见 `AppUpdater` / `UpdaterGate`。
+    @StateObject private var updater: AppUpdater
     #else
     /// 启动那一刻建好模型、通知 delegate、PushKit（真推送 2026-12-05，见 `AppRuntime`）。
     @UIApplicationDelegateAdaptor(PhoneAppDelegate.self) private var appDelegate
@@ -53,6 +70,8 @@ struct Speech2AgentApp: App {
         // 顺带记下这是哪一份 App、按哪种模式管服务（只看包里有没有运行时清单和开发者覆盖，不碰配置）。
         AppLog.startSession("macOS", mode: ServiceHomes.mode(override: ServiceHomes.modeOverride()).rawValue)
         if migrated > 0 { AppLog.info("从 \(LegacyDefaultsMigration.legacyDomain) 搬来 \(migrated) 项设置") }
+        // 放在启动那行日志后面建：它会记一句「自动更新：开 / 关」。
+        _updater = StateObject(wrappedValue: AppUpdater.live())
         #else
         AppLog.startSession("iOS")
         #endif
@@ -87,6 +106,12 @@ struct Speech2AgentApp: App {
             root.frame(minWidth: 680, minHeight: 520)
         }
         .defaultSize(width: 860, height: 680)
+        .commands {
+            // 「Ahoy」菜单里紧挨着「关于 Ahoy」。没有更新功能的包（Debug、自己出的包）整项不出现。
+            CommandGroup(after: .appInfo) {
+                CheckForUpdatesCommand(updater: updater)
+            }
+        }
 
         // 菜单栏图标：关了窗口之后这是唯一还看得见的入口，也是「它还在值班」
         // 的唯一凭据。图标跟着开关走——有铃在响时换成带角标的。下拉是精简版

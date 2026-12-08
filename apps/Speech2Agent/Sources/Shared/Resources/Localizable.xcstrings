@@ -4972,6 +4972,16 @@
         }
       }
     },
+    "检查更新…" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Check for Updates…"
+          }
+        }
+      }
+    },
     "检查设置页的地址和 token" : {
       "localizations" : {
         "en" : {

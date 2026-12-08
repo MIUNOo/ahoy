@@ -12,6 +12,27 @@
 #   bash ./scripts/release-mac.sh --sign "…" --notarize <钥匙串档案名> --dmg   # 再出 DMG（也签名、公证、钉票据）
 #   bash ./scripts/release-mac.sh --dmg                 # 只出 DMG（ad-hoc：不签 DMG、不公证，自己机器上试用）
 #   bash ./scripts/release-mac.sh 42 --sign "…" --notarize <档案名> --dmg-only  # 不重编：拿产物目录里现成的 Ahoy.app 只做 DMG 那一步
+#   bash ./scripts/release-mac.sh --sign "…" --notarize <档案名> --dmg --appcast \
+#        --update-feed https://github.com/MIUNOo/ahoy/releases/latest/download/appcast.xml --update-key <公钥>
+#                                                       # 官方包：带自动更新，并出这一版的 appcast.xml
+#
+# 自动更新（Sparkle 2，2026-12-07）：
+# --update-feed <地址> / --update-key <公钥>：写进 Info.plist 的 SUFeedURL / SUPublicEDKey（构建设置
+#   AHOY_UPDATE_FEED_URL / AHOY_UPDATE_PUBLIC_KEY）。也可以用同名的环境变量，或者写在 Configs/Local.xcconfig 里
+#   （命令行 > 环境变量 > xcconfig）。两个都不给 = 这个包不查更新、菜单里没有「检查更新…」（自己出的包就该这样，
+#   规则见 Sources/Shared/Protocol/UpdaterGate.swift）；只给一个会被拒绝。
+#   公钥是 Sparkle 的 generate_keys 打印的那串 base64，不是秘密。私钥留在登录钥匙串里，这个脚本从不读它、不打印它。
+# --appcast：DMG 公证、钉好票据之后，出这一版的 appcast.xml（要同时给 --dmg 和 --notarize）。
+#   让 Sparkle 下载的就是那个 DMG（Sparkle 推荐的分发格式：APFS + lzfse，已签名公证；下载页和更新用同一个文件）。
+#   签名用 Sparkle 自带的 sign_update：它自己从登录钥匙串取私钥（第一次会弹框问能不能访问钥匙串）。
+#   出包前先拿一个小文件试签一次，并用包里的 SUPublicEDKey 验一遍——钥匙串里没有密钥、或者和包里的公钥
+#   不是一对，马上停，不白等公证。appcast 里是：构建号（sparkle:version）、版本号、最低系统版本、
+#   DMG 的地址 / 长度 / EdDSA 签名。做完把 DMG 和 appcast.xml 一起传到 GitHub Release v<版本>。
+# --download-url-base <地址>：DMG 的下载地址 = <地址>/v<版本>/Ahoy-<版本>.dmg。不给时从更新地址推：
+#   https://github.com/<owner>/<repo>/releases/latest/download/appcast.xml → https://github.com/<owner>/<repo>/releases/download
+#   更新地址不是这个形状就必须明给。
+# SPARKLE_BIN（环境变量）：sign_update 所在的目录。默认是这次编 App 时 SwiftPM 解出来的那份
+#   （产物目录/DerivedData/SourcePackages/artifacts/sparkle/Sparkle/bin），和包里的 Sparkle 是同一版。
 #
 # --notarize <档案名>：档案是 `xcrun notarytool store-credentials <档案名>` 存进钥匙串的那个；必须同时给真的 --sign
 #   身份（ad-hoc 签的包公证不了，直接拒绝）。动手之前先试一次档案能不能读（notarytool history），读不了马上停：
@@ -28,6 +49,7 @@
 #   Ahoy.app        拼好、签好的包（公证过的话已钉票据）
 #   Ahoy.zip        ditto 压的（没公证时只为报压缩后多大，别拿去分发；公证过的话里面是钉好票据的包）
 #   Ahoy-<版本>.dmg  给了 --dmg 才有
+#   appcast.xml     给了 --appcast 才有
 #   DerivedData/、iroh-build/、runtime/   中间产物，留着下次增量编（DerivedData 里编出来的 Ahoy.app 拼完就删，见第 4 步）
 #   *.log
 #
@@ -36,6 +58,7 @@
 #   Contents/Helpers/Ahoy Services                       启动器：进程里嵌 CPython，跑网关 / 任务服务
 #   Contents/Helpers/speech2agent-iroh                   iroh 桥（apps/IrohBridge）
 #   Contents/Frameworks/libpython3.12.dylib              启动器经 rpath 链接
+#   Contents/Frameworks/Sparkle.framework                自动更新（xcodebuild 嵌进来的；XPC 服务删掉，见第 4 步）
 #   Contents/Resources/ahoy-runtime/ahoy-runtime.json    运行时清单（App 靠它判定「打包模式」，ServiceModeChoice）
 #   Contents/Resources/ahoy-runtime/python/lib/…         标准库 + site-packages（含 .so）
 #   Contents/Library/LaunchAgents/com.speech2agent.app.{wsgateway,taskserver,irohbridge}.plist
@@ -43,7 +66,9 @@
 # 签名：默认 ad-hoc（-，不要任何 Apple 账号），此时不带时间戳，启动器多带 disable-library-validation
 # （ad-hoc 没有 Team ID，库校验过不去；见 apps/AhoyServices/AhoyServices-adhoc.entitlements）。
 # 给了真身份就带 --timestamp，启动器的 entitlements 是空的。每个可执行文件的 entitlements 都是仓库里的文件：
-#   App                apps/Speech2Agent/Configs/AhoyMac.entitlements（麦克风）
+#   App                apps/Speech2Agent/Configs/AhoyMac.entitlements（麦克风）/ AhoyMac-adhoc.entitlements
+#                      （ad-hoc 时多一条 disable-library-validation：不然加载不了 ad-hoc 的 Sparkle.framework）
+#   Sparkle            Autoupdate、Updater.app、框架本身：不带 entitlements（照 Sparkle 文档的顺序和写法）
 #   Ahoy Services      apps/AhoyServices/AhoyServices.entitlements（空）/ AhoyServices-adhoc.entitlements
 #   speech2agent-iroh  apps/IrohBridge/speech2agent-iroh.entitlements（空）
 # 身份字符串里有 Team ID，脚本不打印它。
@@ -59,6 +84,7 @@ CONFIGURATION="Release"
 IROH_DIR="$REPO_ROOT/apps/IrohBridge"
 AGENTS_SRC="$APP_DIR/Configs/LaunchAgents"
 APP_ENTITLEMENTS="$APP_DIR/Configs/AhoyMac.entitlements"
+APP_ENTITLEMENTS_ADHOC="$APP_DIR/Configs/AhoyMac-adhoc.entitlements"
 IROH_ENTITLEMENTS="$IROH_DIR/speech2agent-iroh.entitlements"
 
 if [[ -z "${DEVELOPER_DIR:-}" && -d /Applications/Xcode.app/Contents/Developer ]]; then
@@ -77,6 +103,10 @@ SIGN_ID="-"
 NOTARY_PROFILE=""
 MAKE_DMG=0
 DMG_ONLY=0
+MAKE_APPCAST=0
+UPDATE_FEED="${AHOY_UPDATE_FEED_URL:-}"
+UPDATE_KEY="${AHOY_UPDATE_PUBLIC_KEY:-}"
+DOWNLOAD_BASE=""
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --dry-run) DRY_RUN=1 ;;
@@ -85,6 +115,10 @@ while [[ $# -gt 0 ]]; do
         --notarize) NOTARY_PROFILE="${2:?--notarize 后面要跟钥匙串档案名（xcrun notarytool store-credentials 存的那个）}"; shift ;;
         --dmg) MAKE_DMG=1 ;;
         --dmg-only) MAKE_DMG=1; DMG_ONLY=1 ;;
+        --appcast) MAKE_APPCAST=1 ;;
+        --update-feed) UPDATE_FEED="${2:?--update-feed 后面要跟 appcast 的地址（https://…/appcast.xml）}"; shift ;;
+        --update-key) UPDATE_KEY="${2:?--update-key 后面要跟 EdDSA 公钥（Sparkle 的 generate_keys 打印的那串）}"; shift ;;
+        --download-url-base) DOWNLOAD_BASE="${2:?--download-url-base 后面要跟地址（DMG 在 <地址>/v<版本>/ 下）}"; shift ;;
         -h|--help) usage; exit 0 ;;
         -*) echo "不认识的参数：$1" >&2; usage >&2; exit 2 ;;
         *)
@@ -107,16 +141,48 @@ if [[ "$NOTARY_PROFILE" == -* ]]; then
     exit 2
 fi
 
+# ── 自动更新的参数，能在动手前查的先查。
+if [[ -n "$UPDATE_FEED" && -z "$UPDATE_KEY" || -z "$UPDATE_FEED" && -n "$UPDATE_KEY" ]]; then
+    echo "更新地址（--update-feed）和公钥（--update-key）要么都给、要么都不给：只有一样的包查不了更新。" >&2
+    exit 2
+fi
+if [[ -n "$UPDATE_FEED" && "$UPDATE_FEED" != https://?* ]]; then
+    echo "--update-feed 要是 https 地址，收到的是：$UPDATE_FEED" >&2
+    exit 2
+fi
+if [[ -n "$UPDATE_KEY" ]] && ! [[ "$UPDATE_KEY" =~ ^[A-Za-z0-9+/]{43}=$ ]]; then
+    echo "--update-key 不像 EdDSA 公钥（应该是 44 个字符的 base64，generate_keys 打印的那串）" >&2
+    exit 2
+fi
+if [[ -n "$DOWNLOAD_BASE" && "$DOWNLOAD_BASE" != https://?* ]]; then
+    echo "--download-url-base 要是 https 地址，收到的是：$DOWNLOAD_BASE" >&2
+    exit 2
+fi
+DOWNLOAD_BASE="${DOWNLOAD_BASE%/}"
+if [[ $MAKE_APPCAST -eq 1 && ( $MAKE_DMG -eq 0 || -z "$NOTARY_PROFILE" ) ]]; then
+    echo "--appcast 要同时给 --dmg 和 --notarize：appcast 指向的是公证过、钉好票据的 DMG。" >&2
+    exit 2
+fi
+
 if [[ "$SIGN_ID" == "-" ]]; then
     SIGN_NOTE="ad-hoc（-）"
     TS_FLAG="--timestamp=none"
+    # ad-hoc 没有 Team ID：App 要多带 disable-library-validation 才加载得了 ad-hoc 的 Sparkle.framework
+    APP_ENTITLEMENTS="$APP_ENTITLEMENTS_ADHOC"
 else
     SIGN_NOTE="给定的身份（不打印：里面有 Team ID）"
     TS_FLAG="--timestamp"
 fi
 
 # ── 构建号：默认提交数，单调递增（和 release-ios.sh 一样）。
+# 它就是 CFBundleVersion，自动更新（Sparkle）**只比它**来判断哪个新：发出去的包构建号必须一版比一版大。
+# 提交数只在同一条线性历史上才单调——浅克隆数出来的是错的（直接拒绝）；从别的分支出包、改写过历史之后，
+# 自己看一眼它比上一版大，不然明写一个。
 if [[ -z "$BUILD_NUMBER" ]]; then
+    if [[ "$(git rev-parse --is-shallow-repository)" == true ]]; then
+        echo "这是浅克隆，提交数不是真的，拿它当构建号会比已发布的小（自动更新只比构建号）。先 git fetch --unshallow，或者明写构建号。" >&2
+        exit 2
+    fi
     BUILD_NUMBER="$(git rev-list --count HEAD)"
 fi
 if ! [[ "$BUILD_NUMBER" =~ ^[0-9]+$ ]]; then
@@ -157,6 +223,10 @@ APP="$OUT_DIR/Ahoy.app"
 ZIP="$OUT_DIR/Ahoy.zip"
 DMG="$OUT_DIR/Ahoy-${VERSION}.dmg"
 DMG_STAGE="$OUT_DIR/dmg-staging.noindex"
+APPCAST="$OUT_DIR/appcast.xml"
+SPARKLE_FW_REL="Contents/Frameworks/Sparkle.framework"
+# Sparkle 的工具（sign_update）：默认用这次编 App 时 SwiftPM 解出来的那份，和包里的框架同一版。
+SPARKLE_BIN="${SPARKLE_BIN:-$DERIVED/SourcePackages/artifacts/sparkle/Sparkle/bin}"
 BUILT_APP="$DERIVED/Build/Products/$CONFIGURATION/Ahoy.app"
 MANIFEST_REL="Resources/ahoy-runtime/ahoy-runtime.json"
 
@@ -167,11 +237,22 @@ xcode_cmd=(xcodebuild build
     "ARCHS=arm64" "ONLY_ACTIVE_ARCH=NO"
     "CURRENT_PROJECT_VERSION=$BUILD_NUMBER"
     "CODE_SIGN_IDENTITY=-")
+# 自动更新的地址和公钥：给了才传（命令行的构建设置盖得住 xcconfig）；没给就用 xcconfig 里的（默认空）。
+if [[ -n "$UPDATE_FEED" ]]; then
+    xcode_cmd+=("AHOY_UPDATE_FEED_URL=$UPDATE_FEED" "AHOY_UPDATE_PUBLIC_KEY=$UPDATE_KEY")
+fi
 iroh_cmd=(swift build -c release --arch arm64 --package-path "$IROH_DIR" --scratch-path "$IROH_BUILD")
 runtime_cmd=(bash "$REPO_ROOT/scripts/build-python-bundle.sh" "$RUNTIME_OUT"
     --sign "$SIGN_ID" --version "$VERSION" --build "$BUILD_NUMBER")
 
 print_cmd() { printf '  '; printf '%q ' "$@"; printf '\n'; }
+# download_base_from_feed <更新地址>：GitHub Release 的「latest/download」地址 → 同一个仓库的 releases/download；
+# 不是这个形状就打印空。
+download_base_from_feed() {
+    if [[ "$1" =~ ^(https://github\.com/[^/]+/[^/]+/releases)/latest/download/[^/]+$ ]]; then
+        printf '%s/download\n' "${BASH_REMATCH[1]}"
+    fi
+}
 # 打印签名命令时把身份换成占位（身份里有 Team ID）
 print_sign_cmd() { local a=() x; for x in "$@"; do [[ "$x" == "$SIGN_ID" && "$SIGN_ID" != "-" ]] && x="<identity>"; a+=("$x"); done; print_cmd "${a[@]}"; }
 
@@ -183,6 +264,8 @@ rerun_dmg_cmd() {
     local s="bash ./scripts/release-mac.sh $BUILD_NUMBER --dmg-only"
     [[ "$SIGN_ID" != "-" ]] && s+=' --sign "<同一个签名身份>"'
     [[ -n "$NOTARY_PROFILE" ]] && s+=" --notarize $(printf '%q' "$NOTARY_PROFILE")"
+    [[ $MAKE_APPCAST -eq 1 ]] && s+=" --appcast"
+    [[ $MAKE_APPCAST -eq 1 && -n "$DOWNLOAD_BASE" ]] && s+=" --download-url-base $(printf '%q' "$DOWNLOAD_BASE")"
     printf '%s\n' "$s"
 }
 
@@ -215,36 +298,67 @@ dry_run_dmg() {
     fi
     echo "    报 DMG 的大小和 SHA-256"
 }
+dry_run_appcast() {
+    echo "[dry-run] 11. 出 appcast.xml（让 Sparkle 下载的是上一步那个公证过的 DMG）："
+    echo "    先查：包里的 SUFeedURL / SUPublicEDKey 都有；sign_update 找得到；拿一个小文件试签并用 SUPublicEDKey 验"
+    echo "    （这一查在编完 App 之后马上做：钥匙串里没有密钥、或者和包里的公钥不是一对，就不往下白等公证）"
+    echo "    签 DMG（私钥由 sign_update 自己从登录钥匙串读，脚本不碰也不打印）："
+    print_cmd "$SPARKLE_BIN/sign_update" -p "$DMG"
+    echo "    用包里的 SUPublicEDKey 验这个签名，然后写 ${APPCAST}："
+    echo "      sparkle:version = ${BUILD_NUMBER}，sparkle:shortVersionString = ${VERSION}，sparkle:minimumSystemVersion = 包里的 LSMinimumSystemVersion"
+    echo "      enclosure url = $(dry_run_download_base)/v${VERSION}/$(basename "$DMG")"
+    print_cmd xmllint --noout "$APPCAST"
+    echo "    最后提示：把 $(basename "$DMG") 和 appcast.xml 一起传到 GitHub Release v${VERSION}"
+}
+# dry-run 时还没有编出来的包：下载地址只能从命令行 / 环境变量给的更新地址推。
+dry_run_download_base() {
+    local base="$DOWNLOAD_BASE"
+    [[ -z "$base" && -n "$UPDATE_FEED" ]] && base="$(download_base_from_feed "$UPDATE_FEED")"
+    printf '%s\n' "${base:-<从包里的 SUFeedURL 推，推不出就要 --download-url-base>}"
+}
 
 if [[ $DRY_RUN -eq 1 && $DMG_ONLY -eq 1 ]]; then
     echo
     echo "[dry-run] --dmg-only：跳过第 1–8 步，用现成的 ${APP}（先核对签名；要公证的话它得已经钉了票据）"
     dry_run_dmg
+    [[ $MAKE_APPCAST -eq 1 ]] && dry_run_appcast
     exit 0
 fi
 
 if [[ $DRY_RUN -eq 1 ]]; then
     echo
-    echo "[dry-run] 1. 编 App（Release，arm64，hardened runtime + Configs/AhoyMac.entitlements；先 ad-hoc，第 6 步重签）："
+    echo "[dry-run] 1. 编 App（Release，arm64，hardened runtime；先 ad-hoc，第 6 步重签）："
     print_cmd "${xcode_cmd[@]}"
+    if [[ -n "$UPDATE_FEED" ]]; then
+        echo "    自动更新：开（SUFeedURL = ${UPDATE_FEED}，SUPublicEDKey 已给）"
+    else
+        echo "    自动更新：命令行 / 环境变量没给更新地址和公钥——除非 Local.xcconfig 里写了，这个包不查更新"
+    fi
     echo "[dry-run] 2. 编 iroh 桥（单独的 scratch 目录，不碰 apps/IrohBridge/.build）："
     print_cmd "${iroh_cmd[@]}"
     echo "[dry-run] 3. 编 Python 运行时 + 启动器 Ahoy Services，并签名（${SIGN_NOTE}）、自检："
     print_sign_cmd "${runtime_cmd[@]}"
     echo "[dry-run] 4. 拼装：ditto $BUILT_APP → ${APP}；并入 runtime/Contents（Helpers、Frameworks、Resources/ahoy-runtime）；"
     echo "          iroh 桥 → Contents/Helpers/speech2agent-iroh；$AGENTS_SRC/*.plist → Contents/Library/LaunchAgents/"
-    echo "          拼完删掉 $DERIVED 里编出来的 *.app（同一个 bundle id 不留第二份能启动的；.dSYM 留着）"
+    echo "          删掉 Sparkle.framework 里的 XPCServices（Installer.xpc / Downloader.xpc 只有沙盒 App 才用）"
+    echo "          拼完删掉 $DERIVED 里编出来的 Ahoy.app（同一个 bundle id 不留第二份能启动的；.dSYM 留着）"
     echo "[dry-run] 5. 写运行时清单 Contents/${MANIFEST_REL}（版本、构建号、Python 版本、布局、入口）"
     echo "[dry-run] 6. 由内而外签名（--options runtime ${TS_FLAG}）："
     print_sign_cmd codesign --force --sign "$SIGN_ID" --options runtime "$TS_FLAG" --identifier com.speech2agent.irohbridge \
         --entitlements "$IROH_ENTITLEMENTS" "$APP/Contents/Helpers/speech2agent-iroh"
     echo "    （运行时的 .so / libpython / 启动器在第 3 步已签）"
+    echo "    Sparkle（照它文档的顺序：Autoupdate → Updater.app → 框架；不用 --deep）："
+    print_sign_cmd codesign --force --sign "$SIGN_ID" --options runtime "$TS_FLAG" "$APP/$SPARKLE_FW_REL/Versions/B/Autoupdate"
+    print_sign_cmd codesign --force --sign "$SIGN_ID" --options runtime "$TS_FLAG" "$APP/$SPARKLE_FW_REL/Versions/B/Updater.app"
+    print_sign_cmd codesign --force --sign "$SIGN_ID" --options runtime "$TS_FLAG" "$APP/$SPARKLE_FW_REL"
     print_sign_cmd codesign --force --sign "$SIGN_ID" --options runtime "$TS_FLAG" --entitlements "$APP_ENTITLEMENTS" "$APP"
     echo "[dry-run] 7. 核对：codesign --verify --deep --strict；每个可执行文件的 entitlements；check-version.sh 带清单；"
+    echo "          Info.plist 的版本 / 构建号、自动更新那几个键（地址和公钥成对、不静默安装）；"
     echo "          在包里跑一遍 Ahoy Services selfcheck（hardened runtime 下）、speech2agent-iroh version；包里没被写过"
     echo "[dry-run] 8. 报大小：du、ditto -c -k 压一份 $ZIP"
     [[ -n "$NOTARY_PROFILE" ]] && dry_run_notarize_app
     [[ $MAKE_DMG -eq 1 ]] && dry_run_dmg
+    [[ $MAKE_APPCAST -eq 1 ]] && dry_run_appcast
     exit 0
 fi
 
@@ -391,6 +505,149 @@ dmg_step() {
     echo "  SHA-256  $(shasum -a 256 "$DMG" | cut -d' ' -f1)"
 }
 
+# ── 自动更新的 appcast（可选，--appcast）。EdDSA 私钥在登录钥匙串里，只有 Sparkle 的 sign_update 自己去读；
+# 这个脚本只经手公钥（包里的 SUPublicEDKey）和签名，两样都是公开的。
+plist_value() { /usr/libexec/PlistBuddy -c "Print :$2" "$1/Contents/Info.plist" 2>/dev/null || true; }
+
+sparkle_key_hint() {
+    cat >&2 <<EOF
+Sparkle 的 sign_update 没签成（它说了什么见 $OUT_DIR/sign_update.log）。多半是登录钥匙串里还没有 EdDSA 密钥：
+  跑一次 Sparkle 的 generate_keys（只用跑一次：它把私钥存进登录钥匙串，并打印公钥）：
+    $(printf '%q' "$SPARKLE_BIN/generate_keys")
+  再把它打印的公钥给 AHOY_UPDATE_PUBLIC_KEY（--update-key，或者写进 Configs/Local.xcconfig），重新出包。
+也可能是登录钥匙串被锁了，或者「允许访问钥匙串」那个弹框被拒了：
+  security unlock-keychain ~/Library/Keychains/login.keychain-db
+EOF
+}
+
+# sparkle_sign <文件>：打印它的 EdDSA 签名（base64）。失败返回 1，sign_update 的报错进日志文件。
+sparkle_sign() {
+    local out
+    out="$("$SPARKLE_BIN/sign_update" -p "$1" 2>"$OUT_DIR/sign_update.log")" || return 1
+    out="$(tr -d '[:space:]' <<<"$out")"
+    # Ed25519 签名 64 字节 = 88 个 base64 字符
+    [[ "$out" =~ ^[A-Za-z0-9+/]{86}==$ ]] || { echo "sign_update 的输出不像签名" >>"$OUT_DIR/sign_update.log"; return 1; }
+    printf '%s\n' "$out"
+}
+
+# ed_verify <文件> <公钥> <签名>：验 Ed25519 签名（CryptoKit）——装在用户机器上的 Sparkle 拿包里的公钥做的
+# 就是这件事。0 = 对得上，1 = 对不上，别的 = 没验成（看 ed-verify.log）。
+ed_verify() {
+    local src="$OUT_DIR/ed-verify.swift"
+    cat >"$src" <<'SWIFT'
+import CryptoKit
+import Foundation
+let a = CommandLine.arguments
+guard a.count == 4, let key = Data(base64Encoded: a[2]), let sig = Data(base64Encoded: a[3]),
+      let data = try? Data(contentsOf: URL(fileURLWithPath: a[1]), options: .mappedIfSafe),
+      let pub = try? Curve25519.Signing.PublicKey(rawRepresentation: key) else { exit(2) }
+exit(pub.isValidSignature(sig, for: data) ? 0 : 1)
+SWIFT
+    xcrun swift "$src" "$1" "$2" "$3" 2>"$OUT_DIR/ed-verify.log"
+}
+
+# ed_verify_or_explain <文件> <公钥> <签名> <说的是什么>
+ed_verify_or_explain() {
+    local rc=0
+    ed_verify "$1" "$2" "$3" || rc=$?
+    [[ $rc -eq 0 ]] && return 0
+    if [[ $rc -eq 1 ]]; then
+        echo "$4的签名用包里的公钥（SUPublicEDKey）验不过：钥匙串里的 EdDSA 密钥和这个包配的公钥不是一对。" >&2
+        echo "这样发出去，已装的 App 会拒绝这个更新。用钥匙串里那把密钥的公钥（generate_keys 再跑一次会打印它）重新出包。" >&2
+    else
+        echo "没能验$4的签名（xcrun swift 退出码 ${rc}，见 $OUT_DIR/ed-verify.log）" >&2
+    fi
+    return 1
+}
+
+# appcast_preflight <App>：出 appcast 要的东西齐不齐。编完 App 马上查，不等到公证之后。
+appcast_preflight() {
+    local app="$1" feed key probe sig
+    feed="$(plist_value "$app" SUFeedURL)"
+    key="$(plist_value "$app" SUPublicEDKey)"
+    if [[ -z "$feed" || -z "$key" ]]; then
+        echo "--appcast：这个包的 Info.plist 里没有更新地址和公钥（SUFeedURL / SUPublicEDKey），它自己就不查更新。" >&2
+        echo "出包时给 --update-feed 和 --update-key（或者写在 Configs/Local.xcconfig 里）。" >&2
+        return 1
+    fi
+    [[ -n "$DOWNLOAD_BASE" ]] || DOWNLOAD_BASE="$(download_base_from_feed "$feed")"
+    if [[ -z "$DOWNLOAD_BASE" ]]; then
+        echo "--appcast：从更新地址推不出 DMG 放哪（它不是 https://github.com/<owner>/<repo>/releases/latest/download/…），" >&2
+        echo "用 --download-url-base 明给（DMG 的地址 = <地址>/v${VERSION}/$(basename "$DMG")）。" >&2
+        return 1
+    fi
+    if [[ ! -x "$SPARKLE_BIN/sign_update" ]]; then
+        echo "--appcast：找不到 Sparkle 的 sign_update（找的是 ${SPARKLE_BIN}）。" >&2
+        echo "它跟着 SwiftPM 的 Sparkle 包一起下来；在别处的话用环境变量 SPARKLE_BIN 指到那个 bin 目录。" >&2
+        return 1
+    fi
+    probe="$OUT_DIR/appcast-probe.txt"
+    printf 'ahoy appcast probe %s\n' "$BUILD_NUMBER" >"$probe"
+    sig="$(sparkle_sign "$probe")" || { rm -f "$probe"; sparkle_key_hint; return 1; }
+    ed_verify_or_explain "$probe" "$key" "$sig" "试签文件" || { rm -f "$probe"; return 1; }
+    rm -f "$probe"
+    echo "appcast：钥匙串里的 EdDSA 密钥和包里的公钥是一对；DMG 会放在 ${DOWNLOAD_BASE}/v${VERSION}/"
+}
+
+appcast_step() {
+    echo "＋ 出 ${APPCAST#"$OUT_DIR"/}"
+    local key build short minsys sig link=""
+    key="$(plist_value "$APP" SUPublicEDKey)"
+    build="$(plist_value "$APP" CFBundleVersion)"
+    short="$(plist_value "$APP" CFBundleShortVersionString)"
+    minsys="$(plist_value "$APP" LSMinimumSystemVersion)"
+    [[ "$build" == "$BUILD_NUMBER" && "$short" == "$VERSION" && -n "$minsys" ]] \
+        || { echo "包里的版本（${short} / ${build}，最低系统 ${minsys:-?}）和这次出包的（${VERSION} / ${BUILD_NUMBER}）对不上" >&2; exit 1; }
+    rm -f "${APPCAST:?}"
+    if ! sig="$(sparkle_sign "$DMG")"; then
+        sparkle_key_hint
+        echo "DMG 已经做好（${DMG}），只差 appcast。" >&2
+        exit 1
+    fi
+    ed_verify_or_explain "$DMG" "$key" "$sig" " DMG " || exit 1
+    # GitHub Release 的下载地址旁边就是那一版的发布页
+    [[ "$DOWNLOAD_BASE" == */releases/download ]] && link="${DOWNLOAD_BASE%/download}/tag/v${VERSION}"
+    /usr/bin/python3 -I - "$APPCAST" "$VERSION" "$BUILD_NUMBER" "$minsys" \
+        "$DOWNLOAD_BASE/v${VERSION}/$(basename "$DMG")" "$sig" "$(stat -f %z "$DMG")" "$link" <<'PY'
+import sys, time
+from xml.sax.saxutils import escape, quoteattr
+path, version, build, minsys, url, sig, length, link = sys.argv[1:9]
+# Sparkle 要三段的系统版本号（14.5 → 14.5.0）
+parts = (minsys.split(".") + ["0", "0"])[:3]
+assert all(p.isdigit() for p in parts), f"LSMinimumSystemVersion 不像版本号：{minsys}"
+lines = [
+    '<?xml version="1.0" encoding="utf-8"?>',
+    '<rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">',
+    "  <channel>",
+    "    <title>Ahoy</title>",
+    "    <item>",
+    f"      <title>{escape(version)}</title>",
+    f"      <pubDate>{time.strftime('%a, %d %b %Y %H:%M:%S +0000', time.gmtime())}</pubDate>",
+]
+if link:
+    lines.append(f"      <link>{escape(link)}</link>")
+lines += [
+    # Sparkle 只拿 sparkle:version（= CFBundleVersion，构建号）比新旧；shortVersionString 只是给人看的
+    f"      <sparkle:version>{escape(build)}</sparkle:version>",
+    f"      <sparkle:shortVersionString>{escape(version)}</sparkle:shortVersionString>",
+    f"      <sparkle:minimumSystemVersion>{'.'.join(parts)}</sparkle:minimumSystemVersion>",
+    f"      <enclosure url={quoteattr(url)} sparkle:edSignature={quoteattr(sig)} length={quoteattr(length)}"
+    ' type="application/octet-stream"/>',
+    "    </item>",
+    "  </channel>",
+    "</rss>",
+]
+with open(path, "w", encoding="utf-8") as f:
+    f.write("\n".join(lines) + "\n")
+PY
+    xmllint --noout "$APPCAST" || { echo "写出来的 appcast.xml 不是合法的 XML" >&2; exit 1; }
+    echo "  DMG 的 EdDSA 签名用包里的公钥验过了"
+    echo "  sparkle:version ${build}（${short}），最低系统 ${minsys}"
+    echo "  enclosure       ${DOWNLOAD_BASE}/v${VERSION}/$(basename "$DMG")"
+    echo "  接下来：把 $(basename "$DMG") 和 appcast.xml 一起传到 GitHub Release v${VERSION}（不是草稿、不是预发布，"
+    echo "  不然 releases/latest/download/appcast.xml 指不到它）。先传 DMG，再传 appcast.xml。"
+}
+
 # ── --dmg-only：不重编，拿现成的包只做 DMG 那一步（上一次在 DMG 的公证上失败时用）。
 if [[ $DMG_ONLY -eq 1 ]]; then
     [[ -d "$APP" ]] || { echo "没有现成的 ${APP}：--dmg-only 要先完整出过一次包（构建号要一样，现在是 ${BUILD_NUMBER}）" >&2; exit 1; }
@@ -401,10 +658,13 @@ if [[ $DMG_ONLY -eq 1 ]]; then
             || { echo "现成的 Ahoy.app 还没钉公证票据：整套重跑（带 --notarize），不能只做 DMG" >&2; exit 1; }
         notary_profile_ok || { notary_profile_hint; exit 1; }
     fi
+    if [[ $MAKE_APPCAST -eq 1 ]]; then appcast_preflight "$APP" || exit 1; fi
     dmg_step
+    [[ $MAKE_APPCAST -eq 1 ]] && appcast_step
     echo
     echo "完成（$((SECONDS - T0))s）。只做了 DMG 这一步。"
     echo "  $DMG"
+    [[ $MAKE_APPCAST -eq 1 ]] && echo "  $APPCAST"
     exit 0
 fi
 
@@ -419,6 +679,8 @@ echo "1/8 编 App（日志 $OUT_DIR/xcodebuild.log）"
 print_cmd "${xcode_cmd[@]}"
 run xcodebuild "${xcode_cmd[@]}"
 [[ -x "$BUILT_APP/Contents/MacOS/Ahoy" ]] || { echo "xcodebuild 没产出 $BUILT_APP" >&2; exit 1; }
+# 要出 appcast 的话，现在就查钥匙串里的密钥和包里的公钥（后面还有几分钟的编译和公证，别白等）。
+if [[ $MAKE_APPCAST -eq 1 ]]; then appcast_preflight "$BUILT_APP" || exit 1; fi
 
 echo "2/8 编 iroh 桥（日志 $OUT_DIR/iroh.log）"
 print_cmd "${iroh_cmd[@]}"
@@ -445,9 +707,20 @@ run runtime "${runtime_cmd[@]}"
 echo "4/8 拼装 $APP"
 rm -rf "${APP:?}" "${ZIP:?}"
 ditto "$BUILT_APP" "$APP"
-if [[ -e "$APP/Contents/Helpers" || -e "$APP/Contents/Frameworks" || -e "$APP/Contents/Library" ]]; then
-    echo "xcodebuild 产出的包里已经有 Helpers / Frameworks / Library，拼装前先看一眼" >&2; exit 1
+# xcodebuild 产出的包里只该多一样嵌进来的东西：Contents/Frameworks/Sparkle.framework（自动更新，SwiftPM 的二进制包）。
+extra_fw="$(ls -A "$APP/Contents/Frameworks" 2>/dev/null | grep -vx 'Sparkle.framework' || true)"
+if [[ -e "$APP/Contents/Helpers" || -e "$APP/Contents/Library" || -n "$extra_fw" ]]; then
+    echo "xcodebuild 产出的包里已经有 Helpers / Library，或者 Frameworks 里有 Sparkle 以外的东西，拼装前先看一眼" >&2; exit 1
 fi
+# Sparkle.framework：这个脚本按 2.x 的目录结构（Versions/B 下的 Autoupdate、Updater.app）给它重新签名，结构变了就停。
+SPARKLE_FW="$APP/$SPARKLE_FW_REL"
+SPARKLE_B="$SPARKLE_FW/Versions/B"
+[[ -f "$SPARKLE_B/Sparkle" && -x "$SPARKLE_B/Autoupdate" && -d "$SPARKLE_B/Updater.app" && -L "$SPARKLE_FW/Versions/Current" ]] \
+    || { echo "包里的 Sparkle.framework 不是预期的结构（Versions/B/{Sparkle,Autoupdate,Updater.app}）：Sparkle 升级了？对着它的文档改第 4、6 步" >&2; exit 1; }
+# 两个 XPC 服务（Installer.xpc、Downloader.xpc）只有沙盒 App 才用（要在 Info.plist 里开 SUEnableInstallerLauncherService /
+# SUEnableDownloaderService）。Ahoy 不开沙盒，Sparkle 的文档（Sandboxing › Removing XPC Services）说可以删：
+# 少两个要签名、要公证的可执行文件。删的是实体目录和框架顶层那个替身。
+rm -rf "${SPARKLE_B:?}/XPCServices" "${SPARKLE_FW:?}/XPCServices"
 ditto "$RUNTIME_OUT/Contents" "$APP/Contents"
 ditto "$IROH_BIN" "$APP/Contents/Helpers/speech2agent-iroh"
 mkdir -p "$APP/Contents/Library/LaunchAgents"
@@ -463,10 +736,12 @@ done
 # DerivedData 里那份编出来的 Ahoy.app 和成品是同一个 bundle id，而且能直接启动。留着的话 LaunchServices 可能
 # 挑中它而不是你装的那份（出过一次：另一个账号上被拉起来的是这份没带运行时的半成品，查了一个钟头）。
 # 拼完就删；.dSYM 和其余中间产物留着，下次 xcodebuild 照样增量，只是重新链接、拷一遍。
+# 只删叫 Ahoy.app 的：DerivedData 里还有 Sparkle 的 Updater.app（SwiftPM 解出来的那份框架里），那是别的 bundle id，
+# 删了它下次增量编出来的 Sparkle.framework 就是残的。
 while IFS= read -r -d '' stray; do
     rm -rf "${stray:?}"
     echo "  已删中间产物 ${stray#"$OUT_DIR"/}（不留第二份能启动的 Ahoy）"
-done < <(find "$DERIVED" -type d -name '*.app' -prune -print0)
+done < <(find "$DERIVED" -type d -name 'Ahoy.app' -prune -print0)
 
 echo "5/8 写运行时清单 Contents/$MANIFEST_REL"
 LAUNCHER="$APP/Contents/Helpers/Ahoy Services"
@@ -517,13 +792,19 @@ echo "6/8 签名（由内而外，hardened runtime，${SIGN_NOTE}）"
 # （App 的签名封住 Helpers 里两个程序的 cdhash 和 Resources 里的每个文件，包括清单）。不用 --deep。
 codesign --force --sign "$SIGN_ID" --options runtime "$TS_FLAG" --identifier com.speech2agent.irohbridge \
     --entitlements "$IROH_ENTITLEMENTS" "$APP/Contents/Helpers/speech2agent-iroh"
+# Sparkle.framework：SwiftPM 给的是 ad-hoc 签的，xcodebuild 嵌进来时只重签了框架那一层，里面的 Autoupdate 和
+# Updater.app 没动；上面又删了 XPC 服务。照 Sparkle 文档（Sandboxing › Code Signing）给的顺序和写法重签：
+# 先里面两个程序，再框架本身；都带 hardened runtime，不带 entitlements，不用 --deep。
+codesign --force --sign "$SIGN_ID" --options runtime "$TS_FLAG" "$SPARKLE_B/Autoupdate"
+codesign --force --sign "$SIGN_ID" --options runtime "$TS_FLAG" "$SPARKLE_B/Updater.app"
+codesign --force --sign "$SIGN_ID" --options runtime "$TS_FLAG" "$SPARKLE_FW"
 codesign --force --sign "$SIGN_ID" --options runtime "$TS_FLAG" --entitlements "$APP_ENTITLEMENTS" "$APP"
 
 echo "7/8 核对"
 codesign --verify --deep --strict "$APP" || { codesign --verify --deep --strict -vvv "$APP" >&2; exit 1; }
 echo "  codesign --verify --deep --strict：通过"
 # 每个可执行文件：identifier、flags（要有 runtime）、entitlements。不打 TeamIdentifier / Authority。
-for exe in "$APP" "$LAUNCHER" "$APP/Contents/Helpers/speech2agent-iroh"; do
+for exe in "$APP" "$LAUNCHER" "$APP/Contents/Helpers/speech2agent-iroh" "$SPARKLE_B/Autoupdate" "$SPARKLE_B/Updater.app"; do
     info="$(codesign -d --verbose=2 "$exe" 2>&1)"
     ident="$(sed -n 's/^Identifier=//p' <<<"$info")"
     flags="$(sed -n 's/.*flags=0x[0-9a-f]*(\([^)]*\)).*/\1/p' <<<"$info")"
@@ -546,6 +827,21 @@ if [[ "$SIGN_ID" != "-" ]]; then
     spctl -a -t exec -vv "$APP" 2>&1 | grep -v -i 'origin=' || true   # 没公证之前多半是 rejected；origin 行有 Team ID
 fi
 bash "$REPO_ROOT/scripts/check-version.sh" "$APP/Contents/$MANIFEST_REL" | tail -n 2
+# Info.plist：版本和构建号（自动更新只比 CFBundleVersion）、自动更新那几个键。
+[[ "$(plist_value "$APP" CFBundleVersion)" == "$BUILD_NUMBER" && "$(plist_value "$APP" CFBundleShortVersionString)" == "$VERSION" ]] \
+    || { echo "Info.plist 的版本 / 构建号不是 ${VERSION} / ${BUILD_NUMBER}" >&2; exit 1; }
+[[ ! -e "$SPARKLE_B/XPCServices" && ! -L "$SPARKLE_FW/XPCServices" ]] || { echo "Sparkle 的 XPC 服务还在包里" >&2; exit 1; }
+[[ "$(plist_value "$APP" SUAutomaticallyUpdate)" == false && "$(plist_value "$APP" SUAllowsAutomaticUpdates)" == false ]] \
+    || { echo "Info.plist 允许静默安装更新（SUAutomaticallyUpdate / SUAllowsAutomaticUpdates 要都是 false）" >&2; exit 1; }
+feed_in_app="$(plist_value "$APP" SUFeedURL)"
+key_in_app="$(plist_value "$APP" SUPublicEDKey)"
+if [[ -n "$feed_in_app" && "$key_in_app" =~ ^[A-Za-z0-9+/]{43}=$ && "$feed_in_app" == https://?* ]]; then
+    echo "  自动更新：开，查 ${feed_in_app}"
+elif [[ -z "$feed_in_app" && -z "$key_in_app" ]]; then
+    echo "  自动更新：关（没配更新地址和公钥；这个包不查更新，菜单里没有「检查更新…」）"
+else
+    echo "Info.plist 里的更新地址 / 公钥不成对或者不像样（SUFeedURL / SUPublicEDKey）：这个包查不了更新" >&2; exit 1
+fi
 # 清单里的布局和包对得上（启动器自己算的 python_home 也一样）
 /usr/bin/python3 -I - "$APP/Contents" "$(plan_value python_home)" <<'PY'
 import json, os, sys
@@ -574,11 +870,12 @@ echo "  跑完包没变（${before}），签名仍然完好"
 
 echo "8/8 大小"
 ditto -c -k --sequesterRsrc --keepParent "$APP" "$ZIP"
-echo "  Ahoy.app        $(size "$APP")（App 本身 $(size "$APP/Contents/MacOS")，Python 运行时 $(size "$APP/Contents/Resources/ahoy-runtime")，libpython $(size "$APP/Contents/Frameworks")，Helpers $(size "$APP/Contents/Helpers")）"
+echo "  Ahoy.app        $(size "$APP")（App 本身 $(size "$APP/Contents/MacOS")，Python 运行时 $(size "$APP/Contents/Resources/ahoy-runtime")，Frameworks（libpython + Sparkle）$(size "$APP/Contents/Frameworks")，Helpers $(size "$APP/Contents/Helpers")）"
 echo "  Ahoy.zip        $(size "$ZIP")（ditto 压缩，没公证，只用来看下载大小）"
 
 [[ -n "$NOTARY_PROFILE" ]] && notarize_app
 [[ $MAKE_DMG -eq 1 ]] && dmg_step
+[[ $MAKE_APPCAST -eq 1 ]] && appcast_step
 
 echo
 if [[ -n "$NOTARY_PROFILE" ]]; then
@@ -588,4 +885,5 @@ else
 fi
 echo "  $APP"
 [[ $MAKE_DMG -eq 1 ]] && echo "  $DMG"
+[[ $MAKE_APPCAST -eq 1 ]] && echo "  $APPCAST"
 exit 0

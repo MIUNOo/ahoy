@@ -17,3 +17,9 @@ AHOY_IOS_BUNDLE_ID =
 // 中继地址（你自己部署的 relay/，或者维护者的）。xcconfig 里 `//` 是注释开头，所以 https:// 要写成
 // https:/$()/ ——`$()` 展开成空，Info.plist 里得到的是完整的 https://relay.example.com。
 // AHOY_PUSH_RELAY_URL = https:/$()/relay.example.com
+
+// Mac App 的自动更新（Sparkle，可选，只有发布官方包的人需要）：appcast 的地址和验更新包用的 EdDSA 公钥。
+// 两个都不写 = 编出来的包不查更新。也可以不写在这里，出包时给 scripts/release-mac.sh 的 --update-feed / --update-key。
+// 公钥是 Sparkle 的 generate_keys 打印的那串（不是秘密）；私钥留在登录钥匙串里，永远不要写进任何文件。
+// AHOY_UPDATE_FEED_URL = https:/$()/github.com/<owner>/<repo>/releases/latest/download/appcast.xml
+// AHOY_UPDATE_PUBLIC_KEY = <generate_keys 打印的公钥>

@@ -297,6 +297,10 @@ final class AppModel: ObservableObject {
     private var versionCheckRunning = false
     /// 检查跑着的时候又来了一次（比如网关刚报了版本）：跑完再来一遍，别把那次丢了。
     private var versionCheckAgain = false
+    /// 上一轮版本检查里有服务该换新、但当时换不了（网关正在通话；控制台 / 远程服务正忙）。后台巡查每 30 秒
+    /// 补查一次，直到换上——不然通话结束之后没有任何事件会再触发检查，旧网关能一直跑到下次把 App 切到前台
+    /// （2026-12-07，自动更新之后尤其容易撞上）。
+    private var versionRecheckPending = false
     private var bundledPrepareRunning = false
     /// 任务服务的端口被别人占了没有、这次启动换过端口没有（`TaskPortRepair`，打包模式）。
     private var taskPortTracker = TaskPortRepair.Tracker()
@@ -1226,6 +1230,12 @@ final class AppModel: ObservableObject {
                     self.console.observedOwnConnection(token: token)
                 } else {
                     await self.queryGatewayStatus(reason: "后台巡查")
+                }
+                // 打包模式：上次有服务该换新没换成（`versionRecheckPending`），补查。先问一帧「谁连着」，
+                // 「手机还在不在会话里」才是新的（回帧在下面检查的几次 await 之间就到了）。
+                if self.versionRecheckPending {
+                    if self.client.isOpen { self.client.send(.status) }
+                    await self.checkServiceVersions(reason: "补查")
                 }
                 try? await Task.sleep(nanoseconds: 30_000_000_000)
             }
@@ -4799,13 +4809,16 @@ extension AppModel {
         let steps = ServiceVersionCheck.plan(bundle: bundle, reported: reported, taskProbe: probe,
                                              callActive: callActive, alreadyRestarted: versionRestarted)
         var askedTask: String?
+        // 该换新但这一轮换不了的（等通话完 / 正忙）：记下来，后台巡查会补查。第一次才记日志，补查时不刷屏。
+        var deferred = false
+        let firstTime = !versionRecheckPending
         for step in steps {
             switch step {
             case .restart(let service):
                 let label = "\(service.rawValue) 跑的不是包里的 \(manifest.version)（\(manifest.build)）"
                 switch service {
                 case .gateway:
-                    guard console.isIdle else { continue }
+                    guard console.isIdle else { deferred = true; continue }
                     versionRestarted.insert(service)
                     AppLog.info("版本检查（\(reason)）：\(label)，重启")
                     controlGateway(.restart)
@@ -4815,19 +4828,23 @@ extension AppModel {
                     AppLog.info("版本检查（\(reason)）：\(label)，重启")
                     restartTaskServer()
                 case .remote:
-                    guard !irohBusy else { continue }
+                    guard !irohBusy else { deferred = true; continue }
                     versionRestarted.insert(service)
                     AppLog.info("版本检查（\(reason)）：\(label)，重启")
                     controlIroh(.restart)
                 }
             case .waitForCall(let service):
-                AppLog.info("版本检查（\(reason)）：\(service.rawValue) 不是包里的版本，正在通话，等通话完再重启")
+                deferred = true
+                if firstTime {
+                    AppLog.info("版本检查（\(reason)）：\(service.rawValue) 不是包里的版本，正在通话，等通话完再重启")
+                }
             case .askFirst(let service, let question):
                 askedTask = question
                 AppLog.info("版本检查（\(reason)）：\(service.rawValue) 不是包里的版本，但有任务没做完，先不重启")
             }
         }
         pendingTaskServerUpdate = askedTask
+        versionRecheckPending = deferred
     }
 }
 #endif

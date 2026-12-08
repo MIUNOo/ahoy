@@ -24,6 +24,7 @@
 		0CDD3A59C65B76B4668B3648 /* OnDeviceASR.swift in Sources */ = {isa = PBXBuildFile; fileRef = BDC8545683670F4D0506A854 /* OnDeviceASR.swift */; };
 		0E2829AC5A01B4D76ED1320D /* ProtocolTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CF47C5798915795BCA7F85E9 /* ProtocolTests.swift */; };
 		0E2F57B368542DE173591DF1 /* SetupChecklistCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8E075E6EEC17ABEC41E2DEFC /* SetupChecklistCard.swift */; };
+		0F18E565E343546CFD59D345 /* UpdaterGate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 471498A86C07B4B4BB02005A /* UpdaterGate.swift */; };
 		106B64C177770EC5483FEDC8 /* LANAddress.swift in Sources */ = {isa = PBXBuildFile; fileRef = C2B1651DBA9213504A0D741A /* LANAddress.swift */; };
 		1072CF3DCD7A2042EC4CC486 /* BundledServiceHome.swift in Sources */ = {isa = PBXBuildFile; fileRef = 30AD6B361CD1A3771D68FF93 /* BundledServiceHome.swift */; };
 		113F739AE4ECD553EFB5CD6A /* MainThread.swift in Sources */ = {isa = PBXBuildFile; fileRef = 668443A9559FCE941019002F /* MainThread.swift */; };
@@ -33,6 +34,7 @@
 		13856437FA915FF129D1CBF3 /* RelayRegistration.swift in Sources */ = {isa = PBXBuildFile; fileRef = 902057C7E0930E9D7B0ED111 /* RelayRegistration.swift */; };
 		1394B6DE0D0295C33529AC3E /* ReadReceipts.swift in Sources */ = {isa = PBXBuildFile; fileRef = 07651BE49507E04E95B19C17 /* ReadReceipts.swift */; };
 		13F40324F5074CC8B239F296 /* GatewayClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9D9B76238220EAB7F8CBDD7F /* GatewayClient.swift */; };
+		13FB729E7CF2F8BF7C1EFF91 /* UpdaterGate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 471498A86C07B4B4BB02005A /* UpdaterGate.swift */; };
 		1421AB8681F1B481D6F4933B /* ClientSpeech.swift in Sources */ = {isa = PBXBuildFile; fileRef = D002C82255464F7EA5795D06 /* ClientSpeech.swift */; };
 		14567336E6849EB3B87CA9A2 /* BundleLocation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 39F37B07438CFA24936BE392 /* BundleLocation.swift */; };
 		146F6E4A74DFA0700ABDED3D /* Speech2AgentApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 31D5BB3C505D765F6844F113 /* Speech2AgentApp.swift */; };
@@ -63,6 +65,7 @@
 		260E3EA2F0479A1EB27128BE /* TransportLadder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5CB570A07DD2B6D401AE7645 /* TransportLadder.swift */; };
 		26CE8F282AB1D613E9D10149 /* NetworkWatcher.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1BE87A6450FB1F62B2D10391 /* NetworkWatcher.swift */; };
 		27C13E6DE59C7183CB43C89D /* ReportHandoff.swift in Sources */ = {isa = PBXBuildFile; fileRef = CF2E08828AF8B87A1DFB6DA1 /* ReportHandoff.swift */; };
+		27F2457AE197B70AF6F7A45A /* AppUpdater.swift in Sources */ = {isa = PBXBuildFile; fileRef = 95E7F7EF80559226921DAD6A /* AppUpdater.swift */; };
 		28494EF31021685DD3189528 /* ServiceModeChoice.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5DCDA7600F8B9961F430FE87 /* ServiceModeChoice.swift */; };
 		293879289E547E3728DC758A /* CloudVoiceSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3AEA1F00E2C334A7A8E69DE4 /* CloudVoiceSheet.swift */; };
 		2BDAFEB016DA27D122448721 /* AudioPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA0B13857F2536F225D2C847 /* AudioPolicy.swift */; };
@@ -93,6 +96,7 @@
 		3C13991931FED900F58A5315 /* ImageAttachmentTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C55621D589DC10BD9F6A2402 /* ImageAttachmentTests.swift */; };
 		3D42E16FC4FDACFEE7C536FE /* MarkdownBlocks.swift in Sources */ = {isa = PBXBuildFile; fileRef = D6E16C7B9A5E252167D99244 /* MarkdownBlocks.swift */; };
 		3F5142AFAC32E14446CF9D7E /* SayAbort.swift in Sources */ = {isa = PBXBuildFile; fileRef = EE6C5FB60A73CD3ADBEBCC2A /* SayAbort.swift */; };
+		3F97C03039098780407F357C /* AppUpdater.swift in Sources */ = {isa = PBXBuildFile; fileRef = 95E7F7EF80559226921DAD6A /* AppUpdater.swift */; };
 		40CCBC1958F7B742DB16B5DB /* ClientSpeechState.swift in Sources */ = {isa = PBXBuildFile; fileRef = D8E13F002DB241DD2A4B12AA /* ClientSpeechState.swift */; };
 		422EC3E59DF6BFC1F71F94FA /* ServiceModeChoice.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5DCDA7600F8B9961F430FE87 /* ServiceModeChoice.swift */; };
 		43D048D10FE3406F9DEDBD2F /* ConnectionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F58481B973EA501924EFDD63 /* ConnectionTests.swift */; };
@@ -220,6 +224,7 @@
 		93AE0C6DC3623519AD5D00D7 /* GatewayConsole.swift in Sources */ = {isa = PBXBuildFile; fileRef = C2A7DE09C4760223BBE69778 /* GatewayConsole.swift */; };
 		93B1B7B9B4A86AF1DB3B7B60 /* BuildFlavor.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB4B07D20B59CDB69607CDC7 /* BuildFlavor.swift */; };
 		94276676FAD8B538289122F4 /* CallKitRegion.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AEA94036FC695349A51E9F5 /* CallKitRegion.swift */; };
+		950E03697CE2FF288A016A8A /* UpdaterGateTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 24B4574B30FA67EEC45FCEFA /* UpdaterGateTests.swift */; };
 		9532D7B5459C3158ECBEC211 /* ImagePrep.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1D080D1159707A5B55167D6C /* ImagePrep.swift */; };
 		95358C608BEE2A540966C050 /* SessionListView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D46339EE1DF6EB6DB42EDA15 /* SessionListView.swift */; };
 		966A6169D3CC92E5806A3DAA /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = A18168C71C55214EFD5156F4 /* PrivacyInfo.xcprivacy */; };
@@ -361,6 +366,8 @@
 		E8C52B31C2EAFDC9D6814D19 /* CallMode.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00E3DD15CDDB46387C62402 /* CallMode.swift */; };
 		E978A9F5EA7720F789FCFA02 /* OnDeviceTTSTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7717E47DCB6D22F87A95D885 /* OnDeviceTTSTests.swift */; };
 		E9A1D78E069765D117D28DED /* PushWire.swift in Sources */ = {isa = PBXBuildFile; fileRef = B165BDC0BA04FD30A7BC8FCB /* PushWire.swift */; };
+		E9C9F9DDA99C33986008A34A /* UpdaterGate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 471498A86C07B4B4BB02005A /* UpdaterGate.swift */; };
+		EB2AB943C5125E6670FDAE38 /* Sparkle in Frameworks */ = {isa = PBXBuildFile; productRef = 25FB318FD30E986F0E529EEC /* Sparkle */; };
 		ECDFE280AC7C7BBB26A8B0E1 /* LaunchdStatus.swift in Sources */ = {isa = PBXBuildFile; fileRef = A9DF86814347E421DE48DFF9 /* LaunchdStatus.swift */; };
 		ED0F37E59FDF862EF901A940 /* MigrationPlan.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7B0881F49C804CDAEFCA249B /* MigrationPlan.swift */; };
 		EFCCC0571CC3E4303E23D0FB /* ServerFrame.swift in Sources */ = {isa = PBXBuildFile; fileRef = 75FBBC81187142A967B1BDDA /* ServerFrame.swift */; };
@@ -408,6 +415,7 @@
 		1BE87A6450FB1F62B2D10391 /* NetworkWatcher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NetworkWatcher.swift; sourceTree = "<group>"; };
 		1D080D1159707A5B55167D6C /* ImagePrep.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ImagePrep.swift; sourceTree = "<group>"; };
 		23C0BDDE0F3567CA747E005B /* MigrationRecord.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MigrationRecord.swift; sourceTree = "<group>"; };
+		24B4574B30FA67EEC45FCEFA /* UpdaterGateTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UpdaterGateTests.swift; sourceTree = "<group>"; };
 		24F298CD4D86AC835438AFD8 /* ReadReceiptsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReadReceiptsTests.swift; sourceTree = "<group>"; };
 		26399C9E5CA3B7819EB7B84A /* CallMute.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CallMute.swift; sourceTree = "<group>"; };
 		2762E5AEE902DEF193F0A61C /* AutoApproveTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AutoApproveTests.swift; sourceTree = "<group>"; };
@@ -426,6 +434,7 @@
 		4117F2069C39B5106140FF17 /* SpeechRecognizerProvider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpeechRecognizerProvider.swift; sourceTree = "<group>"; };
 		425EFB5B6059DB2EEFAEC201 /* Signing.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Signing.xcconfig; sourceTree = "<group>"; };
 		4695B7022AECE71D15C56167 /* ClientFrame.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClientFrame.swift; sourceTree = "<group>"; };
+		471498A86C07B4B4BB02005A /* UpdaterGate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UpdaterGate.swift; sourceTree = "<group>"; };
 		47C1971FF4B811D1E8C7249B /* ProjectStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProjectStore.swift; sourceTree = "<group>"; };
 		4949CFE80E0F82C5ADE07111 /* SetupActions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SetupActions.swift; sourceTree = "<group>"; };
 		494B11B3676713F896DB55B6 /* MigrationExecutor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MigrationExecutor.swift; sourceTree = "<group>"; };
@@ -490,6 +499,7 @@
 		902057C7E0930E9D7B0ED111 /* RelayRegistration.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RelayRegistration.swift; sourceTree = "<group>"; };
 		931B5447806DE13D1B907AC1 /* AutoApprove.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AutoApprove.swift; sourceTree = "<group>"; };
 		95249B74473125FFF4286AA1 /* ConsoleModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConsoleModel.swift; sourceTree = "<group>"; };
+		95E7F7EF80559226921DAD6A /* AppUpdater.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppUpdater.swift; sourceTree = "<group>"; };
 		9697AAA64008234F872A0B79 /* ConsolePairingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConsolePairingTests.swift; sourceTree = "<group>"; };
 		98B8B42BC3F11DE58A90282A /* RootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RootView.swift; sourceTree = "<group>"; };
 		98F60BB6C1870EF383911DA3 /* RelayClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RelayClient.swift; sourceTree = "<group>"; };
@@ -578,6 +588,14 @@
 			buildActionMask = 2147483647;
 			files = (
 				593D2780D0B58047ECBBE3AB /* IrohLib in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		93691B761CE0BE3085996E98 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				EB2AB943C5125E6670FDAE38 /* Sparkle in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -674,6 +692,7 @@
 				5EFBEE34526C9DF2E999E40B /* StoreBuildAndRegionTests.swift */,
 				28A68C70523616643340BE27 /* TalkInterruptTests.swift */,
 				8F33AB82646CA8BCF92918A7 /* TaskServerProbeTests.swift */,
+				24B4574B30FA67EEC45FCEFA /* UpdaterGateTests.swift */,
 				84238F7B2D9352AE910CFAA6 /* UplinkTests.swift */,
 				6DDAA6F6D2F29651372E65F8 /* VersionSkewNoticeTests.swift */,
 			);
@@ -745,6 +764,7 @@
 				E2CC79BDE81F265D7806D928 /* TerminalLine.swift */,
 				5CB570A07DD2B6D401AE7645 /* TransportLadder.swift */,
 				8F612E15A34EF67BE5943FD2 /* TTSPhraseCache.swift */,
+				471498A86C07B4B4BB02005A /* UpdaterGate.swift */,
 				E0A4A81AAA3F786D871DBF7D /* VersionSkewNotice.swift */,
 				5A6F5865816378349D0EBDC6 /* VolcTTSWire.swift */,
 			);
@@ -827,6 +847,7 @@
 				C952A82ADE79A47704308E31 /* AppLog.swift */,
 				FF2ED6028F755B6A056F82BA /* AppRuntime.swift */,
 				C5E222988857FA6D3E6BD18D /* AppSettings.swift */,
+				95E7F7EF80559226921DAD6A /* AppUpdater.swift */,
 				30AD6B361CD1A3771D68FF93 /* BundledServiceHome.swift */,
 				4E675A3171170718D9A9E417 /* CallKitRegionGate.swift */,
 				BB73AA07F4DAF4601B0ED2DF /* CallProvider.swift */,
@@ -955,6 +976,7 @@
 			buildPhases = (
 				CB8CF4A8B011DA3A40DF56F5 /* Sources */,
 				055E56D102AD2A99363239D3 /* Resources */,
+				93691B761CE0BE3085996E98 /* Frameworks */,
 			);
 			buildRules = (
 			);
@@ -962,6 +984,7 @@
 			);
 			name = Speech2Agent;
 			packageProductDependencies = (
+				25FB318FD30E986F0E529EEC /* Sparkle */,
 			);
 			productName = Speech2Agent;
 			productReference = FD71E5B082E7151D1ED27EAA /* Ahoy.app */;
@@ -1001,6 +1024,7 @@
 			minimizedProjectReferenceProxies = 1;
 			packageReferences = (
 				1CEE5A068A6AD5D8179E415F /* XCRemoteSwiftPackageReference "iroh-ffi" */,
+				2AC42F2C8085CF6AFAFFBC2E /* XCRemoteSwiftPackageReference "Sparkle" */,
 			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = 9BEE2B8FF443E7C0CB955786 /* Products */;
@@ -1065,6 +1089,7 @@
 				FDBF9A82C4F1CA99E4EA5DD0 /* AppModel.swift in Sources */,
 				ABC30E711B77FD0C845B2E54 /* AppRuntime.swift in Sources */,
 				9D16887D751ABEAFEEBA3E46 /* AppSettings.swift in Sources */,
+				27F2457AE197B70AF6F7A45A /* AppUpdater.swift in Sources */,
 				89B2D5C49C01C836F5B116AB /* ApsEnvironment.swift in Sources */,
 				CA8B55ACB194922E77370E9A /* ArchivedSessionsView.swift in Sources */,
 				DDFD9B917239FC93A982B289 /* AudioBackpressure.swift in Sources */,
@@ -1177,6 +1202,7 @@
 				D6358A91EE0835E911A9C176 /* Theme.swift in Sources */,
 				22A2979A21B8901505C85613 /* TranscriptRowView.swift in Sources */,
 				260E3EA2F0479A1EB27128BE /* TransportLadder.swift in Sources */,
+				13FB729E7CF2F8BF7C1EFF91 /* UpdaterGate.swift in Sources */,
 				2123819A9FC81BB5D320ED70 /* VersionSkewNotice.swift in Sources */,
 				21E59715896EE6C5A9D5D5DA /* VolcTTSWire.swift in Sources */,
 			);
@@ -1298,6 +1324,8 @@
 				360C1671D5B4E602ECCD41CD /* TaskServerProbeTests.swift in Sources */,
 				B09D0E1B7AED29DDC7F6EAB7 /* TerminalLine.swift in Sources */,
 				2298A03DFF0A0DE91A4761A7 /* TransportLadder.swift in Sources */,
+				0F18E565E343546CFD59D345 /* UpdaterGate.swift in Sources */,
+				950E03697CE2FF288A016A8A /* UpdaterGateTests.swift in Sources */,
 				8E8291D0793EB7700D52BF9A /* UplinkTests.swift in Sources */,
 				A21319C85170CC46DA5F566C /* VersionSkewNotice.swift in Sources */,
 				FAED7FF00939BF7BCE90ADAF /* VersionSkewNoticeTests.swift in Sources */,
@@ -1321,6 +1349,7 @@
 				E61848166DE1F29FE7620594 /* AppModel.swift in Sources */,
 				F4767EB5B5948328656A668C /* AppRuntime.swift in Sources */,
 				D0B2522C411FD88D5C2FAE7A /* AppSettings.swift in Sources */,
+				3F97C03039098780407F357C /* AppUpdater.swift in Sources */,
 				FA40CA441DE6FAFF622AC2A7 /* ApsEnvironment.swift in Sources */,
 				A11B28B77B8F79EE8FA2A7E8 /* ArchivedSessionsView.swift in Sources */,
 				3671C291353D4327B95C61E6 /* AudioBackpressure.swift in Sources */,
@@ -1433,6 +1462,7 @@
 				C9FC6235F709FC21520EFD51 /* Theme.swift in Sources */,
 				75AD0FC93F43E1881414846B /* TranscriptRowView.swift in Sources */,
 				6F055098DFE1329ABAD109E8 /* TransportLadder.swift in Sources */,
+				E9C9F9DDA99C33986008A34A /* UpdaterGate.swift in Sources */,
 				A2A5329DC40400C4AB20CC45 /* VersionSkewNotice.swift in Sources */,
 				B7339749B4A54A1BA6061A91 /* VolcTTSWire.swift in Sources */,
 			);
@@ -1472,9 +1502,10 @@
 		};
 		4EBE7F34332A7D5C774FA017 /* Release */ = {
 			isa = XCBuildConfiguration;
+			baseConfigurationReference = 425EFB5B6059DB2EEFAEC201 /* Signing.xcconfig */;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
-				CODE_SIGN_ENTITLEMENTS = Configs/AhoyMac.entitlements;
+				CODE_SIGN_ENTITLEMENTS = "Configs/AhoyMac-adhoc.entitlements";
 				CODE_SIGN_IDENTITY = "-";
 				CODE_SIGN_STYLE = Manual;
 				COMBINE_HIDPI_IMAGES = YES;
@@ -1697,6 +1728,7 @@
 		};
 		EB054D57B54A732D0A9F647D /* Debug */ = {
 			isa = XCBuildConfiguration;
+			baseConfigurationReference = 425EFB5B6059DB2EEFAEC201 /* Signing.xcconfig */;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_IDENTITY = "-";
@@ -1767,9 +1799,22 @@
 				version = 1.2.0;
 			};
 		};
+		2AC42F2C8085CF6AFAFFBC2E /* XCRemoteSwiftPackageReference "Sparkle" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/sparkle-project/Sparkle.git";
+			requirement = {
+				kind = exactVersion;
+				version = 2.10.1;
+			};
+		};
 /* End XCRemoteSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
+		25FB318FD30E986F0E529EEC /* Sparkle */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 2AC42F2C8085CF6AFAFFBC2E /* XCRemoteSwiftPackageReference "Sparkle" */;
+			productName = Sparkle;
+		};
 		84BB994F1769F4EA17AAAC62 /* IrohLib */ = {
 			isa = XCSwiftPackageProductDependency;
 			package = 1CEE5A068A6AD5D8179E415F /* XCRemoteSwiftPackageReference "iroh-ffi" */;

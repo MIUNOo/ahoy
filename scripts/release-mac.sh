@@ -61,6 +61,7 @@
 #   Contents/Frameworks/Sparkle.framework                自动更新（xcodebuild 嵌进来的；XPC 服务删掉，见第 4 步）
 #   Contents/Resources/ahoy-runtime/ahoy-runtime.json    运行时清单（App 靠它判定「打包模式」，ServiceModeChoice）
 #   Contents/Resources/ahoy-runtime/python/lib/…         标准库 + site-packages（含 .so）
+#   Contents/Resources/{LICENSE,THIRD_PARTY_NOTICES.md}  本项目的许可证、第三方组件的声明（仓库根那两份，原样拷）
 #   Contents/Library/LaunchAgents/com.speech2agent.app.{wsgateway,taskserver,irohbridge}.plist
 #
 # 签名：默认 ad-hoc（-，不要任何 Apple 账号），此时不带时间戳，启动器多带 disable-library-validation
@@ -86,6 +87,8 @@ AGENTS_SRC="$APP_DIR/Configs/LaunchAgents"
 APP_ENTITLEMENTS="$APP_DIR/Configs/AhoyMac.entitlements"
 APP_ENTITLEMENTS_ADHOC="$APP_DIR/Configs/AhoyMac-adhoc.entitlements"
 IROH_ENTITLEMENTS="$IROH_DIR/speech2agent-iroh.entitlements"
+# 随包带的许可证文件（仓库根 → Contents/Resources/）：包里有别人的代码，许可证要求把声明一起发出去。
+LEGAL_FILES=("$REPO_ROOT/LICENSE" "$REPO_ROOT/THIRD_PARTY_NOTICES.md")
 
 if [[ -z "${DEVELOPER_DIR:-}" && -d /Applications/Xcode.app/Contents/Developer ]]; then
     export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
@@ -341,6 +344,7 @@ if [[ $DRY_RUN -eq 1 ]]; then
     echo "[dry-run] 4. 拼装：ditto $BUILT_APP → ${APP}；并入 runtime/Contents（Helpers、Frameworks、Resources/ahoy-runtime）；"
     echo "          iroh 桥 → Contents/Helpers/speech2agent-iroh；$AGENTS_SRC/*.plist → Contents/Library/LaunchAgents/"
     echo "          删掉 Sparkle.framework 里的 XPCServices（Installer.xpc / Downloader.xpc 只有沙盒 App 才用）"
+    echo "          LICENSE、THIRD_PARTY_NOTICES.md → Contents/Resources/"
     echo "          拼完删掉 $DERIVED 里编出来的 Ahoy.app（同一个 bundle id 不留第二份能启动的；.dSYM 留着）"
     echo "[dry-run] 5. 写运行时清单 Contents/${MANIFEST_REL}（版本、构建号、Python 版本、布局、入口）"
     echo "[dry-run] 6. 由内而外签名（--options runtime ${TS_FLAG}）："
@@ -363,7 +367,7 @@ if [[ $DRY_RUN -eq 1 ]]; then
 fi
 
 [[ "$(uname -s)" == Darwin && "$(uname -m)" == arm64 ]] || { echo "要在 Apple 芯片的 Mac 上出包（运行时只有 arm64）" >&2; exit 1; }
-for f in "$APP_ENTITLEMENTS" "$IROH_ENTITLEMENTS" "$AGENTS_SRC"/*.plist; do
+for f in "$APP_ENTITLEMENTS" "$IROH_ENTITLEMENTS" "$AGENTS_SRC"/*.plist "${LEGAL_FILES[@]}"; do
     [[ -f "$f" ]] || { echo "缺 $f" >&2; exit 1; }
 done
 mkdir -p "$OUT_DIR"
@@ -732,6 +736,10 @@ for f in "$AGENTS_SRC"/*.plist; do
     prog="$(/usr/libexec/PlistBuddy -c 'Print :BundleProgram' "$f")"
     [[ -x "$APP/$prog" ]] || { echo "$f 的 BundleProgram $prog 在包里不存在" >&2; exit 1; }
     cp "$f" "$APP/Contents/Library/LaunchAgents/"
+done
+# 许可证和第三方声明：放在 Resources 里（第 6 步 App 的签名把它们一起封住）。
+for f in "${LEGAL_FILES[@]}"; do
+    cp "$f" "$APP/Contents/Resources/"
 done
 # DerivedData 里那份编出来的 Ahoy.app 和成品是同一个 bundle id，而且能直接启动。留着的话 LaunchServices 可能
 # 挑中它而不是你装的那份（出过一次：另一个账号上被拉起来的是这份没带运行时的半成品，查了一个钟头）。

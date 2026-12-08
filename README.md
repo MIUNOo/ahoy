@@ -20,8 +20,9 @@ and calls you back with a short spoken report when it is done. It is meant for
 developers who want to keep an agent busy while they are away from the keyboard:
 walking, cooking, commuting.
 
-Everything runs on your own Mac. There is no hosted service, no account to
-create, and no App Store build: you build both apps yourself.
+Everything runs on your own Mac. There is no hosted service and no account to
+create. The Mac app is a [download](#install); the iPhone app you currently
+build yourself.
 
 <!--
   SCREENSHOTS / DEMO GIF GO HERE.
@@ -39,6 +40,7 @@ create, and no App Store build: you build both apps yourself.
 
 - [What you can do with it](#what-you-can-do-with-it)
 - [How it works](#how-it-works)
+- [Install](#install)
 - [Requirements](#requirements)
 - [Quick start](#quick-start)
 - [Using it day to day](#using-it-day-to-day)
@@ -182,16 +184,72 @@ voice, and everything marked "through the gateway" above is text only.
 Transcripts, approvals and reports still appear on screen, and the app says
 once, the first time voice is needed, that cloud speech is not set up.
 
+## Install
+
+If you only want to use Ahoy, download the Mac app. You do not need Xcode,
+Python or a clone of this repository.
+
+**You need**
+
+- An Apple Silicon Mac with macOS 14.5 or later, plugged in and set not to sleep.
+- An agent on that Mac: Claude Code (`claude`) or the Codex CLI (`codex`),
+  signed in.
+- An iPhone with iOS 17.5 or later and the Ahoy iPhone app. The iPhone app is
+  meant to be distributed through TestFlight, but there is no public link yet.
+  Until one is posted here, build it yourself: steps 1 and 6 of
+  [Quick start](#quick-start).
+
+**Steps**
+
+1. Download `Ahoy-<version>.dmg` from the
+   [latest release](https://github.com/MIUNOo/ahoy/releases/latest), open it,
+   and drag **Ahoy** to **Applications**. The app is signed and notarized.
+2. Open Ahoy from Applications. macOS tells you that Ahoy added background
+   items: these are its three services (gateway, task service, remote service),
+   which keep running after you close the window so callbacks still arrive.
+   Leave them allowed in System Settings > General > Login Items.
+   Allow the microphone and local network access when macOS asks.
+3. Follow the **Get Started** card on the console: connect Claude or Codex, add
+   the folders the agent may work in, then choose **Show Pairing Code** and scan
+   it with the iPhone's Camera app.
+
+On the same Wi-Fi this works right away. Away from home, choose **Start Remote
+Service** in the **…** menu and scan the pairing code again; Tailscale is not
+required. Cloud speech (Volcengine) is optional and is set up under **…** >
+**Cloud Voice…**.
+
+**Updates.** Choose **Check for Updates…** in the Ahoy menu. Updates are never
+installed without asking.
+
+**Where things are kept**
+
+| Path | Content |
+|---|---|
+| `~/Library/Application Support/Ahoy/` | Settings (`.env`, including the gateway token), the session database and transcripts, and the remote service's key. Not encrypted. |
+| `~/Library/Logs/speech2agent/` | Logs of the app and the three services. |
+| Login Keychain, service `speech2agent.provider` | API keys of third-party providers, if you entered any. |
+
+**Uninstall.** Turn Ahoy off in System Settings > General > Login Items, quit the app, and move it to the Trash. To remove your data as
+well, delete the two folders above and the Keychain items.
+
+The licences of the bundled third-party software are in
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+The rest of this page, from [Requirements](#requirements) to
+[Quick start](#quick-start), is about building and running Ahoy from source.
+
 ## Requirements
+
+For building from source.
 
 | What | Notes |
 |---|---|
-| A Mac that stays on | Runs the gateway, the task server and the agent. macOS 14 or later for the Mac app. Developed and tested on Apple Silicon. Plugged in and set not to sleep, or the phone loses it. |
+| A Mac that stays on | Runs the gateway, the task server and the agent. macOS 14.5 or later for the Mac app. Developed and tested on Apple Silicon. Plugged in and set not to sleep, or the phone loses it. |
 | Xcode 26 or later | Builds both apps. The code uses the iOS 26 and macOS 26 SDKs. |
 | Python 3.11 or later | One virtual environment in the repository for both services. |
 | An agent | Claude Code (`claude`) signed in with your account, or the Codex CLI (`codex`) signed in. To use a third-party model you still need Claude Code installed, plus that provider's API key. |
 | iPhone with iOS 17.5 or later | iOS 26 or later for on-device recognition. On older iOS, voice input needs Volcengine. |
-| An Apple ID | You build and sign the iPhone app with your own Apple team. A free Apple ID works, but apps signed with a free account expire after 7 days and must be run from Xcode again. There is no App Store or TestFlight build. |
+| An Apple ID | You build and sign the iPhone app with your own Apple team. A free Apple ID works, but apps signed with a free account expire after 7 days and must be run from Xcode again. There is no public App Store or TestFlight build yet. |
 | [XcodeGen](https://github.com/yonaskolb/XcodeGen) | Only if you change `project.yml`; not needed to follow this guide. The generated Xcode project is committed. `brew install xcodegen`. |
 
 Optional:
@@ -205,7 +263,8 @@ Optional:
 
 ## Quick start
 
-This takes you from a clone to your first spoken exchange with an iPhone on the
+This is the build-from-source path; if you installed the download, see
+[Install](#install) instead. It takes you from a clone to your first spoken exchange with an iPhone on the
 same Wi-Fi as your Mac. Each step says whether it is optional.
 
 ### 1. Clone
@@ -721,7 +780,8 @@ your contribution under other terms, including commercial ones. See
 Copyright © 2026 MIUNOo
 
 Ahoy is licensed under the [GNU Affero General Public License v3.0 only](LICENSE)
-(AGPL-3.0-only). You may use, modify and share it. If you distribute a modified
+(AGPL-3.0-only). Third-party software that ships inside the apps is listed in
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). You may use, modify and share it. If you distribute a modified
 version, or let others use a modified version over a network, you must make the
 complete corresponding source available under the same license. The maintainer
 also offers the project under commercial licenses.

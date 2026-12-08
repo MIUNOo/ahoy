@@ -17,7 +17,7 @@ Ahoy 让你在 iPhone 上用嘴指挥 Mac 上的编程 agent：按住按钮说�
 Claude Code 或 Codex 在 Mac 上的项目目录里干活，碰到有风险的操作先停下来问你，干完了打电话回来，
 用两三句话念给你听。适合想在离开键盘的时候（走路、做饭、通勤）也让 agent 接着干活的开发者。
 
-所有东西都跑在你自己的 Mac 上：没有云服务，不用注册账号，也没有 App Store 版本，两个 App 都由你自己编译。
+所有东西都跑在你自己的 Mac 上：没有云服务，不用注册账号。Mac App 可以[直接下载](#安装)，iPhone App 目前要你自己编译。
 
 <!--
   这里放截图 / 演示 GIF。
@@ -33,6 +33,7 @@ Claude Code 或 Codex 在 Mac 上的项目目录里干活，碰到有风险的�
 
 - [能用它做什么](#能用它做什么)
 - [它是怎么搭起来的](#它是怎么搭起来的)
+- [安装](#安装)
 - [需要什么](#需要什么)
 - [快速开始](#快速开始)
 - [日常使用](#日常使用)
@@ -146,16 +147,59 @@ flowchart LR
 上表里写着「经网关」的那几格就只有文字。转写、批准、汇报照常显示在屏幕上，第一次要用到语音时，
 App 会提示一次「云端语音没配置」。
 
+## 安装
+
+只想用的话，下载 Mac App 就行，不用装 Xcode、Python，也不用 clone 这个仓库。
+
+**需要**
+
+- 一台 Apple 芯片的 Mac，macOS 14.5 及以上，插着电、不睡眠。
+- Mac 上有一个登录好的 agent：Claude Code（`claude`）或者 Codex 命令行（`codex`）。
+- iPhone，iOS 17.5 及以上，装好 Ahoy 的 iPhone App。iPhone App 打算走 TestFlight 发，现在还没有公开的链接；
+  在这里贴出链接之前，先自己编：[快速开始](#快速开始)的第 1 步和第 6 步。
+
+**步骤**
+
+1. 从[最新发布](https://github.com/MIUNOo/ahoy/releases/latest)下载 `Ahoy-<版本>.dmg`，打开，
+   把 **Ahoy** 拖进「应用程序」。App 已签名并经过 Apple 公证。
+2. 从「应用程序」里打开 Ahoy。macOS 会提示 Ahoy 添加了后台项目：那是它的三个服务（网关、任务服务、远程服务），
+   关掉窗口后它们照常运行，回拨才到得了。在「系统设置」›「通用」›「登录项」里保持允许。
+   macOS 问麦克风和本地网络权限时选允许。
+3. 照着控制台上的**开始使用**卡片做：连接 Claude 或 Codex，加上允许 agent 干活的文件夹，
+   再点**显示配对码**，用 iPhone 的相机扫。
+
+在同一个 Wi-Fi 下这样就能用了。要在外面用，在「…」菜单里点**启动远程服务**，再扫一次配对码；不需要 Tailscale。
+云端语音（火山引擎）是可选的，在「…」›「云端语音…」里配。
+
+**更新。** 在 Ahoy 菜单里点**检查更新…**。更新不会不问你就装。
+
+**东西存在哪**
+
+| 位置 | 内容 |
+|---|---|
+| `~/Library/Application Support/Ahoy/` | 设置（`.env`，里面有网关的 token）、会话数据库和对话记录、远程服务的密钥。没有加密 |
+| `~/Library/Logs/speech2agent/` | App 和三个服务的日志 |
+| 登录钥匙串，服务名 `speech2agent.provider` | 第三方接口的 API Key（填过才有） |
+
+**卸载。** 在「系统设置」›「通用」›「登录项」里把 Ahoy 关掉，退出 App，把它拖进废纸篓。
+连数据一起清掉的话，再删上面两个文件夹和钥匙串里的条目。
+
+包里带的第三方软件的许可证见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+
+本页接下来从[需要什么](#需要什么)到[快速开始](#快速开始)讲的是从源代码编译和运行。
+
 ## 需要什么
+
+从源代码编译时需要。
 
 | 东西 | 说明 |
 |---|---|
-| 一台一直开着的 Mac | 跑网关、任务服务和 agent。Mac App 要 macOS 14 及以上。开发和测试都在 Apple Silicon 上。要插电、不睡眠，否则手机就找不到它了 |
+| 一台一直开着的 Mac | 跑网关、任务服务和 agent。Mac App 要 macOS 14.5 及以上。开发和测试都在 Apple Silicon 上。要插电、不睡眠，否则手机就找不到它了 |
 | Xcode 26 及以上 | 编两个 App。代码用到了 iOS 26 / macOS 26 的 SDK |
 | Python 3.11 及以上 | 仓库里一个虚拟环境，两个服务共用 |
 | 一个 agent | 登录好的 Claude Code（`claude`），或者登录好的 Codex 命令行（`codex`）。用第三方模型也要装 Claude Code，再加上那家的 API Key |
 | iPhone，iOS 17.5 及以上 | 本机识别要 iOS 26。更老的系统上，语音输入得靠火山 |
-| Apple ID | iPhone App 要你用自己的 Apple 开发团队编译、签名。免费 Apple ID 也行，但免费账号签的 App 7 天后过期，要再从 Xcode 装一次。没有 App Store 或 TestFlight 版本 |
+| Apple ID | iPhone App 要你用自己的 Apple 开发团队编译、签名。免费 Apple ID 也行，但免费账号签的 App 7 天后过期，要再从 Xcode 装一次。目前没有公开的 App Store 或 TestFlight 版本 |
 | [XcodeGen](https://github.com/yonaskolb/XcodeGen) | 只有改 `project.yml` 时才要，照着本文装和用都不需要。生成好的 Xcode 工程已经在仓库里。`brew install xcodegen` |
 
 可选：
@@ -169,7 +213,7 @@ App 会提示一次「云端语音没配置」。
 
 ## 快速开始
 
-照着做，从 clone 到第一次用 iPhone 跟 agent 说上话（iPhone 和 Mac 在同一个 Wi-Fi 下）。每一步都写了是不是可选。
+这是从源代码装的路；下载安装的看[安装](#安装)。照着做，从 clone 到第一次用 iPhone 跟 agent 说上话（iPhone 和 Mac 在同一个 Wi-Fi 下）。每一步都写了是不是可选。
 
 ### 1. clone
 
@@ -552,6 +596,7 @@ Copyright © 2026 MIUNOo
 
 Ahoy 以 [GNU Affero General Public License v3.0 only](LICENSE)（AGPL-3.0-only）发布。你可以自由使用、修改、分发；
 但分发修改版，或者把修改版作为网络服务提供给别人用时，必须以同样的许可证公开对应的完整源码。维护者另外提供商业许可。
+App 里带的第三方软件见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 
 Claude 是 Anthropic PBC 的商标，Codex 是 OpenAI 的商标。Ahoy 是独立项目，与它们没有隶属或背书关系。详见 [NOTICE](NOTICE)。
 

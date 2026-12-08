@@ -27,8 +27,9 @@ want to keep the agent busy while they are away from the keyboard.
 - **The agent phones you.** When a task finishes or needs an approval, your
   iPhone rings like a normal call and the report is read to you. You do not
   have to watch a screen.
-- **It runs on your own Mac.** There is no hosted service and no account to
-  create. The agent works in project folders you allowed, on your machine.
+- **It runs on your own Mac.** Your code and conversations stay on your Mac,
+  and there is no account to create. The agent works in project folders you
+  allowed, on your machine.
 - **It uses the agent you already have.** Ahoy drives the `claude` or `codex`
   command line with your existing login. On iOS 26, speech recognition and
   synthesis run on the phone, so voice costs nothing either.

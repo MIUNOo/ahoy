@@ -34,11 +34,11 @@ want to keep the agent busy while they are away from the keyboard.
   command line with your existing login. On iOS 26, speech recognition and
   synthesis run on the phone, so voice costs nothing either.
 
-<!--
-  SCREENSHOTS / DEMO GIF GO HERE.
-  Planned: iPhone session page during a task, an approval request, the Mac console home,
-  the project picker, and a short GIF of hold-to-talk followed by the spoken callback.
--->
+<p align="center">
+  <img src="assets/demo/ahoy-demo.en.gif" alt="Animated demo: you hold a button on the iPhone and ask the agent on your Mac to fix a flaky test, the agent works while the phone is locked, then it phones you with a spoken report and you press 1 to approve the push" width="800">
+</p>
+
+<!-- REAL SCREENSHOTS STILL TO COME: iPhone session page, an approval request, the Mac console home, the project picker. -->
 
 > **Status: early.** Ahoy is built by one person and used daily on the author's
 > own Mac and iPhone. What is not there yet:

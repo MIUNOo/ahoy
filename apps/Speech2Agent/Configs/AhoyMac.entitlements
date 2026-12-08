@@ -3,7 +3,7 @@
 <!--
   SPDX-License-Identifier: AGPL-3.0-only
   Mac App 的 entitlements（2026-12-06，docs/2026-12-06-Mac下载即用设计.md §0 / §7.3）：scripts/release-mac.sh
-  用**真身份**（Developer ID）最后签 App 时用它。ad-hoc 签名（Xcode 里编的 Release、不带 --sign 出的包）用的是
+  用**真身份**（Developer ID）最后签 App 时用它。ad-hoc 签名（Xcode 里编的 Release、不给签名身份出的包）用的是
   AhoyMac-adhoc.entitlements（多一条 disable-library-validation，2026-12-07，原因见那个文件）。
   Debug 不开 hardened runtime、两个都不带，贡献者和 CI 照旧。
 

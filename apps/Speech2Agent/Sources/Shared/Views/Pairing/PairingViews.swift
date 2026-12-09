@@ -11,6 +11,8 @@ import SwiftUI
 struct PairingGuideView: View {
     /// 「手动填写地址 ›」之后按了保存。
     var onManualSave: () -> Void
+    /// 点了「先看看演示」（2026-12-09）。nil = 这一处不给演示入口。
+    var onDemo: (() -> Void)? = nil
     @State private var manual = false
 
     var body: some View {
@@ -41,6 +43,11 @@ struct PairingGuideView: View {
                     .cardBackground()
                     Label("扫完会自动回到这里，确认一下就连上了。", systemImage: "checkmark.circle")
                         .font(.callout).foregroundStyle(.secondary)
+                    // 没有 Mac 端也能先看看（2026-12-09）：虚构的示例内容，全在手机上。
+                    if let onDemo {
+                        Divider()
+                        DemoEntry(onEnter: onDemo)
+                    }
                 }
                 .padding(Theme.Space.page)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -75,38 +82,38 @@ struct PairingGuideView: View {
     }
 }
 
-/// 扫码唤起之后的确认框，以及「这个码不收」的提示。
+/// 连接前的同意页（扫码唤起、手填地址、升级上来的老安装都走它），以及「这个码不收」的提示。
 ///
-/// **只挂在 `RootView` 上一处。** 模拟器上验过：引导页（sheet）开着时扫码，
-/// 根视图弹 alert 会先把 sheet 收掉再弹出来，正好是想要的；而 sheet 里再挂
-/// 一份的话，两层抢着弹，结果是 sheet 收了、alert 一个也没出来。
+/// **只挂在 `RootView` 上一处。** 别的 sheet（配对引导、设置、新会话）开着时，各自盯着
+/// `model.consentRequest` 先把自己收掉（`dismissesForConsent()`），这一页再从根上弹出来——两层同时
+/// 弹 sheet，系统只认一层，另一层连同它的按钮就丢了。所以这里等一小会儿再弹，给那一层收起的动画留时间。
 struct PairingPrompts: ViewModifier {
     @EnvironmentObject private var model: AppModel
+    /// 真正弹着的那一页。跟着 `model.consentRequest` 走，只是晚半拍。
+    @State private var shown: ConsentRequest?
 
     func body(content: Content) -> some View {
         content
-            .alert(
-                "连接到这台 Mac？",
-                isPresented: Binding(
-                    get: { model.pendingPairing != nil },
-                    // 两个按钮各自清 `pendingPairing`，这里不用再做什么。
-                    set: { _ in }
-                ),
-                presenting: model.pendingPairing
-            ) { link in
-                Button("取消", role: .cancel) { model.cancelPairing() }
-                Button("连接") { model.confirmPairing(link) }
-            } message: { link in
-                // **写明要连哪台 Mac**：`speech2agent://` 谁都能调，确认框是最后一道。
-                // 带了远程 id 的码（2026-10-30）把 id 也写出来：iroh 不受 host 白名单约束，
-                // 一条恶意链接换掉的可能正是这个 id，得让人看得见。
-                let remote = link.irohID.map { String(localized: "\n远程：\(IrohEndpointID.short($0))") } ?? ""
-                if let suffix = link.domainSuffix {
-                    Text("\(link.shortName)\n(\(suffix))\(remote)")
-                } else {
-                    Text(link.shortName + remote)
+            #if os(iOS)
+            .sheet(item: $shown) { request in
+                ConsentSheet(
+                    request: request,
+                    onAgree: { model.agreeToConsent(request) },
+                    onCancel: { model.declineConsent() }
+                )
+            }
+            .onChange(of: model.consentRequest, initial: true) { _, request in
+                guard let request else {
+                    shown = nil
+                    return
+                }
+                Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(600))
+                    // 等的这一会儿里换了 / 撤了，以最新的为准。
+                    if model.consentRequest == request { shown = request }
                 }
             }
+            #endif
             .alert(
                 "这个配对码不能用",
                 isPresented: Binding(
@@ -125,12 +132,34 @@ extension View {
     func pairingPrompts() -> some View { modifier(PairingPrompts()) }
 }
 
+/// 别处开着的 sheet 用：同意页要弹了，自己先收掉（见 `PairingPrompts`）。
+private struct DismissForConsent: ViewModifier {
+    @EnvironmentObject private var model: AppModel
+    @Binding var isPresented: Bool
+
+    func body(content: Content) -> some View {
+        content.onChange(of: model.consentRequest) { _, request in
+            if request != nil { isPresented = false }
+        }
+    }
+}
+
+extension View {
+    func dismissesForConsent(_ isPresented: Binding<Bool>) -> some View {
+        modifier(DismissForConsent(isPresented: isPresented))
+    }
+}
+
 /// 列表页顶上那张连接状态卡片（iOS），替掉以前那条红横幅。文案按失败原因换
 /// （`ConnectionFailure`），网关地址只给短名。
 struct ConnectionStatusCard: View {
     let card: ConnectionCard
     var onRetry: () -> Void
     var onPair: () -> Void
+    /// 「查看并同意」：把连接前的同意页叫回来（2026-12-09）。
+    var onReviewConsent: () -> Void = {}
+    /// 「先看看演示」。nil = 不给。
+    var onDemo: (() -> Void)? = nil
     /// 「已连上」那一行的左右留白。列表页把卡片放进列表 header 时传 0，
     /// 让圆点和大标题「会话」左边对齐。
     var connectedInset: CGFloat = 14
@@ -157,13 +186,31 @@ struct ConnectionStatusCard: View {
             .background(Theme.Fill.card)
             .accessibilityElement(children: .combine)
         case .notPaired:
+            VStack(alignment: .leading, spacing: 0) {
+                box(
+                    icon: "link.badge.plus",
+                    tone: .unread,
+                    title: String(localized: "还没和 Mac 配对"),
+                    detail: String(localized: "在 Mac 菜单栏点 Ahoy 图标，再点「显示配对码」，用相机扫一下。"),
+                    footer: nil,
+                    button: (String(localized: "怎么配对"), onPair)
+                )
+                #if os(iOS)
+                if let onDemo {
+                    DemoEntry(onEnter: onDemo)
+                        .padding(Theme.Space.l)
+                        .background(Theme.Fill.card)
+                }
+                #endif
+            }
+        case .needsConsent(let name):
             box(
-                icon: "link.badge.plus",
+                icon: "hand.raised",
                 tone: .unread,
-                title: String(localized: "还没和 Mac 配对"),
-                detail: String(localized: "在 Mac 菜单栏点 Ahoy 图标，再点「显示配对码」，用相机扫一下。"),
-                footer: nil,
-                button: (String(localized: "怎么配对"), onPair)
+                title: String(localized: "连接前需要你确认"),
+                detail: String(localized: "连上 \(name) 之后，你说的话和 agent 读到的项目文件会交给你选的 AI 服务。看过说明、同意之后才会连接。"),
+                footer: String(localized: "现在没有连接"),
+                button: (String(localized: "查看并同意"), onReviewConsent)
             )
         case .failed(let failure, let name, let retrying):
             box(

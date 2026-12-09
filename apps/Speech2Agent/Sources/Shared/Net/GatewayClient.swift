@@ -85,7 +85,7 @@ final class GatewayClient: ObservableObject {
     /// task 就同步发 hello，所以 socket 非空就意味着这条连接的 hello 已经
     /// 在路上了，冷启动那个 `open_report` 字段再改也来不及（M6 验收时踩到：
     /// URL 到得比 hello 晚 28 毫秒，播报就此石沉大海）。
-    var isOpen: Bool { socket != nil }
+    var isOpen: Bool { socket != nil || demoSink != nil }
 
     /// 收到一帧文本。
     var onFrame: ((ServerFrame) -> Void)?
@@ -172,9 +172,69 @@ final class GatewayClient: ObservableObject {
         }
     }
 
+    // ── 演示模式（2026-12-09）──────────────────────────────
+    //
+    // 没有 Mac 也能把 App 走一遍（App Review 2.1 / 4.2）：`AppModel` 照常调 `send`、照常从 `onFrame`
+    // 收帧，只是对面不是网关，而是手机里的一份脚本（`Protocol/DemoBackend.swift`，由
+    // `Support/DemoDriver.swift` 驱动）。**这是整个 App 里唯一的接缝**：上行在 `send` 里拐给
+    // `demoSink`，下行经 `deliverDemo` 走同一个 `onFrame`。演示期间这个类不开任何连接——
+    // `connect` / `openSocket` / `reconnectNow` 第一行就返回，没有 WebSocket、不绑 iroh；
+    // `sendAudio` 因为 `socketBox` 是空的本来就丢。
+
+    /// 非 nil = 演示模式：发出去的帧交给它，而不是 socket。
+    private var demoSink: ((ClientFrame) -> Void)?
+
+    var isDemo: Bool { demoSink != nil }
+
+    /// 进演示：断开真连接（不该有，演示只在没配对时给进），状态直接是「已连接」，
+    /// 照真连接那样发一帧 hello（各个 `hello*` 回调照常问一遍，App 这头的握手状态因此是干净的）、
+    /// 调 `onReady`。
+    func enterDemo(sink: @escaping (ClientFrame) -> Void) {
+        if socket != nil || reconnectTask != nil || routeTask != nil { disconnect(sendBye: false) }
+        stopped = true
+        lastFailure = nil
+        route = nil
+        heartbeatRTTms = nil
+        demoSink = sink
+        status = .connected
+        AppLog.info("演示模式：不连任何 Mac，帧交给手机里的脚本")
+        send(.hello(
+            token: nil,
+            deviceToken: nil,
+            openReport: nil,
+            platform: ClientPlatform.current,
+            asr: helloASR?(),
+            tts: helloTTS?(),
+            lang: helloLang?(),
+            deviceID: nil,
+            presence: nil,
+            app: AppVersionInfo.current()
+        ))
+        onReady?()
+    }
+
+    /// 出演示：回到「未连接」。之后要连真 Mac 走 `connect`。
+    func exitDemo() {
+        guard demoSink != nil else { return }
+        demoSink = nil
+        status = .idle
+        AppLog.info("演示模式结束")
+    }
+
+    /// 演示脚本发来的一帧：和真连接收到的帧走同一个 `onFrame`。不在演示里就丢掉
+    /// （退出演示之后还在路上的那几帧）。
+    func deliverDemo(_ frame: ServerFrame) {
+        guard demoSink != nil else { return }
+        onFrame?(frame)
+    }
+
     // ── 连接 ────────────────────────────────────────────
 
     func connect(url: URL, token: String, iroh: IrohPeer? = nil) {
+        guard demoSink == nil else {
+            AppLog.info("演示模式里不连 Mac")
+            return
+        }
         self.url = url
         self.token = token
         self.iroh = iroh
@@ -196,6 +256,8 @@ final class GatewayClient: ObservableObject {
     }
 
     func disconnect(sendBye: Bool = true) {
+        // 演示里没有连接可断；状态留给 `exitDemo` 收。
+        guard demoSink == nil else { return }
         stopped = true
         reconnectTask?.cancel()
         reconnectTask = nil
@@ -215,7 +277,7 @@ final class GatewayClient: ObservableObject {
 
     /// 开一条连接：先选路（有 iroh 时），再开 socket。
     private func openSocket() {
-        guard let url else { return }
+        guard demoSink == nil, let url else { return }
         #if os(iOS)
         if let iroh {
             status = .connecting
@@ -525,6 +587,10 @@ final class GatewayClient: ObservableObject {
     /// 的重连重发）。
     @discardableResult
     func send(_ frame: ClientFrame) -> Bool {
+        if let demoSink {
+            demoSink(frame)
+            return true
+        }
         guard let socket else {
             AppLog.warn("WS 没有连接，这一帧发不出去：\(frame.kindForLog)（状态 \(status.label)）")
             return false
@@ -551,6 +617,7 @@ final class GatewayClient: ObservableObject {
     /// （服务端把 hello 里的 `open_report` 当成一次 `report_accept`）。
     /// `quiet`：连续催的时候（打开网关开关后每 0.5 秒一次）只让第一次记日志。
     func reconnectNow(reason: String, quiet: Bool = false) {
+        guard demoSink == nil else { return }
         guard !stopped else {
             if !quiet { AppLog.info("已主动断开，不重连（\(reason)）") }
             return

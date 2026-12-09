@@ -78,13 +78,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Ahoy uses the microphone while you talk to your agent. Your speech is turned into text on this device or on your own Mac."
+            "value": "Ahoy uses the microphone while you talk to your agent. Speech is turned into text on your iPhone when possible; otherwise your Mac sends it to the cloud speech service you set up there."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "你跟 agent 说话时，Ahoy 需要用麦克风录音。语音会在这台设备上，或在你自己的 Mac 上转成文字。"
+            "value": "你跟 agent 说话时，Ahoy 需要用麦克风录音。语音能在 iPhone 上转成文字时就在 iPhone 上转；否则由你的 Mac 交给你在 Mac 上配置的云端语音服务转写。"
           }
         }
       }

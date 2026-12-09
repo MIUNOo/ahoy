@@ -17,6 +17,7 @@ struct SettingsView: View {
     /// 已配对时，手填的两栏折起来（给排查用）。没配对时直接展开。
     @State private var showManual = false
     @State private var confirmUnpair = false
+    @State private var confirmWithdraw = false
     /// 火山直连的 key 输入框（2026-10-21）。**只在这一页的内存里**，点「保存」才进钥匙串；
     /// 不绑 `AppSettings`（那会写进 UserDefaults）。
     @State private var cloudAppID = ""
@@ -103,7 +104,15 @@ struct SettingsView: View {
             }
             // 回拨（真推送 WP6，2026-12-05，位置主人定的：紧跟「通话」）。只在编进了推送的包里有。
             // 值全在这里取好再传进去（`CallbackSection` 不盯 `AppModel`）；中继那边的读数它自己盯 registrar。
-            if BuildFlavor.hasPush {
+            if BuildFlavor.hasPush, model.demoActive {
+                // 演示模式不碰推送（不要令牌、不找中继），这一节没有可设的。
+                Section {
+                    Text("演示模式不使用推送。连上自己的 Mac 之后，这里可以设置回拨方式。")
+                        .font(.footnote).foregroundStyle(.secondary)
+                } header: {
+                    Text("回拨")
+                }
+            } else if BuildFlavor.hasPush {
                 CallbackSection(
                     snapshot: CallbackSnapshot(
                         availability: model.pushAvailability,
@@ -138,6 +147,9 @@ struct SettingsView: View {
                 }
             }
             #endif
+            #if os(iOS)
+            privacySection
+            #endif
             // 诊断信息（2026-11-29，开源前）：排查用的读数默认藏着，打开才出现
             // （`AppSettings.showDiagnostics`）。日志文件的位置也收在这里。
             Section {
@@ -171,12 +183,19 @@ struct SettingsView: View {
                 }
             }
             ToolbarItem(placement: .confirmationAction) {
-                Button("保存并连接") {
-                    settings.configured = true
-                    onSave()
-                    dismiss()
+                if model.demoActive {
+                    // 演示模式里没有要连的 Mac：只是关掉这一页。
+                    Button("完成") { dismiss() }
+                        .keyboardShortcut(.defaultAction)
+                } else {
+                    // 还没同意过的（iOS）：`onSave` → `connect()` 不连，先弹同意页（`AIConsent`）。
+                    Button("保存并连接") {
+                        settings.configured = true
+                        onSave()
+                        dismiss()
+                    }
+                    .keyboardShortcut(.defaultAction)
                 }
-                .keyboardShortcut(.defaultAction)
             }
         }
         #if os(macOS)
@@ -188,7 +207,19 @@ struct SettingsView: View {
     @ViewBuilder
     private var connectionSection: some View {
         #if os(iOS)
-        if let name = pairedName {
+        if model.demoActive {
+            // 演示模式：不给填地址（填了也不连），说明一句，给个出口。
+            Section {
+                Text("演示模式不连接 Mac。要连自己的 Mac，先退出演示，再扫 Mac 上的配对码。")
+                    .font(.callout)
+                Button("退出演示") {
+                    dismiss()
+                    model.exitDemo()
+                }
+            } header: {
+                Text("连接")
+            }
+        } else if let name = pairedName {
             Section {
                 pairedRow(name)
             } header: {
@@ -310,6 +341,40 @@ struct SettingsView: View {
     #endif
 
     #if os(iOS)
+    /// 隐私（2026-12-09）：和连接前同意页同一份说明，随时能再看；隐私政策的链接；撤回同意。
+    @ViewBuilder
+    private var privacySection: some View {
+        Section {
+            VStack(alignment: .leading, spacing: Theme.Space.l) {
+                Text("连上 Mac 之后：").font(.callout.weight(.semibold))
+                ConsentDisclosure()
+            }
+            .padding(.vertical, Theme.Space.xs)
+            PrivacyPolicyLink()
+            if model.aiConsent != nil {
+                Button("撤回同意并断开", role: .destructive) { confirmWithdraw = true }
+                    .confirmationDialog("撤回同意？", isPresented: $confirmWithdraw, titleVisibility: .visible) {
+                        Button("撤回并断开", role: .destructive) {
+                            model.withdrawConsent()
+                            dismiss()
+                        }
+                    } message: {
+                        Text("Ahoy 会立刻断开和 Mac 的连接，在你再次同意之前不再连接。配对信息会留着，不用重新扫码。")
+                    }
+            }
+        } header: {
+            Text("隐私")
+        } footer: {
+            if let record = model.aiConsent {
+                Text("你在 \(record.agreedAt.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened, locale: AppLanguage.ui.formattingLocale))) 同意了以上内容。")
+            } else if model.demoActive {
+                Text("演示模式什么都不发出这台 iPhone，所以不需要同意。")
+            } else {
+                Text("你还没有同意。第一次连接 Mac 之前会先问你。")
+            }
+        }
+    }
+
     /// 播报在哪合成（2026-10-21）：手机本机（系统语音 / 火山直连）/ 火山（Mac）。
     /// 和上面「识别」同一个样子：分段选择 + 一行状态 + 一段说明。
     @ViewBuilder
@@ -342,6 +407,8 @@ struct SettingsView: View {
     }
 
     /// 系统语音：选哪个、语速、试听、去哪下载更好的。
+    /// 下载更好的语音在「设置 → 辅助功能 → 朗读内容」，那一页没有公开的跳转地址，
+    /// 所以不放按钮，路径写在下面的 `voiceHint` 里（中英文都有）。
     @ViewBuilder
     private var systemVoiceRows: some View {
         Picker("系统语音", selection: systemVoiceSelection) {
@@ -363,7 +430,6 @@ struct SettingsView: View {
         HStack(spacing: Theme.Space.m) {
             Button("试听") { model.previewSpeech() }
             Button("刷新语音列表") { model.refreshSystemVoices() }
-            Button("打开系统设置") { openSystemSettings() }
         }
         .buttonStyle(.bordered).controlSize(.small)
         Text(voiceHint)
@@ -407,16 +473,6 @@ struct SettingsView: View {
             Text("火山（手机直连）")
         } footer: {
             Text("今天已用 \(String(settings.cloudCapToday.used)) 字。到了上限当天改用系统语音；固定句（问候、回执、确认）合成一次就存在手机上，之后不再花钱。key 只存在这台 iPhone 的钥匙串里，不写日志、不发给 Mac。")
-        }
-    }
-
-    /// 「打开系统设置」：iOS 不让第三方 App 直达「辅助功能 → 朗读内容」，先试设置首页，
-    /// 打不开就退到本 App 的设置页（从那里返回一级就是设置首页）。
-    private func openSystemSettings() {
-        let fallback = URL(string: UIApplication.openSettingsURLString)
-        guard let root = URL(string: "App-prefs:") else { return }
-        UIApplication.shared.open(root) { opened in
-            if !opened, let fallback { UIApplication.shared.open(fallback) }
         }
     }
 

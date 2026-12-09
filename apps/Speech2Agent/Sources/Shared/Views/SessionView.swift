@@ -27,6 +27,10 @@ struct SessionView: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            #if os(iOS)
+            // 演示模式那一条一直挂着（2026-12-09）；「退出」回到没配对的列表页。
+            if model.demoActive { DemoBar(onExit: { model.exitDemo() }) }
+            #endif
             // 几条横幅都可能同时挂着（网关没连上 + 麦克风也没授权），
             // 叠着显示，都不打断下面的 transcript 和按钮。
             // 「没授权」和「授权了但采集没起来」互斥（见 `TalkGate`），
@@ -280,6 +284,8 @@ struct SessionView: View {
             UplinkMeterLine(meter: model.uplinkMeter, settings: model.settings)
             imageTray
             #if os(iOS)
+            // 演示里多出来的（2026-12-09）：让 agent 现在回拨、打字说一句。
+            if model.demoActive { DemoSessionTools(model: model) }
             // 2026-09-28：两个同级按钮左右并排、一样大——「通话派活」和「按住说话」。
             // 通话中上方多一条状态栏，左边变红色「挂断」。
             // 2026-10-15：静音球住进这一排、两个大按钮中间（`CallControlRow`）。

@@ -49,16 +49,20 @@ struct RootView: View {
         }
         .sheet(isPresented: $showSettings) {
             #if os(iOS)
-            // 首启是配对引导（扫 Mac 上的码），手填表单折在它下面。
-            PairingGuideView(onManualSave: saved)
+            // 首启是配对引导（扫 Mac 上的码），手填表单折在它下面；最底下是「先看看演示」。
+            PairingGuideView(onManualSave: saved, onDemo: {
+                showSettings = false
+                model.enterDemo()
+            })
             #else
             NavigationStack {
                 SettingsView(onSave: saved)
             }
             #endif
         }
-        // 扫码唤起后的确认框。sheet 开着时由 sheet 里那一层弹（见 `PairingPrompts`）。
+        // 连接前的同意页（扫码唤起 / 手填 / 升级上来的）。别的 sheet 开着时先收掉（见 `PairingPrompts`）。
         .pairingPrompts()
+        .dismissesForConsent($showSettings)
         // 配好对了（扫码确认、或手填保存）：引导页收起。
         .onChange(of: settings.configured) { _, configured in
             if configured { showSettings = false }
@@ -69,6 +73,18 @@ struct RootView: View {
             if CallRowDemo.enabled { return }
             #endif
             AppLog.info("首页出现，已配置=\(settings.configured) 地址=\(LogPrivacy.address(settings.gatewayURL))")
+            #if DEBUG
+            // `-consentPreview YES`：直接看同意页长什么样（截图用）。
+            if UserDefaults.standard.bool(forKey: "consentPreview") {
+                model.consentRequest = .existing(gatewayURL: "ws://studio.local:8092")
+                return
+            }
+            // `-demoMode YES`：没配对时一启动就进演示（见 `AppModel.enterDemoIfRequested`）。
+            if model.enterDemoIfRequested() {
+                started = true
+                return
+            }
+            #endif
             if settings.configured {
                 startIfNeeded()
             } else {
@@ -118,6 +134,7 @@ struct RootView: View {
     private func startIfNeeded() {
         guard !started else { return }
         started = true
+        // 还没同意（升级上来的老安装）：`start()` 里的 `connect()` 不连，弹同意页。
         model.start()
     }
 }

@@ -86,6 +86,9 @@ Mac：`open <产物>/Ahoy.app --args -autoOpenSession <会话id>`；模拟器：
 | `-fakeVoipPush ring:<task_id>` 或 `-fakeVoipPush '<json>'` | 启动时把它当成一条 PushKit 的 VoIP 推送，走和真推送同一个处理（`AppModel.handleVoipPush`）：报 CallKit 来电（来电名「Ahoy!」）、连 Mac、连上后发 `ringing`，网关补发 `report` 后来电名换成标题、这一轮已经结束就收铃。不经苹果、不经中继，模拟器上也能验。`ring:<task_id>` 现编一条新鲜的（ring id `<task_id>.debug`，不带配对指纹 `g`，所以不核对；网关上没有这一轮，连上后会回 `report_taken stale` 收铃——要验「补发 report、换标题」就用 JSON 填网关日志里那一轮真的 ring id）；JSON 是中继发的整段负载（`{"s2a":{"v":1,"k":"ring","ts":0,"d":{"t":…,"r":…,"g":…}}}`，`ts` 写 0 = 此刻），解不开 / 过期 / `g` 对不上的会报完立刻结束。和 `-simulateStorefront CHN` 一起用 = 「CallKit 关着却收到 VoIP 推送」那一格。默认的包（没编推送）里也认 |
 | `-autoExpandDiffs all\|<文件名>\|summary` | transcript 里的改动行 / 「本次改动」默认展开 |
 | `-autoOpenDiff first\|<文件名>\|<diff_id>` | 进会话后自动打开那份 diff 的全屏页 |
+| `-demoMode YES` | （iPhone，没配对时才认）一启动就进演示模式：对面是手机里的脚本（`Protocol/DemoBackend.swift`），不连任何 Mac。加 `-demoOpenSession demo-web\|demo-api\|demo-docs` 接着进那个会话；再加 `-demoCallNow YES` 让 agent 几秒后回拨 |
+| `-consentPreview YES` | （iPhone）直接弹出连接前的同意页（假装要连 `studio.local`），看界面用 |
+| `-skipNotificationPrompt YES` | 启动时不弹通知授权框（模拟器上没法点掉它，截图时挡着界面） |
 
 ## 日志与诊断
 

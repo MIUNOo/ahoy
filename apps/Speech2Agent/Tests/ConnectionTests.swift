@@ -119,6 +119,22 @@ final class ConnectionCardTests: XCTestCase {
         XCTAssertEqual(ConnectionCard.make(gatewayURL: "  ", isConnected: true, isUnauthorized: false, failure: nil), .notPaired)
     }
 
+    /// 有地址但还没同意（2026-12-09，`AIConsent`）：不管连接状态是什么，卡片说的都是「要你确认」。
+    func testMissingConsentWinsOverEverythingButNotPaired() {
+        XCTAssertEqual(
+            ConnectionCard.make(gatewayURL: url, isConnected: false, isUnauthorized: false, failure: nil, consentMissing: true),
+            .needsConsent(macName: "your-mac")
+        )
+        XCTAssertEqual(
+            ConnectionCard.make(gatewayURL: url, isConnected: false, isUnauthorized: true, failure: .macGatewayOff, consentMissing: true),
+            .needsConsent(macName: "your-mac")
+        )
+        XCTAssertEqual(
+            ConnectionCard.make(gatewayURL: "", isConnected: false, isUnauthorized: false, failure: nil, consentMissing: true),
+            .notPaired, "没配对的照旧说没配对"
+        )
+    }
+
     func testConnectedShowsTheShortName() {
         XCTAssertEqual(
             ConnectionCard.make(gatewayURL: url, isConnected: true, isUnauthorized: false, failure: .macGatewayOff),

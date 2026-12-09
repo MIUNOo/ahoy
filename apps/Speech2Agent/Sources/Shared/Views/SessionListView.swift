@@ -110,12 +110,27 @@ struct SessionListView: View {
                 SettingsView(onSave: { model.startOrReconnect() })
             }
         }
+        // 连接前的同意页要从根上弹：这一页开着的 sheet 先收掉（见 `PairingPrompts`）。
+        .dismissesForConsent($showSettings)
+        .dismissesForConsent($showNewSession)
         #if os(iOS)
         .sheet(isPresented: $showPairingGuide) {
             PairingGuideView(onManualSave: {
                 showPairingGuide = false
                 model.startOrReconnect()
-            })
+            }, onDemo: model.canOfferDemo ? {
+                showPairingGuide = false
+                model.enterDemo()
+            } : nil)
+        }
+        .dismissesForConsent($showPairingGuide)
+        // 退出演示：演示里开着的会话页、各个 sheet 一起收掉。
+        .onChange(of: model.demoActive) { _, active in
+            if !active {
+                openedSessionID = nil
+                showNewSession = false
+                showSettings = false
+            }
         }
         .onChange(of: settings.configured) { _, configured in
             if configured { showPairingGuide = false }
@@ -244,18 +259,27 @@ struct SessionListView: View {
     /// 作为一个整体跟手，背景也是同一块。
     private var listHeader: some View {
         VStack(alignment: .leading, spacing: Theme.Space.m) {
-            ConnectionStatusCard(
-                card: ConnectionCard.make(
-                    gatewayURL: settings.gatewayURL,
-                    isConnected: model.connection.isConnected,
-                    isUnauthorized: model.connection.isUnauthorized,
-                    failure: model.connectionFailure
-                ),
-                onRetry: { model.retryConnection() },
-                onPair: { showPairingGuide = true },
-                connectedInset: 0
-            )
-            .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous))
+            if model.demoActive {
+                // 演示模式：没有连接可说，换成那条一直挂着的「演示模式 · 退出」。
+                DemoBar(onExit: { model.exitDemo() })
+                    .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous))
+            } else {
+                ConnectionStatusCard(
+                    card: ConnectionCard.make(
+                        gatewayURL: settings.gatewayURL,
+                        isConnected: model.connection.isConnected,
+                        isUnauthorized: model.connection.isUnauthorized,
+                        failure: model.connectionFailure,
+                        consentMissing: model.consentMissing
+                    ),
+                    onRetry: { model.retryConnection() },
+                    onPair: { showPairingGuide = true },
+                    onReviewConsent: { model.reviewConsent() },
+                    onDemo: model.canOfferDemo ? { model.enterDemo() } : nil,
+                    connectedInset: 0
+                )
+                .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous))
+            }
             // Mac 和 iPhone 版本对不上（2026-12-06，§6.2）：旧一点是横幅，真对不上是卡片。
             let versionNotice = VersionSkewNotice.make(model.protocolCompatibility, side: .phone)
             VersionSkewCard(notice: versionNotice)
@@ -369,7 +393,9 @@ struct SessionListView: View {
         HStack(spacing: Theme.Space.s) {
             StatusDot(tone: model.connection == .connected ? .ok : .waiting, size: 7)
             // 重连倒计时和次数只在「诊断信息」打开时写（2026-11-30）。
-            Text(settings.showDiagnostics ? model.connection.diagnosticLabel : model.connection.label)
+            Text(model.demoActive
+                 ? String(localized: "演示模式 · 没有连接任何 Mac")
+                 : (settings.showDiagnostics ? model.connection.diagnosticLabel : model.connection.label))
                 .font(.caption).foregroundStyle(.secondary)
             if let error = model.serverError {
                 Text("· \(error)").font(.caption).foregroundStyle(StatusTone.error.color).lineLimit(1)

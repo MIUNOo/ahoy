@@ -161,9 +161,21 @@ final class AppModel: ObservableObject {
     private var gatewayConnectBurst: Task<Void, Never>?
     /// `client.lastFailure` 的镜像（同上一条的理由）：最近一次为什么没连上。
     @Published private(set) var connectionFailure: ConnectionFailure?
-    /// 扫码唤起、等用户确认的那条配对链接（iOS）。**不静默改地址**：
-    /// `speech2agent://` 谁都能调，确认框写明要连哪台 Mac。
-    @Published var pendingPairing: PairingLink?
+    /// 连接 Mac 之前的同意页是为谁弹的（iOS，2026-12-09，`AIConsent`）。扫码唤起的配对链接也在这里等：
+    /// **不静默改地址**——`speech2agent://` 谁都能调，同意页写明要连哪台 Mac，点了「同意并连接」才换。
+    @Published var consentRequest: ConsentRequest?
+    /// 存着的同意记录（哪一版、什么时候）。nil = 没同意过 / 撤回了。
+    @Published private(set) var aiConsent: AIConsent.Record? = AIConsent.load(from: .standard)
+    /// 演示模式（2026-12-09）：没有 Mac，对面是手机里的一份脚本（`DemoBackend`）。逻辑在本文件末尾。
+    @Published private(set) var demoActive = false
+    /// 点了「让 agent 现在回拨」、电话还没打过来的那几秒。
+    @Published private(set) var demoCallPending = false
+    private var demoDriver: DemoDriver?
+    private var demoTypedCount = 0
+    #if os(iOS)
+    /// 演示里等回拨的那点后台时间（刚退到后台时电话照样打得回来）。
+    private var demoBackgroundTask: UIBackgroundTaskIdentifier = .invalid
+    #endif
     /// 扫到的码不合格（白名单外的地址、缺字段）时给用户看的那句话。
     @Published var pairingError: String?
     /// 别的会话在等授权 —— 列表页上那个红点。
@@ -909,7 +921,12 @@ final class AppModel: ObservableObject {
         // 通知权限首启问一次。回拨的整条链路都指望那声铃，被拒时会话列表
         // 顶上会挂一条横幅说明（NotificationPermissionBanner）——沉默地
         // 不响是最坏的结果。
+        #if DEBUG
+        // `-skipNotificationPrompt YES`（仅 DEBUG）：不弹通知授权框——模拟器上没法点掉它，截图时挡着界面。
+        if !UserDefaults.standard.bool(forKey: "skipNotificationPrompt") { alerts.requestAuthorization() }
+        #else
         alerts.requestAuthorization()
+        #endif
         #if os(macOS)
         // 打包模式：Mac 自己的地址和口令以配置文件为准（§1.3 H），连之前先同步。仓库模式什么都不做。
         syncOwnConnectionFromConfig()
@@ -958,9 +975,18 @@ final class AppModel: ObservableObject {
     #endif
 
     func connect() {
+        // 演示模式里对面是手机里的脚本，不连任何 Mac。
+        guard !demoActive else { return }
         guard !settings.gatewayURL.isEmpty else {
             // 还没配对（iOS 首启）。不是错误，状态卡片会说「还没和 Mac 配对」。
             AppLog.info("没有网关地址，先不连")
+            return
+        }
+        // 连之前要有这一版的同意（iOS，`AIConsent`）：没有就不开连接，弹同意页。
+        // **所有开连接的路都从这里过**（启动、手填保存、重试、被推送叫醒）。
+        guard connectionAllowed else {
+            AppLog.info("还没同意把内容交给 Mac 上的 agent 和 AI 服务（同意页第 \(AIConsent.currentVersion) 版），先不连")
+            if consentRequest == nil { consentRequest = .existing(gatewayURL: settings.gatewayURL) }
             return
         }
         guard let url = settings.url else {
@@ -981,9 +1007,67 @@ final class AppModel: ObservableObject {
 
     // ── 配对（iOS，2026-09-24）──────────────────────────
 
-    /// 用户在确认框里点了「连接」。
+    // ── 连接前的同意（iOS，2026-12-09，`AIConsent`）──────────
+
+    /// 现在能不能开到 Mac 的连接（也管能不能去推送中继登记）。Mac App 永远能。
+    var connectionAllowed: Bool {
+        AIConsent.allowsConnection(stored: aiConsent, demo: demoActive)
+    }
+
+    /// 已经有地址、但还没同意：列表页那张卡片据此写「连接前需要你确认」。
+    var consentMissing: Bool {
+        AIConsent.requiredOnThisPlatform && AIConsent.needsConsent(stored: aiConsent)
+    }
+
+    /// 同意页上点了「同意并连接」。
+    func agreeToConsent(_ request: ConsentRequest) {
+        consentRequest = nil
+        // 演示里扫了真的配对码：先退出演示，再连真的。
+        if demoActive { exitDemo() }
+        aiConsent = AIConsent.grant(in: .standard)
+        AppLog.info("已同意（第 \(AIConsent.currentVersion) 版）")
+        switch request {
+        case .pairing(let link):
+            confirmPairing(link)
+        case .existing:
+            startOrReconnect()
+        }
+        #if os(iOS)
+        applyPushPolicy(why: "同意了")
+        #endif
+    }
+
+    /// 同意页上点了「取消」：不连，地址原样留着（列表页有「查看并同意」把这一页叫回来）。
+    func declineConsent() {
+        consentRequest = nil
+        AppLog.info("没同意，先不连")
+    }
+
+    /// 把同意页叫回来（列表页卡片上的按钮）。
+    func reviewConsent() {
+        guard !settings.gatewayURL.isEmpty else { return }
+        consentRequest = .existing(gatewayURL: settings.gatewayURL)
+    }
+
+    /// 设置页「撤回同意」：断开、删掉同意记录、不再去推送中继登记。**配对不删**（地址和密钥留着），
+    /// 再点一次「同意并连接」就接着用。
+    func withdrawConsent() {
+        guard aiConsent != nil else { return }
+        #if os(iOS)
+        pushPairingChanged(why: "撤回同意")
+        #endif
+        client.disconnect()
+        AIConsent.withdraw(in: .standard)
+        aiConsent = nil
+        AppLog.info("已撤回同意，已断开")
+        #if os(iOS)
+        applyPushPolicy(why: "撤回同意")
+        #endif
+    }
+
+    /// 同意页上点了「同意并连接」（扫码那条路，经 `agreeToConsent`）。
     func confirmPairing(_ link: PairingLink) {
-        pendingPairing = nil
+        consentRequest = nil
         #if os(iOS)
         if link.gatewayURL != settings.gatewayURL || link.token != settings.token {
             pushPairingChanged(why: "换了一台 Mac")
@@ -1003,7 +1087,7 @@ final class AppModel: ObservableObject {
     }
 
     func cancelPairing() {
-        pendingPairing = nil
+        consentRequest = nil
         AppLog.info("用户取消了配对")
     }
 
@@ -3000,17 +3084,17 @@ final class AppModel: ObservableObject {
     }
 
     /// `speech2agent://pair?...`：系统相机扫 Mac 上的配对码唤起。只解析、
-    /// 校验，**不改设置**——等用户在确认框里点「连接」（`confirmPairing`）。
+    /// 校验，**不改设置**——等用户在同意页上点「同意并连接」（`agreeToConsent` → `confirmPairing`）。
     private func handlePairingURL(_ url: URL) {
         AppLog.info("收到配对链接：\(PairingLink.redacted(url))")
         #if os(iOS)
         switch PairingLink.parse(url) {
         case .success(let link):
             pairingError = nil
-            pendingPairing = link
+            consentRequest = .pairing(link)
         case .failure(let failure):
             AppLog.warn("配对链接不收：\(failure.message)")
-            pendingPairing = nil
+            consentRequest = nil
             pairingError = failure.message
         }
         #else
@@ -3612,7 +3696,8 @@ final class AppModel: ObservableObject {
         }
         currentSayIsLocal = true
         speech.stop()
-        let plan = SpeechProviderPlanner.plan(
+        // 演示模式只用系统语音：什么都不出手机。
+        let plan = demoActive ? SpeechProviderPlan.system(fallback: nil) : SpeechProviderPlanner.plan(
             engine: settings.speechEngine, hasCloudKey: hasCloudKey,
             cap: settings.cloudCapToday, chars: request.text.count
         )
@@ -4200,7 +4285,9 @@ extension AppModel {
 
     private var pushInputs: PushRegistrationPolicy.Inputs {
         PushRegistrationPolicy.Inputs(
-            buildHasPush: BuildFlavor.hasPush && pushRegistrar != nil,
+            // 没配对、没同意、演示模式：不向系统要令牌、不去中继登记（2026-12-09）。
+            // 推送令牌只在「连上自己的 Mac」之后才有用，同意页上也是这么说的。
+            buildHasPush: BuildFlavor.hasPush && pushRegistrar != nil && settings.configured && connectionAllowed,
             relayConfigured: pushRegistrar?.relay != nil,
             callKitEnabled: callKitGate.decision.enabled,
             mode: settings.pushCallbackMode,
@@ -4848,3 +4935,171 @@ extension AppModel {
     }
 }
 #endif
+
+// ── 演示模式（2026-12-09，App Review 2.1 / 4.2）──────────────────────────
+//
+// 没有 Mac 也能把 App 走一遍。对面是手机里的一份脚本（`Protocol/DemoBackend.swift`，纯逻辑、有单测），
+// 由 `Support/DemoDriver.swift` 定闹钟、送帧。接缝只有一处，在 `GatewayClient`：`send` 把帧拐给
+// 脚本，脚本回的帧经 `deliverDemo` 走同一个 `onFrame → handle(frame)`——所以会话列表、会话页、
+// 批准、看 diff、来电（CallKit 或 App 内横幅）、念汇报、拨号键，跑的全是真连着 Mac 时的那套代码。
+//
+// 放在这个文件里是为了能把 private 的状态清干净（和「真推送」那一段同一个理由）。
+//
+// 规矩：
+// - **只在没配对时给进**（`canOfferDemo`）。已经配对的不给，省得真连接和假数据搅在一起。
+// - 演示期间不开任何连接（`connect()` 第一行就返回，`GatewayClient` 自己也挡），不向系统要推送令牌、
+//   不去中继登记（`pushInputs` 里挡着），播报只用系统语音。什么都不出手机，所以不需要同意页。
+// - 演示数据只在内存里：会话、transcript、项目列表都没落盘。退出时全部清掉，回到「还没配对」。
+// - 演示里的项目列表是假的、本地的，碰不到任何一台真 Mac 的「允许的文件夹」。
+extension AppModel {
+    /// 给不给「先看看演示」这个入口：没配对、没在演示里。
+    var canOfferDemo: Bool { !demoActive && !settings.configured && settings.gatewayURL.isEmpty }
+
+    func enterDemo() {
+        guard canOfferDemo else { return }
+        AppLog.info("进入演示模式（内容是虚构的，不连任何 Mac）")
+        consentRequest = nil
+        let driver = DemoDriver(language: settings.voiceLanguage) { [weak self] frame in
+            self?.client.deliverDemo(frame)
+        }
+        driver.onCallbackPending = { [weak self] pending in self?.demoCallbackPending(pending) }
+        demoDriver = driver
+        demoActive = true
+        // 音频、本机识别、通知权限照常起（`connect()` 在演示里不连）。起过了就不用再起。
+        if !hasStarted { start() }
+        client.enterDemo { [weak driver] frame in driver?.receive(frame) }
+    }
+
+    /// 退出演示：电话挂掉、声音停掉、演示数据全清，回到「还没配对」。
+    func exitDemo() {
+        guard demoActive else { return }
+        AppLog.info("退出演示模式，清掉演示数据")
+        forceStopTalking(why: "退出演示", release: .watchdog)
+        #if os(iOS)
+        if inCall {
+            hangUpCall(why: "退出演示")
+            continuousEnded(why: "退出演示")
+        }
+        #endif
+        if let report = incomingReport { clearRing(taskID: report.taskID, why: "退出演示") }
+        if let taskID = handoff.taskID {
+            handoff.forget(taskID: taskID)
+            clearRing(taskID: taskID, why: "退出演示")
+        }
+        reportVoiceTimeout?.cancel()
+        reportVoiceTimeout = nil
+        reportHangUpTask?.cancel()
+        speech.stop()
+        clientSpeech.abort(id: nil, reason: "退出演示")
+        let audio = self.audio
+        playbackLane.async { audio.flushPlayback(inCall: false) }
+
+        demoDriver?.stop()
+        demoDriver = nil
+        client.exitDemo()
+        demoActive = false
+        demoCallPending = false
+        demoCallbackPending(false)
+
+        // 这次「连接」上谈好的东西、收到的东西，一样不留。
+        clientASRRequested = false
+        clientTTSRequested = false
+        setClientASRActive(false)
+        setClientTTSActive(false)
+        gatewayCapabilities = nil
+        protocolCompatibility = nil
+        serverVersion = nil
+        gatewayLanguage = nil
+        book.replaceAll([])
+        items.removeAll()
+        renderer.reset()
+        lastSeq = 0
+        requests.removeAll()
+        shown.removeAll()
+        answered.removeAll()
+        attentionSessions.removeAll()
+        diffLoads.removeAll()
+        boundSession = nil
+        desiredSessionID = nil
+        desiredWorkdir = nil
+        desiredProvider = nil
+        desiredModel = nil
+        desiredEffort = nil
+        desiredProjectID = nil
+        providerMenu = nil
+        modelStore.menus = [:]
+        modelFetchGate = ModelFetchGate()
+        projectStore.mutate { $0 = ProjectPickerState() }
+        autoApprove = AutoApproveToggle()
+        autoApproveTimeout?.cancel()
+        receipts = ReadReceipts()
+        liveCaption.drop()
+        tray.bind(nil)
+        asrPartial = ""
+        asrFinal = ""
+        agentSay = ""
+        serverError = nil
+        modelNotice = nil
+        languageSpeechNotice = nil
+        cloudSpeechNotice = nil
+    }
+
+    /// 演示会话页上的「让 agent 现在回拨」：几秒后来电（留出锁屏、退到后台的时间）。
+    func demoCallNow() {
+        guard demoActive, let driver = demoDriver, !demoCallPending else { return }
+        AppLog.info("演示：让 agent 现在回拨")
+        demoCallPending = true
+        driver.callNow(sessionID: boundSession?.id)
+    }
+
+    /// 演示会话页上打的字：和本机识别出来的一句话走同一对帧（`utterance_start` + 定稿的 `transcript`）。
+    func demoSend(text: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard demoActive, !trimmed.isEmpty else { return }
+        demoTypedCount += 1
+        let id = "demo-typed-\(demoTypedCount)"
+        client.send(.utteranceStart(id: id, ptt: true))
+        client.send(.transcript(id: id, text: trimmed, final: true))
+    }
+
+    /// 有回拨在排着 / 排完了：排着的时候向系统要一点后台时间——刚退到后台，电话照样打得回来
+    /// （尽力而为：系统给多久算多久，不加后台模式、不发假推送）。
+    private func demoCallbackPending(_ pending: Bool) {
+        if !pending { demoCallPending = false }
+        #if os(iOS)
+        if pending {
+            guard demoBackgroundTask == .invalid else { return }
+            demoBackgroundTask = UIApplication.shared.beginBackgroundTask(withName: "demo-callback") { [weak self] in
+                MainThread.run { self?.demoCallbackPending(false) }
+            }
+        } else if demoBackgroundTask != .invalid {
+            UIApplication.shared.endBackgroundTask(demoBackgroundTask)
+            demoBackgroundTask = .invalid
+        }
+        #endif
+    }
+
+    #if DEBUG
+    /// 联调后门（仅 DEBUG，没配对时才认）：`-demoMode YES` 一启动就进演示；`-demoOpenSession <id>`
+    /// 接着进那个会话（`demo-web` / `demo-api` / `demo-docs`）；`-demoCallNow YES` 再让 agent 回拨。
+    /// 截图、看界面用，Release 包里整个消失。返回进没进演示。
+    @discardableResult
+    func enterDemoIfRequested() -> Bool {
+        let defaults = UserDefaults.standard
+        guard defaults.bool(forKey: "demoMode"), canOfferDemo else { return false }
+        enterDemo()
+        let target = defaults.string(forKey: "demoOpenSession") ?? ""
+        let callNow = defaults.bool(forKey: "demoCallNow")
+        guard !target.isEmpty || callNow else { return true }
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(1))
+            guard let self, self.demoActive else { return }
+            if !target.isEmpty { self.open(sessionID: target) }
+            guard callNow else { return }
+            try? await Task.sleep(for: .seconds(1))
+            self.demoCallNow()
+        }
+        return true
+    }
+    #endif
+}

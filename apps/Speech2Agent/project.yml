@@ -99,7 +99,7 @@ targets:
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         LSMinimumSystemVersion: "$(MACOSX_DEPLOYMENT_TARGET)"
         # 不给这条，第一次装 tap 时进程直接被系统杀掉（不是拒绝，是 crash）。
-        NSMicrophoneUsageDescription: 你跟 agent 说话时，Ahoy 需要用麦克风录音。语音会在这台设备上，或在你自己的 Mac 上转成文字。
+        NSMicrophoneUsageDescription: 你跟 agent 说话时，Ahoy 需要用麦克风录音。语音能在 iPhone 上转成文字时就在 iPhone 上转；否则由你的 Mac 交给你在 Mac 上配置的云端语音服务转写。
         # 本机联调默认走 ws://127.0.0.1，明文。App Transport Security 默认
         # 拦 http/ws，只放开本地回环这一项，公网仍必须 wss。
         #
@@ -192,9 +192,15 @@ targets:
         # 不写这条 XcodeGen 会把 Info.plist 里的 CFBundleVersion 写死成 1，同一个版本号第二次上传就被拒。
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         UILaunchScreen: {}
+        # 出口合规（2026-12-09，TestFlight）：App 只用系统自带的标准加密（TLS、钥匙串）和 iroh 的
+        # 标准 QUIC/TLS，属于豁免范围，声明「不使用非豁免加密」，上传后不用每个构建再答一遍问卷。
+        ITSAppUsesNonExemptEncryption: false
+        # 隐私政策地址（2026-12-09）：来自构建设置 AHOY_PRIVACY_URL（默认值见 Configs/Signing.xcconfig），
+        # App 经 `AIConsent.privacyPolicyURL(fromInfo:)` 读，连接前的同意页和设置页「隐私」都链到它。
+        AhoyPrivacyPolicyURL: "$(AHOY_PRIVACY_URL)"
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
-        NSMicrophoneUsageDescription: 你跟 agent 说话时，Ahoy 需要用麦克风录音。语音会在这台设备上，或在你自己的 Mac 上转成文字。
+        NSMicrophoneUsageDescription: 你跟 agent 说话时，Ahoy 需要用麦克风录音。语音能在 iPhone 上转成文字时就在 iPhone 上转；否则由你的 Mac 交给你在 Mac 上配置的云端语音服务转写。
         # 2026-11-01（发图片下半篇）：会话页「+」里的「拍照」要相机；看大图页的「存到相册」
         # 只要**添加**权限（PHPhotoLibrary addOnly，看不到相册里原有的照片）。从相册挑图走
         # PhotosPicker，跑在系统进程里，不需要相册读取权限。

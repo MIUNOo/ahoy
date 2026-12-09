@@ -146,15 +146,19 @@ enum ConnectionCard: Equatable, Sendable {
     case connecting(macName: String)
     /// 连不上。`retrying == false` 就是停手了（token 不对）。
     case failed(ConnectionFailure, macName: String, retrying: Bool)
+    /// 有地址，但还没同意（`AIConsent`）：没在连，等用户在同意页上点「同意并连接」。
+    case needsConsent(macName: String)
 
     static func make(
         gatewayURL: String,
         isConnected: Bool,
         isUnauthorized: Bool,
-        failure: ConnectionFailure?
+        failure: ConnectionFailure?,
+        consentMissing: Bool = false
     ) -> ConnectionCard {
         guard !gatewayURL.trimmingCharacters(in: .whitespaces).isEmpty else { return .notPaired }
         let name = PairingLink.shortName(ofGatewayURL: gatewayURL) ?? "Mac"
+        if consentMissing { return .needsConsent(macName: name) }
         if isConnected { return .connected(macName: name) }
         if isUnauthorized { return .failed(.unauthorized, macName: name, retrying: false) }
         guard let failure else { return .connecting(macName: name) }

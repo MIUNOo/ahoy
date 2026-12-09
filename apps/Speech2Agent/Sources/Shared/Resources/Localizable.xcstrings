@@ -3982,16 +3982,6 @@
         }
       }
     },
-    "打开系统设置" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Open System Settings"
-          }
-        }
-      }
-    },
     "打给 Mac" : {
       "localizations" : {
         "en" : {
@@ -10082,6 +10072,46 @@
         }
       }
     },
+    "查看并同意" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Review and Agree"
+          }
+        }
+      }
+    },
+    "撤回并断开" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Withdraw and Disconnect"
+          }
+        }
+      }
+    },
+    "撤回同意？" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Withdraw consent?"
+          }
+        }
+      }
+    },
+    "撤回同意并断开" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Withdraw Consent and Disconnect"
+          }
+        }
+      }
+    },
     "默认模型" : {
       "localizations" : {
         "en" : {
@@ -10472,6 +10502,296 @@
         }
       }
     },
+    "发送" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Send"
+          }
+        }
+      }
+    },
+    "还没有 Mac 端？" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No Mac set up yet?"
+          }
+        }
+      }
+    },
+    "几秒后打给你…" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Calling you in a few seconds…"
+          }
+        }
+      }
+    },
+    "连接前需要你确认" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Confirm Before Connecting"
+          }
+        }
+      }
+    },
+    "连接之后：" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "After you connect:"
+          }
+        }
+      }
+    },
+    "连上 %@ 之后，你说的话和 agent 读到的项目文件会交给你选的 AI 服务。看过说明、同意之后才会连接。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "After connecting to %@, what you say and the project files the agent reads are passed to the AI service you chose. Ahoy connects only after you review this and agree."
+          }
+        }
+      }
+    },
+    "连上 Mac 之后：" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "After you connect to a Mac:"
+          }
+        }
+      }
+    },
+    "没有连接任何 Mac，什么都不会发出这台 iPhone" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Not connected to a Mac. Nothing leaves this iPhone."
+          }
+        }
+      }
+    },
+    "你还没有同意。第一次连接 Mac 之前会先问你。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "You haven't agreed yet. Ahoy asks before it connects to a Mac for the first time."
+          }
+        }
+      }
+    },
+    "你说的话会转成文字，交给你 Mac 上的编程 agent。你附上的照片也会发给它。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "What you say is turned into text and handed to the coding agent on your Mac. Photos you attach are sent to it too."
+          }
+        }
+      }
+    },
+    "你在 %@ 同意了以上内容。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "You agreed to the above on %@."
+          }
+        }
+      }
+    },
+    "让 agent 现在回拨" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Have the agent call me now"
+          }
+        }
+      }
+    },
+    "同意并连接" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Agree and Connect"
+          }
+        }
+      }
+    },
+    "退出" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Exit"
+          }
+        }
+      }
+    },
+    "退出演示" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Exit Demo"
+          }
+        }
+      }
+    },
+    "为了让 iPhone 响铃，它的 Apple 推送令牌会经过 Ahoy 的推送中继，不带任何任务内容。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "To ring your iPhone, its Apple push token passes through Ahoy's push relay. No task content goes with it."
+          }
+        }
+      }
+    },
+    "先看看演示" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Try the Demo"
+          }
+        }
+      }
+    },
+    "现在没有连接" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Not connected"
+          }
+        }
+      }
+    },
+    "演示模式 · 没有连接任何 Mac" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Demo · not connected to any Mac"
+          }
+        }
+      }
+    },
+    "演示模式 · 内容是虚构的" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Demo · sample content"
+          }
+        }
+      }
+    },
+    "演示模式不连接 Mac。要连自己的 Mac，先退出演示，再扫 Mac 上的配对码。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The demo doesn't connect to a Mac. To connect your own, exit the demo, then scan the pairing code on your Mac."
+          }
+        }
+      }
+    },
+    "演示模式不使用推送。连上自己的 Mac 之后，这里可以设置回拨方式。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The demo doesn't use push notifications. After you connect your own Mac, you can choose here how callbacks reach you."
+          }
+        }
+      }
+    },
+    "演示模式什么都不发出这台 iPhone，所以不需要同意。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The demo sends nothing off this iPhone, so it doesn't need your consent."
+          }
+        }
+      }
+    },
+    "演示用的是虚构的示例内容，全部在这台 iPhone 上运行，不连接任何电脑，也不发送任何数据。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The demo uses made-up sample content and runs entirely on this iPhone. It connects to no computer and sends no data."
+          }
+        }
+      }
+    },
+    "也可以打字说一句（仅演示）" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Or type an instruction (demo only)"
+          }
+        }
+      }
+    },
+    "隐私" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Privacy"
+          }
+        }
+      }
+    },
+    "隐私政策" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Privacy Policy"
+          }
+        }
+      }
+    },
+    "语音能在 iPhone 上处理时就留在 iPhone 上。否则由你的 Mac 交给你在那里配置的云端语音服务（火山引擎），它会收到你的录音或要念出来的文字；你在这台 iPhone 上填了自己的语音 key 时也一样。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Speech stays on your iPhone when it can be processed there. Otherwise your Mac passes it to the cloud speech service you set up there (Volcengine), which receives your audio or the text to be read aloud. The same applies if you add your own speech key on this iPhone."
+          }
+        }
+      }
+    },
+    "远程：%@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Remote: %@"
+          }
+        }
+      }
+    },
     "这个之后还有 %lld 个文件夹等你确认。" : {
       "localizations" : {
         "en" : {
@@ -10490,6 +10810,36 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "agent 会把你的指令、你附上的照片和它读到的项目文件，发给你在 Mac 上选的 AI 服务（Anthropic、OpenAI，或你配置的其他服务商）。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The agent sends your instructions, the photos you attach and the project files it reads to the AI service you chose on your Mac (Anthropic, OpenAI, or another provider you configured)."
+          }
+        }
+      }
+    },
+    "Ahoy 的开发者不会收到、也不保存你说的话、你的文件和 agent 的回复。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ahoy's developer does not receive or store what you say, your files, or the agent's replies."
+          }
+        }
+      }
+    },
+    "Ahoy 会立刻断开和 Mac 的连接，在你再次同意之前不再连接。配对信息会留着，不用重新扫码。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ahoy disconnects from your Mac right away and won't connect again until you agree. Your pairing is kept, so you won't need to scan again."
           }
         }
       }

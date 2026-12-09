@@ -26,4 +26,9 @@ AHOY_PUSH_RELAY_URL =
 // 公钥进 SUPublicEDKey：Sparkle 的 generate_keys 打印的那串 base64（是公钥，不是秘密；私钥留在钥匙串里）。
 AHOY_UPDATE_FEED_URL =
 AHOY_UPDATE_PUBLIC_KEY =
+
+// 隐私政策的地址（2026-12-09）：进 iPhone App Info.plist 的 AhoyPrivacyPolicyURL，连接 Mac 前的同意页和
+// 设置页「隐私」都链到它。默认指向本仓库的 PRIVACY.md；fork 出去自己上架的在 Local.xcconfig 里换成自己的。
+// 写法同上（`//` 要拆成 /$()/）。
+AHOY_PRIVACY_URL = https:/$()/github.com/MIUNOo/ahoy/blob/master/PRIVACY.md
 #include? "Local.xcconfig"

@@ -44,7 +44,7 @@
 		<true/>
 	</dict>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>你跟 agent 说话时，Ahoy 需要用麦克风录音。语音会在这台设备上，或在你自己的 Mac 上转成文字。</string>
+	<string>你跟 agent 说话时，Ahoy 需要用麦克风录音。语音能在 iPhone 上转成文字时就在 iPhone 上转；否则由你的 Mac 交给你在 Mac 上配置的云端语音服务转写。</string>
 	<key>SUAllowsAutomaticUpdates</key>
 	<false/>
 	<key>SUAutomaticallyUpdate</key>

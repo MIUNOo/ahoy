@@ -23,3 +23,7 @@ AHOY_IOS_BUNDLE_ID =
 // 公钥是 Sparkle 的 generate_keys 打印的那串（不是秘密）；私钥留在登录钥匙串里，永远不要写进任何文件。
 // AHOY_UPDATE_FEED_URL = https:/$()/github.com/<owner>/<repo>/releases/latest/download/appcast.xml
 // AHOY_UPDATE_PUBLIC_KEY = <generate_keys 打印的公钥>
+
+// 隐私政策的地址（可选）：App 里「隐私政策」那个链接指到哪。不写 = 本仓库的 PRIVACY.md。
+// 自己上架的包换成自己的隐私政策页。
+// AHOY_PRIVACY_URL = https:/$()/example.com/privacy

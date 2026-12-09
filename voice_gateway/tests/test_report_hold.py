@@ -23,6 +23,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import time
 
 import pytest
@@ -178,12 +179,20 @@ class TestSlowFirstByte:
             for _ in range(20):
                 yield b"\x33" * BYTES_PER_FRAME
 
-        sink = Sink()
-        player = Player(sink, frame_ms=10)
-        await player.play_stream(chunks())
-        span = sink.at[-1] - sink.at[0]
+        # 这条测的是「没有把首包等掉的那 0.2 秒一口气补出去」（那样估计的剩余会接近 0.2 秒）。
+        # 机器中途卡一下（CI 的 Windows 机器上见过约 0.1 秒）也会让估计的剩余变大——那是如实的估计，
+        # 不是这条要抓的毛病。所以 Windows 上最多量三遍，有一遍干净就算过；别的系统照旧只量一遍。
+        attempts = 3 if os.name == "nt" else 1
+        for attempt in range(attempts):
+            sink = Sink()
+            player = Player(sink, frame_ms=10)
+            await player.play_stream(chunks())
+            span = sink.at[-1] - sink.at[0]
+            remaining = player.playout_remaining()
+            if span >= 0.15 and remaining <= 0.05:
+                break
         assert span >= 0.15, f"20 帧 × 10ms 一口气推完了（{span:.3f}s）"
-        assert player.playout_remaining() <= 0.05
+        assert remaining <= 0.05
 
 
 class TestHalfDuplexWins:

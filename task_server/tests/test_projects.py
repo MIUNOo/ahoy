@@ -708,7 +708,8 @@ class TestAllowedDirsApiAndLocalOnly:
         assert r.status_code == 409 and r.json()["code"] == "path_from_env"
 
     def test_denylist_and_broad_over_http(self, env, home):
-        for bad in ("/", str(home)):
+        # 根目录按这个系统的写法来（Windows 上是当前盘的 X:\，一个光秃秃的 "/" 在那里不是合法的绝对路径）。
+        for bad in (os.path.abspath(os.sep), str(home)):
             r = env.post("/allowed-dirs", json={"path": bad}, headers=CONSOLE)
             assert r.status_code == 403, bad
         (home / "Documents").mkdir()

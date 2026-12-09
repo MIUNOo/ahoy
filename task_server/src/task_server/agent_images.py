@@ -289,7 +289,8 @@ EventSink = Callable[[str, dict[str, Any]], None]
 
 def temp_roots() -> tuple[Path, ...]:
     """系统临时目录。agent 爱把截图丢在 /tmp，这里也算能发的地方。"""
-    roots = {Path("/tmp"), Path(tempfile.gettempdir())}
+    # Windows 上没有 /tmp（``Path("/tmp")`` 会变成当前盘的 \tmp）：只认系统给的那个。
+    roots = {Path(tempfile.gettempdir())} | ({Path("/tmp")} if os.name != "nt" else set())
     out = []
     for root in roots:
         try:
@@ -441,7 +442,8 @@ def _command_paths(command: str) -> list[str]:
     都能认出来；重定向 ``> x.png`` 那种 shlex 会切成 ``>``、``x.png`` 两段，也认得。
     """
     try:
-        tokens = shlex.split(command, comments=False, posix=True)
+        # Windows 上不按 POSIX 规则切：那样会把路径里的反斜杠当转义吃掉。引号留着，下面统一去。
+        tokens = shlex.split(command, comments=False, posix=os.name != "nt")
     except ValueError:
         tokens = command.split()
     out: list[str] = []

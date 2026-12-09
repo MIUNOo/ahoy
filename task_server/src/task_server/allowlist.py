@@ -104,6 +104,15 @@ def abbreviate(path: Path | str) -> str:
     """``/Users/me/code/foo`` → ``~/code/foo``。发给手机的路径一律走这个。"""
     p = str(path)
     home = str(Path.home())
+    if os.name == "nt":
+        # Windows：发给手机的一律正斜杠（``~/code/foo``、``D:/work/foo``），手机按 "/" 取最后一段当名字；
+        # 手机原样发回来，这边的 Path 两种斜杠都认。盘符大小写不分。
+        p, home = p.replace("\\", "/"), home.replace("\\", "/")
+        if p.lower() == home.lower():
+            return "~"
+        if p.lower().startswith(home.lower() + "/"):
+            return "~" + p[len(home):]
+        return p
     if p == home:
         return "~"
     if p.startswith(home + os.sep):

@@ -34,7 +34,7 @@ import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from enum import StrEnum
 from pathlib import Path
 
@@ -137,8 +137,21 @@ def _now_precise() -> str:
     会话分不出先后——排序会退化成按创建时间，表现为"我刚在 A 里说完话，
     下一句却落到了 B"。多几位小数就解决了，格式仍然是同一族 ISO 串，
     字典序比较照旧成立。
+
+    同一个进程里保证一次比一次大：Windows 的系统时钟一格约 16 毫秒，紧挨着的两次调用会拿到
+    同一个时刻（2026-12-09）。撞上了就在上一次的基础上加 1 微秒。
     """
-    return datetime.now(timezone.utc).isoformat(timespec="microseconds")
+    global _last_precise
+    with _precise_lock:
+        now = datetime.now(timezone.utc)
+        if _last_precise is not None and now <= _last_precise:
+            now = _last_precise + timedelta(microseconds=1)
+        _last_precise = now
+        return now.isoformat(timespec="microseconds")
+
+
+_last_precise: datetime | None = None
+_precise_lock = threading.Lock()
 
 
 # 自动起名取首条指令的前多少字。再长手机列表页一行也放不下。

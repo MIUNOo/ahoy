@@ -42,14 +42,20 @@ def _restrict_windows(path: str, directory: bool) -> bool:
     if user is None:
         return False
     grant = f"{user}:(OI)(CI)F" if directory else f"{user}:F"
-    try:
-        done = subprocess.run(
-            [_icacls_path(), path, "/inheritance:r", "/grant:r", grant],
-            capture_output=True, timeout=ICACLS_TIMEOUT, check=False, stdin=subprocess.DEVNULL,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return False
-    return done.returncode == 0
+    # 两步：先 /reset 把显式写上去的条目清掉（别人后来加的、Python 的 mkdir(0o700) 给 SYSTEM 和
+    # Administrators 写的），这时只剩继承来的；再去掉继承、只留当前用户。只做第二步的话，
+    # 别的显式条目会原样留着。
+    for args in (["/reset"], ["/inheritance:r", "/grant:r", grant]):
+        try:
+            done = subprocess.run(
+                [_icacls_path(), path, *args],
+                capture_output=True, timeout=ICACLS_TIMEOUT, check=False, stdin=subprocess.DEVNULL,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return False
+        if done.returncode != 0:
+            return False
+    return True
 
 
 def restrict_to_user(path: str | Path, *, directory: bool = False) -> bool:

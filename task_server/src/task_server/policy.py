@@ -219,7 +219,7 @@ def contains(parent: Path, child: Path) -> bool:
     return c == p or c.startswith(p + os.sep)
 
 
-def _guarded(path: str | Path) -> Path | None:
+def guarded_path(path: str | Path) -> Path | None:
     """要解析的路径。Windows 上先过 :func:`winpaths.guard`（设备路径之类拿不准的写法 → None = 拒绝）。"""
     if os.name != "nt":
         return Path(path)
@@ -242,7 +242,7 @@ def resolve_workdir(requested: str | Path, allowed_dirs: list[Path]) -> Path:
     # ``~`` 一律在**这里**（服务端）展开成这台 Mac 的主目录：手机上的 ``~`` 是手机的，
     # App 必须原样发 ``~/code/foo``，不要自己展开（2026-11-28）。
     try:
-        candidate = _guarded(requested)
+        candidate = guarded_path(requested)
         if candidate is None:
             raise OSError("unsupported path form")
         resolved = candidate.expanduser().resolve(strict=True)
@@ -293,7 +293,7 @@ def path_allowed(path: str | Path, allowed_dirs: list[Path]) -> bool:
     会直接抛。用非严格 resolve —— 它照样会把 ``..`` 和已存在部分的符号链接
     折叠掉，够用。
     """
-    candidate = _guarded(path)
+    candidate = guarded_path(path)
     if candidate is None:
         return False
     try:

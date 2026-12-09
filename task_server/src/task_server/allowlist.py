@@ -32,7 +32,7 @@ import structlog
 
 from . import winpaths
 from .fsperm import restrict_to_user
-from .policy import contains
+from .policy import contains, guarded_path
 
 log = structlog.get_logger(__name__)
 
@@ -343,8 +343,11 @@ class AllowList:
 
     def allows(self, path: str | Path) -> bool:
         """这个路径（解析后）在全局名单之内吗？不看 once / 会话授权。"""
+        candidate = guarded_path(path)  # Windows：设备路径之类拿不准的写法不算在名单里
+        if candidate is None:
+            return False
         try:
-            target = Path(path).expanduser().resolve()
+            target = candidate.expanduser().resolve()
         except (OSError, RuntimeError):
             return False
         for allowed in self.dirs():

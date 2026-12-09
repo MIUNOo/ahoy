@@ -7,6 +7,10 @@ name: Tests
 
 on:
   push:
+    # TEMPORARY (Windows port): the `windows-port` branch runs only
+    # .github/workflows/windows.yml, to save macOS runner minutes while the port is
+    # in progress. Remove `branches-ignore` when that branch is merged.
+    branches-ignore: [windows-port]
   pull_request:
 
 permissions:

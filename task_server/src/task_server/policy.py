@@ -32,6 +32,8 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
+from . import winpaths
+
 # 追加到 Claude Code 预设系统提示后面的一段。
 #
 # 只剩「你在被电话调度、说人话」这一半：原来那一半（约定输出
@@ -212,6 +214,14 @@ def contains(parent: Path, child: Path) -> bool:
     return c == p or c.startswith(p + os.sep)
 
 
+def _guarded(path: str | Path) -> Path | None:
+    """要解析的路径。Windows 上先过 :func:`winpaths.guard`（设备路径之类拿不准的写法 → None = 拒绝）。"""
+    if os.name != "nt":
+        return Path(path)
+    text = winpaths.guard(str(path))
+    return None if text is None else Path(text)
+
+
 def resolve_workdir(requested: str | Path, allowed_dirs: list[Path]) -> Path:
     """把请求的工作目录解析为真实路径，并确认它在白名单之内。
 
@@ -226,9 +236,11 @@ def resolve_workdir(requested: str | Path, allowed_dirs: list[Path]) -> Path:
 
     # ``~`` 一律在**这里**（服务端）展开成这台 Mac 的主目录：手机上的 ``~`` 是手机的，
     # App 必须原样发 ``~/code/foo``，不要自己展开（2026-11-28）。
-    candidate = Path(requested).expanduser()
     try:
-        resolved = candidate.resolve(strict=True)
+        candidate = _guarded(requested)
+        if candidate is None:
+            raise OSError("unsupported path form")
+        resolved = candidate.expanduser().resolve(strict=True)
     except (OSError, RuntimeError) as exc:
         raise PolicyViolation(
             f"工作目录不存在或无法解析：{requested}", code=CODE_WORKDIR_MISSING
@@ -268,9 +280,15 @@ def path_allowed(path: str | Path, allowed_dirs: list[Path]) -> bool:
     会直接抛。用非严格 resolve —— 它照样会把 ``..`` 和已存在部分的符号链接
     折叠掉，够用。
     """
+    candidate = _guarded(path)
+    if candidate is None:
+        return False
     try:
-        target = Path(path).expanduser().resolve()
+        target = candidate.expanduser().resolve()
     except (OSError, RuntimeError):
+        return False
+    # Windows：解析完还带着设备前缀或 ``..``（没折叠掉）的，不知道它到底指哪，不放。
+    if os.name == "nt" and (winpaths.is_device_path(str(target)) or ".." in target.parts):
         return False
 
     for allowed in (*allowed_dirs, *_path_exceptions()):

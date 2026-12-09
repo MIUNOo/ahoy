@@ -30,6 +30,8 @@ from pathlib import Path
 
 import structlog
 
+from . import winpaths
+from .fsperm import restrict_to_user
 from .policy import contains
 
 log = structlog.get_logger(__name__)
@@ -123,6 +125,9 @@ def check_addable(requested: str | Path) -> tuple[Path, list[str]]:
     raw = str(requested).strip()
     if not raw:
         raise AllowlistError(CODE_NOT_FOUND, path=raw)
+    windows = os.name == "nt"
+    if windows:
+        raw = _clean_windows(raw)
     try:
         resolved = Path(raw).expanduser().resolve(strict=True)
     except PermissionError as exc:
@@ -136,6 +141,8 @@ def check_addable(requested: str | Path) -> tuple[Path, list[str]]:
         raise AllowlistError(CODE_NO_ACCESS, path=str(resolved)) from exc
     if not is_dir:
         raise AllowlistError(CODE_NOT_DIR, path=str(resolved))
+    if windows:
+        return _check_windows(resolved)
 
     if str(resolved) == os.sep:
         raise AllowlistError(CODE_ROOT, path=str(resolved))
@@ -166,6 +173,31 @@ def check_addable(requested: str | Path) -> tuple[Path, list[str]]:
         if len(parts) == 3 and parts[1] == "Volumes":
             warnings.append("broad")
     return resolved, warnings
+
+
+def _clean_windows(raw: str) -> str:
+    """Windows：路径碰文件系统之前先过一遍 :func:`winpaths.clean`（设备路径、数据流、末尾的点…）。
+
+    ``~`` 开头的先展开成用户目录再查（``~other`` 展开成别人的目录，后面那张表会拒绝）。
+    """
+    try:
+        return winpaths.clean(os.path.expanduser(raw) if raw.startswith("~") else raw)
+    except winpaths.Refused as exc:
+        raise AllowlistError(exc.code, path=raw) from exc
+
+
+def _check_windows(resolved: Path) -> tuple[Path, list[str]]:
+    """Windows 的那张表（见 :mod:`task_server.winpaths`）。``resolved`` 已经解析过联接和符号链接。"""
+    text = winpaths.long_name(winpaths.strip_long_prefix(str(resolved)))
+    try:
+        home = str(Path.home().resolve())
+    except (OSError, RuntimeError):
+        home = str(Path.home())
+    home = winpaths.long_name(winpaths.strip_long_prefix(home))
+    code, broad = winpaths.classify(text, winpaths.detect(home))
+    if code is not None:
+        raise AllowlistError(code, path=text)
+    return Path(text), (["broad"] if broad else [])
 
 
 class AllowList:
@@ -259,7 +291,7 @@ class AllowList:
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as fh:
                 json.dump(payload, fh, ensure_ascii=False, indent=2)
-            os.chmod(tmp, 0o600)
+            restrict_to_user(tmp)
             os.replace(tmp, self._path)
         except BaseException:
             with _suppress():

@@ -23,7 +23,7 @@ from .diffs import SensitiveRules
 from .executor import TaskExecutor
 from .local_cli import LocalAgents
 from .projects import Favorites, ProjectIndex
-from .providers import CodexLogin, KeychainKeys, ProviderRegistry
+from .providers import CodexLogin, ProviderRegistry, system_key_store
 from .runtime_state import build_switches
 from .store import TaskStore
 from .titles import TitleSources
@@ -68,6 +68,7 @@ def configure_logging(level: str) -> None:
 
 def main() -> None:
     # AHOY_LOG_FILE 设了（Ahoy.app 包里的 LaunchAgent）就自己写日志文件；没设照旧 stdout（2026-12-06）。
+    servicelog.prepare_stdio()
     servicelog.redirect_from_env()
     configure_logging(settings.log_level)
 
@@ -98,11 +99,12 @@ def main() -> None:
         sensitive=SensitiveRules.from_config(
             settings.diff_sensitive_patterns, settings.diff_sensitive_extra
         ),
-        # 多接口（2026-11-05）：非机密配置在 data/providers.json，Key 在登录钥匙串。
+        # 多接口（2026-11-05）：非机密配置在 data/providers.json，Key 在登录钥匙串
+        # （Windows 上是凭据管理器，见 providers.system_key_store）。
         # Codex（2026-11-14）：本机 codex login 的状态只看 `codex login status`，不读凭据。
         providers=ProviderRegistry(
             settings.db_path.parent / "providers.json",
-            KeychainKeys(),
+            system_key_store(),
             codex_login=codex_login,
             # 2026-11-15：Claude / Codex 的命令行自动找、登录状态、一键「连接」（local_cli.py）。
             local=LocalAgents(

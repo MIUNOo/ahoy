@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import re
 import subprocess
 import time
@@ -354,6 +355,34 @@ class KeychainKeys(KeyStore):
         return done is not None and done.returncode == 0
 
 
+class WindowsCredentialKeys(KeyStore):
+    """Windows 凭据管理器（:mod:`task_server.wincred`）。条目名 ``speech2agent.provider/<接口 id>``，
+    和 macOS 钥匙串里的 service / account 一样。用 ``python -m task_server.keystore set provider <id>`` 存。
+
+    读失败（不是「没有这一条」）按没有 Key 处理，日志里只记接口 id 和错误类别。
+    """
+
+    def __init__(self, service: str = KEYCHAIN_SERVICE, backend=None) -> None:
+        self._service = service
+        if backend is None:
+            from . import wincred as backend
+        self._backend = backend
+
+    def read(self, provider_id: str) -> str | None:
+        try:
+            return self._backend.read(self._service, provider_id)
+        except OSError as exc:
+            log.warning("读凭据管理器失败", provider=provider_id, error=exc.__class__.__name__)
+            return None
+
+
+def system_key_store() -> KeyStore:
+    """这个系统上 Key 放在哪：Windows 是凭据管理器，其余（macOS）是登录钥匙串。"""
+    if os.name == "nt":
+        return WindowsCredentialKeys()
+    return KeychainKeys()
+
+
 # ── Codex 本机登录 ───────────────────────────────────
 
 def resolve_codex_bin(configured: str | None) -> str | None:
@@ -470,7 +499,7 @@ class ProviderRegistry:
         # 2026-11-15：Claude / Codex 本机命令行在哪、登没登、「连接」（local_cli.LocalAgents）。
         # 不给 = 控制台那两行不带 local（测试、老的接线）。
         self.local = local
-        self._keys = keys or KeychainKeys()
+        self._keys = keys or system_key_store()
         # 不给 = 当 Codex 没登录（测试、老的接线）。线上 __main__ 给一个真的。
         self._codex_login = codex_login
         self._clock = clock
@@ -963,6 +992,8 @@ __all__ = [
     "KeychainKeys",
     "Launch",
     "MemoryKeys",
+    "WindowsCredentialKeys",
+    "system_key_store",
     "PRESETS",
     "Provider",
     "ProviderError",

@@ -80,6 +80,7 @@ from .policy import (
     PATH_TOOLS,
     WRITING_TOOLS,
     ExecutionPolicy,
+    SHELL_TOOLS,
     find_red_lines,
     path_allowed,
     system_prompt_for,
@@ -493,7 +494,7 @@ def build_path_guard(policy: ExecutionPolicy):
             if isinstance(target, str) and target and not path_allowed(target, whitelist):
                 return _deny_hook(f"{target} 不在允许的目录白名单内")
 
-        if tool_name == "Bash":
+        if tool_name in SHELL_TOOLS:
             command = tool_input.get("command")
             if isinstance(command, str):
                 hits = find_red_lines(command)

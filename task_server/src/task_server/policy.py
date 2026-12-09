@@ -32,7 +32,7 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import winpaths
+from . import winpaths, winshell
 
 # 追加到 Claude Code 预设系统提示后面的一段。
 #
@@ -162,6 +162,11 @@ RED_LINE_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r">\s*/dev/(sd|nvme|disk)", re.I), "直接写块设备"),
 )
 
+# 跑 shell 命令的工具：入参里的 ``command`` 都要过红线，``cwd`` 都要过目录白名单。
+# ``PowerShell`` 是 Claude Code 在 Windows 上可能给的第二个 shell 工具；它不在白名单档里，
+# 所以每次都会问人，这里保证红线对它同样生效。
+SHELL_TOOLS = frozenset({"Bash", "PowerShell"})
+
 # 会往文件里写东西的工具，用来收集改动清单，也用来决定 hook 要不要校验路径。
 WRITING_TOOLS = frozenset({"Edit", "Write", "NotebookEdit", "MultiEdit"})
 
@@ -264,12 +269,20 @@ def resolve_workdir(requested: str | Path, allowed_dirs: list[Path]) -> Path:
     )
 
 
-def find_red_lines(text: str) -> list[str]:
-    """在一段命令文本里找出所有红线操作，返回人话描述。"""
+def find_red_lines(text: str, *, windows: bool | None = None) -> list[str]:
+    """在一段命令文本里找出所有红线操作，返回人话描述。
+
+    ``windows``：再加上 Windows 的那一批（PowerShell / cmd 的写法，见 :mod:`task_server.winshell`）。
+    不给 = 看这个进程跑在什么系统上；macOS / Linux 上默认不加，判断和以前一样。
+    """
     hits: list[str] = []
     for pattern, description in RED_LINE_PATTERNS:
         if pattern.search(text) and description not in hits:
             hits.append(description)
+    if os.name == "nt" if windows is None else windows:
+        for description in winshell.find_red_lines(text):
+            if description not in hits:
+                hits.append(description)
     return hits
 
 

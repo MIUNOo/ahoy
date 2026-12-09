@@ -14,8 +14,8 @@ import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-MAX_DETAIL_LINES = 14
-MAX_FAILURES_SHOWN = 80
+MAX_DETAIL_LINES = 8
+MAX_FAILURES_SHOWN = 400
 
 
 def _tail(text: str, limit: int = MAX_DETAIL_LINES) -> str:
@@ -48,7 +48,7 @@ def summarize(path: Path) -> bool:
     ok = not failed
     for name, message, detail in failed[:MAX_FAILURES_SHOWN]:
         print(f"   FAIL {name}")
-        print(f"      {message[:300]}")
+        print(f"      {message.strip().splitlines()[0][:300] if message.strip() else ''}")
         print(_tail(detail))
     if len(failed) > MAX_FAILURES_SHOWN:
         print(f"   ... and {len(failed) - MAX_FAILURES_SHOWN} more failures (see the junit artifact)")

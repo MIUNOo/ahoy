@@ -80,6 +80,15 @@ jobs:
           "$env:RUNNER_TEMP\junit-voice_gateway.xml"
           "$env:RUNNER_TEMP\junit-task_server.xml"
 
+      # Start both services from PowerShell with a throwaway configuration root, check
+      # their health, stop them with Ctrl+C and verify nothing is left running. Without
+      # PYTHONUTF8: the services must cope with the default Windows code page themselves.
+      - name: Smoke test (start, health, clean stop)
+        if: always()
+        env:
+          PYTHONUTF8: "0"
+        run: pwsh -File scripts/windows-smoke.ps1
+
       - name: Upload junit reports
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

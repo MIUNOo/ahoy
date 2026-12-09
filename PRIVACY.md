@@ -21,8 +21,10 @@ software does.
 - **The one thing the developer's server touches** is the push relay. So that
   your Mac can ring your iPhone, the relay receives your iPhone's Apple push
   token, and later a request to wake that iPhone. It does not store the token
-  and never receives the content of your tasks. Details are
-  [below](#the-push-relay).
+  and never receives the content of your tasks. Because the token passes
+  through the developer's server, the app's App Store privacy label declares
+  it: Device ID, used for app functionality, not linked to your identity and
+  not used for tracking. Details are [below](#the-push-relay).
 - Some other parties are involved in carrying data or providing services you
   turn on: Apple, the AI provider you chose, the iroh relay network for remote
   connections, and Volcengine if you enable cloud speech. They are listed under

@@ -200,8 +200,10 @@ def old(path: Path) -> Path:
 class TestCandidates:
     def test_which_inputs_count(self, tmp_path):
         sender = make_sender(tmp_path, [])
-        assert sender.candidates("Read", {"file_path": "/x/a.PNG"}) == [(Path("/x/a.PNG"), False)]
-        assert sender.candidates("Read", {"file_path": "/x/a.py"}) == []
+        # 绝对路径按这个系统的写法造（Windows 上 /x/a.PNG 不带盘符，不算绝对路径）。
+        absolute = tmp_path / "x" / "a.PNG"
+        assert sender.candidates("Read", {"file_path": str(absolute)}) == [(absolute, False)]
+        assert sender.candidates("Read", {"file_path": str(absolute.with_suffix(".py"))}) == []
         assert sender.candidates("Write", {"file_path": "out/chart.webp"}) == [
             (tmp_path / "out/chart.webp", True)
         ]

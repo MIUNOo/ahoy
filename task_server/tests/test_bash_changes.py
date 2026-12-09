@@ -109,7 +109,8 @@ class TestDelete:
         _git(tmp_path, "init", "-q")
         _git(tmp_path, "add", ".")
         _git(tmp_path, "commit", "-qm", "init")
-        f.write_text("edited but not committed, longer\n")
+        # write_bytes：Windows 上 write_text 会把 \n 写成 \r\n，下面按字节数对。
+        f.write_bytes(b"edited but not committed, longer\n")
         t = DiffTracker(tmp_path)
         diffs = _bash(t, "b1", "python cleanup.py", f.unlink)
         s = diffs[0].summary

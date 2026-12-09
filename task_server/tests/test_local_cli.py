@@ -53,6 +53,13 @@ from task_server.providers import MemoryKeys, ProviderRegistry, probe
 from task_server.runtime_state import AutoMode, PlanMode
 
 
+# 这个文件里的假命令行是 /bin/sh 脚本、不带后缀、按 macOS / Linux 的目录布局摆的。
+posix_only = pytest.mark.skipif(
+    os.name == "nt",
+    reason="用 /bin/sh 脚本和 POSIX 的目录布局造假命令行；Windows 上的同类场景在 test_local_cli_crossplatform.py",
+)
+
+
 def exe(path: Path, body: str = "#!/bin/sh\necho 1.2.3\n") -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(body)
@@ -74,17 +81,20 @@ class TestDiscover:
     def test_nothing_anywhere(self, tmp_path):
         assert find("codex", tmp_path) is None
 
+    @posix_only
     def test_path_wins(self, tmp_path):
         on_path = exe(tmp_path / "p" / "codex")
         exe(tmp_path / "brew" / "codex")
         hit = find("codex", tmp_path, path=str(on_path.parent), system_dirs=[str(tmp_path / "brew")])
         assert hit == Found(str(on_path), "PATH")
 
+    @posix_only
     def test_homebrew_before_home_dirs(self, tmp_path):
         brew = exe(tmp_path / "brew" / "claude")
         exe(tmp_path / ".local" / "bin" / "claude")
         assert find("claude", tmp_path, system_dirs=[str(brew.parent)]).path == str(brew)
 
+    @posix_only
     @pytest.mark.parametrize("sub", [".local/bin", ".npm-global/bin", ".volta/bin", ".bun/bin"])
     def test_home_dirs(self, tmp_path, sub):
         target = exe(tmp_path / sub / "codex")
@@ -96,14 +106,17 @@ class TestDiscover:
         p.write_text("not a program")
         assert find("codex", tmp_path) is None
 
+    @posix_only
     def test_npm_global_prefix(self, tmp_path):
         target = exe(tmp_path / "npmprefix" / "bin" / "codex")
         hit = find("codex", tmp_path, npm_bin=str(target.parent))
         assert hit.path == str(target) and hit.source == "npm 全局"
 
+    @posix_only
     def test_npm_prefix_from_env(self, tmp_path):
         assert local_cli.npm_global_bin({"NPM_CONFIG_PREFIX": "/x/y"}, tmp_path) == "/x/y/bin"
 
+    @posix_only
     def test_claude_local_install(self, tmp_path):
         target = exe(tmp_path / ".claude" / "local" / "claude")
         assert find("claude", tmp_path).path == str(target)
@@ -111,6 +124,7 @@ class TestDiscover:
         exe(tmp_path / ".claude" / "local" / "codex")
         assert find("codex", tmp_path) is None
 
+    @posix_only
     def test_nvm_newest_version_first(self, tmp_path):
         nvm = tmp_path / ".nvm" / "versions" / "node"
         exe(nvm / "v9.11.0" / "bin" / "codex")
@@ -118,6 +132,7 @@ class TestDiscover:
         exe(nvm / "v18.20.1" / "bin" / "codex")
         assert find("codex", tmp_path).path == str(newest)
 
+    @posix_only
     def test_claude_desktop_bundle_newest(self, tmp_path):
         root = tmp_path / "Library" / "Application Support" / "Claude" / "claude-code"
         exe(root / "2.1.9" / "aaa" / "claude.app" / "Contents" / "MacOS" / "claude")
@@ -125,6 +140,7 @@ class TestDiscover:
         hit = find("claude", tmp_path)
         assert hit.path == str(newest) and "桌面版" in hit.source
 
+    @posix_only
     def test_codex_app_bundle(self, tmp_path):
         apps = tmp_path / "Applications"
         target = exe(apps / "Codex.app" / "Contents" / "Resources" / "codex")
@@ -140,11 +156,13 @@ class TestDiscover:
         with pytest.raises(CliNotFound, match="CLAUDE_BIN"):
             find("claude", tmp_path, str(tmp_path / "nope" / "claude"))
 
+    @posix_only
     def test_configured_bare_name(self, tmp_path):
         target = exe(tmp_path / ".local" / "bin" / "claude-beta")
         assert find("claude", tmp_path, "claude-beta").path == str(target)
         assert find("claude", tmp_path, "claude-nope") is None
 
+    @posix_only
     def test_path_env_puts_binary_dir_first(self, tmp_path):
         real = exe(tmp_path / "node" / "bin" / "codex.js")
         link = tmp_path / "bin" / "codex"
@@ -197,6 +215,7 @@ class TestLocator:
         with pytest.raises(CliNotFound):
             loc.find("claude", "/nope")
 
+    @posix_only
     def test_real_version_reader(self, tmp_path):
         target = exe(tmp_path / "claude", "#!/bin/sh\necho '2.1.325 (Claude Code)'\n")
         assert local_cli.read_version(str(target)) == "2.1.325"
@@ -274,6 +293,7 @@ async def settle(flow: LoginFlow, timeout: float = 5.0) -> dict:
     return flow.view()
 
 
+@posix_only
 class TestLoginFlow:
     async def test_success_captures_url(self, tmp_path):
         marker = tmp_path / "logged-in"
@@ -425,7 +445,8 @@ class TestLocalAgents:
         claude = la.view("claude")
         assert claude["state"] == LOGGED_OUT and claude["version"] == "2.1.325"
         assert claude["login"]["state"] == "idle"
-        assert claude["install"][0].startswith("curl -fsSL https://claude.ai/install.sh")
+        installer = "irm https://claude.ai/install.ps1" if os.name == "nt" else "curl -fsSL https://claude.ai/install.sh"
+        assert claude["install"][0].startswith(installer)
         codex = la.view("codex")
         assert codex["state"] == MISSING and codex["path"] == ""
         assert "npm install -g @openai/codex" in codex["install"]

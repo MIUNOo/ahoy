@@ -7,10 +7,9 @@
 from __future__ import annotations
 
 import json
-import os
-import stat
 
 import pytest
+from private_files import assert_private
 from test_ws_server import FakeServerConn
 
 from voice_gateway import ws_server
@@ -150,7 +149,7 @@ class TestRegister:
         await client.handle_control(_register())
         assert fake.text_frames == [{"type": "push_state", "status": "active", "kinds": ["voip", "alert"]}]
         path = settings.push_store_path
-        assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
+        assert_private(path)
         record = ws_server.push_service().store.get(DEVICE)
         assert record.mode == "ring" and record.platform == "ios" and record.app == "1.0 (183)"
         snap = client.snapshot()

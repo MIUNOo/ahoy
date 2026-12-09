@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import sys
 
 import httpx
 import pytest
@@ -384,7 +385,7 @@ class TestClaudeOptions:
             raise AssertionError
 
         # runner 把什么错都收成一次失败：这里只要它把 options 交出来
-        await runner_module.run_task("hi", policy, decide=decide, claude_bin="/bin/echo", **kwargs)
+        await runner_module.run_task("hi", policy, decide=decide, claude_bin=sys.executable, **kwargs)
         return captured["options"]
 
     async def test_effort_goes_to_flag_and_env(self, monkeypatch, workdir):

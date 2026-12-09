@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from private_files import assert_private
 
 from task_server.access_requests import (
     STATE_ADDED,
@@ -108,7 +109,7 @@ class TestAllowListCrud:
         al.remove(outside)
         assert outside not in al.dirs()
         assert outside not in AllowList(f, env=[code]).dirs()
-        assert oct(f.stat().st_mode & 0o777) == "0o600"
+        assert_private(f)
 
     def test_add_is_idempotent_and_dedupes_env(self, tmp_path, code):
         al = AllowList(tmp_path / "a.json", env=[code])
@@ -157,8 +158,10 @@ class TestCheckAddable:
         [("/", CODE_ROOT), ("/System", CODE_SYSTEM), ("/usr/bin", CODE_SYSTEM), ("/etc", CODE_SYSTEM)],
     )
     def test_system_paths_refused(self, raw, code_, home):
+        if os.name == "nt":
+            pytest.skip("这几条是 macOS / Linux 的系统目录；Windows 的那张表在 test_winpaths.py 里测")
         if not Path(raw).exists():
-            pytest.skip("not on this OS")
+            pytest.skip(f"这个系统上没有 {raw}（macOS 和 Linux 的系统目录不完全一样）")
         with pytest.raises(AllowlistError) as e:
             check_addable(raw)
         assert e.value.code == code_
@@ -178,8 +181,10 @@ class TestCheckAddable:
 
     def test_sensitive_home_dirs_refused_including_children(self, home):
         (home / ".ssh" / "keys").mkdir(parents=True)
-        (home / "Library" / "Mail").mkdir(parents=True)
-        for p in (home / ".ssh", home / ".ssh" / "keys", home / "Library" / "Mail"):
+        # 放应用数据的那棵树：macOS 是 ~/Library，Windows 是 ~\AppData。
+        app_data = home / ("AppData" if os.name == "nt" else "Library") / "Mail"
+        app_data.mkdir(parents=True)
+        for p in (home / ".ssh", home / ".ssh" / "keys", app_data):
             with pytest.raises(AllowlistError) as e:
                 check_addable(p)
             assert e.value.code == CODE_SENSITIVE
@@ -229,6 +234,11 @@ class TestCheckAddable:
         finally:
             locked.chmod(0o700)
 
+    @pytest.mark.skipif(
+        os.name == "nt",
+        reason="测的是 macOS 的临时目录（/private/var/folders 下）不算系统目录；这里的假用户目录在 tmp_path 里，"
+        "旁边的目录在 Windows 的表里等于「别人的用户目录」，本来就该拒绝（见 test_winpaths.py）",
+    )
     def test_pytest_style_tmp_dirs_are_not_system(self, tmp_path, home):
         # macOS 的临时目录在 /private/var/folders 下：/var 只拒绝它自己，不拒绝整棵树。
         d = tmp_path / "proj"
@@ -787,7 +797,8 @@ class TestAllowedDirsApiAndLocalOnly:
 
         p = tmp_path / "d" / "console_token"
         t1 = load_console_token(p)
-        assert len(t1) >= 32 and oct(p.stat().st_mode & 0o777) == "0o600"
+        assert len(t1) >= 32
+        assert_private(p)
         assert load_console_token(p) == t1
 
     def test_app_without_token_is_unreachable(self, tmp_path, env):

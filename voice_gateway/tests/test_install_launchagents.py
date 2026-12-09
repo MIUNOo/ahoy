@@ -10,10 +10,16 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 from pathlib import Path
 
 import pytest
+
+pytestmark = pytest.mark.skipif(
+    os.name == "nt",
+    reason="scripts/install-launchagents.sh 是 bash + launchctl 的脚本，装的是 macOS 的 LaunchAgent；Windows 不用它",
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = REPO_ROOT / "scripts" / "install-launchagents.sh"

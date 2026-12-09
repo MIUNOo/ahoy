@@ -43,6 +43,10 @@ from task_server.policy import PolicyViolation, resolve_workdir
 from task_server.projects import Favorites, ProjectIndex, clean_cwd, project_id, read_git_branch
 from task_server.store import TaskStore
 
+# 用 chmod 000 造一个「进程不许看」的目录：Windows 上 chmod 只管只读位，锁不住；root 也锁不住。
+CANNOT_LOCK_DIRS = os.name == "nt" or os.geteuid() == 0
+CANNOT_LOCK_REASON = "chmod 000 锁不住目录（Windows 的 chmod 只管只读位；root 不受目录权限限制）"
+
 TOKEN = "t" * 40
 CONSOLE = {"X-Console-Token": TOKEN}
 
@@ -63,6 +67,7 @@ def home(tmp_path, monkeypatch):
     h = (tmp_path / "home").resolve()
     h.mkdir()
     monkeypatch.setenv("HOME", str(h))
+    monkeypatch.setenv("USERPROFILE", str(h))  # Windows 的 Path.home() 看这个
     return h
 
 
@@ -211,7 +216,7 @@ class TestCheckAddable:
         al.add(proj, confirm_broad=True)
         assert al.allows(proj) and not al.allows(home / "Desktop")
 
-    @pytest.mark.skipif(os.geteuid() == 0, reason="root 不受目录权限限制")
+    @pytest.mark.skipif(CANNOT_LOCK_DIRS, reason=CANNOT_LOCK_REASON)
     def test_unreadable_folder_is_not_reported_as_missing(self, home):
         # 文件夹在、但这个进程不许看（权限 / macOS 隐私保护）：以前报成「不存在」。
         locked = home / "Desktop"
@@ -715,7 +720,7 @@ class TestAllowedDirsApiAndLocalOnly:
         r = env.post("/allowed-dirs", json={"path": str(proj), "confirm_broad": True}, headers=CONSOLE)
         assert r.status_code == 200 and env.al.allows(proj)
 
-    @pytest.mark.skipif(os.geteuid() == 0, reason="root 不受目录权限限制")
+    @pytest.mark.skipif(CANNOT_LOCK_DIRS, reason=CANNOT_LOCK_REASON)
     def test_unreadable_folder_says_so_over_http(self, env, home):
         locked = home / "Desktop"
         (locked / "proj").mkdir(parents=True)

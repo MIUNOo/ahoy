@@ -51,6 +51,7 @@ from .diffs import DiffTracker, FileDiff, SensitiveRules
 from .i18n import LANG_ZH, is_en, t
 from .logredact import said
 from .images import StoredImage
+from . import osproc
 from .policy import ExecutionPolicy, find_red_lines, path_allowed
 from .providers import CODEX_KEY_ENV, CODEX_MISSING, CODEX_NOT_LOGGED_IN, Launch, resolve_codex_bin
 from .runner import (
@@ -423,8 +424,8 @@ class CodexClient:
             try:
                 await asyncio.wait_for(proc.wait(), timeout=SHUTDOWN_GRACE_SECONDS)
             except asyncio.TimeoutError:
-                with contextlib.suppress(ProcessLookupError):
-                    proc.terminate()
+                # Windows 上连它的子进程一起结束（npm 装的 codex 是 .cmd 垫片 → node），见 osproc。
+                await asyncio.to_thread(osproc.terminate, proc)
                 try:
                     await asyncio.wait_for(proc.wait(), timeout=SHUTDOWN_GRACE_SECONDS)
                 except asyncio.TimeoutError:

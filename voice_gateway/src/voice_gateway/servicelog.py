@@ -79,7 +79,8 @@ def _open_onto_std_streams(path: Path) -> None:
                 stream.flush()
             except (OSError, ValueError):
                 pass
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    # O_BINARY 只有 Windows 有：不加的话这个 fd 是文本模式，Python 写出的 \r\n 会再被转成 \r\r\n。
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_BINARY", 0), 0o600)
     try:
         os.dup2(fd, 1)
         os.dup2(fd, 2)

@@ -53,6 +53,7 @@ from .buildinfo import service_info
 from .config import settings
 from .events import EVENT_IMAGES, EVENT_MODE, EVENT_SESSION, sse_frame
 from .executor import TaskExecutor
+from .fsperm import restrict_to_user
 from .i18n import LANG_HEADER, LANG_ZH, is_en, localize_detail, normalize_lang, t
 from .policy import (
     CODE_NO_ALLOWED_DIRS,
@@ -589,8 +590,9 @@ def load_console_token(path: Path) -> str:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        # 先收紧再写：Windows 上新文件继承目录的权限（别的用户可能读得到），见 fsperm。
+        restrict_to_user(path)
         fh.write(token)
-    os.chmod(path, 0o600)
     return token
 
 

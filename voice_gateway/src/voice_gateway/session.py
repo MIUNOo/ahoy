@@ -3091,7 +3091,12 @@ class CallSession:
         self._call_tasks.append(self._hold_recheck)
 
     async def _recheck_hold_at(self, at: float) -> None:
-        await asyncio.sleep(max(0.0, at - time.monotonic()) + 0.005)
+        # 睡醒了再对一次表：Windows 的事件循环按时钟精度（约 16 毫秒）可以提前唤醒，那一刻
+        # ``at`` 还没到，发出去的状态仍是「在说」，之后再没有人补这一帧（2026-12-09）。
+        while True:
+            await asyncio.sleep(max(0.0, at - time.monotonic()) + 0.005)
+            if time.monotonic() >= at:
+                break
         await self._publish_call_state()
 
     def _phase(self) -> str:

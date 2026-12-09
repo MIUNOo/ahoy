@@ -432,3 +432,73 @@ class TestRealWindows:
         with pytest.raises(AllowlistError) as e:
             al.add(docs)
         assert e.value.code == CODE_BROAD
+
+
+@windows_only
+class TestRealWindowsToolPaths:
+    """工具要读写的路径（``policy.path_allowed`` / ``resolve_workdir``）对着真的文件系统。"""
+
+    @pytest.fixture
+    def proj(self, tmp_path):
+        p = tmp_path / "Proj"
+        (p / "src").mkdir(parents=True)
+        (p / "src" / "a.txt").write_text("x")
+        (tmp_path / "Other").mkdir()
+        (tmp_path / "Other" / "secret.txt").write_text("s")
+        return p.resolve()
+
+    def test_inside_is_allowed_whatever_the_spelling(self, proj):
+        from task_server.policy import path_allowed
+
+        for spelling in (
+            proj / "src" / "a.txt",
+            str(proj / "src" / "a.txt").upper(),
+            str(proj / "src" / "a.txt").replace("\\", "/"),
+            proj / "src" / ".." / "src" / "new-file.txt",       # 还不存在的文件
+            "\\\\?\\" + str(proj / "src" / "a.txt"),            # 长路径前缀，里面没有 . / ..
+            str(proj / "src" / "a.txt") + ".",                  # Win32 会去掉末尾的点：还是同一个文件
+        ):
+            assert path_allowed(spelling, [proj]), spelling
+
+    def test_outside_is_refused_whatever_the_spelling(self, proj, tmp_path):
+        from task_server.policy import path_allowed
+
+        root = os.environ["SystemRoot"]
+        for spelling in (
+            tmp_path / "Other" / "secret.txt",
+            proj / ".." / "Other" / "secret.txt",
+            str(proj) + "2",
+            str(proj) + ":stream",
+            os.path.join(root, "win.ini"),
+            "\\\\.\\" + str(proj / "src" / "a.txt"),                       # 设备路径
+            "\\\\?\\" + str(proj / "src" / ".." / ".." / "Other" / "secret.txt"),   # 长路径前缀 + ..
+            "\\\\?\\GLOBALROOT\\Device\\HarddiskVolume1\\x",
+            f"\\\\localhost\\{root[0]}$\\{root[3:]}\\win.ini",
+        ):
+            assert not path_allowed(spelling, [proj]), spelling
+
+    def test_junction_inside_the_project_cannot_reach_outside(self, proj, tmp_path):
+        """项目里有一个指到外面的目录联接：经它走的路径按真正落到的地方判。"""
+        from task_server.policy import path_allowed
+
+        link = proj / "escape"
+        done = subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(link), str(tmp_path / "Other")], capture_output=True, check=False
+        )
+        assert done.returncode == 0, done.stderr
+        try:
+            assert not path_allowed(link / "secret.txt", [proj])
+            assert not path_allowed(link / "brand-new.txt", [proj])
+            assert not path_allowed(link, [proj])
+        finally:
+            os.rmdir(link)
+
+    def test_workdir_resolution(self, proj, tmp_path):
+        from task_server.policy import PolicyViolation, resolve_workdir
+
+        assert resolve_workdir(str(proj).upper(), [proj]) == proj
+        assert resolve_workdir(str(proj / "src").replace("\\", "/"), [proj]) == proj / "src"
+        for bad in (tmp_path / "Other", "\\\\.\\" + str(proj), os.environ["SystemRoot"],
+                    "\\\\?\\" + str(proj / ".." / "Other")):
+            with pytest.raises(PolicyViolation):
+                resolve_workdir(bad, [proj])

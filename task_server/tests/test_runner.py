@@ -190,7 +190,9 @@ class TestPermissionBridge:
 
         bridge = _PermissionBridge(slow, None)
         await bridge("Bash", {"command": "ls"}, FakeContext())
-        assert bridge.waited_seconds >= 0.05
+        # 不卡 0.05：Windows 上 time.monotonic 一格约 15.6 毫秒，睡 0.05 秒量出来可以是 0.047（CI 上见过）。
+        # 要验的是「等的这段时间记上了」，不是时钟有多准。
+        assert bridge.waited_seconds >= 0.03
 
 
 class TestAskUserQuestion:

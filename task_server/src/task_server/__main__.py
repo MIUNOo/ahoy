@@ -46,6 +46,19 @@ def _log_stream():
     return open(path, "a", encoding="utf-8", buffering=1)
 
 
+def _console_renderer() -> structlog.dev.ConsoleRenderer:
+    """日志那一行怎么渲染。
+
+    有标准输出时用 structlog 自己的默认：macOS / Linux 上带颜色（和以前写死 ``colors=True`` 一样）；
+    Windows 上装了 colorama 才带。以前在 Windows 上也写死 ``colors=True``，没装 colorama 时 structlog
+    直接抛 ``SystemError``，服务起不来——从源码跑时没露出来，是因为 pytest 顺带装了 colorama；
+    安装包里只有运行时依赖，一启动就撞上（2026-12-11）。没有标准输出（pythonw）时日志进文件，不要颜色。
+    """
+    if sys.stdout is None:
+        return structlog.dev.ConsoleRenderer(colors=False)
+    return structlog.dev.ConsoleRenderer()
+
+
 def configure_logging(level: str) -> None:
     logging.basicConfig(format="%(message)s", stream=_log_stream(), level=level.upper())
     for noisy in ("uvicorn.access", "httpx", "httpcore"):
@@ -56,8 +69,7 @@ def configure_logging(level: str) -> None:
             structlog.contextvars.merge_contextvars,
             structlog.processors.add_log_level,
             structlog.processors.TimeStamper(fmt="%H:%M:%S"),
-            # colors=False：日志进的是文件，ANSI 转义码只会碍眼
-            structlog.dev.ConsoleRenderer(colors=sys.stdout is not None),
+            _console_renderer(),
         ],
         wrapper_class=structlog.make_filtering_bound_logger(
             logging.getLevelName(level.upper())

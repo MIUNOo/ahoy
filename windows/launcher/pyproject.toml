@@ -1,0 +1,38 @@
+[project]
+name = "ahoy-launcher"
+# One version number for the whole repository (VERSION at the root): the launcher takes the task
+# server's, so scripts/bump-version.sh does not need to know about this file.
+dynamic = ["version"]
+description = "Windows launcher for the Ahoy services: settings, allowed folders, start/stop, pairing page"
+requires-python = ">=3.11"
+license = "AGPL-3.0-only"
+# Nothing new: python-dotenv already comes with pydantic-settings, and the two
+# services are installed next to the launcher in the bundle.
+dependencies = [
+    "python-dotenv>=1.0",
+    "structlog>=24.1",
+    "task-server",
+    "voice-gateway",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.version]
+path = "../../task_server/src/task_server/__init__.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/ahoy_launcher"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src", "../../task_server/src", "../../voice_gateway/src"]
+
+[tool.ruff]
+line-length = 100

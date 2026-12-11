@@ -45,6 +45,17 @@ function Wait-Until([scriptblock]$probe, [int]$seconds) {
     return $false
 }
 
+function Run-Setup([string]$file, [string[]]$arguments, [int]$minutes = 15) {
+    # Waits for the setup program itself (it waits for its own helper), not for anything it may start.
+    $process = Start-Process -FilePath $file -PassThru -ArgumentList $arguments
+    $null = $process.Handle
+    if (-not $process.WaitForExit($minutes * 60000)) {
+        & taskkill /PID $process.Id /T /F 2>$null | Out-Null
+        return -1
+    }
+    return $process.ExitCode
+}
+
 function Launcher([string[]]$arguments) {
     # Runs the installed launcher and returns its output; the exit code is in $LASTEXITCODE.
     $output = & $py -I -m ahoy_launcher @arguments 2>&1 | Out-String
@@ -104,10 +115,9 @@ try {
     # ── 1. install ────────────────────────────────────
     Section "Install silently for the current user"
     $setupLog = Join-Path $tempBase "ahoy-setup.log"
-    $setup = Start-Process -FilePath $Installer -Wait -PassThru `
-        -ArgumentList @("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CURRENTUSER", "/LOG=`"$setupLog`"")
-    if ($setup.ExitCode -ne 0) {
-        Fail "Setup exited with code $($setup.ExitCode)"
+    $code = Run-Setup $Installer @("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CURRENTUSER", "/LOG=`"$setupLog`"")
+    if ($code -ne 0) {
+        Fail "Setup exited with code $code"
         if (Test-Path $setupLog) { Get-Content $setupLog -Tail 40 | Write-Host }
         throw "install failed"
     }
@@ -247,8 +257,8 @@ try {
     # ── 8. reinstall keeps the settings ───────────────
     Section "Install again over the old copy: settings are kept"
     $envHash = (Get-FileHash $envFile).Hash
-    $setup = Start-Process -FilePath $Installer -Wait -PassThru -ArgumentList @("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CURRENTUSER")
-    if ($setup.ExitCode -ne 0) { Fail "the second install exited with code $($setup.ExitCode)" }
+    $code = Run-Setup $Installer @("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CURRENTUSER")
+    if ($code -ne 0) { Fail "the second install exited with code $code" }
     if ((Get-FileHash $envFile).Hash -ne $envHash) { Fail "installing again changed the settings file" } else { Ok "same settings file (token and folders) after installing again" }
 
     # ── 9. uninstall while Ahoy runs ──────────────────
@@ -257,7 +267,8 @@ try {
     if (-not (Wait-Healthy $launcherProcess)) { throw "second start failed" }
     $health = Invoke-RestMethod -Uri "http://127.0.0.1:$TaskPort/health" -TimeoutSec 10
     if ($health.allowed_dirs -ne 1) { Fail "the saved folder was not used on the second start" } else { Ok "started again with the saved folder" }
-    $uninstall = Start-Process -FilePath (Join-Path $app "unins000.exe") -Wait -PassThru -ArgumentList @("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART")
+    $code = Run-Setup (Join-Path $app "unins000.exe") @("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART") 5
+    if ($code -ne 0) { Fail "the uninstaller exited with code $code" }
     if (-not (Wait-Until { -not (Test-Path $app) } 90)) {
         Fail "the program folder still exists after uninstalling"
         Get-ChildItem $app -Recurse -File -ErrorAction SilentlyContinue | Select-Object -First 20 | ForEach-Object { Write-Host "  left: $($_.FullName)" }

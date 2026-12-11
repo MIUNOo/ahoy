@@ -56,8 +56,10 @@ jobs:
           $got = (Get-FileHash -Algorithm SHA256 $exe).Hash.ToLowerInvariant()
           if ($got -ne $sha256) { throw "sha256 mismatch for Inno Setup: expected $sha256, got $got" }
           $dir = Join-Path $env:RUNNER_TEMP "innosetup"
-          $setup = Start-Process -FilePath $exe -Wait -PassThru -ArgumentList @(
+          $setup = Start-Process -FilePath $exe -PassThru -ArgumentList @(
             "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-", "/CURRENTUSER", "/DIR=$dir")
+          $null = $setup.Handle
+          if (-not $setup.WaitForExit(600000)) { $setup.Kill(); throw "Inno Setup's installer did not finish in 10 minutes" }
           if ($setup.ExitCode -ne 0) { throw "Inno Setup's installer exited with code $($setup.ExitCode)" }
           $iscc = Join-Path $dir "ISCC.exe"
           if (-not (Test-Path $iscc)) { throw "ISCC.exe is not in $dir" }

@@ -810,6 +810,17 @@ def cmd_selfcheck(args: argparse.Namespace, ctx: Context) -> int:
             failed.append("job")
             say("FAIL could not create a job object")
         job.close()
+    # Not a failure when it does not work: a machine without a desktop session cannot open windows.
+    try:
+        import tkinter
+
+        root = tkinter.Tk()
+        root.withdraw()
+        root.update()
+        root.destroy()
+        say("Folder dialog: a Tk window can be created here.")
+    except Exception as exc:
+        say(f"Folder dialog: no Tk window here ({exc.__class__.__name__}); the launcher would ask for a typed path.")
     if failed:
         say(f"Self-check FAILED: {', '.join(failed)}")
         return 1

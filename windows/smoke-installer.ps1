@@ -210,6 +210,12 @@ try {
 
     # ── 5. pairing ────────────────────────────────────
     Section "Pairing code"
+    # The launcher writes the page a few seconds after the services answer (it first prints the
+    # firewall notes, which includes asking Windows for the network category).
+    $pairingPage = Join-Path $data "run\pairing.html"
+    if (-not (Wait-Until { Test-Path $pairingPage } 60)) { Fail "the launcher did not write the pairing page within 60 seconds" }
+    $launcherLog = Get-Content (Join-Path $data "logs\launcher.log") -Raw -Encoding utf8
+    if ($launcherLog -notmatch "Pairing code for \d+\.\d+\.\d+\.\d+:$GatewayPort") { Fail "the launcher did not announce the pairing code" }
     & $py -I (Join-Path $repo "windows\check-pairing-page.py") $data
     if ($LASTEXITCODE -ne 0) { Fail "the pairing page is wrong or missing" }
     $output = Launcher @("pair", "--no-open", "--no-pause")

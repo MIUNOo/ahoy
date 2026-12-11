@@ -1,5 +1,5 @@
-# Windows port (experimental): runs the Python test suites of voice_gateway and
-# task_server on Windows and smoke-starts both services from PowerShell.
+# Windows port (experimental): runs the Python test suites of voice_gateway,
+# task_server and the Windows launcher on Windows and smoke-starts both services from PowerShell.
 #
 # Only for the `windows-port` branch and manual runs while the port is in progress;
 # the main workflow (tests.yml) ignores that branch. This workflow only reads the
@@ -71,7 +71,18 @@ jobs:
           --basetemp="$env:RUNNER_TEMP\pytest-tasks"
           --junitxml="$env:RUNNER_TEMP\junit-task_server.xml"
 
-      # One compact list of every failure and every skip (with its reason) for both
+      # The Windows launcher (windows/launcher): settings file, folder choice, starting and
+      # stopping stand-in services, the pairing page. Needs nothing beyond what is installed.
+      - name: launcher tests
+        id: launcher
+        continue-on-error: true
+        working-directory: windows/launcher
+        run: >
+          python -m pytest -q -p no:cacheprovider --maxfail=0 -rs
+          --basetemp="$env:RUNNER_TEMP\pytest-launcher"
+          --junitxml="$env:RUNNER_TEMP\junit-ahoy_launcher.xml"
+
+      # One compact list of every failure and every skip (with its reason) for all three
       # suites; fails the job if any test failed or a suite did not produce a report.
       - name: Summary (failures and skips)
         if: always()
@@ -79,6 +90,7 @@ jobs:
           python scripts/ci-junit-summary.py
           "$env:RUNNER_TEMP\junit-voice_gateway.xml"
           "$env:RUNNER_TEMP\junit-task_server.xml"
+          "$env:RUNNER_TEMP\junit-ahoy_launcher.xml"
 
       # Start both services from PowerShell with a throwaway configuration root, check
       # their health, stop them with Ctrl+C and verify nothing is left running. Without

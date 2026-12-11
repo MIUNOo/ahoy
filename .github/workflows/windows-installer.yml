@@ -1,0 +1,100 @@
+# Windows port (experimental): builds the Windows installer (windows/build-installer.ps1),
+# installs it on the runner, runs the installed launcher without a person, and uninstalls it
+# again (windows/smoke-installer.ps1). The installer is kept as an artifact for 14 days.
+#
+# Runs only when the packaging changes on the `windows-port` branch, or by hand. The test
+# suites are in windows.yml and do not build an installer. This workflow only reads the
+# repository and uses no secrets; the connection secret the smoke test generates on the
+# runner is masked and never printed. The installer is NOT code-signed.
+name: Windows installer
+
+on:
+  push:
+    branches: [windows-port]
+    paths:
+      - "windows/**"
+      - ".github/workflows/windows-installer.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-installer-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  installer:
+    name: Build, install, smoke-test, uninstall (windows-latest, x64)
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # The build number is the commit count, so the whole history is needed.
+          fetch-depth: 0
+
+      # Only used to build our own three wheels; the installer carries its own Python.
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          architecture: x64
+
+      # Always this exact Inno Setup, whatever the runner image has: downloaded from the
+      # project's GitHub release, checked against its sha256, installed into the temp folder.
+      - name: Install Inno Setup 6.7.4 (pinned, sha256 checked)
+        id: inno
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $ProgressPreference = "SilentlyContinue"
+          $url = "https://github.com/jrsoftware/issrc/releases/download/is-6_7_4/innosetup-6.7.4.exe"
+          $sha256 = "a549929319f9120716677c685535ca4671e4b937b5fdc87e2585f32d8eb30e8c"
+          $exe = Join-Path $env:RUNNER_TEMP "innosetup-6.7.4.exe"
+          Invoke-WebRequest -Uri $url -OutFile $exe
+          $got = (Get-FileHash -Algorithm SHA256 $exe).Hash.ToLowerInvariant()
+          if ($got -ne $sha256) { throw "sha256 mismatch for Inno Setup: expected $sha256, got $got" }
+          $dir = Join-Path $env:RUNNER_TEMP "innosetup"
+          $setup = Start-Process -FilePath $exe -Wait -PassThru -ArgumentList @(
+            "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-", "/CURRENTUSER", "/DIR=$dir")
+          if ($setup.ExitCode -ne 0) { throw "Inno Setup's installer exited with code $($setup.ExitCode)" }
+          $iscc = Join-Path $dir "ISCC.exe"
+          if (-not (Test-Path $iscc)) { throw "ISCC.exe is not in $dir" }
+          "iscc=$iscc" | Add-Content -Path $env:GITHUB_OUTPUT
+
+      - name: Build the installer
+        id: build
+        shell: pwsh
+        run: pwsh -NoProfile -File windows/build-installer.ps1 -Iscc "${{ steps.inno.outputs.iscc }}"
+
+      - name: Install, run, stop, reinstall, uninstall
+        shell: pwsh
+        run: pwsh -NoProfile -File windows/smoke-installer.ps1 -Installer "${{ steps.build.outputs.installer }}"
+
+      - name: Summary
+        shell: pwsh
+        run: |
+          $sums = Get-Content build/windows-installer/SHA256SUMS.txt
+          $size = (Get-Item "${{ steps.build.outputs.installer }}").Length
+          "### ${{ steps.build.outputs.name }}.exe" | Add-Content $env:GITHUB_STEP_SUMMARY
+          "" | Add-Content $env:GITHUB_STEP_SUMMARY
+          "- size: $size bytes" | Add-Content $env:GITHUB_STEP_SUMMARY
+          "- sha256: ``$($sums.Split(' ')[0])``" | Add-Content $env:GITHUB_STEP_SUMMARY
+          "- unsigned test build; built, installed, smoke-tested and uninstalled on this runner" | Add-Content $env:GITHUB_STEP_SUMMARY
+          Write-Host $sums
+          Write-Host "size: $size bytes"
+
+      # Only an installer that passed the smoke test is published.
+      - name: Upload the installer
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ahoy-windows-installer
+          path: |
+            build/windows-installer/Ahoy-Setup-*.exe
+            build/windows-installer/SHA256SUMS.txt
+            build/windows-installer/manifest.txt
+          retention-days: 14
+          # The installer is already compressed.
+          compression-level: 0
+          if-no-files-found: error

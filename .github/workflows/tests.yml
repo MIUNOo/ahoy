@@ -73,6 +73,12 @@ jobs:
         working-directory: task_server
         run: python -m pytest -q
 
+      # The Windows launcher (windows/launcher) is plain Python with stand-in services,
+      # so its tests run here too; the Windows-only ones skip themselves with a reason.
+      - name: Windows launcher tests
+        working-directory: windows/launcher
+        run: python -m pytest -q
+
   relay:
     name: Relay (Node ${{ matrix.node-version }})
     # The push relay (relay/) runs on Linux hosts and Cloudflare Workers, so its tests

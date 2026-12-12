@@ -412,7 +412,7 @@ def read_state(paths: Paths) -> dict:
 
 
 def clear_state(paths: Paths) -> None:
-    for path in (paths.state, paths.stop_request, paths.restart_request):
+    for path in (paths.state, paths.stop_request, paths.restart_request, paths.show_request):
         with contextlib.suppress(OSError):
             path.unlink()
 

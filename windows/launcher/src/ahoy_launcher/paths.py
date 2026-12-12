@@ -9,7 +9,9 @@ installer never touches::
         .env            settings the services read (they find it through SPEECH2AGENT_ROOT)
         data\\           the services' own data (database, console token, ...)
         logs\\           task-server.log, ws-gateway.log (+ *.start.log: output before logging is up)
-        run\\            lock file, state of the running launcher, the pairing page
+        run\\            lock file, state of the running launcher, the pairing page (console
+                        launcher), the browser profile of the Ahoy window
+        ui.json         what the window remembers (first-close notice shown, phone seen)
 
 ``AHOY_HOME`` overrides the settings folder (tests, and people who want it elsewhere).
 
@@ -78,8 +80,23 @@ class Paths:
         return self.run / "restart.request"
 
     @property
+    def show_request(self) -> Path:
+        """Left by a second start of the window launcher: "bring your window to the front"."""
+        return self.run / "show.request"
+
+    @property
     def pairing_page(self) -> Path:
         return self.run / "pairing.html"
+
+    @property
+    def ui_prefs(self) -> Path:
+        """What the window remembers between runs (no secrets): see :mod:`ahoy_launcher.control`."""
+        return self.root / "ui.json"
+
+    @property
+    def ui_profile(self) -> Path:
+        """The browser profile of the Ahoy window (its size and position), apart from the user's own."""
+        return self.run / "window-profile"
 
     def log_file(self, service: str) -> Path:
         return self.logs / f"{service}.log"

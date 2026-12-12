@@ -2,8 +2,8 @@
 """The folders the agent may work in (``ALLOWED_DIRS``), chosen on this computer.
 
 This is a safety boundary. The only ways a folder gets into ``ALLOWED_DIRS`` here are a choice in
-the native folder dialog, a path typed at this computer's keyboard, or a command-line argument of
-the launcher. Nothing that arrives from the phone or the network reaches this module.
+the native folder dialog, a path typed at this computer's keyboard (console launcher only), or a
+command-line argument of the launcher. Nothing that arrives from the phone or the network reaches this module.
 
 Every candidate goes through the same check the task server uses for its own list
 (:func:`task_server.allowlist.check_addable`, on Windows the table in ``task_server.winpaths``):
@@ -151,6 +151,34 @@ def pick_folder(title: str = "Choose a project folder for Ahoy", initial: str | 
     if not chosen:
         return None
     return os.path.normpath(chosen)
+
+
+def pick_folder_in_own_process(title: str = "") -> str | None:
+    """The same dialog, shown by a short-lived process of its own (``ahoy_launcher pick-folder``).
+
+    The window launcher answers the page from several threads, and Tk must stay in one. A process per
+    dialog keeps Tk out of the launcher altogether. Waits as long as the dialog is open.
+    """
+    import json
+    import subprocess
+
+    from . import procs
+
+    command = [*procs.interpreter_args(), "-m", "ahoy_launcher", "pick-folder"]
+    if title:
+        command += ["--title", title]
+    try:
+        done = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL, check=False)
+        answer = json.loads(done.stdout.decode("utf-8") or "null")
+    except (OSError, ValueError, UnicodeDecodeError) as exc:
+        raise PickerUnavailable(exc.__class__.__name__) from exc
+    if not isinstance(answer, dict):
+        raise PickerUnavailable(f"the dialog process ended with exit code {done.returncode}")
+    if "unavailable" in answer:
+        raise PickerUnavailable(str(answer["unavailable"]))
+    chosen = answer.get("path")
+    return chosen if isinstance(chosen, str) and chosen else None
 
 
 Picker = Callable[[], str | None]

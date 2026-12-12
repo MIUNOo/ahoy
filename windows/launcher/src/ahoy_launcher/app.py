@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """The launcher itself: what the "Ahoy" entry in the Start Menu runs.
 
-    python -m ahoy_launcher                 start Ahoy (settings, folders, services, pairing code)
+    python -m ahoy_launcher                 start Ahoy in this console window (the diagnostic entry)
+    pythonw -m ahoy_launcher gui            start Ahoy with its window and tray icon (see gui.py)
     python -m ahoy_launcher pair            show the pairing code again
     python -m ahoy_launcher folders         change the folders the agent may work in
     python -m ahoy_launcher stop            stop a running Ahoy
@@ -769,7 +770,10 @@ SELFCHECK_MODULES = (
     "task_server.runner", "task_server.allowlist", "onnxruntime", "numpy", "pydantic_core",
     "cryptography.hazmat.bindings._rust", "httptools", "websockets", "dotenv", "ssl", "sqlite3", "ctypes",
     "tkinter", "tkinter.filedialog",
+    "ahoy_launcher.gui", "ahoy_launcher.uiserver", "ahoy_launcher.control",
 )
+# Only on Windows: the tray icon and finding the window again.
+SELFCHECK_MODULES_WINDOWS = ("win32api", "win32con", "win32gui", "win32process", "winreg")
 
 
 def cmd_selfcheck(args: argparse.Namespace, ctx: Context) -> int:
@@ -782,7 +786,7 @@ def cmd_selfcheck(args: argparse.Namespace, ctx: Context) -> int:
     os.environ["SPEECH2AGENT_ROOT"] = os.path.join(tempfile.gettempdir(), "ahoy-selfcheck-no-settings")
     say = ctx.console.say
     failed = []
-    for name in SELFCHECK_MODULES:
+    for name in (*SELFCHECK_MODULES, *(SELFCHECK_MODULES_WINDOWS if os.name == "nt" else ())):
         try:
             importlib.import_module(name)
         except Exception as exc:
@@ -804,7 +808,21 @@ def cmd_selfcheck(args: argparse.Namespace, ctx: Context) -> int:
     except Exception as exc:
         failed.append("tcl")
         say(f"FAIL Tcl (needed for the folder dialog): {exc.__class__.__name__}: {exc}")
+    try:
+        from . import uiserver
+
+        page = uiserver.render_page(key="k", lang="zh", nonce="n")
+        if "__" in page.split("<script", 1)[0] or 'id="app"' not in page:
+            raise ValueError("the page template was not filled in")
+    except Exception as exc:
+        failed.append("page")
+        say(f"FAIL the window's page: {exc.__class__.__name__}: {exc}")
     if os.name == "nt":
+        from . import autostart
+
+        if not autostart.windowless_python().is_file():
+            failed.append("pythonw")
+            say(f"FAIL {autostart.windowless_python().name} is not next to {sys.executable}")
         job = procs.KillOnCloseJob()
         if not job.active:
             failed.append("job")
@@ -828,6 +846,29 @@ def cmd_selfcheck(args: argparse.Namespace, ctx: Context) -> int:
         f"Self-check passed: {len(SELFCHECK_MODULES)} modules, voice detection model, Tcl, job object "
         f"(Ahoy {ctx.build.label}, Python {sys.version.split()[0]}, isolated={bool(sys.flags.isolated)})"
     )
+    return EXIT_OK
+
+
+def cmd_gui(args: argparse.Namespace, ctx: Context) -> int:
+    from . import gui  # imports this module
+
+    return gui.cmd_gui(args, ctx)
+
+
+def cmd_pick_folder(args: argparse.Namespace, ctx: Context) -> int:
+    """Show the folder dialog and print the choice as JSON (used by the window, see folders.py)."""
+    import json
+
+    try:
+        answer: dict = {"path": folders.pick_folder(args.title) if args.title else folders.pick_folder()}
+    except folders.PickerUnavailable as exc:
+        answer = {"unavailable": str(exc) or "no dialog"}
+    data = json.dumps(answer).encode("utf-8")
+    try:
+        sys.stdout.buffer.write(data)
+        sys.stdout.buffer.flush()
+    except (AttributeError, OSError, ValueError):
+        return EXIT_ERROR
     return EXIT_OK
 
 
@@ -860,6 +901,13 @@ def build_parser() -> argparse.ArgumentParser:
     stop.add_argument("--quiet", action="store_true")
     stop.add_argument("--timeout", type=float, default=procs.STOP_REQUEST_TIMEOUT)
 
+    gui = sub.add_parser("gui", help="start Ahoy with its window and tray icon")
+    gui.add_argument("--background", action="store_true",
+                     help="start with only the tray icon, without opening the window (start at sign-in)")
+
+    pick = sub.add_parser("pick-folder", help=argparse.SUPPRESS)
+    pick.add_argument("--title", default="")
+
     sub.add_parser("status", help="is Ahoy running?")
     sub.add_parser("selfcheck", help="check that the bundle can load everything it needs")
     return parser
@@ -867,7 +915,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 COMMANDS = {
     "run": cmd_run, "pair": cmd_pair, "folders": cmd_folders, "stop": cmd_stop,
-    "status": cmd_status, "selfcheck": cmd_selfcheck,
+    "status": cmd_status, "selfcheck": cmd_selfcheck, "gui": cmd_gui, "pick-folder": cmd_pick_folder,
 }
 
 

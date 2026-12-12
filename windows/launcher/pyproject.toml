@@ -3,7 +3,7 @@ name = "ahoy-launcher"
 # One version number for the whole repository (VERSION at the root): the launcher takes the task
 # server's, so scripts/bump-version.sh does not need to know about this file.
 dynamic = ["version"]
-description = "Windows launcher for the Ahoy services: settings, allowed folders, start/stop, pairing page"
+description = "Windows launcher for the Ahoy services: window and tray icon, allowed folders, start/stop, pairing code"
 requires-python = ">=3.11"
 license = "AGPL-3.0-only"
 # Nothing new: python-dotenv already comes with pydantic-settings, and the two

@@ -1,0 +1,463 @@
+# Ahoy on Windows (experimental)
+
+The computer side of Ahoy is two Python services: the WebSocket gateway
+(`voice_gateway`) and the task server (`task_server`), which runs Claude Code or
+Codex. They were written for macOS. This page describes the Windows port: an
+installer for Windows 10/11 (x64) that needs no Python on the computer, a small
+app with one window and a tray icon that starts the two services, manages the
+folders the agent may work in and shows the pairing code, and the Windows rules
+of the two safety boundaries.
+
+## Install
+
+You need Windows 10 or 11 (x64) and Claude Code or the Codex CLI, installed and
+signed in. You do not need Python, Git or administrator rights. The installer
+is a test build and is **not code-signed**.
+
+1. Run `Ahoy-Setup-<version>-<build>-<commit>.exe`. Windows SmartScreen shows
+   "Windows protected your PC" because the file is unsigned: choose **More
+   info**, then **Run anyway**. (If your browser held the download back, choose
+   Keep.) Setup installs for your account only, into
+   `%LOCALAPPDATA%\Programs\Ahoy`, and adds an **Ahoy** folder to the Start Menu.
+2. Start **Ahoy** from the Start Menu (Setup offers to do it). The Ahoy window
+   opens and an Ahoy icon appears near the clock. No console window opens. The
+   services start at once; the top of the window says **Starting…**, then
+   **Running**.
+3. The window has two tabs, **Sessions** and **Settings**. Until the three
+   things under **Getting started** are done it opens on **Settings**, with
+   that list at the top; afterwards it opens on **Sessions** and the list is
+   gone (**⋯ › Show getting started** brings it back).
+   - **Choose a project folder.** A normal Windows folder dialog opens (it may
+     be behind the window). Choose the folder of one project. The agent can
+     read and change files only inside the folders listed under **Allowed
+     folders**. A drive, your user folder, `AppData`, Windows and Program Files
+     are refused, and the window says why; Documents, Desktop and other wide
+     folders are added only after you press **Allow the whole folder**. Ahoy
+     restarts its services by itself when the list changes.
+   - **Install and sign in to Claude Code or Codex.** The **Agent** section
+     says what Ahoy found and shows the command to install or sign in. Press
+     **Re-check** afterwards. Ahoy runs without an agent, but tasks fail.
+     Claude Code does not have to be installed separately: Ahoy brings a copy
+     and uses it when it finds none of yours (see "Which Claude Code and Codex
+     run"). You still have to sign in once.
+   - **Pair your iPhone.** **Show code** shows the pairing code in the window.
+     With the iPhone on the same Wi-Fi, scan it with the Camera and tap the Ahoy
+     link. The code contains the connection secret: do not photograph or share
+     it. It is not written to disk. The step is ticked when the phone has
+     connected once.
+4. When Windows Firewall asks whether **Python** may accept connections, choose
+   **Allow** for private networks. Ahoy cannot add the rule itself, because it
+   runs without administrator rights. If no question appears and the phone
+   cannot connect, open PowerShell **as administrator** and run:
+
+   ```powershell
+   New-NetFirewallRule -DisplayName "Ahoy gateway" -Direction Inbound -Protocol TCP -LocalPort 8092 -Action Allow -Profile Private
+   ```
+
+   The rule is for private networks. If Windows treats your Wi-Fi as a public
+   network, set it to Private (Settings › Network & internet › Wi-Fi › your
+   network). The same help is under **Phone cannot connect?** next to the
+   pairing code, which also warns when it sees a public network.
+
+The window:
+
+| Part | What it does |
+| --- | --- |
+| **Sessions** tab | The sessions of the task server: title, folder, state, when it was last active, and the agent and model. See "Sessions" below. |
+| **Settings** tab | Getting started, Allowed folders and Agent. A number on the **Sessions** tab says how many sessions wait for your approval while you are here. |
+| Status row | Running, starting, stopped or failed. **Stop** stops the services (the phone cannot connect); **Start** starts them again. When a service cannot start, the window names it, shows the last lines of its log and a **Retry** button; a port that is already in use is named. |
+| Allowed folders | **Add** opens the folder dialog; **Remove** asks once, in the window. |
+| Agent | Whether Claude Code and Codex are installed and signed in; **Re-check** looks again. When the installed Codex is too old for the newest models, it says which version is needed and how to update (OpenAI offers a model only to a Codex that is new enough, so an old one does not list it on the phone). |
+| Phone | On both tabs. Whether an iPhone is connected right now, and **Show code**. The name of the phone is not shown: the phone does not send one. |
+| **⋯** | **Start at sign-in** (off unless you switch it on; it starts Ahoy with only the tray icon), **Open log folder**, **Show getting started**, **About Ahoy** (version, build, commit), **Quit Ahoy**. |
+
+Closing the window with ✕ does **not** stop Ahoy: it keeps running so that the
+phone can reach the computer, and the first time a notice near the clock says
+so. Click the tray icon to open the window again; right-click it for **Open
+Ahoy**, the state, and **Quit Ahoy**. Starting **Ahoy** from the Start Menu
+while it runs brings the window back. Only **Stop** (the services) and **Quit
+Ahoy** (the services and the tray icon) stop anything; both also end a running
+agent. The window is in English or Simplified Chinese, following the Windows
+display language.
+
+### Sessions
+
+Sessions are started on the iPhone; the window shows them and lets you answer
+the agent's requests for approval at the computer.
+
+- **The list.** The states are the task server's own, in the words of the
+  iPhone app: **Waiting for your approval**, **Running**, **New report** (a
+  result you have not looked at on the phone), **Failed** (the last task of the
+  session ended with an error) and **Idle**. Sessions that wait for your
+  approval come first, then the most recently active. Archived sessions are not
+  listed.
+- **One session.** Click a session to read its conversation: what you said,
+  what the agent answered, and its tool calls, each as one line with its most
+  telling argument (the command, the file), as on the phone. A tool's output is
+  one line that **Show more** opens. New lines appear while the session is
+  open (the window asks every 1.5 seconds). **Back**, or Esc, returns to the
+  list. Everything is plain text: nothing in a conversation is a link, a
+  picture or formatting, and characters that could make a command look like
+  something else (right-to-left overrides, control characters) are shown as
+  `<U+202E>`.
+- **Allow / Deny.** When the agent waits for your approval, the request is
+  shown under the conversation: the tool, the same sentence the phone shows,
+  the folder, and every argument in full (a long command scrolls inside its
+  box, and the window says how many lines it has). **Allow** lets that one
+  action run; **Deny** stops the task, as on the phone. The buttons work a
+  moment after a request appears, not at once. The phone shows the result like
+  an answer given on the phone. If the request was answered on the phone, timed
+  out or was replaced before your click arrived, the window says **Already
+  answered** and nothing is approved. A plan is approved or rejected the same
+  way. A question with several options, and a request too long to show in full
+  (over 200,000 characters), cannot be allowed here: answer on the phone.
+- **Not in the window**: typing or speaking instructions, starting, renaming,
+  pinning, archiving or stopping a session, "always allow in this session",
+  choosing a model, pictures, file changes line by line. Use the iPhone for
+  these. Reading a session here does not mark its report as read.
+
+Start Menu entries: **Ahoy**, **Ahoy (console)** and **Uninstall Ahoy**.
+**Ahoy (console)** runs the same services in a console window with key presses
+(`P` pairing code in the browser, `T` code in the window, `F` folders, `L` log
+folder, `R` restart, `Q` stop and close). It is there for troubleshooting: it
+prints everything it does. Only one copy of Ahoy runs at a time, window or
+console.
+
+Where things are:
+
+| What | Where |
+| --- | --- |
+| The program (its own Python, the services, the launcher) | `%LOCALAPPDATA%\Programs\Ahoy` |
+| Your settings (`.env`: the connection secret, the folder list) | `%LOCALAPPDATA%\Ahoy\.env` |
+| The services' data (task history, console token) | `%LOCALAPPDATA%\Ahoy\data` |
+| Log files (`launcher.log` is what the launcher did) | `%LOCALAPPDATA%\Ahoy\logs` |
+| What the window remembers (two yes/no facts) and its browser profile | `%LOCALAPPDATA%\Ahoy\ui.json`, `%LOCALAPPDATA%\Ahoy\run\window-profile` |
+
+Installing a newer version replaces the program and keeps your settings, so the
+phone stays paired. **Uninstall Ahoy** stops Ahoy and removes the program
+folder and the "start at sign-in" entry. It then asks whether to delete `%LOCALAPPDATA%\Ahoy` as well; the
+default is No, and a silent uninstall never deletes it. Delete that folder
+yourself to remove the connection secret, the folder list, the task history and
+the logs.
+
+You can add other options from `.env.example` to `%LOCALAPPDATA%\Ahoy\.env`; the
+launcher keeps lines it does not manage. Do not put a folder into `ALLOWED_DIRS`
+by hand unless you mean it: the launcher checks folders, the file does not.
+
+### Which Claude Code and Codex run
+
+Ahoy starts a native program (`.exe`) and nothing else. It never runs a `.cmd`
+or `.bat` file: Windows runs those through `cmd.exe`, which reads the whole
+command line again, so a character in an argument (a model name, an address, a
+session id) could become a command. npm installs `claude.cmd` and `codex.cmd`,
+so for an npm install Ahoy reads that file, without running it, and starts the
+program it would start.
+
+Claude Code, in this order:
+
+1. `CLAUDE_BIN` in `.env`, if you set it. Nothing else is tried.
+2. Your own install, found the way a terminal finds `claude`: the folders of
+   `PATH` in order, then the usual install folders (`%USERPROFILE%\.local\bin`
+   for the native installer, `%APPDATA%\npm` for npm, Volta, Bun, pnpm, Scoop,
+   WinGet). A `claude.exe` is used as it is. For `claude.cmd`, Ahoy uses
+   `node_modules\@anthropic-ai\claude-code\bin\claude.exe` behind it.
+3. The `claude.exe` that comes with Ahoy (inside the `claude-agent-sdk`
+   package), when you have none or yours cannot be used.
+
+Your own install comes first because it is the one you signed in with and keep
+up to date; the copy in Ahoy is as old as the installer. The sign-in is stored
+in your user folder (`%USERPROFILE%\.claude`) and is shared by every copy, so
+signing in with one signs in the other. The **Agent** section shows the
+program that will really run, says when it is the copy that comes with Ahoy,
+and then shows the sign-in command with its full path.
+
+Codex has no copy inside Ahoy. A `codex.exe` is used as it is. For npm's
+`codex.cmd`, Ahoy starts the native `codex.exe` inside the package
+(`node_modules\@openai\codex\node_modules\@openai\codex-win32-x64\vendor\x86_64-pc-windows-msvc\bin\codex.exe`,
+or the older `...\codex\codex.exe`), with the two environment variables the
+npm launcher sets.
+
+If a `.cmd` is found but the program behind it is not (an old version, or npm
+ran with `--ignore-scripts` or `--omit=optional`), the **Agent** section names
+the file and shows the command that repairs it. Claude Code then falls back to
+the copy in Ahoy; Codex is reported as not usable.
+
+### How the window works, and what protects it
+
+The window is a page that the launcher serves on this computer and shows in a
+Microsoft Edge window without browser controls (`msedge --app=...`, with a
+browser profile of its own). If Edge is not found, the page opens in your
+default browser. The tray icon uses pywin32. Nothing new is installed.
+
+A local page on a computer that runs coding agents must not be reachable by
+web pages or other devices:
+
+- The page server listens on `127.0.0.1` only, on a port chosen at each start.
+- The window gets a one-time ticket in its address, valid for one request and
+  two minutes. The page then carries a random key for this start of Ahoy and
+  sends it in a request header on every call. It is not a cookie, so a web page
+  in your browser cannot make the browser send it. Reloading the window makes
+  it invalid: close it and open Ahoy again.
+- Requests whose `Host` is not exactly `127.0.0.1:<port>` are refused (DNS
+  rebinding), as are requests with a foreign `Origin`, and requests that change
+  something without an `Origin`. There are no CORS headers.
+- The page loads nothing from the network, and its content policy forbids it.
+- A folder is added only through the folder dialog that the launcher opens on
+  the computer. The page cannot send a path to add; it can only ask for the
+  dialog, confirm the wide folder the dialog just returned, or remove a folder
+  that is in the list.
+- Sessions reach the page only through the launcher, which asks the task
+  server on `127.0.0.1` and passes on plain text. Conversation text is written
+  by an agent that reads files and web pages, so the page treats it as text and
+  nothing else: no markup, no links, no pictures, nothing loaded.
+- **Allow** and **Deny** name one request. The launcher answers a request only
+  if it showed that request, in full, for that session, and if it is still the
+  one waiting when the click arrives; otherwise nothing is approved. The answer
+  goes to the task server's `POST /console/permissions/{id}`, which needs the
+  console token (a file only your account can read), accepts it from this
+  computer only and refuses requests that carry the marks of a browser or a
+  proxy. The gateway never reads that token, so nothing the phone or the
+  network sends can come in through that door. The phone's own Allow / Deny is
+  unchanged and goes through the gateway as before; both answer the same
+  waiting request, and whoever is first wins.
+- The connection secret and the console token are never in the page, in an
+  address or in a log. The pairing code is sent to the window as a grid of
+  squares when you ask for it and is not stored.
+
+The installer is built by `.github/workflows/windows-installer.yml`
+(`windows/build-installer.ps1`): python-build-standalone CPython 3.12 and every
+package pinned by sha256, the same versions as the macOS bundle. The same
+workflow installs it on the runner, starts it without a person, checks both
+services and the pairing page, stops it, starts the window launcher with a
+stand-in for the browser, checks its page server and the rules above, a second
+start, Quit and "start at sign-in", and uninstalls it
+(`windows/smoke-installer.ps1`, `windows/check-ui.py`). It also makes a session
+on the real task server and checks that the window's list shows it, and that
+the sessions are answered only with the window's key.
+
+## Status
+
+Works, and is covered by tests on a Windows runner (`.github/workflows/windows.yml`
+and `windows-installer.yml`):
+
+- Both services start, answer, and stop cleanly on Ctrl+C or when the launcher
+  asks them to.
+- The installer: per-user install, start, stop with no process left behind,
+  reinstall keeping the settings, uninstall.
+- The launcher: first-run settings, folder choice through the allowlist check,
+  one copy at a time, the pairing page, legible failures.
+- The window launcher: it starts without a console window, its page server and
+  every rule under "How the window works", start/stop/restart and failures,
+  adding and removing folders, a second start, Quit, start at sign-in and its
+  removal by the uninstaller.
+- Sessions in the window: the list and its states, a conversation, Allow and
+  Deny through the console token against the real task server, the request
+  that was answered elsewhere first, and hostile text (markup, `javascript:`
+  links, right-to-left overrides, control characters, very long lines).
+- Finding the `claude` / `codex` program: a native `.exe`, the program behind
+  npm's `.cmd` file, and the Claude Code that comes with Ahoy. The tests start
+  native stand-in programs through the real `claude-agent-sdk` start-up code,
+  and run `--version` of the real bundled `claude.exe`. No batch file is run
+  anywhere.
+- The sign-in flow, and stopping a command together with the processes it
+  started.
+- Secrets in the Windows Credential Manager.
+- The folder allowlist and the command review (see "Safety rules" below).
+- The pairing code in the terminal.
+
+Not verified on a real Windows machine (the tests use stand-in programs and a
+runner where nobody looks at the screen): a real `claude` or `codex` session
+end to end (the layout of the real npm packages was read from the packages
+themselves, Claude Code 2.1.346 and Codex 0.177.3, but no real npm install was
+run), sign-in in a browser, scanning the code with a phone, the Windows
+Firewall prompt and the SmartScreen warning. Of the window: how the Edge
+window, the tray icon, its menu and its notice look and behave, the folder
+dialog opened from the window, bringing the window to the front, and scaling
+on high-resolution screens, and a session of a real agent in the Sessions tab
+(the tests use made-up sessions and requests). The page itself was checked in a
+browser engine on macOS, in both languages, light and dark
+(`windows/launcher/tools/ui_preview.py` renders every state to PNG files;
+`windows/launcher/tools/drive_sessions.py` clicks through a session, an Allow
+and an already answered request against stand-in services).
+
+Not there yet:
+
+- Approving the phone's requests for a folder from the computer, and AI
+  provider settings. The local management API exists; nothing on Windows calls
+  it yet. Allowed folders come from `ALLOWED_DIRS`, which the launcher manages.
+- In the Sessions tab: everything listed under "Not in the window" above, and
+  a notice near the clock when a session starts waiting for your approval.
+- Code signing, automatic updates.
+- The name of the paired phone (the phone does not send one), and a list of
+  paired phones.
+- The remote bridge (iroh). The phone must be on the same network as the
+  computer, or reach it through Tailscale.
+- A firewall rule. You allow the port by hand (see step 4 of "Install").
+- Sending images from the agent to the phone (it uses `sips`, a macOS tool).
+- Log rotation while the service runs (logs rotate only at start).
+- Translated messages outside the window: Setup and the console launcher are
+  in English only, the services' log lines are in Chinese, and some texts the
+  phone shows still say "Mac".
+
+## Run from source
+
+For development, or if you do not want the installer. You need Windows 10 or 11
+(x64), Python 3.12, Git, and Claude Code or the Codex CLI installed and signed in.
+
+1. Create the environment. In PowerShell, in the repository folder:
+
+   ```powershell
+   py -3.12 -m venv .venv
+   .venv\Scripts\python -m pip install -e "voice_gateway[dev]" -e "task_server[dev]" onnxruntime
+   ```
+
+2. Create `.env` from the template and set three values:
+
+   ```powershell
+   Copy-Item .env.example .env
+   .venv\Scripts\python -c "import secrets; print('WS_AUTH_TOKEN=' + secrets.token_urlsafe(32))"
+   ```
+
+   Put the printed `WS_AUTH_TOKEN=...` line into `.env`. Set
+   `TASK_SERVER_HOST=127.0.0.1`, and set `ALLOWED_DIRS` to the project folders
+   the agent may work in, separated by `;`, for example
+   `ALLOWED_DIRS=C:\Users\alice\code\my-project`.
+
+3. Optional: store API keys for other AI providers. They are not read from
+   `.env`; they go into the Credential Manager (you can see and delete them
+   under Control Panel › Credential Manager › Windows Credentials). The command
+   asks for the value without showing it:
+
+   ```powershell
+   .venv\Scripts\python -m task_server.keystore set provider deepseek
+   .venv\Scripts\python -m task_server.keystore status
+   ```
+
+4. Start the two services, each in its own PowerShell window. Stop a service
+   with Ctrl+C.
+
+   ```powershell
+   .venv\Scripts\python -m task_server
+   ```
+
+   ```powershell
+   .venv\Scripts\python -m voice_gateway.ws_server
+   ```
+
+5. Allow the gateway port through the firewall. The first time the gateway
+   starts, Windows may ask whether Python may accept connections: allow it for
+   private networks. If no prompt appears, add the rule yourself in an
+   administrator PowerShell:
+
+   ```powershell
+   New-NetFirewallRule -DisplayName "Ahoy gateway" -Direction Inbound -Protocol TCP -LocalPort 8092 -Action Allow -Profile Private
+   ```
+
+   Only the gateway port (8092) needs to be reachable. Keep the task server on
+   `127.0.0.1`.
+
+6. Pair the phone. With the phone on the same Wi-Fi:
+
+   ```powershell
+   .venv\Scripts\python -m voice_gateway.pair
+   ```
+
+   Scan the code with the iPhone camera. The output contains the connection
+   secret, so do not run it where others can see the screen. If the camera does
+   not read the code, try `--style blocks --invert` or `--style ascii`. If the
+   address is wrong (several network adapters), pass `--host 192.168.1.20`.
+
+## Run the tests
+
+```powershell
+cd voice_gateway; ..\.venv\Scripts\python -m pytest -q; cd ..
+cd task_server; ..\.venv\Scripts\python -m pytest -q --basetemp=C:\ahoy-test-tmp; cd ..
+cd windows\launcher; ..\..\.venv\Scripts\python -m pytest -q --basetemp=C:\ahoy-test-tmp-launcher; cd ..\..
+```
+
+Two things differ from macOS:
+
+- Set `PYTHONUTF8=1` (`$env:PYTHONUTF8 = "1"`). Some test helpers write files
+  in the system code page. The services themselves do not need it.
+- Give `task_server` and the launcher a `--basetemp` outside your user profile. pytest's default
+  temporary folder is inside `AppData`, which the allowlist refuses on purpose.
+
+`scripts\windows-smoke.ps1` starts both services with a throwaway
+configuration, checks them, and stops them.
+
+## Safety rules on Windows
+
+The two boundaries are the same as on macOS. Only their tables are different.
+
+### Allowed folders
+
+The phone can ask for a folder; it can never add or approve one. Adding and
+approving need the local console token, which only a program on this computer
+can read (`data\console_token`, restricted to your account). That rule is
+unchanged. On Windows the file permissions are set through the access control
+list, because permission bits mean nothing there.
+
+A folder is judged by its real path, after links and junctions are followed
+and short names (`PROGRA~1`) are expanded. Comparison ignores case.
+
+| Folder | Result |
+| --- | --- |
+| A drive root (`C:\`, `D:\`) | refused |
+| Your profile folder and everything above it (`C:\Users`) | refused |
+| `C:\Windows`, `Program Files` (both), `ProgramData`, the recycle bin and other system folders, on any drive | refused, with everything inside |
+| Other users' profiles, including `Public` | refused, with everything inside |
+| `AppData`, `.ssh`, `.aws`, `.gnupg`, `.kube`, `.docker` in your profile | refused, with everything inside |
+| Network paths that point back at this computer, administrative shares (`C$`), WSL file systems | refused |
+| Documents, Desktop, Downloads, Pictures, Music, Videos, OneDrive (also when redirected elsewhere), any folder directly in your profile, the root of a network share | "broad": needs a second confirmation on the computer |
+| Anything else | allowed |
+
+Spellings that could mean something else than they look are refused outright:
+device paths (`\\.\`, `\\?\Volume{...}`), alternate data streams (`folder:name`),
+names ending in a dot or a space, reserved device names (`NUL`, `COM1`),
+relative paths, and short names that could not be expanded.
+
+### Command review
+
+Commands fall into three groups, as on macOS: run without asking, ask the
+user, refuse. On Windows the agent may send PowerShell or cmd commands, which
+the review does not fully parse. The rule for this stage is that anything it
+does not clearly understand is asked, never run without asking.
+
+Refused always, even in auto-approve mode:
+
+- Disk tools: `format X:`, `diskpart`, `Format-Volume`, `Clear-Disk`,
+  `Initialize-Disk`, `Remove-Partition`, `bcdedit`, `vssadmin delete`,
+  `wbadmin delete`, `cipher /w`.
+- `Stop-Computer`, `Restart-Computer`, `shutdown`.
+- `reg delete`, and `Remove-Item` / `Remove-ItemProperty` on registry drives.
+- Recursive deletion of a broad location with `Remove-Item` or its aliases
+  (also `rm -rf` in Git Bash): a drive root, a top-level folder of a drive,
+  system folders, your profile down to the Documents level, `..`, `~`,
+  `$env:USERPROFILE` and similar variables.
+- `rd /s /q` and `del /s`, whatever the target; `rd /s` on a broad location.
+- `takeown`, `icacls`, `cacls`, `Set-Acl` on a broad location.
+- Download and run: `iex` / `Invoke-Expression` together with a download
+  command, `curl ... | powershell`, `mshta http...`, `regsvr32 /i:http...`.
+- Commands that hide what they do: `powershell -EncodedCommand` (and its short
+  forms), `FromBase64String` together with `iex`.
+- Turning off protection: `Set-MpPreference -Disable...`,
+  `netsh advfirewall ... state off`.
+
+Run without asking, for Codex: only a command that can be unwrapped from a
+known shell wrapper (`powershell -Command`, `cmd /c`, `bash -lc`), contains
+nothing but letters, digits and `_ . / \ = , + - ~`, names no absolute path, no
+`..` and no home folder, and matches the existing list of read-only commands
+(`git status`, `git diff`, `ls`, `cat`, `pytest` and so on). Codex's own
+"this is read-only" verdict is not trusted on Windows. For Claude Code the
+`Bash` tool keeps its existing list, and the `PowerShell` tool is always asked.
+
+Not covered. These are asked, not refused, so in auto-approve mode they run:
+
+- Damage done through variables, aliases, script files, .NET calls
+  (`[IO.Directory]::Delete`), WMI/CIM, or `Start-Process`.
+- Keywords hidden by string concatenation or escape characters.
+- Any deletion that is not recursive, or that targets a folder below the
+  levels listed above.
+
+The red lines are a backstop, not a sandbox. Keep auto-approve off on Windows
+until the review understands PowerShell better.

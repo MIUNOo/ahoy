@@ -99,6 +99,28 @@ def configure_logging(level: str) -> None:
     )
 
 
+def install_stop_signals(loop: asyncio.AbstractEventLoop, stop: asyncio.Event) -> None:
+    """收到「请退出」就置 ``stop``，让服务走正常的收尾（关连接、落盘）而不是被硬杀。
+
+    macOS / Linux：SIGINT、SIGTERM，挂在事件循环上（和以前一样）。Windows 的事件循环不支持
+    ``add_signal_handler``：退回 ``signal.signal``，认 Ctrl+C（SIGINT）和 Ctrl+Break（SIGBREAK）。
+    以前 Windows 上这一步什么都没装，Ctrl+C 靠 KeyboardInterrupt 硬打断，Ctrl+Break 直接杀进程。
+    """
+
+    def from_signal_handler(*_args) -> None:
+        loop.call_soon_threadsafe(stop.set)
+
+    fallback = False
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        try:
+            loop.add_signal_handler(sig, stop.set)
+        except NotImplementedError:
+            fallback = True
+            signal.signal(sig, from_signal_handler)
+    if fallback and hasattr(signal, "SIGBREAK"):
+        signal.signal(signal.SIGBREAK, from_signal_handler)
+
+
 class Gateway:
     def __init__(self) -> None:
         self.registry = CallRegistry()
@@ -455,11 +477,7 @@ class Gateway:
 async def _run() -> None:
     gateway = Gateway()
     stop = asyncio.Event()
-    loop = asyncio.get_running_loop()
-
-    for sig in (signal.SIGINT, signal.SIGTERM):
-        with contextlib.suppress(NotImplementedError):
-            loop.add_signal_handler(sig, stop.set)
+    install_stop_signals(asyncio.get_running_loop(), stop)
 
     serve_task = asyncio.create_task(gateway.serve(), name="gateway")
     stop_task = asyncio.create_task(stop.wait(), name="stop-signal")

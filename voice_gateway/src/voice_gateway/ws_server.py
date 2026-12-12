@@ -168,7 +168,6 @@ import contextlib
 import ipaddress
 import json
 import re
-import signal
 import sys
 import time
 import uuid
@@ -178,7 +177,7 @@ import structlog
 import websockets
 from websockets.asyncio.server import ServerConnection, serve
 
-from .__main__ import DEFAULT_GREETING, configure_logging
+from .__main__ import DEFAULT_GREETING, configure_logging, install_stop_signals
 from .announcer import AnnouncementDispatcher
 from .asr import (
     ASR_HEALTH,
@@ -3441,10 +3440,7 @@ async def serve_forever(host: str, port: int) -> None:
 
 async def _run(host: str, port: int) -> None:
     stop = asyncio.Event()
-    loop = asyncio.get_running_loop()
-    for sig in (signal.SIGINT, signal.SIGTERM):
-        with contextlib.suppress(NotImplementedError):
-            loop.add_signal_handler(sig, stop.set)
+    install_stop_signals(asyncio.get_running_loop(), stop)
 
     serve_task = asyncio.create_task(serve_forever(host, port), name="ws-gateway")
     stop_task = asyncio.create_task(stop.wait(), name="stop-signal")
@@ -3479,6 +3475,7 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 def main() -> None:
     args = _parse_args()
     # AHOY_LOG_FILE 设了（Ahoy.app 包里的 LaunchAgent）就自己写日志文件；没设照旧 stdout（2026-12-06）。
+    servicelog.prepare_stdio()
     servicelog.redirect_from_env()
     configure_logging(settings.log_level)
     log.info("WS 网关启动", **service_info())

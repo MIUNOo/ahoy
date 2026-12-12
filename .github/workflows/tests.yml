@@ -7,6 +7,10 @@ name: Tests
 
 on:
   push:
+    # TEMPORARY (Windows port): the `windows-port` branch runs only
+    # .github/workflows/windows.yml, to save macOS runner minutes while the port is
+    # in progress. Remove `branches-ignore` when that branch is merged.
+    branches-ignore: [windows-port]
   pull_request:
 
 permissions:
@@ -67,6 +71,12 @@ jobs:
 
       - name: task_server tests
         working-directory: task_server
+        run: python -m pytest -q
+
+      # The Windows launcher (windows/launcher) is plain Python with stand-in services,
+      # so its tests run here too; the Windows-only ones skip themselves with a reason.
+      - name: Windows launcher tests
+        working-directory: windows/launcher
         run: python -m pytest -q
 
   relay:

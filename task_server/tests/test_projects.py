@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from private_files import assert_private
 
 from task_server.access_requests import (
     STATE_ADDED,
@@ -43,6 +44,10 @@ from task_server.policy import PolicyViolation, resolve_workdir
 from task_server.projects import Favorites, ProjectIndex, clean_cwd, project_id, read_git_branch
 from task_server.store import TaskStore
 
+# 用 chmod 000 造一个「进程不许看」的目录：Windows 上 chmod 只管只读位，锁不住；root 也锁不住。
+CANNOT_LOCK_DIRS = os.name == "nt" or os.geteuid() == 0
+CANNOT_LOCK_REASON = "chmod 000 锁不住目录（Windows 的 chmod 只管只读位；root 不受目录权限限制）"
+
 TOKEN = "t" * 40
 CONSOLE = {"X-Console-Token": TOKEN}
 
@@ -63,6 +68,7 @@ def home(tmp_path, monkeypatch):
     h = (tmp_path / "home").resolve()
     h.mkdir()
     monkeypatch.setenv("HOME", str(h))
+    monkeypatch.setenv("USERPROFILE", str(h))  # Windows 的 Path.home() 看这个
     return h
 
 
@@ -80,6 +86,10 @@ def outside(home):
     p = home / "other" / "foo"
     p.mkdir(parents=True)
     return p
+
+
+def _pid(items: list[dict], name: str) -> str:
+    return next(i["id"] for i in items if i["name"] == name)
 
 
 def _git(path: Path, head: str = "ref: refs/heads/main\n") -> Path:
@@ -103,7 +113,7 @@ class TestAllowListCrud:
         al.remove(outside)
         assert outside not in al.dirs()
         assert outside not in AllowList(f, env=[code]).dirs()
-        assert oct(f.stat().st_mode & 0o777) == "0o600"
+        assert_private(f)
 
     def test_add_is_idempotent_and_dedupes_env(self, tmp_path, code):
         al = AllowList(tmp_path / "a.json", env=[code])
@@ -152,8 +162,10 @@ class TestCheckAddable:
         [("/", CODE_ROOT), ("/System", CODE_SYSTEM), ("/usr/bin", CODE_SYSTEM), ("/etc", CODE_SYSTEM)],
     )
     def test_system_paths_refused(self, raw, code_, home):
+        if os.name == "nt":
+            pytest.skip("这几条是 macOS / Linux 的系统目录；Windows 的那张表在 test_winpaths.py 里测")
         if not Path(raw).exists():
-            pytest.skip("not on this OS")
+            pytest.skip(f"这个系统上没有 {raw}（macOS 和 Linux 的系统目录不完全一样）")
         with pytest.raises(AllowlistError) as e:
             check_addable(raw)
         assert e.value.code == code_
@@ -173,8 +185,10 @@ class TestCheckAddable:
 
     def test_sensitive_home_dirs_refused_including_children(self, home):
         (home / ".ssh" / "keys").mkdir(parents=True)
-        (home / "Library" / "Mail").mkdir(parents=True)
-        for p in (home / ".ssh", home / ".ssh" / "keys", home / "Library" / "Mail"):
+        # 放应用数据的那棵树：macOS 是 ~/Library，Windows 是 ~\AppData。
+        app_data = home / ("AppData" if os.name == "nt" else "Library") / "Mail"
+        app_data.mkdir(parents=True)
+        for p in (home / ".ssh", home / ".ssh" / "keys", app_data):
             with pytest.raises(AllowlistError) as e:
                 check_addable(p)
             assert e.value.code == CODE_SENSITIVE
@@ -211,7 +225,7 @@ class TestCheckAddable:
         al.add(proj, confirm_broad=True)
         assert al.allows(proj) and not al.allows(home / "Desktop")
 
-    @pytest.mark.skipif(os.geteuid() == 0, reason="root 不受目录权限限制")
+    @pytest.mark.skipif(CANNOT_LOCK_DIRS, reason=CANNOT_LOCK_REASON)
     def test_unreadable_folder_is_not_reported_as_missing(self, home):
         # 文件夹在、但这个进程不许看（权限 / macOS 隐私保护）：以前报成「不存在」。
         locked = home / "Desktop"
@@ -224,6 +238,11 @@ class TestCheckAddable:
         finally:
             locked.chmod(0o700)
 
+    @pytest.mark.skipif(
+        os.name == "nt",
+        reason="测的是 macOS 的临时目录（/private/var/folders 下）不算系统目录；这里的假用户目录在 tmp_path 里，"
+        "旁边的目录在 Windows 的表里等于「别人的用户目录」，本来就该拒绝（见 test_winpaths.py）",
+    )
     def test_pytest_style_tmp_dirs_are_not_system(self, tmp_path, home):
         # macOS 的临时目录在 /private/var/folders 下：/var 只拒绝它自己，不拒绝整棵树。
         d = tmp_path / "proj"
@@ -331,7 +350,7 @@ class TestProjectIndex:
         _git(code / "demo")
         items, default_id = world.idx.build()
         by_name = {i["name"]: i for i in items}
-        assert set(by_name) == {"foo", "demo"}
+        assert set(by_name) == {"foo", "demo", "code"}  # code：名单里的文件夹本身
         foo = by_name["foo"]
         assert foo["sources"] == ["claude", "codex"] and foo["last_used"] == 5000
         assert foo["allowed"] is False and foo["access"] == "none"
@@ -350,7 +369,7 @@ class TestProjectIndex:
         (code / "aaa").mkdir()
         _git(code / "aaa")
         items, _ = world.idx.build()
-        assert [i["name"] for i in items] == ["demo", "foo", "aaa", "zzz"]
+        assert [i["name"] for i in items] == ["demo", "foo", "aaa", "code", "zzz"]
         assert items[2]["last_used"] is None
 
     def test_untrusted_cwds_are_dropped(self, world, home, code):
@@ -365,7 +384,7 @@ class TestProjectIndex:
         f.write_text("x")
         _claude_session(world.claude, "-file", str(f), 1)
         items, _ = world.idx.build()
-        assert items == []
+        assert [i["name"] for i in items] == ["code"]  # 只剩名单里的文件夹本身，坏的一条没进
 
     def test_clean_cwd_resolves_symlinks(self, home, code, outside):
         link = home / "alias"
@@ -384,14 +403,14 @@ class TestProjectIndex:
         _git(outside)
         items, _ = world.idx.build()
         names = sorted(i["name"] for i in items)
-        assert names == ["a", "deep"]
+        assert names == ["a", "code", "deep"]
 
     def test_git_scan_is_cached_until_refresh(self, world, code):
         _git(code / "first")
-        assert [i["name"] for i in world.idx.build()[0]] == ["first"]
+        assert [i["name"] for i in world.idx.build()[0]] == ["code", "first"]
         _git(code / "second")
-        assert [i["name"] for i in world.idx.build()[0]] == ["first"]
-        assert sorted(i["name"] for i in world.idx.build(refresh=True)[0]) == ["first", "second"]
+        assert [i["name"] for i in world.idx.build()[0]] == ["code", "first"]
+        assert sorted(i["name"] for i in world.idx.build(refresh=True)[0]) == ["code", "first", "second"]
         _git(code / "third")
         world.clock.advance(301)
         assert "third" in [i["name"] for i in world.idx.build()[0]]
@@ -399,7 +418,8 @@ class TestProjectIndex:
     def test_outside_allowed_dirs_is_never_enumerated(self, world, code, outside):
         _git(outside)
         _git(outside / "child")
-        assert world.idx.build(refresh=True)[0] == []  # 只能从会话 / 历史里冒出来，不会被扫出来
+        # 只能从会话 / 历史里冒出来，不会被扫出来
+        assert [i["name"] for i in world.idx.build(refresh=True)[0]] == ["code"]
 
     def test_branch_reading(self, tmp_path):
         r = _git(tmp_path / "r", "ref: refs/heads/feat/x\n")
@@ -418,18 +438,18 @@ class TestProjectIndex:
     def test_favorites_persist_and_survive_missing_history(self, world, tmp_path, code):
         _git(code / "demo")
         items, _ = world.idx.build()
-        pid = items[0]["id"]
+        pid = _pid(items, "demo")
         path = world.idx.path_for_id(pid)
         world.idx.favorites.set(path, True)
         assert Favorites(tmp_path / "data" / "fav.json").has(path)
-        assert world.idx.build()[0][0]["favorite"] is True
+        assert [i["favorite"] for i in world.idx.build()[0]] == [False, True]  # code, demo
         world.idx.favorites.set(path, False)
-        assert world.idx.build()[0][0]["favorite"] is False
+        assert [i["favorite"] for i in world.idx.build()[0]] == [False, False]
 
     def test_id_lookup_only_knows_indexed_projects(self, world, code, outside):
         _git(code / "demo")
         items, _ = world.idx.build()
-        assert world.idx.path_for_id(items[0]["id"]) == code / "demo"
+        assert world.idx.path_for_id(_pid(items, "demo")) == code / "demo"
         assert world.idx.path_for_id("p_" + "0" * 16) is None
         assert world.idx.path_for_id("../../etc") is None
         assert world.idx.path_for_id(project_id(outside)) is None  # 哈希对得上也不行：没进过索引
@@ -439,6 +459,176 @@ class TestProjectIndex:
         world.al.grant_once(outside)
         item = world.idx.build()[0][0]
         assert item["allowed"] and item["access"] == "once"
+
+
+class TestAllowedFoldersAreProjects:
+    """名单里的每个文件夹自己就是一个项目，有没有对话历史都一样（2026-12-11）。
+
+    实机上报的：Windows 上在启动器里选了文件夹，手机新建会话时却选不到它，除非之前在里面跑过
+    Claude Code / Codex。原因不在 Windows：索引只收「有历史的」和「名单底下的 git 仓库」，名单里
+    那个文件夹本身——不是仓库、没人在里面聊过——哪一路都不沾。Mac 控制台加的文件夹同样如此。
+    """
+
+    def test_env_folder_without_history_or_git_is_listed(self, world, code):
+        # 报上来的那个情形：文件夹只来自 ALLOWED_DIRS，里面没有 .git，没有任何 agent 的历史。
+        items, default_id = world.idx.build()
+        assert [i["name"] for i in items] == ["code"]
+        item = items[0]
+        assert item["allowed"] is True and item["access"] == "listed"
+        assert item["path"] == "~/dev/code"
+        assert item["last_used"] is None and item["sources"] == ["allowed"]
+        assert item["branch"] is None and item["favorite"] is False and item["pinned"] is False
+        assert default_id is None
+        assert world.idx.path_for_id(item["id"]) == code
+
+    def test_console_added_folder_shows_at_once_and_leaves_at_once(self, world, home):
+        # Mac 控制台那条路（本机接口 → allowed_dirs.json）。扫描缓存是热的也得立刻跟上：名单是活的。
+        world.idx.build()
+        fresh = home / "work" / "fresh"
+        fresh.mkdir(parents=True)
+        world.al.add(fresh)
+        by_name = {i["name"]: i for i in world.idx.build()[0]}
+        assert by_name["fresh"]["allowed"] and by_name["fresh"]["sources"] == ["allowed"]
+        world.al.remove(fresh)
+        assert "fresh" not in [i["name"] for i in world.idx.build()[0]]
+        assert world.idx.path_for_id(by_name["fresh"]["id"]) is None
+
+    def test_history_keeps_its_recency_and_goes_first(self, world, code, home):
+        other = home / "work" / "other"
+        other.mkdir(parents=True)
+        world.al.add(other)
+        _claude_session(world.claude, "-c", str(code), 700)
+        _git(code / "demo")
+        items, _ = world.idx.build()
+        assert [i["name"] for i in items] == ["code", "demo", "other"]  # 有历史的在前，其余按名字
+        assert items[0]["last_used"] == 700 and items[0]["sources"] == ["claude", "allowed"]
+        assert items[1]["sources"] == ["git"] and items[2]["sources"] == ["allowed"]
+        assert len({i["id"] for i in items}) == 3
+
+    def test_folder_that_is_a_repo_is_one_item(self, world, code):
+        _git(code)
+        items, _ = world.idx.build()
+        assert [(i["name"], i["sources"], i["branch"]) for i in items] == [("code", ["git", "allowed"], "main")]
+
+    def test_other_spellings_of_one_folder_are_one_item(self, tmp_path, home, code):
+        link = home / "dev" / "alias"
+        link.symlink_to(code, target_is_directory=True)
+        al = AllowList(None, env=[Path(str(code) + os.sep), link, code / "demo" / ".."])
+        store = TaskStore(tmp_path / "t.db")
+        try:
+            idx = ProjectIndex(store, al, claude_root=lambda: home / "nope", codex_root=lambda: home / "nope")
+            items, _ = idx.build()
+            assert [(i["name"], i["path"]) for i in items] == [("code", "~/dev/code")]
+        finally:
+            store.close()
+
+    def test_missing_or_dangerous_entries_are_not_offered(self, tmp_path, home, code):
+        # .env 是手写的，名单本身不校验。删掉了的不给；根、主目录、密钥目录这类哪怕写进去了也不给
+        # （和别的来源同一道硬拒绝）。
+        (home / ".ssh").mkdir()
+        f = code / "file.txt"
+        f.write_text("x")
+        al = AllowList(None, env=[code / "gone", f, home, home / ".ssh"])
+        store = TaskStore(tmp_path / "t.db")
+        try:
+            idx = ProjectIndex(store, al, claude_root=lambda: home / "nope", codex_root=lambda: home / "nope")
+            assert idx.build()[0] == []
+        finally:
+            store.close()
+
+    def test_only_the_list_decides_never_history_or_requests(self, world, code, outside):
+        # 边界没动：名单之外的，有历史就还是 allowed=false；没历史就根本不出现。「允许一次」的票、
+        # 会话名下的授权都不是「名单里的文件夹」，不会因此多出一个项目。
+        _claude_session(world.claude, "-o", str(outside), 10)
+        sibling = outside.parent / "bar"
+        sibling.mkdir()
+        world.al.grant_once(sibling)
+        world.al.bind_session("s_1", sibling)
+        by_name = {i["name"]: i for i in world.idx.build()[0]}
+        assert set(by_name) == {"code", "foo"}
+        assert by_name["foo"]["allowed"] is False and by_name["foo"]["sources"] == ["claude"]
+
+    def test_allowed_folders_survive_the_item_cap(self, world, code, monkeypatch):
+        monkeypatch.setattr("task_server.projects.MAX_ITEMS", 3)
+        for n in range(6):
+            d = code / f"used{n}"
+            d.mkdir()
+            _claude_session(world.claude, f"-u{n}", str(d), 1000 + n)
+        items, _ = world.idx.build()
+        assert [i["name"] for i in items] == ["used5", "used4", "code"]
+        assert world.idx.path_for_id(items[-1]["id"]) == code
+
+    @pytest.mark.skipif(os.name != "nt", reason="Windows 的路径写法")
+    def test_windows_spellings(self, tmp_path, home):
+        # 盘符大小写、正反斜杠、末尾的分隔符、大小写不同的历史记录：都是同一个文件夹，只出一条；
+        # 发给手机的路径是正斜杠。
+        real = home / "dev" / "My Project"
+        real.mkdir(parents=True)
+        drive, rest = os.path.splitdrive(str(real))
+        spellings = [
+            drive.lower() + rest.replace("\\", "/") + "/",
+            drive.upper() + rest.upper() + "\\",
+            str(real),
+        ]
+        claude = home / ".claude" / "projects"
+        _claude_session(claude, "C--x", drive.lower() + rest.lower(), 500)
+        store = TaskStore(tmp_path / "t.db")
+        try:
+            for spelling in spellings:
+                al = AllowList(None, env=[Path(spelling)])
+                idx = ProjectIndex(store, al, claude_root=lambda: home / "nope", codex_root=lambda: home / "nope")
+                items, _ = idx.build()
+                assert [(i["name"], i["path"], i["sources"]) for i in items] == [
+                    ("My Project", "~/dev/My Project", ["allowed"])
+                ], spelling
+                assert idx.path_for_id(items[0]["id"]) == real
+            al = AllowList(None, env=[Path(spellings[0])])
+            idx = ProjectIndex(store, al, claude_root=lambda: claude, codex_root=lambda: home / "nope")
+            items, _ = idx.build()
+            assert [(i["name"], i["path"], i["sources"], i["last_used"], i["allowed"]) for i in items] == [
+                ("My Project", "~/dev/My Project", ["claude", "allowed"], 500, True)
+            ]
+        finally:
+            store.close()
+
+    @pytest.mark.skipif(os.name != "nt", reason="Windows 的短文件名")
+    def test_windows_short_name(self, tmp_path, home):
+        import ctypes
+
+        real = home / "dev" / "A Long Folder Name"
+        real.mkdir(parents=True)
+        buf = ctypes.create_unicode_buffer(1024)
+        n = ctypes.windll.kernel32.GetShortPathNameW(str(real), buf, len(buf))
+        short = buf.value if n else ""
+        if not short or short.lower() == str(real).lower():
+            pytest.skip("这个卷没开 8.3 短文件名")
+        store = TaskStore(tmp_path / "t.db")
+        try:
+            idx = ProjectIndex(
+                store, AllowList(None, env=[Path(short)]),
+                claude_root=lambda: home / "nope", codex_root=lambda: home / "nope",
+            )
+            items, _ = idx.build()
+            assert [(i["name"], i["path"]) for i in items] == [("A Long Folder Name", "~/dev/A Long Folder Name")]
+        finally:
+            store.close()
+
+    def test_path_outside_home_is_sent_whole(self, tmp_path, tmp_path_factory, home):
+        # 不在主目录底下的（Windows 上的 D:\\work\\foo）：整条路径发过去，Windows 上换成正斜杠。
+        # 不能放在 tmp_path 里：假主目录的旁边，在 Windows 的表里等于「别人的用户目录」，本来就拒绝。
+        d = tmp_path_factory.mktemp("elsewhere").resolve() / "proj"
+        d.mkdir()
+        store = TaskStore(tmp_path / "t.db")
+        try:
+            idx = ProjectIndex(
+                store, AllowList(None, env=[d]),
+                claude_root=lambda: home / "nope", codex_root=lambda: home / "nope",
+            )
+            items, _ = idx.build()
+            assert [i["name"] for i in items] == ["proj"]
+            assert items[0]["path"] == str(d.resolve()).replace("\\", "/") and "\\" not in items[0]["path"]
+        finally:
+            store.close()
 
 
 # ───────────────────────── HTTP ─────────────────────────
@@ -493,28 +683,53 @@ class TestProjectsEndpoint:
         _git(code / "demo")
         _claude_session(env.claude, "-o", str(outside), 10)
         body = env.get("/projects?refresh=true").json()
-        assert {i["name"] for i in body["items"]} == {"demo", "foo"}
+        assert {i["name"] for i in body["items"]} == {"demo", "foo", "code"}
         assert str(home) not in json.dumps(body)
         assert "projects" in env.get("/health").json()["capabilities"]
 
     def test_favorite_roundtrip(self, env, code):
         _git(code / "demo")
-        pid = env.get("/projects?refresh=true").json()["items"][0]["id"]
+        pid = _pid(env.get("/projects?refresh=true").json()["items"], "demo")
         assert env.put(f"/projects/{pid}/favorite", json={"on": True}).json() == {"id": pid, "favorite": True}
-        assert env.get("/projects").json()["items"][0]["favorite"] is True
+        assert [i["favorite"] for i in env.get("/projects").json()["items"]] == [False, True]  # code, demo
         assert env.put("/projects/p_0000000000000000/favorite", json={"on": True}).status_code == 404
 
 
 class TestCreateSessionByProject:
     def test_by_id_allowed(self, env, code):
         _git(code / "demo")
-        pid = env.get("/projects?refresh=true").json()["items"][0]["id"]
+        pid = _pid(env.get("/projects?refresh=true").json()["items"], "demo")
         r = env.post("/sessions", json={"project_id": pid})
         assert r.status_code == 200 and r.json()["workdir"] == str(code / "demo")
 
+    def test_allowed_folder_without_history_can_start_a_session(self, env, code, home):
+        # 报上来的那个情形走到底：列表里有它 → 用它的 id 建会话 → 工作目录就是它。
+        (code / "demo").rmdir()
+        body = env.get("/projects").json()
+        assert [(i["name"], i["allowed"], i["path"]) for i in body["items"]] == [("code", True, "~/dev/code")]
+        assert str(home) not in json.dumps(body)
+        r = env.post("/sessions", json={"project_id": body["items"][0]["id"]})
+        assert r.status_code == 200 and r.json()["workdir"] == str(code)
+
+    def test_console_added_folder_can_start_a_session_without_refresh(self, env, home):
+        env.get("/projects")  # 扫描缓存热了
+        fresh = home / "work" / "fresh"
+        fresh.mkdir(parents=True)
+        assert env.post("/allowed-dirs", json={"path": str(fresh)}, headers=CONSOLE).status_code == 200
+        items = env.get("/projects").json()["items"]
+        pid = next(i["id"] for i in items if i["name"] == "fresh")
+        r = env.post("/sessions", json={"project_id": pid})
+        assert r.status_code == 200 and r.json()["workdir"] == str(fresh)
+        # 从名单里拿掉：它还在列表里只因为刚在里面建过会话，但已经不算允许，再建就是 403。
+        assert env.delete("/allowed-dirs", params={"path": str(fresh)}, headers=CONSOLE).status_code == 200
+        item = next(i for i in env.get("/projects").json()["items"] if i["name"] == "fresh")
+        assert item["allowed"] is False and item["sources"] == ["session"]
+        r = env.post("/sessions", json={"project_id": pid})
+        assert r.status_code == 403 and r.json()["code"] == "workdir_not_allowed"
+
     def test_by_id_wins_over_workdir(self, env, code):
         _git(code / "demo")
-        pid = env.get("/projects?refresh=true").json()["items"][0]["id"]
+        pid = _pid(env.get("/projects?refresh=true").json()["items"], "demo")
         r = env.post("/sessions", json={"project_id": pid, "workdir": "/etc"})
         assert r.status_code == 200 and r.json()["workdir"] == str(code / "demo")
 
@@ -693,7 +908,8 @@ class TestAllowedDirsApiAndLocalOnly:
         assert r.status_code == 409 and r.json()["code"] == "path_from_env"
 
     def test_denylist_and_broad_over_http(self, env, home):
-        for bad in ("/", str(home)):
+        # 根目录按这个系统的写法来（Windows 上是当前盘的 X:\，一个光秃秃的 "/" 在那里不是合法的绝对路径）。
+        for bad in (os.path.abspath(os.sep), str(home)):
             r = env.post("/allowed-dirs", json={"path": bad}, headers=CONSOLE)
             assert r.status_code == 403, bad
         (home / "Documents").mkdir()
@@ -715,7 +931,7 @@ class TestAllowedDirsApiAndLocalOnly:
         r = env.post("/allowed-dirs", json={"path": str(proj), "confirm_broad": True}, headers=CONSOLE)
         assert r.status_code == 200 and env.al.allows(proj)
 
-    @pytest.mark.skipif(os.geteuid() == 0, reason="root 不受目录权限限制")
+    @pytest.mark.skipif(CANNOT_LOCK_DIRS, reason=CANNOT_LOCK_REASON)
     def test_unreadable_folder_says_so_over_http(self, env, home):
         locked = home / "Desktop"
         (locked / "proj").mkdir(parents=True)
@@ -782,7 +998,8 @@ class TestAllowedDirsApiAndLocalOnly:
 
         p = tmp_path / "d" / "console_token"
         t1 = load_console_token(p)
-        assert len(t1) >= 32 and oct(p.stat().st_mode & 0o777) == "0o600"
+        assert len(t1) >= 32
+        assert_private(p)
         assert load_console_token(p) == t1
 
     def test_app_without_token_is_unreachable(self, tmp_path, env):

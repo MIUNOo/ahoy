@@ -36,6 +36,12 @@ App 部分要 Xcode 26 或更新。改了 `apps/Speech2Agent/project.yml`、或�
 在 `apps/Speech2Agent` 里跑一次 `xcodegen generate`（`brew install xcodegen`），
 生成的 `.xcodeproj` 和代码一起提交。
 
+### Windows（实验性）
+
+电脑端的两个 Python 服务可以在 Windows 上从源码运行，测试在 Windows 上也跑（`.github/workflows/windows.yml`）。
+现状、怎么跑、还缺什么、两条安全边界在 Windows 上的规则，见 [WINDOWS.md](WINDOWS.md)。
+改动涉及路径、子进程、文件权限、命令审查时，请保持 macOS 的行为不变，并让 Windows 那一套测试也是绿的。
+
 ### 提交前
 
 - 代码改动带上测试，三组测试都要全绿（CI 也会跑）：
@@ -129,6 +135,15 @@ The apps need Xcode 26 or newer. If you change `apps/Speech2Agent/project.yml`,
 or add or remove source files, run `xcodegen generate` in `apps/Speech2Agent`
 (`brew install xcodegen`) and commit the regenerated `.xcodeproj` with your
 change.
+
+### Windows (experimental)
+
+The two Python services also run from source on Windows, and their tests run
+there (`.github/workflows/windows.yml`). [WINDOWS.md](WINDOWS.md) describes the
+status, how to run them, what is missing, and the Windows rules for the two
+safety boundaries. If a change touches paths, child processes, file
+permissions or command review, keep the macOS behaviour as it is and keep the
+Windows suite green.
 
 ### Before you open a pull request
 

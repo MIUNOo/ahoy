@@ -23,6 +23,8 @@ import sys
 import threading
 from pathlib import Path
 
+from .fsperm import restrict_to_user
+
 ENV_LOG_FILE = "AHOY_LOG_FILE"
 ENV_LOG_MAX_MB = "AHOY_LOG_MAX_MB"
 DEFAULT_MAX_MB = 10
@@ -79,12 +81,44 @@ def _open_onto_std_streams(path: Path) -> None:
                 stream.flush()
             except (OSError, ValueError):
                 pass
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    # O_BINARY 只有 Windows 有：不加的话这个 fd 是文本模式，Python 写出的 \r\n 会再被转成 \r\r\n。
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_BINARY", 0), 0o600)
     try:
+        if os.name == "nt":
+            # Windows 上 0600 不管别的用户：按路径把这个文件收紧成只有自己能读（见 fsperm）。
+            restrict_to_user(path)
         os.dup2(fd, 1)
         os.dup2(fd, 2)
     finally:
         os.close(fd)
+    if os.name == "nt":
+        _rebind_std_streams()
+
+
+def _rebind_std_streams() -> None:
+    """Windows：让 ``sys.stdout`` / ``sys.stderr`` 真的写到 fd 1 / 2 上，并且用 UTF-8。
+
+    进程挂在控制台上时，Python 的标准输出是直接拿着控制台句柄写的，不经过 fd 1——``dup2`` 之后
+    ``print`` 照旧打在（看不见的）控制台上，文件里什么都没有。这里换成套在 fd 上的新流。
+    """
+    sys.stdout = open(1, "w", encoding="utf-8", errors="backslashreplace", buffering=1, closefd=False)
+    sys.stderr = open(2, "w", encoding="utf-8", errors="backslashreplace", buffering=1, closefd=False)
+
+
+def prepare_stdio() -> None:
+    """Windows：标准输出被重定向到文件 / 管道时改用 UTF-8（进程一启动就调）。
+
+    那时 Python 默认用系统代码页（英文系统是 cp1252），而日志是中文的：不改的话每写一行都抛
+    ``UnicodeEncodeError``。输出是控制台时不动（Python 本来就按 Unicode 写控制台）。别的系统什么都不做。
+    """
+    if os.name != "nt":
+        return
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            if stream is not None and not stream.isatty():
+                stream.reconfigure(encoding="utf-8", errors="backslashreplace")
+        except (AttributeError, ValueError, OSError):
+            pass
 
 
 class LogFile:
@@ -97,7 +131,11 @@ class LogFile:
         self._lock = threading.Lock()
 
     def open(self) -> None:
+        created = not self.path.parent.exists()
         self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if created and os.name == "nt":
+            # mkdir 的 mode 在 Windows 上不起作用：我们刚建的目录按访问控制表收紧（已有的目录不动）。
+            restrict_to_user(self.path.parent, directory=True)
         with self._lock:
             rotate_if_needed(self.path, self.max_bytes, self.keep)
             _open_onto_std_streams(self.path)

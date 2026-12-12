@@ -73,6 +73,7 @@ from .runner import (
     Decision,
     RunResult,
     ToolRequest,
+    claude_missing,
     run_task,
 )
 from .models import ModelCatalog, session_model_view
@@ -596,14 +597,23 @@ class TaskExecutor:
             self._stopping.pop(task.id, None)
             self._task_providers.pop(task.id, None)
             self._task_claude_models.pop(task.id, None)
-            await self._fail_and_announce(
-                task, t("claude_missing", task.lang) if is_en(task.lang) else str(exc)
-            )
+            await self._fail_and_announce(task, self._not_found_text(exc, task.lang))
             return
         finally:
             self._cancel_events.pop(task.id, None)
 
         await self._settle(task, result)
+
+    @staticmethod
+    def _not_found_text(exc: ClaudeNotFound, lang: str | None) -> str:
+        """「找不到命令行」给人看的那句。中文就是异常里那句；英文：macOS 上的 Claude 照旧是
+        ``claude_missing``，Codex 的和 Windows 上的各有各的英文（2026-12-12）。"""
+        if not is_en(lang):
+            return str(exc)
+        translated = localize_provider_error(str(exc), lang)
+        if translated != str(exc):
+            return translated
+        return claude_missing(lang)
 
     def _agent_image_sink(self, task: Task):
         """agent 发来的一张图怎么存：起 id → 落盘（原图 + 缩略图）→ ``session_images``

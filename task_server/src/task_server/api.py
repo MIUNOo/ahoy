@@ -53,6 +53,7 @@ from .buildinfo import service_info
 from .config import settings
 from .events import EVENT_IMAGES, EVENT_MODE, EVENT_SESSION, sse_frame
 from .executor import TaskExecutor
+from .fsperm import restrict_to_user
 from .i18n import LANG_HEADER, LANG_ZH, is_en, localize_detail, normalize_lang, t
 from .policy import (
     CODE_NO_ALLOWED_DIRS,
@@ -143,6 +144,9 @@ CAPABILITIES: tuple[str, ...] = (
     # 本机管理接口 /allowed-dirs 和 /projects/access-requests/{id}/resolve（要 X-Console-Token）、
     # 事件 access_request / project_access。
     "projects",
+    # 本机窗口答权限请求（2026-12-12）：POST /console/permissions/{request_id}（要 X-Console-Token，
+    # 只收 allow / deny）。Windows 启动器的会话页用它；和 /permissions/{id} 答的是同一个 Future。
+    "console_permissions",
 )
 
 # 进程启动时刻（墙钟）。和 CAPABILITIES 一起回答「这个进程是什么时候的代码」。
@@ -290,6 +294,12 @@ class PermissionDecision(BaseModel):
     """
 
     decision: str = Field(pattern="^(allow|deny|allow_always)$")
+
+
+class ConsolePermissionDecision(BaseModel):
+    """本机窗口对一条权限请求的答复：只有允许这一次、拒绝两种。"""
+
+    decision: str = Field(pattern="^(allow|deny)$")
 
 
 class PermissionAnswer(BaseModel):
@@ -589,8 +599,9 @@ def load_console_token(path: Path) -> str:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        # 先收紧再写：Windows 上新文件继承目录的权限（别的用户可能读得到），见 fsperm。
+        restrict_to_user(path)
         fh.write(token)
-    os.chmod(path, 0o600)
     return token
 
 
@@ -1130,7 +1141,7 @@ def create_app(
         if refresh:
             executor.models.forget(provider_id)
         try:
-            return await executor.models.list_models(provider_id)
+            return await executor.models.list_models(provider_id, fresh=refresh)
         except ProviderError as exc:
             raise HTTPException(status_code=404, detail=str(exc))
 
@@ -1386,6 +1397,36 @@ def create_app(
         except AllowlistError as exc:
             raise _allow_error(exc, lang)
         return req.local_view()
+
+    @app.post(
+        "/console/permissions/{request_id}",
+        response_model=SpokenReply,
+        dependencies=[Depends(require_console)],
+    )
+    async def decide_permission_at_console(
+        request_id: str, payload: ConsolePermissionDecision, lang: str = Depends(request_lang)
+    ) -> SpokenReply:
+        """坐在电脑前的人在本机窗口里点了 [允许] / [拒绝]（Windows 启动器，2026-12-12）。
+
+        和 ``POST /permissions/{request_id}`` 答的是**同一个** Future（手机、电话、本机谁先答算谁的，
+        晚到的拿 409，决定不会落到下一条请求上），事件也照样推给所有设备；区别只在入口：这里要
+        本机口令，日志里记的是「本机控制台」。只收 ``allow`` / ``deny``——「本会话总是允许」留在手机上。
+        """
+        try:
+            task = await executor.decide_request(request_id, payload.decision)
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc))
+        log.info("本机控制台答复了权限请求", request=request_id, task=task.id, decision=payload.decision)
+        return SpokenReply(
+            spoken=(
+                task.announcement or t("deny_announcement", lang)
+                if payload.decision == "deny"
+                else t("continuing", lang)
+            ),
+            task_id=task.id,
+            status=str(task.status),
+            session_id=task.session_id,
+        )
 
     @app.post("/tasks", response_model=SpokenReply)
     async def create_task(payload: CreateTask, lang: str = Depends(request_lang)) -> SpokenReply:

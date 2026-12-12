@@ -15,8 +15,6 @@ import asyncio
 import json
 import os
 import shutil
-import stat
-import sys
 from pathlib import Path
 
 import pytest
@@ -51,6 +49,7 @@ from task_server.runner import Decision, RunResult, ToolRequest
 from task_server.store import TaskStatus
 
 from conftest import wait_status
+from fakecli import fake_cli
 
 FAKE = Path(__file__).with_name("fake_codex_app_server.py")
 SECRET = "sk-codex-test-0000"
@@ -75,10 +74,11 @@ def policy(project):
 @pytest.fixture
 def fake_codex(tmp_path, monkeypatch):
     """造一个可执行的假 codex，返回 (路径, 写剧本的函数, 读日志的函数)。"""
-    binary = tmp_path / "bin" / "codex"
-    binary.parent.mkdir()
-    binary.write_text(f"#!{sys.executable}\nimport runpy\nrunpy.run_path({str(FAKE)!r}, run_name='__main__')\n")
-    binary.chmod(binary.stat().st_mode | stat.S_IEXEC)
+    # Windows 上是 codex.cmd 垫片（和 npm 装出来的一个形状），见 fakecli。
+    binary = fake_cli(
+        tmp_path / "bin" / "codex",
+        f"import runpy\nrunpy.run_path({str(FAKE)!r}, run_name='__main__')\n",
+    )
     scenario = tmp_path / "scenario.json"
     log_file = tmp_path / "fake.log"
     monkeypatch.setenv("FAKE_CODEX_SCENARIO", str(scenario))
@@ -549,7 +549,7 @@ class TestProviders:
 
     def test_missing_cli(self):
         reg = ProviderRegistry(None, MemoryKeys(), codex_login=FixedLogin("missing"))
-        with pytest.raises(ProviderError, match="找不到 codex"):
+        with pytest.raises(ProviderError, match="找不到(能用的)? ?codex"):
             reg.launch(CODEX)
 
     def test_launch_uses_login_or_key(self):

@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 import websockets
+from private_files import assert_private
 from test_ws_server import FakeServerConn, FakeTasks
 from websockets.asyncio.server import serve
 
@@ -324,4 +325,4 @@ class TestServiceLog:
         assert out.stdout == b"" and out.stderr == b""
         assert log.read_text().splitlines() == ["to-stdout", "to-stderr", "raw-fd"]
         assert (log.with_name("svc.log.1")).stat().st_size == 2 * 1024 * 1024
-        assert oct(log.stat().st_mode & 0o777) == oct(0o600)
+        assert_private(log)

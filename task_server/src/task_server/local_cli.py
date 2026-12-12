@@ -27,11 +27,11 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import dataclasses
 import json
 import os
 import re
 import shutil
-import signal
 import subprocess
 import time
 from collections.abc import Callable, Iterable, Mapping
@@ -39,6 +39,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import structlog
+
+from . import osproc, winshim
+from .winshim import BatchRefused
 
 log = structlog.get_logger(__name__)
 
@@ -57,6 +60,15 @@ INSTALL_COMMANDS: dict[str, tuple[str, ...]] = {
         "brew install --cask codex",
     ),
 }
+# Windows 上的那一份（2026-12-09）：Claude 官方的 PowerShell 安装脚本（装到 %USERPROFILE%\.local\bin），
+# 两家都可以 npm。
+INSTALL_COMMANDS_WINDOWS: dict[str, tuple[str, ...]] = {
+    "claude": (
+        "irm https://claude.ai/install.ps1 | iex",
+        "npm install -g @anthropic-ai/claude-code",
+    ),
+    "codex": ("npm install -g @openai/codex",),
+}
 ENV_VARS = {"claude": "CLAUDE_BIN", "codex": "CODEX_BIN"}
 
 # launchd 起的进程 PATH 只有 /usr/bin:/bin:/usr/sbin:/sbin。这几个目录按顺序挨个看。
@@ -65,20 +77,139 @@ HOME_DIRS = (".local/bin", ".npm-global/bin", ".volta/bin", ".bun/bin", "Library
 # 起子进程时 PATH 至少要有这些（``open`` 开浏览器在 /usr/bin）。
 BASE_PATH = ("/usr/bin", "/bin", "/usr/sbin", "/sbin")
 
+# ── Windows 上的那几样（2026-12-09）──
+# 用户目录下：Claude 原生安装（.local\bin\claude.exe）、npm 全局（AppData\Roaming\npm\codex.cmd）、
+# volta、bun、pnpm、scoop、winget 的链接目录。
+WINDOWS_HOME_DIRS = (
+    ".local\\bin", "AppData\\Roaming\\npm", "AppData\\Local\\Volta\\bin", ".bun\\bin",
+    "AppData\\Local\\pnpm", "scoop\\shims", "AppData\\Local\\Microsoft\\WinGet\\Links",
+)
+# 目录里认的后缀。不带后缀的同名文件是给 Git Bash 用的 sh 脚本，``.ps1`` 也起不来：都不认。
+# ``.cmd`` / ``.bat`` 是垫片（npm 装的就是）：**认得、但从不执行**——读出它背后的原生程序来用，
+# 读不出来就跳过这一个（见 :mod:`task_server.winshim` 和 :func:`_usable`）。
+WINDOWS_EXTS = (".exe", ".cmd", ".bat", ".com")
+
+# Windows 上找 claude 的顺序（2026-12-12，为什么这么排见 WINDOWS.md「Which Claude Code runs」）：
+#   1. ``.env`` 里的 CLAUDE_BIN（只认它）；
+#   2. 用户自己装的：PATH 里按目录顺序（和在终端里敲 ``claude`` 是同一个），再是那几个固定目录、npm 全局。
+#      ``claude.exe`` 直接用；``claude.cmd`` 换成它背后的 ``claude.exe``；
+#   3. 都没有 → ``claude-agent-sdk`` 的 Windows 包里自带的 ``claude.exe``（登录状态在用户目录下，各份共用）。
+BUNDLED_LABEL = "Ahoy 自带"
+
+
+def _windows() -> bool:
+    return osproc.WINDOWS
+
+
+def install_commands(name: str) -> tuple[str, ...]:
+    """这个系统上的官方安装命令。"""
+    table = INSTALL_COMMANDS_WINDOWS if _windows() else INSTALL_COMMANDS
+    return table.get(name, ())
+
+
+def _windows_system_dirs(env: Mapping[str, str]) -> tuple[str, ...]:
+    """Node 官方安装包 / nvm-windows 的位置（npm、node 在这里）。"""
+    out = [str(Path(env[key]) / "nodejs") for key in ("ProgramFiles", "ProgramW6432") if env.get(key)]
+    if env.get("NVM_SYMLINK"):
+        out.append(env["NVM_SYMLINK"])
+    return tuple(dict.fromkeys(out))
+
+
+def _windows_base_path(env: Mapping[str, str]) -> tuple[str, ...]:
+    """Windows 上 PATH 至少要有的：cmd、PowerShell（``.cmd`` 垫片、开浏览器都靠它们）。"""
+    root = env.get("SystemRoot") or env.get("windir") or "C:\\Windows"
+    return (
+        f"{root}\\System32", root, f"{root}\\System32\\Wbem",
+        f"{root}\\System32\\WindowsPowerShell\\v1.0",
+    )
+
+
+def _looks_like_path(text: str) -> bool:
+    """配置里写的是路径还是裸名字。POSIX 上就是「带不带 ``/``」；Windows 上反斜杠也算。"""
+    return "/" in text or (_windows() and ("\\" in text or text[1:2] == ":"))
+
+
+def _exe_names(name: str) -> tuple[str, ...]:
+    """目录里要找的文件名：POSIX 就是名字本身；Windows 上挨个试可执行后缀。"""
+    if not _windows():
+        return (name,)
+    if Path(name).suffix.lower() in WINDOWS_EXTS:
+        return (name,)
+    return tuple(name + ext for ext in WINDOWS_EXTS)
+
 VERSION_RE = re.compile(r"\d+\.\d+\.\d+(?:[-.][0-9A-Za-z.]+)?")
 
 
 @dataclass(frozen=True, slots=True)
 class Found:
-    """找到的那个命令行：绝对路径、从哪找到的（给人看）、版本（查不到是空串）。"""
+    """找到的那个命令行：绝对路径、从哪找到的（给人看）、版本（查不到是空串）。
+
+    ``path`` 永远是**真正要起的那个程序**：Windows 上找到的是 ``.cmd`` 垫片时，这里是它背后的原生程序，
+    ``shim`` 记着垫片在哪（给人看「这是 npm 装的那一份」）。``bundled`` = 用户自己没装（或装的那份起不了），
+    用的是 ``claude-agent-sdk`` 自带的那份。
+    """
 
     path: str
     source: str
     version: str = ""
+    shim: str = ""
+    bundled: bool = False
+
+
+# 垫片背后的程序起的时候要补的环境变量（codex.js 设的那两个）：路径 → 变量。:func:`cli_env` 用。
+_launch_env: dict[str, dict[str, str]] = {}
+
+
+def refuse_batch(path: str) -> None:
+    """Windows 上要起的程序是批处理就抛 :class:`BatchRefused`（``OSError``）。别的系统上什么都不做。
+
+    :func:`discover` 本来就不会给出批处理；这是每个起进程的地方再守一道。
+    """
+    if _windows() and winshim.is_batch(path):
+        raise BatchRefused(f"不执行批处理文件：{Path(path).name}")
+
+
+def _usable(path: Path, label: str, name: str, skipped: list[str] | None = None) -> Found | None:
+    """一个候选 → 能直接起的 :class:`Found`。Windows 上的垫片换成它背后的原生程序；换不了记进 ``skipped``。"""
+    if not _is_exe(path):
+        return None
+    if not (_windows() and winshim.is_batch(str(path))):
+        return Found(str(path), label)
+    hit = winshim.resolve(path, Path(name).stem.lower())
+    if hit is None:
+        if skipped is not None and str(path) not in skipped:
+            skipped.append(str(path))
+        return None
+    real, extra = hit
+    if extra:
+        _launch_env[str(real)] = extra
+    return Found(str(real), label, shim=str(path))
+
+
+def bundled_claude() -> Path | None:
+    """``claude-agent-sdk`` 包里自带的 ``claude.exe``（Windows x64 的包里有，约 380 MB）。没有 = None。
+
+    只在 Windows 上当兜底用：macOS 上找命令行的规矩不变。不 import SDK（只问它装在哪）。
+    """
+    if not _windows():
+        return None
+    import importlib.util
+
+    try:
+        spec = importlib.util.find_spec("claude_agent_sdk")
+    except (ImportError, ValueError):
+        return None
+    if spec is None or not spec.origin:
+        return None
+    exe = Path(spec.origin).parent / "_bundled" / "claude.exe"
+    return exe if exe.is_file() and winshim.is_pe(exe) else None
 
 
 def _is_exe(path: Path) -> bool:
     try:
+        if _windows():
+            # Windows 没有可执行位（os.X_OK 对什么文件都是真）：看后缀。
+            return path.is_file() and path.suffix.lower() in WINDOWS_EXTS
         return path.is_file() and os.access(path, os.X_OK)
     except OSError:
         return False
@@ -107,6 +238,8 @@ def _app_candidates(name: str, home: Path, apps: Iterable[Path]) -> list[tuple[P
     - Codex 桌面版是 ``Codex.app/Contents/Resources/codex``。
     """
     out: list[tuple[Path, str]] = []
+    if _windows():
+        return out  # 这两个位置都是 macOS 的；Windows 桌面版把命令行放在哪还没核实过，不猜。
     if name == "claude":
         root = home / "Library" / "Application Support" / "Claude" / "claude-code"
         try:
@@ -134,29 +267,53 @@ def npm_global_bin(env: Mapping[str, str] | None = None, home: Path | None = Non
     env = os.environ if env is None else env
     prefix = env.get("NPM_CONFIG_PREFIX") or env.get("npm_config_prefix")
     if prefix:
-        return str(Path(prefix) / "bin")
+        return _npm_bin_of(prefix)
     key = "npm"
     if key in _npm_prefix_cache:
         return _npm_prefix_cache[key]
     home = home or Path.home()
-    npm = shutil.which("npm", path=env.get("PATH", "")) or next(
-        (str(Path(d) / "npm") for d in (*SYSTEM_DIRS, *(str(p) for p in _nvm_dirs(home))) if _is_exe(Path(d) / "npm")),
+    system_dirs = _windows_system_dirs(env) if _windows() else SYSTEM_DIRS
+    npm = _which("npm", env.get("PATH", "")) or next(
+        (
+            str(Path(d) / n)
+            for d in (*system_dirs, *(str(p) for p in _nvm_dirs(home)))
+            for n in _exe_names("npm")
+            if _is_exe(Path(d) / n)
+        ),
         None,
     )
     result: str | None = None
-    if npm:
+    argv = _npm_argv(npm) if npm else None
+    if npm and argv:
         try:
             done = subprocess.run(
-                [npm, "prefix", "-g"], capture_output=True, timeout=5, check=False,
+                [*argv, "prefix", "-g"], capture_output=True, timeout=5, check=False,
                 env={**env, "PATH": cli_path_env(npm, env.get("PATH"))},
             )
             text = done.stdout.decode("utf-8", "replace").strip()
-            if done.returncode == 0 and text.startswith("/"):
-                result = str(Path(text) / "bin")
+            if done.returncode == 0 and os.path.isabs(text):
+                result = _npm_bin_of(text)
         except (OSError, subprocess.SubprocessError):
             result = None
     _npm_prefix_cache[key] = result
     return result
+
+
+def _npm_argv(npm: str) -> list[str] | None:
+    """怎么起 npm。Windows 上 ``npm.cmd`` 是批处理，不执行：改起它旁边的 ``node.exe`` + ``npm-cli.js``
+    （``npm.cmd`` 自己做的就是这件事）。找不到这两样 = None（不问了，默认的 ``%APPDATA%\\npm`` 本来就在固定目录里）。"""
+    if not (_windows() and winshim.is_batch(npm)):
+        return [npm]
+    folder = Path(npm).parent
+    node, script = folder / "node.exe", folder / "node_modules" / "npm" / "bin" / "npm-cli.js"
+    if node.is_file() and script.is_file():
+        return [str(node), str(script)]
+    return None
+
+
+def _npm_bin_of(prefix: str) -> str:
+    """npm 全局前缀 → 放命令的目录：POSIX 是 ``<前缀>/bin``，Windows 上就是前缀本身。"""
+    return str(Path(prefix)) if _windows() else str(Path(prefix) / "bin")
 
 
 def candidates(
@@ -169,15 +326,19 @@ def candidates(
     system_dirs: Iterable[str] = SYSTEM_DIRS,
 ) -> list[tuple[Path, str]]:
     """没配覆盖时按什么顺序找：(路径, 从哪来)。PATH 由 :func:`discover` 先看。"""
+    if _windows() and system_dirs is SYSTEM_DIRS:
+        system_dirs = _windows_system_dirs(env)
     dirs: list[tuple[Path, str]] = [(Path(d), d) for d in system_dirs]
-    dirs += [(home / d, f"~/{d}") for d in HOME_DIRS]
+    home_dirs = WINDOWS_HOME_DIRS if _windows() else HOME_DIRS
+    # 按 ``\\`` 拆开再拼：Windows 上结果一样，别的系统上（测试）也是一层一层的目录。
+    dirs += [(home.joinpath(*d.split("\\")), f"~/{d}") for d in home_dirs]
     if npm_bin:
         dirs.append((Path(npm_bin), "npm 全局"))
     if name == "claude":
         # 老版本 `claude migrate-installer` 装的「本地版」。
         dirs.append((home / ".claude" / "local", "~/.claude/local"))
     dirs += [(d, "nvm") for d in _nvm_dirs(home)]
-    out = [(d / name, label) for d, label in dirs]
+    out = [(d / n, label) for d, label in dirs for n in _exe_names(name)]
     out += _app_candidates(name, home, [*apps, home / "Applications"])
     return out
 
@@ -196,8 +357,14 @@ def discover(
     auto_npm: bool = True,
     apps: Iterable[Path] = (Path("/Applications"),),
     system_dirs: Iterable[str] = SYSTEM_DIRS,
+    skipped: list[str] | None = None,
+    bundled: Callable[[], Path | None] | None = None,
 ) -> Found | None:
     """找 ``name``（claude / codex）这个命令行。找不到 = None。
+
+    Windows 上给出的永远是能直接起的原生程序（见 :class:`Found`）；找到了但起不了的垫片记进
+    ``skipped``（给人看「找到了这个、但用不了」）。``bundled`` 给出 SDK 自带的 claude（默认
+    :func:`bundled_claude`，只有 Windows 上、只有找 ``claude`` 时才用）。
 
     ``configured`` 是 ``.env`` 里的 ``CLAUDE_BIN`` / ``CODEX_BIN``：
 
@@ -209,30 +376,80 @@ def discover(
     env = os.environ if env is None else env
     home = home or Path.home()
     want = (configured or "").strip() or name
-    if "/" in want:
+    if _looks_like_path(want):
         p = Path(want).expanduser()
         if p.is_file():
-            return Found(str(p), ENV_VARS.get(name, "配置"))
+            label = ENV_VARS.get(name, "配置")
+            if _windows() and winshim.is_batch(str(p)):
+                hit = _usable(p, label, name)
+                if hit is None:
+                    raise CliNotFound(
+                        f"{label} 指的 {want} 是批处理文件，不能直接执行，也找不到它背后的程序："
+                        "改成 .exe 的路径，或者删掉这一行让它自动找"
+                    )
+                return hit
+            return Found(str(p), label)
         raise CliNotFound(f"{ENV_VARS.get(name, name)} 指的 {want} 不存在：改一下 .env，或者删掉这一行让它自动找")
-    hit = shutil.which(want, path=env.get("PATH", ""))
+    hit = _on_path(want, env.get("PATH", ""), skipped)
     if hit:
-        return Found(hit, "PATH")
+        return hit
     if npm_bin is None and auto_npm and want == name:
         # 最后才问 npm（要起一个 node 进程）：前面几个固定目录先看。
-        hit = _first_exe(candidates(want, env=env, home=home, apps=apps, system_dirs=system_dirs))
+        hit = _first_exe(candidates(want, env=env, home=home, apps=apps, system_dirs=system_dirs), want, skipped)
         if hit:
             return hit
         npm_bin = npm_global_bin(env, home)
     hit = _first_exe(candidates(  # type: ignore[arg-type]
         want, env=env, home=home, npm_bin=npm_bin, apps=apps, system_dirs=system_dirs
-    ))
+    ), want, skipped)
+    if hit is None and _windows() and want == name == "claude":
+        exe = (bundled or bundled_claude)()
+        if exe is not None:
+            return Found(str(exe), BUNDLED_LABEL, bundled=True)
     return hit
 
 
-def _first_exe(rows: list[tuple[Path, str]]) -> Found | None:
+def _which(name: str, path: str) -> str | None:
+    """PATH 里找，给出文件路径（Windows 上可能是垫片：要起它请用 :func:`_on_path`）。
+
+    Windows 上自己按目录顺序找，不用 ``shutil.which``：那个会先看当前目录。只看绝对路径的目录；
+    一个目录里按后缀顺序（``.exe`` 先于 ``.cmd``）——和在终端里敲这个名字找到的是同一个。
+    同目录下不带后缀的那个是给 Git Bash 的 sh 脚本，不认。
+    """
+    if not _windows():
+        return shutil.which(name, path=path)
+    for folder in (path or "").split(os.pathsep):
+        folder = folder.strip().strip('"')
+        if not folder or not os.path.isabs(folder):
+            continue
+        for candidate in _exe_names(name):
+            hit = Path(folder) / candidate
+            if _is_exe(hit):
+                return str(hit)
+    return None
+
+
+def _on_path(name: str, path: str, skipped: list[str] | None = None) -> Found | None:
+    """PATH 里第一个**起得了**的。Windows 上遇到解不开的垫片就接着往后看。"""
+    if not _windows():
+        hit = shutil.which(name, path=path)
+        return Found(hit, "PATH") if hit else None
+    for folder in (path or "").split(os.pathsep):
+        folder = folder.strip().strip('"')
+        if not folder or not os.path.isabs(folder):
+            continue
+        for candidate in _exe_names(name):
+            found = _usable(Path(folder) / candidate, "PATH", name, skipped)
+            if found is not None:
+                return found
+    return None
+
+
+def _first_exe(rows: list[tuple[Path, str]], name: str = "", skipped: list[str] | None = None) -> Found | None:
     for path, label in rows:
-        if _is_exe(path):
-            return Found(str(path), label)
+        found = _usable(path, label, name or path.name, skipped)
+        if found is not None:
+            return found
     return None
 
 
@@ -249,9 +466,10 @@ def cli_path_env(binary: str, current: str | None = None) -> str:
         real = p.resolve()
         if real.parent != p.parent:
             parts.append(str(real.parent))
-    parts += [x for x in (current or "").split(":") if x]
-    parts += list(BASE_PATH)
-    return ":".join(dict.fromkeys(parts))
+    # 分隔符跟系统走：Windows 是 ``;``（按 ``:`` 切会把 ``C:\\…`` 的盘符切开）。
+    parts += [x for x in (current or "").split(os.pathsep) if x]
+    parts += list(_windows_base_path(os.environ) if _windows() else BASE_PATH)
+    return os.pathsep.join(dict.fromkeys(parts))
 
 
 def cli_env(binary: str, base: Mapping[str, str] | None = None) -> dict[str, str]:
@@ -260,10 +478,20 @@ def cli_env(binary: str, base: Mapping[str, str] | None = None) -> dict[str, str
     实测：没有 USER 时 ``claude auth status`` 找不到钥匙串里的登录，报「没登录」。
     launchd 一般会给，这里兜个底。
     """
-    import pwd
-
     env = dict(os.environ if base is None else base)
     env["PATH"] = cli_path_env(binary, env.get("PATH"))
+    if _windows():
+        # 垫片背后的程序：补上垫片那一层本来会设的变量。
+        for key, value in _launch_env.get(binary, {}).items():
+            env.setdefault(key, value)
+        # Windows 没有 pwd 模块，也不靠 USER / HOME：命令行认的是 USERPROFILE / APPDATA，系统一定给。
+        # 调用方传了一份精简的环境时，把这几个从进程环境补上（没有 SystemRoot 连 socket 都建不了）。
+        for key in ("SystemRoot", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "USERNAME", "PATHEXT", "TEMP", "TMP"):
+            if key not in env and os.environ.get(key):
+                env[key] = os.environ[key]
+        return env
+    import pwd
+
     with contextlib.suppress(KeyError, OSError):
         me = pwd.getpwuid(os.getuid())
         env.setdefault("USER", me.pw_name)
@@ -275,6 +503,7 @@ def cli_env(binary: str, base: Mapping[str, str] | None = None) -> dict[str, str
 def read_version(binary: str, *, timeout: float = 5.0) -> str:
     """``<bin> --version`` 的版本号。查不到给空串（不影响能不能用）。"""
     try:
+        refuse_batch(binary)
         done = subprocess.run(
             [binary, "--version"], capture_output=True, timeout=timeout, check=False,
             env=cli_env(binary),
@@ -300,6 +529,9 @@ class Locator:
         self._finder = finder
         self._versioner = versioner
         self._cache: dict[tuple[str, str], Found] = {}
+        self._skipped: dict[tuple[str, str], tuple[str, ...]] = {}
+        self._versions: dict[str, str] = {}
+        self._announced: set[tuple[str, str]] = set()
 
     def find(self, name: str, configured: str | None = None) -> Found | None:
         key = (name, (configured or "").strip())
@@ -307,15 +539,39 @@ class Locator:
         if hit is not None and Path(hit.path).exists():
             return hit
         # 没找到的不缓存：用户刚装上，下一次问就该找得到（npm 的前缀另有缓存，不会每次起 npm）。
-        hit = self._finder(name, configured)
+        # 「自带的那份」也不缓存：它只是兜底，用户装了自己的，下一次就该换过去。
+        skipped: list[str] = []
+        try:
+            if self._finder is discover:
+                hit = discover(name, configured, skipped=skipped)
+            else:
+                hit = self._finder(name, configured)
+        finally:
+            self._skipped[key] = tuple(skipped)
         if hit is None:
             self._cache.pop(key, None)
             return None
         if not hit.version:
-            hit = Found(hit.path, hit.source, self._versioner(hit.path))
-        self._cache[key] = hit
-        log.info("找到命令行", name=name, path=hit.path, source=hit.source, version=hit.version)
+            if hit.path not in self._versions:
+                self._versions[hit.path] = self._versioner(hit.path)
+            hit = dataclasses.replace(hit, version=self._versions[hit.path])
+        if hit.bundled:
+            self._cache.pop(key, None)
+            if key in self._announced:
+                return hit
+            self._announced.add(key)
+        else:
+            self._cache[key] = hit
+            self._announced.discard(key)
+        log.info(
+            "找到命令行", name=name, path=hit.path, source=hit.source, version=hit.version,
+            shim=hit.shim or None, skipped=len(skipped) or None,
+        )
         return hit
+
+    def skipped(self, name: str, configured: str | None = None) -> tuple[str, ...]:
+        """上一次找的时候「找到了、但起不了」的垫片（Windows；先调 :meth:`find`）。"""
+        return self._skipped.get((name, (configured or "").strip()), ())
 
     def path(self, name: str, configured: str | None = None) -> str | None:
         """只要路径。配错了（:class:`CliNotFound`）也当没找到。"""
@@ -327,6 +583,9 @@ class Locator:
 
     def forget(self) -> None:
         self._cache.clear()
+        self._skipped.clear()
+        self._versions.clear()
+        self._announced.clear()
         _npm_prefix_cache.clear()
 
 
@@ -446,6 +705,7 @@ class ClaudeAuth:
 
 def _run_status(argv: list[str]) -> tuple[int, str]:
     try:
+        refuse_batch(argv[0])
         done = subprocess.run(
             argv, capture_output=True, timeout=10, check=False, stdin=subprocess.DEVNULL,
             env=cli_env(argv[0]),
@@ -512,6 +772,7 @@ Spawner = Callable[[list[str], dict[str, str]], "asyncio.Future[asyncio.subproce
 
 
 async def _spawn(argv: list[str], env: dict[str, str]) -> asyncio.subprocess.Process:
+    refuse_batch(argv[0])
     return await asyncio.create_subprocess_exec(
         *argv,
         # stdin 给一根管子、一直开着：claude auth login 读到 EOF 会当成「放弃粘贴」退出。
@@ -519,7 +780,8 @@ async def _spawn(argv: list[str], env: dict[str, str]) -> asyncio.subprocess.Pro
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.STDOUT,
         env=env,
-        start_new_session=True,
+        # 自成一组，取消 / 超时的时候连它起的子进程一起收（见 osproc）。
+        **osproc.own_group_kwargs(),
     )
 
 
@@ -671,16 +933,7 @@ class LoginFlow:
         proc = self._proc
         if proc is None or proc.returncode is not None:
             return
-        for sig in (signal.SIGTERM, signal.SIGKILL):
-            with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
-                os.killpg(proc.pid, sig)
-            with contextlib.suppress(ProcessLookupError, OSError):
-                proc.send_signal(sig)
-            try:
-                await asyncio.wait_for(proc.wait(), timeout=3)
-                return
-            except TimeoutError:
-                continue
+        await osproc.stop_group(proc)
 
 
 # ── 两家合在一起：控制台那几行背后的东西 ──────────────
@@ -751,8 +1004,13 @@ class LocalAgents:
             "path": found.path if found else "",
             "source": found.source if found else "",
             "version": found.version if found else "",
+            # Windows（2026-12-12）：``path`` 是真正要起的程序；``shim`` 是它出自哪个 npm 垫片，
+            # ``bundled`` = 用的是随 Ahoy 带的那份，``unusable`` = 找到了但起不了的垫片。
+            "shim": found.shim if found else "",
+            "bundled": bool(found and found.bundled),
+            "unusable": list(self.locator.skipped(name, self._configured(name))),
             "problem": problem,
-            "install": list(INSTALL_COMMANDS.get(name, ())),
+            "install": list(install_commands(name)),
             "login": self.flows[name].view(),
         }
 
@@ -794,6 +1052,7 @@ __all__ = [
     "codex_status",
     "discover",
     "explain_login_failure",
+    "install_commands",
     "parse_claude_status",
     "read_version",
     "redact",

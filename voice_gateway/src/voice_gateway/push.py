@@ -45,6 +45,8 @@ from urllib.parse import urlsplit
 import httpx
 import structlog
 
+from .fsperm import restrict_to_user
+
 log = structlog.get_logger(__name__)
 
 # ── 协议常量（§1.1 / §1.2 / §1.4）─────────────────────────
@@ -407,12 +409,15 @@ class PushStore:
         tmp = self._path.with_name(self._path.name + ".tmp")
         try:
             self._path.parent.mkdir(parents=True, exist_ok=True)
-            with contextlib.suppress(OSError):
-                os.chmod(self._path.parent, 0o700)
+            restrict_to_user(self._path.parent, directory=True)
             # 先以 0600 建好 tmp 再写：文件从出现的第一刻起就只有自己能读。
-            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            # （Windows 没有 fchmod，权限位也不管别的用户：那里按路径改访问控制表，见 fsperm。）
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_BINARY", 0), 0o600)
             try:
-                os.fchmod(fd, 0o600)
+                if hasattr(os, "fchmod"):
+                    os.fchmod(fd, 0o600)
+                else:
+                    restrict_to_user(tmp)
                 os.write(fd, payload.encode("utf-8"))
                 os.fsync(fd)
             finally:

@@ -230,12 +230,17 @@ def _walk(
                     if not entry.is_file(follow_symlinks=False) or _skip_file(name):
                         continue
                     st = entry.stat(follow_symlinks=False)
+                    if st.st_ino == 0:
+                        # Windows：scandir 带回来的 stat 里 inode 恒为 0，和 file_sig（os.stat）对不上，
+                        # 重命名也认不出来。多问一次拿真的文件号（慢一些，超时就按老规矩降级）。
+                        st = os.stat(entry.path, follow_symlinks=False)
                 except OSError:
                     continue
                 entries[entry.path] = (st.st_size, st.st_mtime_ns, st.st_ino)
                 if len(entries) > max_files:
                     return False
-        if time.monotonic() > deadline:
+        # >=：Windows 的单调时钟一格约 16 毫秒，预算为 0 时「此刻」可能还等于起点。
+        if time.monotonic() >= deadline:
             return False
     return True
 

@@ -30,7 +30,9 @@ from pathlib import Path
 
 import structlog
 
-from .policy import contains
+from . import winpaths
+from .fsperm import restrict_to_user
+from .policy import contains, guarded_path
 
 log = structlog.get_logger(__name__)
 
@@ -102,6 +104,15 @@ def abbreviate(path: Path | str) -> str:
     """``/Users/me/code/foo`` → ``~/code/foo``。发给手机的路径一律走这个。"""
     p = str(path)
     home = str(Path.home())
+    if os.name == "nt":
+        # Windows：发给手机的一律正斜杠（``~/code/foo``、``D:/work/foo``），手机按 "/" 取最后一段当名字；
+        # 手机原样发回来，这边的 Path 两种斜杠都认。盘符大小写不分。
+        p, home = p.replace("\\", "/"), home.replace("\\", "/")
+        if p.lower() == home.lower():
+            return "~"
+        if p.lower().startswith(home.lower() + "/"):
+            return "~" + p[len(home):]
+        return p
     if p == home:
         return "~"
     if p.startswith(home + os.sep):
@@ -123,6 +134,9 @@ def check_addable(requested: str | Path) -> tuple[Path, list[str]]:
     raw = str(requested).strip()
     if not raw:
         raise AllowlistError(CODE_NOT_FOUND, path=raw)
+    windows = os.name == "nt"
+    if windows:
+        raw = _clean_windows(raw)
     try:
         resolved = Path(raw).expanduser().resolve(strict=True)
     except PermissionError as exc:
@@ -136,6 +150,8 @@ def check_addable(requested: str | Path) -> tuple[Path, list[str]]:
         raise AllowlistError(CODE_NO_ACCESS, path=str(resolved)) from exc
     if not is_dir:
         raise AllowlistError(CODE_NOT_DIR, path=str(resolved))
+    if windows:
+        return _check_windows(resolved)
 
     if str(resolved) == os.sep:
         raise AllowlistError(CODE_ROOT, path=str(resolved))
@@ -166,6 +182,31 @@ def check_addable(requested: str | Path) -> tuple[Path, list[str]]:
         if len(parts) == 3 and parts[1] == "Volumes":
             warnings.append("broad")
     return resolved, warnings
+
+
+def _clean_windows(raw: str) -> str:
+    """Windows：路径碰文件系统之前先过一遍 :func:`winpaths.clean`（设备路径、数据流、末尾的点…）。
+
+    ``~`` 开头的先展开成用户目录再查（``~other`` 展开成别人的目录，后面那张表会拒绝）。
+    """
+    try:
+        return winpaths.clean(os.path.expanduser(raw) if raw.startswith("~") else raw)
+    except winpaths.Refused as exc:
+        raise AllowlistError(exc.code, path=raw) from exc
+
+
+def _check_windows(resolved: Path) -> tuple[Path, list[str]]:
+    """Windows 的那张表（见 :mod:`task_server.winpaths`）。``resolved`` 已经解析过联接和符号链接。"""
+    text = winpaths.long_name(winpaths.strip_long_prefix(str(resolved)))
+    try:
+        home = str(Path.home().resolve())
+    except (OSError, RuntimeError):
+        home = str(Path.home())
+    home = winpaths.long_name(winpaths.strip_long_prefix(home))
+    code, broad = winpaths.classify(text, winpaths.detect(home))
+    if code is not None:
+        raise AllowlistError(code, path=text)
+    return Path(text), (["broad"] if broad else [])
 
 
 class AllowList:
@@ -259,7 +300,7 @@ class AllowList:
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as fh:
                 json.dump(payload, fh, ensure_ascii=False, indent=2)
-            os.chmod(tmp, 0o600)
+            restrict_to_user(tmp)
             os.replace(tmp, self._path)
         except BaseException:
             with _suppress():
@@ -302,8 +343,11 @@ class AllowList:
 
     def allows(self, path: str | Path) -> bool:
         """这个路径（解析后）在全局名单之内吗？不看 once / 会话授权。"""
+        candidate = guarded_path(path)  # Windows：设备路径之类拿不准的写法不算在名单里
+        if candidate is None:
+            return False
         try:
-            target = Path(path).expanduser().resolve()
+            target = candidate.expanduser().resolve()
         except (OSError, RuntimeError):
             return False
         for allowed in self.dirs():

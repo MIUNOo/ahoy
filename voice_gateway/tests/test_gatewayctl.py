@@ -15,6 +15,11 @@ from pathlib import Path
 
 import pytest
 
+pytestmark = pytest.mark.skipif(
+    os.name == "nt",
+    reason="scripts/gatewayctl.sh 是 bash + launchctl 的脚本，只管 macOS 上的常驻服务；Windows 不用它",
+)
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = REPO_ROOT / "scripts" / "gatewayctl.sh"
 LABEL = "com.speech2agent.wsgateway"

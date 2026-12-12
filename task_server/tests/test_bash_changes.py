@@ -90,7 +90,8 @@ class TestDelete:
 
     def test_unnamed_delete_in_git_gets_content_from_the_index(self, tmp_path, monkeypatch):
         monkeypatch.setattr(ts, "SWEEP_BUDGET_BYTES", 0)  # 不让「顺手读」把内容先存下
-        (tmp_path / "x.tmp").write_text("one\ntwo\nthree\n")
+        # write_bytes：Windows 上 write_text 会写成 \r\n，和 git 存进去的那份就不是同样的字节了。
+        (tmp_path / "x.tmp").write_bytes(b"one\ntwo\nthree\n")
         _git(tmp_path, "init", "-q")
         _git(tmp_path, "add", ".")
         _git(tmp_path, "commit", "-qm", "init")
@@ -109,7 +110,8 @@ class TestDelete:
         _git(tmp_path, "init", "-q")
         _git(tmp_path, "add", ".")
         _git(tmp_path, "commit", "-qm", "init")
-        f.write_text("edited but not committed, longer\n")
+        # write_bytes：Windows 上 write_text 会把 \n 写成 \r\n，下面按字节数对。
+        f.write_bytes(b"edited but not committed, longer\n")
         t = DiffTracker(tmp_path)
         diffs = _bash(t, "b1", "python cleanup.py", f.unlink)
         s = diffs[0].summary
@@ -120,7 +122,7 @@ class TestDelete:
     def test_no_cache_no_git_reports_only_the_size(self, tmp_path, monkeypatch):
         monkeypatch.setattr(ts, "SWEEP_BUDGET_BYTES", 0)
         f = tmp_path / "data.bin.txt"
-        f.write_text("12345678901\n")
+        f.write_bytes(b"12345678901\n")
         t = DiffTracker(tmp_path)
         diffs = _bash(t, "b1", "python cleanup.py", f.unlink)
         s = diffs[0].summary

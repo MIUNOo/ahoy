@@ -4,8 +4,8 @@
 from __future__ import annotations
 
 import json
-import os
-import stat
+
+from private_files import assert_private, loosen
 
 from voice_gateway.config import Settings
 from voice_gateway.push import (
@@ -56,8 +56,8 @@ def test_upsert_writes_0600_atomically_and_reloads(tmp_path):
     clock = Clock()
     store = PushStore(path, auth=AUTH, clock=clock)
     store.upsert(DEV, _record())
-    assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
-    assert stat.S_IMODE(os.stat(path.parent).st_mode) == 0o700
+    assert_private(path)
+    assert_private(path.parent, directory=True)
     assert not (path.parent / "devices.json.tmp").exists()
     data = json.loads(path.read_text())
     assert data["v"] == 1 and DEV in data["devices"]
@@ -71,9 +71,9 @@ def test_replace_keeps_mode_0600_even_if_file_was_loosened(tmp_path):
     path = tmp_path / "devices.json"
     store = PushStore(path, auth=AUTH, clock=Clock())
     store.upsert(DEV, _record())
-    os.chmod(path, 0o644)
+    loosen(path)
     store.upsert(DEV, _record(mode="notify"))
-    assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
+    assert_private(path)
 
 
 def test_auth_mismatch_is_ignored_and_pruned(tmp_path):

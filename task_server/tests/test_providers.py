@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import stat
 
@@ -200,6 +201,11 @@ class TestRegistry:
         assert registry(tmp_path).default_id == CLAUDE
 
 
+@pytest.mark.skipif(
+    os.name == "nt",
+    reason="macOS 登录钥匙串（/usr/bin/security）的那条路，用 /bin/sh 脚本当假的 security；"
+    "Windows 上 Key 在凭据管理器里，见 test_wincred.py",
+)
 class TestKeychain:
     def _fake_security(self, tmp_path, *, exit_code=0, out=SECRET):
         log = tmp_path / "argv.txt"

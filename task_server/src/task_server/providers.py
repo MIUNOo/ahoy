@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import re
 import subprocess
 import time
@@ -139,6 +140,9 @@ PRESETS: tuple[Preset, ...] = (
         hint="百炼控制台申请（北京地域）",
     ),
     # platform.minimax.cn/docs/token-plan/claude-code（国内站，老域名 api.minimaxi.com 已迁到 .cn）。
+    # 2026-12-12 重查：这页现在各档都配 MiniMax-M4[1m]（并设 CLAUDE_CODE_AUTO_COMPACT_WINDOW=524288），
+    # 不再提 M3.1-Flash。出厂默认**先没换**：手上没有 MiniMax 的 Key，M4 没实测过，而且那个压缩窗口的
+    # 变量我们现在不设。M4 已经在可选的模型里（models.BUILTIN）；换默认是要人拍板的事。
     Preset(
         id="minimax",
         name="MiniMax",
@@ -161,6 +165,9 @@ PRESETS: tuple[Preset, ...] = (
     Preset(id=CUSTOM, name="自定义", hint="任何 Anthropic 兼容的地址"),
     # Codex（2026-11-14）。默认模型对过 codex 0.160.0 app-server 的 model/list（isDefault，
     # 收图）；不同账号能用的不一样，控制台可改。Key 可选：不填就用本机 codex login。
+    # 2026-12-12 重查：官方现在日常推荐 gpt-6.2-sol、最新是 gpt-6.3-astra，但它们分别要 codex
+    # 0.166.0 / 0.177.0 以上；gpt-6.1-sol 0.153.0 起都能用、也还在目录里。默认换成新的会让 CLI 没升级
+    # 的人直接跑不起来，所以**先没换**（新模型装了新 CLI 就会出现在列表里，可以选）。
     Preset(
         id=CODEX,
         name="Codex (GPT)",
@@ -354,6 +361,34 @@ class KeychainKeys(KeyStore):
         return done is not None and done.returncode == 0
 
 
+class WindowsCredentialKeys(KeyStore):
+    """Windows 凭据管理器（:mod:`task_server.wincred`）。条目名 ``speech2agent.provider/<接口 id>``，
+    和 macOS 钥匙串里的 service / account 一样。用 ``python -m task_server.keystore set provider <id>`` 存。
+
+    读失败（不是「没有这一条」）按没有 Key 处理，日志里只记接口 id 和错误类别。
+    """
+
+    def __init__(self, service: str = KEYCHAIN_SERVICE, backend=None) -> None:
+        self._service = service
+        if backend is None:
+            from . import wincred as backend
+        self._backend = backend
+
+    def read(self, provider_id: str) -> str | None:
+        try:
+            return self._backend.read(self._service, provider_id)
+        except OSError as exc:
+            log.warning("读凭据管理器失败", provider=provider_id, error=exc.__class__.__name__)
+            return None
+
+
+def system_key_store() -> KeyStore:
+    """这个系统上 Key 放在哪：Windows 是凭据管理器，其余（macOS）是登录钥匙串。"""
+    if os.name == "nt":
+        return WindowsCredentialKeys()
+    return KeychainKeys()
+
+
 # ── Codex 本机登录 ───────────────────────────────────
 
 def resolve_codex_bin(configured: str | None) -> str | None:
@@ -413,9 +448,10 @@ class CodexLogin:
         binary = resolve_codex_bin(self._bin)
         if binary is None:
             return "missing"
-        from .local_cli import cli_env
+        from .local_cli import cli_env, refuse_batch
 
         try:
+            refuse_batch(binary)
             done = subprocess.run(
                 [binary, "login", "status"], capture_output=True, timeout=10, check=False,
                 stdin=subprocess.DEVNULL,
@@ -442,6 +478,13 @@ CODEX_MISSING = (
     "这台 Mac 上找不到 codex 命令行：先装 Codex CLI（npm install -g @openai/codex），"
     "装好后在 Mac 控制台「…」›「AI 接口」里点「重新检测」"
 )
+if os.name == "nt":
+    # Windows（2026-12-12）：没装，或者装的是一个解不开的 .cmd 垫片（批处理我们不执行，见 winshim）。
+    # 两种情况同一个办法：装 / 升级到最新的 npm 包，它带原生的 codex.exe。
+    CODEX_MISSING = (
+        "这台电脑上找不到能用的 codex 命令行：在 PowerShell 里运行 npm install -g @openai/codex"
+        "（已经装过也再运行一次，升级到最新），然后在 Ahoy 窗口的 Agent 一栏点 Re-check"
+    )
 
 
 # ── 配置 ─────────────────────────────────────────────
@@ -470,7 +513,7 @@ class ProviderRegistry:
         # 2026-11-15：Claude / Codex 本机命令行在哪、登没登、「连接」（local_cli.LocalAgents）。
         # 不给 = 控制台那两行不带 local（测试、老的接线）。
         self.local = local
-        self._keys = keys or KeychainKeys()
+        self._keys = keys or system_key_store()
         # 不给 = 当 Codex 没登录（测试、老的接线）。线上 __main__ 给一个真的。
         self._codex_login = codex_login
         self._clock = clock
@@ -834,6 +877,9 @@ _LAUNCH_EN: tuple[tuple[re.Pattern[str], str], ...] = (
      "(same as running codex login with a ChatGPT account), or give Codex an OpenAI API key"),
     (re.compile(r"^这台 Mac 上找不到 codex 命令行"), "Can't find the codex command line on this Mac. Install the Codex CLI "
      "(npm install -g @openai/codex), then click Re-detect under … › AI providers in the Mac console"),
+    (re.compile(r"^这台电脑上找不到能用的 codex 命令行"), "Can't find a codex command line that can be used on this computer. "
+     "In PowerShell, run npm install -g @openai/codex (run it again if Codex is already installed, to update it), "
+     "then press Re-check under Agent in the Ahoy window"),
 )
 
 
@@ -858,7 +904,7 @@ def describe_failure(provider: Provider, raw: str, lang: str = LANG_ZH) -> str:
     if provider.kind == KIND_CODEX:
         text = (raw or "").strip()
         # codex_runner / launch 自己写好的中文（没登录、没装 CLI）不再套一层。
-        if text.startswith(("Codex ", "这台 Mac 上找不到 codex")):
+        if text.startswith(("Codex ", "这台 Mac 上找不到 codex", "这台电脑上找不到能用的 codex")):
             return text
         reason = explain_codex_failure(text)
         shown = (text or t("no_more_info", lang))[:200]
@@ -963,6 +1009,8 @@ __all__ = [
     "KeychainKeys",
     "Launch",
     "MemoryKeys",
+    "WindowsCredentialKeys",
+    "system_key_store",
     "PRESETS",
     "Provider",
     "ProviderError",

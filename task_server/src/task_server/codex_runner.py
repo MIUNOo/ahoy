@@ -51,6 +51,7 @@ from .diffs import DiffTracker, FileDiff, SensitiveRules
 from .i18n import LANG_ZH, is_en, t
 from .logredact import said
 from .images import StoredImage
+from . import osproc, winshell
 from .policy import ExecutionPolicy, find_red_lines, path_allowed
 from .providers import CODEX_KEY_ENV, CODEX_MISSING, CODEX_NOT_LOGGED_IN, Launch, resolve_codex_bin
 from .runner import (
@@ -153,9 +154,20 @@ class CodexClosed(Exception):
 # ── 小工具 ──────────────────────────────────────────────
 
 
-def unwrap_shell(command: str) -> str:
-    """``/bin/zsh -lc 'git status'`` → ``git status``。认不出外壳就原样返回。"""
+def windows_review() -> bool:
+    """命令审查按不按 Windows 的规矩来。单列一个函数：测试在 macOS / Linux 上也要走到那几条分支。"""
+    return osproc.WINDOWS
+
+
+def unwrap_shell(command: str, *, windows: bool | None = None) -> str:
+    """``/bin/zsh -lc 'git status'`` → ``git status``。认不出外壳就原样返回。
+
+    Windows 上外壳是 ``powershell -Command …`` / ``cmd /c …``，路径里是反斜杠，POSIX 的 shlex 拆不对：
+    交给 :func:`winshell.unwrap`。
+    """
     text = (command or "").strip()
+    if windows_review() if windows is None else windows:
+        return winshell.unwrap(text)
     try:
         argv = shlex.split(text)
     except ValueError:
@@ -179,14 +191,17 @@ def _bash_patterns(allowed_tools: tuple[str, ...]) -> list[tuple[str, bool]]:
     return out
 
 
-def safe_by_rules(command: str, allowed_tools: tuple[str, ...]) -> bool:
+def safe_by_rules(command: str, allowed_tools: tuple[str, ...], *, windows: bool | None = None) -> bool:
     """这条命令是不是白名单档（``SAFE_TOOLS`` 里的 ``Bash(...)`` 规则）。
 
     比 Claude Code 自己的规则匹配更保守：带管道、重定向、``;``、``&&``、``$(…)`` 的一律
-    不算（交给人）。
+    不算（交给人）。Windows 上更严：PowerShell / cmd 的元字符不止这几个，所以反过来只放
+    「只有字母数字和几个安全符号」的命令（:func:`winshell.plain`），其余都交给人。
     """
     text = command.strip()
     if not text or any(meta in text for meta in _SHELL_META):
+        return False
+    if (windows_review() if windows is None else windows) and not winshell.plain(text):
         return False
     for prefix, wildcard in _bash_patterns(allowed_tools):
         if text == prefix or (wildcard and text.startswith(prefix + " ")):
@@ -306,10 +321,13 @@ class CodexClient:
         if env:
             merged.update(env)
         # 2026-11-15：npm / nvm 装的 codex 是 node 脚本，launchd 的 PATH 里没有 node。
-        from .local_cli import cli_env
+        from .local_cli import BatchRefused, cli_env, refuse_batch
 
         merged = cli_env(binary, merged)
         try:
+            # Windows：批处理（npm 的 codex.cmd）绝不执行——参数里有运行时才有的值（接口地址、模型名），
+            # 经 cmd.exe 重新解析就是一条注入的路。正常情况下 resolve_codex_bin 给的已经是原生程序。
+            refuse_batch(binary)
             process = await asyncio.create_subprocess_exec(
                 binary, *args,
                 stdin=asyncio.subprocess.PIPE,
@@ -319,7 +337,7 @@ class CodexClient:
                 env=merged,
                 limit=LINE_LIMIT,
             )
-        except FileNotFoundError as exc:
+        except (FileNotFoundError, BatchRefused) as exc:
             raise CodexNotFound(CODEX_MISSING) from exc
         return cls(process)
 
@@ -423,8 +441,8 @@ class CodexClient:
             try:
                 await asyncio.wait_for(proc.wait(), timeout=SHUTDOWN_GRACE_SECONDS)
             except asyncio.TimeoutError:
-                with contextlib.suppress(ProcessLookupError):
-                    proc.terminate()
+                # Windows 上连它的子进程一起结束（npm 装的 codex 是 .cmd 垫片 → node），见 osproc。
+                await asyncio.to_thread(osproc.terminate, proc)
                 try:
                     await asyncio.wait_for(proc.wait(), timeout=SHUTDOWN_GRACE_SECONDS)
                 except asyncio.TimeoutError:
@@ -850,11 +868,16 @@ class _CodexTurnRunner:
         """
         item_id = str(params.get("itemId") or "")
         entry = self.items.get(item_id)
-        command = unwrap_shell(str(params.get("command") or (entry.command if entry else "")))
+        windows = windows_review()
+        raw_command = str(params.get("command") or (entry.command if entry else ""))
+        command = unwrap_shell(raw_command, windows=windows)
         cwd = params.get("cwd") if isinstance(params.get("cwd"), str) else (entry.cwd if entry else None)
         whitelist = self.policy.dir_whitelist
 
-        hits = find_red_lines(command)
+        hits = find_red_lines(command, windows=windows)
+        if windows:
+            # 外壳本身的开关也要看（``powershell -EncodedCommand …`` 的红线在外壳那一层）。
+            hits += [h for h in find_red_lines(raw_command, windows=True) if h not in hits]
         if hits:
             return self._deny(item_id, f"这是不允许自动执行的操作（{'、'.join(hits)}）")
         if cwd and not path_allowed(cwd, whitelist):
@@ -874,7 +897,11 @@ class _CodexTurnRunner:
                 for p in paths
             )
             read_only = bool(actions) and all(a.get("type") in READ_ONLY_ACTIONS for a in actions)
-            if inside:
+            if inside and windows:
+                # Windows：Codex 对 PowerShell / cmd 命令「只读」的结论还没核实过，不采信；
+                # 只有我们自己看得懂的简单命令才自动放行，其余都问人。
+                auto = safe_by_rules(command, self.policy.allowed_tools, windows=True)
+            elif inside:
                 auto = read_only or safe_by_rules(command, self.policy.allowed_tools)
         if auto:
             await self._before_command(item_id, command)

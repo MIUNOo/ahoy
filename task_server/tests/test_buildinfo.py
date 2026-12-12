@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from private_files import assert_private
 
 from task_server import __version__, buildinfo, servicelog
 from task_server.api import ActiveProject, create_app
@@ -94,4 +95,4 @@ class TestServiceLog:
         assert out.returncode == 0, out.stderr
         assert out.stdout == b"" and out.stderr == b""
         assert log.read_text().splitlines() == ["hello", "oops"]
-        assert oct(log.parent.stat().st_mode & 0o777) == oct(0o700)
+        assert_private(log.parent, directory=True)

@@ -23,7 +23,7 @@ from .diffs import SensitiveRules
 from .executor import TaskExecutor
 from .local_cli import LocalAgents
 from .projects import Favorites, ProjectIndex
-from .providers import CodexLogin, KeychainKeys, ProviderRegistry
+from .providers import CodexLogin, ProviderRegistry, system_key_store
 from .runtime_state import build_switches
 from .store import TaskStore
 from .titles import TitleSources
@@ -46,6 +46,19 @@ def _log_stream():
     return open(path, "a", encoding="utf-8", buffering=1)
 
 
+def _console_renderer() -> structlog.dev.ConsoleRenderer:
+    """日志那一行怎么渲染。
+
+    有标准输出时用 structlog 自己的默认：macOS / Linux 上带颜色（和以前写死 ``colors=True`` 一样）；
+    Windows 上装了 colorama 才带。以前在 Windows 上也写死 ``colors=True``，没装 colorama 时 structlog
+    直接抛 ``SystemError``，服务起不来——从源码跑时没露出来，是因为 pytest 顺带装了 colorama；
+    安装包里只有运行时依赖，一启动就撞上（2026-12-11）。没有标准输出（pythonw）时日志进文件，不要颜色。
+    """
+    if sys.stdout is None:
+        return structlog.dev.ConsoleRenderer(colors=False)
+    return structlog.dev.ConsoleRenderer()
+
+
 def configure_logging(level: str) -> None:
     logging.basicConfig(format="%(message)s", stream=_log_stream(), level=level.upper())
     for noisy in ("uvicorn.access", "httpx", "httpcore"):
@@ -56,8 +69,7 @@ def configure_logging(level: str) -> None:
             structlog.contextvars.merge_contextvars,
             structlog.processors.add_log_level,
             structlog.processors.TimeStamper(fmt="%H:%M:%S"),
-            # colors=False：日志进的是文件，ANSI 转义码只会碍眼
-            structlog.dev.ConsoleRenderer(colors=sys.stdout is not None),
+            _console_renderer(),
         ],
         wrapper_class=structlog.make_filtering_bound_logger(
             logging.getLevelName(level.upper())
@@ -68,6 +80,7 @@ def configure_logging(level: str) -> None:
 
 def main() -> None:
     # AHOY_LOG_FILE 设了（Ahoy.app 包里的 LaunchAgent）就自己写日志文件；没设照旧 stdout（2026-12-06）。
+    servicelog.prepare_stdio()
     servicelog.redirect_from_env()
     configure_logging(settings.log_level)
 
@@ -98,11 +111,12 @@ def main() -> None:
         sensitive=SensitiveRules.from_config(
             settings.diff_sensitive_patterns, settings.diff_sensitive_extra
         ),
-        # 多接口（2026-11-05）：非机密配置在 data/providers.json，Key 在登录钥匙串。
+        # 多接口（2026-11-05）：非机密配置在 data/providers.json，Key 在登录钥匙串
+        # （Windows 上是凭据管理器，见 providers.system_key_store）。
         # Codex（2026-11-14）：本机 codex login 的状态只看 `codex login status`，不读凭据。
         providers=ProviderRegistry(
             settings.db_path.parent / "providers.json",
-            KeychainKeys(),
+            system_key_store(),
             codex_login=codex_login,
             # 2026-11-15：Claude / Codex 的命令行自动找、登录状态、一键「连接」（local_cli.py）。
             local=LocalAgents(

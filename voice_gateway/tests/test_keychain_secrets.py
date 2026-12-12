@@ -174,3 +174,50 @@ def test_read_keychain_not_found_and_errors(monkeypatch):
         lambda args, **kw: subprocess.CompletedProcess(args, 0, stdout=b"  \n", stderr=b""),
     )
     assert keychain_secrets.read_keychain("s", "a") is None
+
+
+def test_reader_follows_the_platform(monkeypatch):
+    """macOS 读钥匙串，Windows 读凭据管理器，别的系统没有（什么都不做）。"""
+    monkeypatch.setattr(keychain_secrets, "keychain_available", lambda platform=None, **k: platform == "darwin")
+    assert keychain_secrets.system_reader("darwin") is keychain_secrets.read_keychain
+    assert keychain_secrets.system_reader("win32") is keychain_secrets.read_wincred
+    assert keychain_secrets.system_reader("linux") is None
+
+
+def test_windows_reader_swallows_store_errors(monkeypatch):
+    from voice_gateway import wincred
+
+    def broken(service, account):
+        raise wincred.WinCredError(5, "access denied")
+
+    monkeypatch.setattr(wincred, "read", broken)
+    with capture_logs() as logs:
+        assert keychain_secrets.read_wincred("speech2agent.volc", "access_token") is None
+    assert "speech2agent.volc" in repr(logs)
+
+
+def test_windows_reader_uses_the_same_names(clean_env, monkeypatch):
+    from voice_gateway import wincred
+
+    stored = {("speech2agent.volc", "access_token"): SECRET}
+    monkeypatch.setattr(wincred, "read", lambda service, account: stored.get((service, account)))
+    settings = Settings(_env_file=None)
+    assert keychain_secrets.apply(settings, reader=keychain_secrets.read_wincred) == ["VOLC_ACCESS_TOKEN"]
+    assert settings.volc_access_token == SECRET
+
+
+@pytest.mark.skipif(__import__("os").name != "nt", reason="要真的 Windows 凭据管理器（advapi32 的 CredReadW / CredWriteW）")
+def test_real_credential_manager_round_trip():
+    """网关这一份 wincred 对着真的凭据管理器：写、读、删。条目名是随机的测试名，用假值。"""
+    import uuid
+
+    from voice_gateway import wincred
+
+    service, account = "speech2agent.test", f"pytest-gw-{uuid.uuid4().hex[:12]}"
+    try:
+        assert keychain_secrets.read_wincred(service, account) is None
+        wincred.write(service, account, "gateway-fake-value")
+        assert keychain_secrets.read_wincred(service, account) == "gateway-fake-value"
+    finally:
+        wincred.delete(service, account)
+    assert wincred.read(service, account) is None

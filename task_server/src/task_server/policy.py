@@ -32,6 +32,8 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
+from . import winpaths, winshell
+
 # 追加到 Claude Code 预设系统提示后面的一段。
 #
 # 只剩「你在被电话调度、说人话」这一半：原来那一半（约定输出
@@ -160,6 +162,11 @@ RED_LINE_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r">\s*/dev/(sd|nvme|disk)", re.I), "直接写块设备"),
 )
 
+# 跑 shell 命令的工具：入参里的 ``command`` 都要过红线，``cwd`` 都要过目录白名单。
+# ``PowerShell`` 是 Claude Code 在 Windows 上可能给的第二个 shell 工具；它不在白名单档里，
+# 所以每次都会问人，这里保证红线对它同样生效。
+SHELL_TOOLS = frozenset({"Bash", "PowerShell"})
+
 # 会往文件里写东西的工具，用来收集改动清单，也用来决定 hook 要不要校验路径。
 WRITING_TOOLS = frozenset({"Edit", "Write", "NotebookEdit", "MultiEdit"})
 
@@ -212,6 +219,14 @@ def contains(parent: Path, child: Path) -> bool:
     return c == p or c.startswith(p + os.sep)
 
 
+def guarded_path(path: str | Path) -> Path | None:
+    """要解析的路径。Windows 上先过 :func:`winpaths.guard`（设备路径之类拿不准的写法 → None = 拒绝）。"""
+    if os.name != "nt":
+        return Path(path)
+    text = winpaths.guard(str(path))
+    return None if text is None else Path(text)
+
+
 def resolve_workdir(requested: str | Path, allowed_dirs: list[Path]) -> Path:
     """把请求的工作目录解析为真实路径，并确认它在白名单之内。
 
@@ -226,9 +241,11 @@ def resolve_workdir(requested: str | Path, allowed_dirs: list[Path]) -> Path:
 
     # ``~`` 一律在**这里**（服务端）展开成这台 Mac 的主目录：手机上的 ``~`` 是手机的，
     # App 必须原样发 ``~/code/foo``，不要自己展开（2026-11-28）。
-    candidate = Path(requested).expanduser()
     try:
-        resolved = candidate.resolve(strict=True)
+        candidate = guarded_path(requested)
+        if candidate is None:
+            raise OSError("unsupported path form")
+        resolved = candidate.expanduser().resolve(strict=True)
     except (OSError, RuntimeError) as exc:
         raise PolicyViolation(
             f"工作目录不存在或无法解析：{requested}", code=CODE_WORKDIR_MISSING
@@ -252,12 +269,20 @@ def resolve_workdir(requested: str | Path, allowed_dirs: list[Path]) -> Path:
     )
 
 
-def find_red_lines(text: str) -> list[str]:
-    """在一段命令文本里找出所有红线操作，返回人话描述。"""
+def find_red_lines(text: str, *, windows: bool | None = None) -> list[str]:
+    """在一段命令文本里找出所有红线操作，返回人话描述。
+
+    ``windows``：再加上 Windows 的那一批（PowerShell / cmd 的写法，见 :mod:`task_server.winshell`）。
+    不给 = 看这个进程跑在什么系统上；macOS / Linux 上默认不加，判断和以前一样。
+    """
     hits: list[str] = []
     for pattern, description in RED_LINE_PATTERNS:
         if pattern.search(text) and description not in hits:
             hits.append(description)
+    if os.name == "nt" if windows is None else windows:
+        for description in winshell.find_red_lines(text):
+            if description not in hits:
+                hits.append(description)
     return hits
 
 
@@ -268,9 +293,15 @@ def path_allowed(path: str | Path, allowed_dirs: list[Path]) -> bool:
     会直接抛。用非严格 resolve —— 它照样会把 ``..`` 和已存在部分的符号链接
     折叠掉，够用。
     """
+    candidate = guarded_path(path)
+    if candidate is None:
+        return False
     try:
-        target = Path(path).expanduser().resolve()
+        target = candidate.expanduser().resolve()
     except (OSError, RuntimeError):
+        return False
+    # Windows：解析完还带着设备前缀或 ``..``（没折叠掉）的，不知道它到底指哪，不放。
+    if os.name == "nt" and (winpaths.is_device_path(str(target)) or ".." in target.parts):
         return False
 
     for allowed in (*allowed_dirs, *_path_exceptions()):

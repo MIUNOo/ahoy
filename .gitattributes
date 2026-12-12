@@ -17,4 +17,8 @@
 # PowerShell 只在 Windows 侧执行，保持 CRLF
 *.ps1           text eol=crlf
 
+# Inno Setup 脚本同理（只在 Windows 上编译）
+*.iss           text eol=crlf
+
 *.wav           binary
+*.ico           binary

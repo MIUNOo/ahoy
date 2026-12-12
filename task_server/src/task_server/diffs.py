@@ -407,11 +407,12 @@ def _display_path(path: str, workdir: Path | None) -> str:
     p = Path(path)
     if workdir is not None:
         try:
-            return str(p.resolve().relative_to(workdir.resolve()))
+            # as_posix：发给手机的相对路径一律用正斜杠（Windows 上 str() 是反斜杠，下面按 "/" 拆文件名）。
+            return p.resolve().relative_to(workdir.resolve()).as_posix()
         except (ValueError, OSError):
             pass
         try:
-            return str(p.relative_to(workdir))
+            return p.relative_to(workdir).as_posix()
         except ValueError:
             pass
     return str(p)

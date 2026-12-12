@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """项目索引：手机「选项目」那张列表背后的数据（2026-11-28，docs/2026-11-28-选项目.md）。
 
-合并四处来源，按真实路径去重、按最近使用排序：
+合并几处来源，按真实路径去重、按最近使用排序：
 
 - ``session``：会话表里的 workdir（最近活跃、置顶）。
 - ``claude``：``~/.claude/projects/*/*.jsonl`` —— 读记录里的 ``cwd`` 字段（**不**去解码文件夹名，
@@ -9,6 +9,9 @@
 - ``codex``：``~/.codex/sessions/YYYY/MM/DD/*.jsonl`` 第一条 ``session_meta`` 的 ``payload.cwd``。
 - ``git``：白名单目录底下发现的 git 仓库（深度 ≤3，不跟符号链接，限时，缓存 5 分钟）。
 - ``favorite``：收藏过的（存在 ``data/project_favorites.json``）。
+- ``allowed``：名单里的文件夹**本身**（``.env`` 的 ``ALLOWED_DIRS`` 和电脑上加的），有没有历史、是不是
+  git 仓库都算一个项目（2026-12-11）。以前没有这一路：一个刚允许的、不是仓库、没人在里面聊过的
+  文件夹哪一路都不沾，手机上就选不到它。每次现读，不走扫描缓存——名单是活的。
 
 **cwd 字符串都是不可信的**（文件谁都能写）：必须是绝对路径、能 ``resolve`` 到真实存在的目录，
 并且过得了 :func:`allowlist.check_addable` 的硬拒绝（根、主目录本身、系统目录、密钥目录）——
@@ -45,6 +48,7 @@ SRC_CLAUDE = "claude"
 SRC_CODEX = "codex"
 SRC_GIT = "git"
 SRC_FAVORITE = "favorite"
+SRC_ALLOWED = "allowed"
 
 ACCESS_LISTED = "listed"
 ACCESS_ONCE = "once"
@@ -362,6 +366,13 @@ class ProjectIndex:
                 if path is not None:
                     merged.setdefault(_key(path), _Found(path)).sources.add(SRC_FAVORITE)
 
+            # 名单里的文件夹本身。只读名单（env + 电脑上加的），不看「允许一次」和会话名下的授权；
+            # 和别的来源过同一道 clean_cwd：不存在的、不是目录的、硬拒绝的（.env 是手写的，没人校验）不给。
+            for entry in self._allow.entries():
+                path = clean_cwd(str(entry.path.expanduser()))
+                if path is not None:
+                    merged.setdefault(_key(path), _Found(path)).sources.add(SRC_ALLOWED)
+
             items = [self._item(f) for f in merged.values()]
             items.sort(
                 key=lambda i: (
@@ -370,7 +381,17 @@ class ProjectIndex:
                     i["name"].lower(),
                 )
             )
-            items = items[:MAX_ITEMS]
+            if len(items) > MAX_ITEMS:
+                # 太多就截掉最久没用的，但名单里的文件夹本身不截：用户亲手允许的，一定选得到。
+                room = max(0, MAX_ITEMS - sum(1 for i in items if SRC_ALLOWED in i["sources"]))
+                kept: list[dict] = []
+                for i in items:
+                    if SRC_ALLOWED in i["sources"]:
+                        kept.append(i)
+                    elif room > 0:
+                        kept.append(i)
+                        room -= 1
+                items = kept
             by_id = {project_id(f.path): f.path for f in merged.values()}
             self._by_id = {i["id"]: by_id[i["id"]] for i in items}
             default_id = None
@@ -388,7 +409,7 @@ class ProjectIndex:
             access = ACCESS_ONCE
         else:
             access = ACCESS_NONE
-        order = [SRC_SESSION, SRC_CLAUDE, SRC_CODEX, SRC_GIT, SRC_FAVORITE]
+        order = [SRC_SESSION, SRC_CLAUDE, SRC_CODEX, SRC_GIT, SRC_FAVORITE, SRC_ALLOWED]
         return {
             "id": project_id(path),
             "name": path.name or str(path),

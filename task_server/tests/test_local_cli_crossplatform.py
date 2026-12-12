@@ -218,7 +218,7 @@ class TestWindowsRules:
         assert names == {"codex.exe", "codex.cmd", "codex.bat", "codex.com"}
         dirs = {str(p.parent) for p in paths}
         assert str(Path("PF") / "nodejs") in dirs and "NVM" in dirs
-        assert str(home / "AppData\\Roaming\\npm") in dirs and str(home / ".local\\bin") in dirs
+        assert str(home / "AppData" / "Roaming" / "npm") in dirs and str(home / ".local" / "bin") in dirs
         assert not any("Homebrew" in str(p) or "/opt/homebrew" in str(p) or ".app" in str(p) for p in paths)
         claude = [p for p, _ in local_cli.candidates("claude", env=env, home=home)]
         assert any(p.parent == home / ".claude" / "local" for p in claude)

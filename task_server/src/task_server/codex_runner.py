@@ -321,10 +321,13 @@ class CodexClient:
         if env:
             merged.update(env)
         # 2026-11-15：npm / nvm 装的 codex 是 node 脚本，launchd 的 PATH 里没有 node。
-        from .local_cli import cli_env
+        from .local_cli import BatchRefused, cli_env, refuse_batch
 
         merged = cli_env(binary, merged)
         try:
+            # Windows：批处理（npm 的 codex.cmd）绝不执行——参数里有运行时才有的值（接口地址、模型名），
+            # 经 cmd.exe 重新解析就是一条注入的路。正常情况下 resolve_codex_bin 给的已经是原生程序。
+            refuse_batch(binary)
             process = await asyncio.create_subprocess_exec(
                 binary, *args,
                 stdin=asyncio.subprocess.PIPE,
@@ -334,7 +337,7 @@ class CodexClient:
                 env=merged,
                 limit=LINE_LIMIT,
             )
-        except FileNotFoundError as exc:
+        except (FileNotFoundError, BatchRefused) as exc:
             raise CodexNotFound(CODEX_MISSING) from exc
         return cls(process)
 

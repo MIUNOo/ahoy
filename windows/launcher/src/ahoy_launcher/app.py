@@ -828,6 +828,19 @@ def cmd_selfcheck(args: argparse.Namespace, ctx: Context) -> int:
             failed.append("job")
             say("FAIL could not create a job object")
         job.close()
+        # The Claude Code inside the claude-agent-sdk package: what tasks run when the user has no
+        # Claude Code of their own. ``--version`` needs no network and no sign-in.
+        try:
+            from task_server import local_cli
+
+            bundled = local_cli.bundled_claude()
+            version = local_cli.read_version(str(bundled), timeout=120) if bundled else ""
+            if not version:
+                raise ValueError("not in the bundle" if bundled is None else "it did not report a version")
+            say(f"ok   bundled Claude Code {version}")
+        except Exception as exc:
+            failed.append("claude")
+            say(f"FAIL the bundled Claude Code: {exc.__class__.__name__}: {exc}")
     # Not a failure when it does not work: a machine without a desktop session cannot open windows.
     try:
         import tkinter

@@ -36,6 +36,9 @@ is a test build and is **not code-signed**.
    - **Install and sign in to Claude Code or Codex.** The **Agent** section
      says what Ahoy found and shows the command to install or sign in. Press
      **Re-check** afterwards. Ahoy runs without an agent, but tasks fail.
+     Claude Code does not have to be installed separately: Ahoy brings a copy
+     and uses it when it finds none of yours (see "Which Claude Code and Codex
+     run"). You still have to sign in once.
    - **Pair your iPhone.** **Show code** shows the pairing code in the window.
      With the iPhone on the same Wi-Fi, scan it with the Camera and tap the Ahoy
      link. The code contains the connection secret: do not photograph or share
@@ -102,6 +105,44 @@ You can add other options from `.env.example` to `%LOCALAPPDATA%\Ahoy\.env`; the
 launcher keeps lines it does not manage. Do not put a folder into `ALLOWED_DIRS`
 by hand unless you mean it: the launcher checks folders, the file does not.
 
+### Which Claude Code and Codex run
+
+Ahoy starts a native program (`.exe`) and nothing else. It never runs a `.cmd`
+or `.bat` file: Windows runs those through `cmd.exe`, which reads the whole
+command line again, so a character in an argument (a model name, an address, a
+session id) could become a command. npm installs `claude.cmd` and `codex.cmd`,
+so for an npm install Ahoy reads that file, without running it, and starts the
+program it would start.
+
+Claude Code, in this order:
+
+1. `CLAUDE_BIN` in `.env`, if you set it. Nothing else is tried.
+2. Your own install, found the way a terminal finds `claude`: the folders of
+   `PATH` in order, then the usual install folders (`%USERPROFILE%\.local\bin`
+   for the native installer, `%APPDATA%\npm` for npm, Volta, Bun, pnpm, Scoop,
+   WinGet). A `claude.exe` is used as it is. For `claude.cmd`, Ahoy uses
+   `node_modules\@anthropic-ai\claude-code\bin\claude.exe` behind it.
+3. The `claude.exe` that comes with Ahoy (inside the `claude-agent-sdk`
+   package), when you have none or yours cannot be used.
+
+Your own install comes first because it is the one you signed in with and keep
+up to date; the copy in Ahoy is as old as the installer. The sign-in is stored
+in your user folder (`%USERPROFILE%\.claude`) and is shared by every copy, so
+signing in with one signs in the other. The **Agent** section shows the
+program that will really run, says when it is the copy that comes with Ahoy,
+and then shows the sign-in command with its full path.
+
+Codex has no copy inside Ahoy. A `codex.exe` is used as it is. For npm's
+`codex.cmd`, Ahoy starts the native `codex.exe` inside the package
+(`node_modules\@openai\codex\node_modules\@openai\codex-win32-x64\vendor\x86_64-pc-windows-msvc\bin\codex.exe`,
+or the older `...\codex\codex.exe`), with the two environment variables the
+npm launcher sets.
+
+If a `.cmd` is found but the program behind it is not (an old version, or npm
+ran with `--ignore-scripts` or `--omit=optional`), the **Agent** section names
+the file and shows the command that repairs it. Claude Code then falls back to
+the copy in Ahoy; Codex is reported as not usable.
+
 ### How the window works, and what protects it
 
 The window is a page that the launcher serves on this computer and shows in a
@@ -154,15 +195,22 @@ and `windows-installer.yml`):
   every rule under "How the window works", start/stop/restart and failures,
   adding and removing folders, a second start, Quit, start at sign-in and its
   removal by the uninstaller.
-- Finding the `claude` / `codex` command (`.exe` and npm's `.cmd` shims), the
-  sign-in flow, and stopping a command together with the processes it started.
+- Finding the `claude` / `codex` program: a native `.exe`, the program behind
+  npm's `.cmd` file, and the Claude Code that comes with Ahoy. The tests start
+  native stand-in programs through the real `claude-agent-sdk` start-up code,
+  and run `--version` of the real bundled `claude.exe`. No batch file is run
+  anywhere.
+- The sign-in flow, and stopping a command together with the processes it
+  started.
 - Secrets in the Windows Credential Manager.
 - The folder allowlist and the command review (see "Safety rules" below).
 - The pairing code in the terminal.
 
 Not verified on a real Windows machine (the tests use stand-in programs and a
 runner where nobody looks at the screen): a real `claude` or `codex` session
-end to end, sign-in in a browser, scanning the code with a phone, the Windows
+end to end (the layout of the real npm packages was read from the packages
+themselves, Claude Code 2.1.346 and Codex 0.177.3, but no real npm install was
+run), sign-in in a browser, scanning the code with a phone, the Windows
 Firewall prompt and the SmartScreen warning. Of the window: how the Edge
 window, the tray icon, its menu and its notice look and behave, the folder
 dialog opened from the window, bringing the window to the front, and scaling

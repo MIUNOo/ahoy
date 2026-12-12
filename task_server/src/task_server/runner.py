@@ -56,6 +56,7 @@ from typing import Any
 
 import structlog
 
+from . import osproc
 from .agent_images import (
     IMAGE_TOOL_PROMPT,
     TOOL_FULL_NAME,
@@ -188,6 +189,7 @@ def resolve_cli_path(claude_bin: str | None) -> str | None:
     nvm、Claude 桌面版自带的…）。配了路径但找不到照样抛：静默换成别处的会让
     "我明明指定了另一个 CLI"变成一个查不出来的谜。
     """
+    from . import winshim
     from .local_cli import LOCATOR, CliNotFound
 
     if not claude_bin:
@@ -197,7 +199,11 @@ def resolve_cli_path(claude_bin: str | None) -> str | None:
     except CliNotFound as exc:
         raise ClaudeNotFound(str(exc)) from exc
     if found is None:
-        raise ClaudeNotFound(CLAUDE_MISSING)
+        raise ClaudeNotFound(claude_missing())
+    if osproc.WINDOWS and winshim.is_batch(found.path):
+        # 到不了这里（LOCATOR 给的永远是原生程序）；真到了也不把批处理交给 SDK——它会拒绝，
+        # 用户看到的就是一大段英文。
+        raise ClaudeNotFound(claude_missing())
     return found.path
 
 
@@ -205,6 +211,23 @@ CLAUDE_MISSING = (
     "这台 Mac 上找不到 claude 命令行：先装 Claude Code（curl -fsSL https://claude.ai/install.sh | bash），"
     "装好后在 Mac 控制台「…」›「AI 接口」里点「重新检测」"
 )
+
+
+def claude_missing(lang: str | None = None) -> str:
+    """「找不到 claude」那句，按系统和语言。macOS 上的中文就是 :data:`CLAUDE_MISSING`。"""
+    if osproc.WINDOWS:
+        return t("claude_missing_windows", lang or "zh")
+    return t("claude_missing", lang) if lang and is_en(lang) else CLAUDE_MISSING
+
+
+def plain_sdk_error(exc: BaseException, lang: str | None = None) -> str:
+    """SDK 抛出来的异常 → 给人看的那句。「找不到 / 不肯起命令行」换成怎么办；别的原样。"""
+    text = str(exc) or exc.__class__.__name__
+    if not osproc.WINDOWS:
+        return text  # macOS 上照旧原样
+    if exc.__class__.__name__ == "CLINotFoundError" or "Refusing to execute batch script" in text:
+        return claude_missing(lang)
+    return text
 
 
 _URL_HOST = re.compile(r"https?://([^/\s'\"]+)", re.I)
@@ -920,12 +943,12 @@ async def run_task(
         log.exception("Agent SDK 执行失败")
         emit_changes()
         if on_event is not None:
-            on_event("error", {"message": str(exc)})
+            on_event("error", {"message": plain_sdk_error(exc, lang)})
         return RunResult(
             ok=False,
             session_id=state.session_id,
             changed_files=state.changed_files,
-            error=str(exc) or exc.__class__.__name__,
+            error=plain_sdk_error(exc, lang),
         )
 
     emit_changes()

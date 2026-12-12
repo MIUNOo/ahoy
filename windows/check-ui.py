@@ -174,6 +174,12 @@ def check(root: Path, record: Path) -> None:
         time.sleep(1)
     expect(agents_seen is not None and [agent["name"] for agent in agents_seen] == ["claude", "codex"],
            "Claude Code and Codex are reported: " + ", ".join(f"{a['name']}={a['state']}" for a in agents_seen or []))
+    # No Claude Code is installed on the test machine: the copy that comes with Ahoy is found, so a
+    # Claude task can start once the user has signed in. (A machine with its own Claude Code reports that one.)
+    claude = next((agent for agent in agents_seen or [] if agent["name"] == "claude"), {})
+    expect(claude.get("installed") is True and claude.get("state") != "missing",
+           f"Claude Code is usable without a separate install (bundled copy: {claude.get('bundled')}, "
+           f"version {claude.get('version')})")
 
     status, headers, text = call(port, "POST", "/api/pairing", key=key, body={})
     code = json.loads(text)

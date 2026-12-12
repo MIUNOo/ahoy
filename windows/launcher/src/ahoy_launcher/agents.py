@@ -5,6 +5,11 @@ Uses the task server's own detection (:mod:`task_server.local_cli`), so the laun
 the task server will find: the same search over ``PATH``, npm's folder and the usual install
 places, and the same status commands (``claude auth status --json``, ``codex login status``).
 Only the verdict is read. No credential file is opened and the account's e-mail is not shown.
+
+The path reported is the program that will really be started. npm installs ``claude.cmd`` /
+``codex.cmd``; a batch file is never run (its arguments would pass through ``cmd.exe``), so the task
+server reads the file and uses the native program behind it. When the user has no Claude Code of
+their own, the copy inside the ``claude-agent-sdk`` package is used and the report says so.
 """
 
 from __future__ import annotations
@@ -28,6 +33,12 @@ class AgentReport:
     version: str = ""
     problem: str = ""
     install: tuple[str, ...] = field(default=())
+    # The .cmd file this program was found through (npm), if any.
+    shim: str = ""
+    # True: the user has no usable Claude Code of their own; the copy that comes with Ahoy is used.
+    bundled: bool = False
+    # Batch files that were found but cannot be used (the program behind them was not found).
+    unusable: tuple[str, ...] = field(default=())
 
     @property
     def title(self) -> str:
@@ -37,6 +48,15 @@ class AgentReport:
     def usable(self) -> bool:
         """Found and not known to be signed out."""
         return self.state in (CONNECTED, UNKNOWN)
+
+    @property
+    def login_command(self) -> str:
+        """What to type in PowerShell to sign in. The copy that comes with Ahoy is not on ``PATH``,
+        so it is called by its full path."""
+        args = LOGIN_COMMANDS.get(self.name, "").split(" ", 1)[-1]
+        if self.bundled and self.path:
+            return f'& "{self.path}" {args}'
+        return LOGIN_COMMANDS.get(self.name, "")
 
 
 def detect(claude_bin: str | None = None, codex_bin: str | None = None) -> list[AgentReport]:
@@ -68,6 +88,9 @@ def detect(claude_bin: str | None = None, codex_bin: str | None = None) -> list[
             version=str(view.get("version") or ""),
             problem="configured path does not exist" if view.get("problem") else "",
             install=tuple(view.get("install") or ()),
+            shim=str(view.get("shim") or ""),
+            bundled=bool(view.get("bundled")),
+            unusable=tuple(str(item) for item in view.get("unusable") or ()),
         ))
     return reports
 
@@ -75,24 +98,36 @@ def detect(claude_bin: str | None = None, codex_bin: str | None = None) -> list[
 def describe(report: AgentReport) -> list[str]:
     """One agent in plain words (one or more lines)."""
     where = report.path + (f", version {report.version}" if report.version else "")
+    notes = []
+    if report.bundled:
+        notes.append("    This is the copy of Claude Code that comes with Ahoy; none of your own was found.")
+    for path in report.unusable:
+        notes.append(f"    Found {path}, but it cannot be used: it is a batch file and the program behind it was not found.")
+        if report.install:
+            notes.append(f"    To update it, open PowerShell and run:  {report.install[-1]}")
+        break
     if report.state == CONNECTED:
-        return [f"{report.title}: installed and signed in ({where})."]
+        return [f"{report.title}: installed and signed in ({where}).", *notes]
     if report.state == LOGGED_OUT:
         return [
             f"{report.title}: installed ({where}), but NOT signed in.",
-            f"    To sign in, open PowerShell and run:  {LOGIN_COMMANDS[report.name]}",
+            f"    To sign in, open PowerShell and run:  {report.login_command}",
+            *notes,
         ]
     if report.state == UNKNOWN and report.path:
         return [
             f"{report.title}: installed ({where}). Ahoy could not tell whether it is signed in.",
-            f"    If tasks fail, open PowerShell and run:  {LOGIN_COMMANDS[report.name]}",
+            f"    If tasks fail, open PowerShell and run:  {report.login_command}",
+            *notes,
         ]
     if report.state == UNKNOWN:
         return [f"{report.title}: {report.problem or 'could not check'}."]
     lines = [f"{report.title}: not found on this computer."]
     if report.problem:
         key = "CLAUDE_BIN" if report.name == "claude" else "CODEX_BIN"
-        lines.append(f"    {key} in the settings file points to a file that does not exist.")
+        lines.append(f"    {key} in the settings file points to a file that does not exist or cannot be run.")
+    if notes:
+        return lines + notes
     for command in report.install:
         lines.append(f"    To install, open PowerShell and run:  {command}")
         break

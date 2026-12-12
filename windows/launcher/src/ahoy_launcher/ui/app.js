@@ -276,8 +276,12 @@
           h("span", { class: "agent-name" }, agent.title),
           h("span", { class: "agent-state " + tone }, (tone === "ok" ? "✓ " : "") + t(words))),
         agent.bad_path ? h("p", { class: "command-hint" }, t("agent_bad_path", { key: agent.key })) : null,
+        agent.bundled ? h("p", { class: "command-hint" }, t("agent_bundled")) : null,
+        agent.unusable ? h("p", { class: "command-hint" }, t("agent_unusable", { path: agent.unusable })) : null,
+        agent.unusable && agent.install
+          ? [h("p", { class: "command-hint" }, t("agent_update")), command(agent.name + "-update", agent.install)] : null,
         // The commands are shown while no agent is ready; once one is, the other is just a line.
-        hint && text && !state.checklist.agent ? [h("p", { class: "command-hint" }, t(hint)), command(agent.name, text)] : null);
+        hint && text && !state.checklist.agent && !(agent.unusable && agent.state === "missing") ? [h("p", { class: "command-hint" }, t(hint)), command(agent.name, text)] : null);
     });
     const none = !checking && state.agents && !state.checklist.agent;
     return h("section", { class: "card", "data-anchor": "agents" },

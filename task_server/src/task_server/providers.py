@@ -442,9 +442,10 @@ class CodexLogin:
         binary = resolve_codex_bin(self._bin)
         if binary is None:
             return "missing"
-        from .local_cli import cli_env
+        from .local_cli import cli_env, refuse_batch
 
         try:
+            refuse_batch(binary)
             done = subprocess.run(
                 [binary, "login", "status"], capture_output=True, timeout=10, check=False,
                 stdin=subprocess.DEVNULL,
@@ -471,6 +472,13 @@ CODEX_MISSING = (
     "这台 Mac 上找不到 codex 命令行：先装 Codex CLI（npm install -g @openai/codex），"
     "装好后在 Mac 控制台「…」›「AI 接口」里点「重新检测」"
 )
+if os.name == "nt":
+    # Windows（2026-12-12）：没装，或者装的是一个解不开的 .cmd 垫片（批处理我们不执行，见 winshim）。
+    # 两种情况同一个办法：装 / 升级到最新的 npm 包，它带原生的 codex.exe。
+    CODEX_MISSING = (
+        "这台电脑上找不到能用的 codex 命令行：在 PowerShell 里运行 npm install -g @openai/codex"
+        "（已经装过也再运行一次，升级到最新），然后在 Ahoy 窗口的 Agent 一栏点 Re-check"
+    )
 
 
 # ── 配置 ─────────────────────────────────────────────
@@ -863,6 +871,9 @@ _LAUNCH_EN: tuple[tuple[re.Pattern[str], str], ...] = (
      "(same as running codex login with a ChatGPT account), or give Codex an OpenAI API key"),
     (re.compile(r"^这台 Mac 上找不到 codex 命令行"), "Can't find the codex command line on this Mac. Install the Codex CLI "
      "(npm install -g @openai/codex), then click Re-detect under … › AI providers in the Mac console"),
+    (re.compile(r"^这台电脑上找不到能用的 codex 命令行"), "Can't find a codex command line that can be used on this computer. "
+     "In PowerShell, run npm install -g @openai/codex (run it again if Codex is already installed, to update it), "
+     "then press Re-check under Agent in the Ahoy window"),
 )
 
 
@@ -887,7 +898,7 @@ def describe_failure(provider: Provider, raw: str, lang: str = LANG_ZH) -> str:
     if provider.kind == KIND_CODEX:
         text = (raw or "").strip()
         # codex_runner / launch 自己写好的中文（没登录、没装 CLI）不再套一层。
-        if text.startswith(("Codex ", "这台 Mac 上找不到 codex")):
+        if text.startswith(("Codex ", "这台 Mac 上找不到 codex", "这台电脑上找不到能用的 codex")):
             return text
         reason = explain_codex_failure(text)
         shown = (text or t("no_more_info", lang))[:200]

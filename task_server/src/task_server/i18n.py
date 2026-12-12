@@ -105,6 +105,13 @@ MESSAGES: dict[str, dict[str, str]] = {
         "en": "Can't find the claude command line on this Mac. Install Claude Code first, "
         "then click Re-detect under … › AI providers in the Mac console.",
     },
+    # Windows（2026-12-12）：正常情况下到不了这句——用户没装也有随 Ahoy 带的那份兜底。
+    "claude_missing_windows": {
+        "zh": "这台电脑上找不到能用的 Claude Code：在 PowerShell 里运行 irm https://claude.ai/install.ps1 | iex 安装，"
+        "然后在 Ahoy 窗口的 Agent 一栏点 Re-check",
+        "en": "Can't find a Claude Code program that can be used on this computer. In PowerShell, run "
+        "irm https://claude.ai/install.ps1 | iex to install it, then press Re-check under Agent in the Ahoy window.",
+    },
     # ── 给模型看的（影响它用什么语言回话）─────────────────
     "auto_choice": {
         "zh": "自动模式开着，用户不在电脑前，没有人能回答这个问题。"

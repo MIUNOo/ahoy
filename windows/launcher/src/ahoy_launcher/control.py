@@ -665,8 +665,12 @@ class Controller:
             "version": report.version,
             "bad_path": bool(report.problem) and report.state == agents.MISSING,
             "key": "CLAUDE_BIN" if report.name == "claude" else "CODEX_BIN",
-            "install": report.install[0] if report.install else "",
-            "login": agents.LOGIN_COMMANDS.get(report.name, ""),
+            # A batch file that was found but cannot be used: the remedy is to update that install
+            # (the npm command, last in the list), not to install a second copy.
+            "install": (report.install[-1] if report.unusable else report.install[0]) if report.install else "",
+            "login": report.login_command,
+            "bundled": report.bundled,
+            "unusable": report.unusable[0] if report.unusable else "",
         }
 
     # ── pairing code ──────────────────────────────────

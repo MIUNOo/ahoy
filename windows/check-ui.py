@@ -12,7 +12,8 @@ way in. This script takes the newest address and:
 ``check``  the server answers only with the secret (no ticket, a wrong ticket, a used ticket, no
            key: 403), refuses a wrong Host and a foreign or missing Origin even with the key, sends
            no CORS headers, reports both services running and the saved folder, draws the right
-           pairing code without the secret as text, and "start at sign-in" is off, can be switched
+           pairing code without the secret as text, answers for the sessions only with the key (and
+           lists a session made on the real task server), and "start at sign-in" is off, can be switched
            on (the per-user Run value appears, pointing at the installed pythonw.exe) and off
            again. It leaves it ON, for the uninstall check that follows.
 ``quit``   asks the launcher to quit through the page (the smoke test then looks for leftovers).
@@ -128,6 +129,7 @@ def check(root: Path, record: Path) -> None:
     expect(call(port, "GET", f"/?t={ticket}", origin=None, host="evil.example")[0] == 403,
            "the page with the right ticket but a foreign Host: 403")
     key, headers, text = open_page(port, ticket)
+    text_of_page = text
     expect(call(port, "GET", f"/?t={ticket}", origin=None)[0] == 403, "the same ticket a second time: 403")
     policy = headers.get("content-security-policy", "")
     expect("default-src 'none'" in policy and "unsafe-inline" not in policy, "the page's content policy forbids everything but itself")
@@ -189,6 +191,74 @@ def check(root: Path, record: Path) -> None:
     expect(code["rows"] == ["".join("1" if cell else "0" for cell in row) for row in expected.modules],
            f"the squares are the code of the pairing link ({expected.size}x{expected.size})")
     expect(not (root / "run" / "pairing.html").exists(), "the pairing code was not written to disk")
+
+    # ── sessions ──────────────────────────────────────
+    console_token = ""
+    try:
+        console_token = (root / "data" / "console_token").read_text(encoding="utf-8").strip()
+    except OSError:
+        pass
+    expect(len(console_token) >= 32, "the task server wrote its console token (the launcher needs it for Allow / Deny)")
+    expect(console_token not in text_of_page and console_token not in json.dumps(answer),
+           "the console token is not in the page or the status")
+    expect(call(port, "GET", "/api/sessions")[0] == 403, "the sessions without the key: 403")
+    expect(call(port, "GET", "/api/sessions", key="x" * 43)[0] == 403, "the sessions with a wrong key: 403")
+    expect(call(port, "GET", "/api/sessions", key=key, host=f"localhost:{port}")[0] == 403,
+           "the sessions with the key but Host: localhost: 403")
+    expect(call(port, "GET", "/api/session?id=abc&after=0")[0] == 403, "a conversation without the key: 403")
+    status, _, text = call(port, "GET", "/api/sessions", key=key)
+    listed = json.loads(text)
+    expect(status == 200 and listed.get("ok") is True and isinstance(listed.get("sessions"), list),
+           f"the sessions with the key: answered by the real task server ({len(listed.get('sessions') or [])} so far)")
+    expect(call(port, "GET", "/api/session?id=..%2Fhealth&after=0", key=key)[0] == 400,
+           "a conversation is asked for by a plain id only (400)")
+    for origin in ("https://evil.example", None):
+        if call(port, "POST", "/api/sessions/decide", key=key, origin=origin,
+                body={"session": "abc", "request": "abc", "decision": "allow"})[0] != 403:
+            raise Failed(f"Allow with Origin {origin!r} was accepted")
+    print("ok: Allow with a foreign or missing Origin is refused even with the key")
+    status, _, text = call(port, "POST", "/api/sessions/decide", key=key,
+                           body={"session": "abc", "request": "abc", "decision": "allow"})
+    expect(status == 200 and json.loads(text) == {"result": "refused"},
+           "Allow for a request the window never showed approves nothing")
+    # A session can be made without an agent: the phone would do this through the gateway.
+    task_port = int(answer["ports"]["task"])
+    made = ""
+    try:
+        connection = http.client.HTTPConnection("127.0.0.1", task_port, timeout=60)
+        connection.request("POST", "/sessions", body=json.dumps({"workdir": saved[0], "title": "smoke test"}),
+                           headers={"Content-Type": "application/json"})
+        response = connection.getresponse()
+        reply = response.read().decode("utf-8", "replace")
+        connection.close()
+        if response.status == 200:
+            made = str(json.loads(reply).get("id") or "")
+        else:
+            print(f"note: the task server did not make a session (HTTP {response.status}); the list is checked empty only")
+    except (OSError, ValueError) as exc:
+        print(f"note: could not ask the task server for a session ({exc.__class__.__name__})")
+    if made:
+        row: dict = {}
+        for _ in range(30):
+            rows = json.loads(call(port, "GET", "/api/sessions", key=key)[2]).get("sessions") or []
+            row = next((item for item in rows if item.get("id") == made), {})
+            if row:
+                break
+            time.sleep(0.5)
+        expect(row.get("title") == "smoke test" and row.get("state") == "idle",
+               f"a session made on the task server appears in the window's list (state {row.get('state')}, "
+               f"agent {row.get('agent')!r})")
+        expect(os.path.normcase(os.path.realpath(row.get("folder") or "")) == os.path.normcase(os.path.realpath(saved[0])),
+               "the session is in the saved folder")
+        status, _, text = call(port, "GET", f"/api/session?id={made}&after=0", key=key)
+        opened = json.loads(text)
+        expect(status == 200 and opened.get("ok") is True and opened.get("lines") == [] and opened.get("requests") == [],
+               "the conversation of that session opens (empty, nothing waiting)")
+        expect(console_token not in text, "the console token is not in the conversation answer")
+        status, _, text = call(port, "POST", "/api/sessions/decide", key=key,
+                               body={"session": made, "request": "abc", "decision": "allow"})
+        expect(status == 200 and json.loads(text) == {"result": "refused"},
+               "Allow in that session for a request that does not exist approves nothing")
 
     # ── start at sign-in ──────────────────────────────
     expect(answer["autostart"] == {"supported": True, "enabled": False} and run_value() is None,

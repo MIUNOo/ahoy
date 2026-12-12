@@ -23,9 +23,10 @@ is a test build and is **not code-signed**.
    opens and an Ahoy icon appears near the clock. No console window opens. The
    services start at once; the top of the window says **Starting…**, then
    **Running**.
-3. **Getting started** at the top of the window lists three things to do. It
-   disappears when all three are done (**⋯ › Show getting started** brings it
-   back).
+3. The window has two tabs, **Sessions** and **Settings**. Until the three
+   things under **Getting started** are done it opens on **Settings**, with
+   that list at the top; afterwards it opens on **Sessions** and the list is
+   gone (**⋯ › Show getting started** brings it back).
    - **Choose a project folder.** A normal Windows folder dialog opens (it may
      be behind the window). Choose the folder of one project. The agent can
      read and change files only inside the folders listed under **Allowed
@@ -62,10 +63,12 @@ The window:
 
 | Part | What it does |
 | --- | --- |
+| **Sessions** tab | The sessions of the task server: title, folder, state, when it was last active, and the agent and model. See "Sessions" below. |
+| **Settings** tab | Getting started, Allowed folders and Agent. A number on the **Sessions** tab says how many sessions wait for your approval while you are here. |
 | Status row | Running, starting, stopped or failed. **Stop** stops the services (the phone cannot connect); **Start** starts them again. When a service cannot start, the window names it, shows the last lines of its log and a **Retry** button; a port that is already in use is named. |
 | Allowed folders | **Add** opens the folder dialog; **Remove** asks once, in the window. |
 | Agent | Whether Claude Code and Codex are installed and signed in; **Re-check** looks again. When the installed Codex is too old for the newest models, it says which version is needed and how to update (OpenAI offers a model only to a Codex that is new enough, so an old one does not list it on the phone). |
-| Phone | Whether an iPhone is connected right now, and **Show code**. The name of the phone is not shown: the phone does not send one. |
+| Phone | On both tabs. Whether an iPhone is connected right now, and **Show code**. The name of the phone is not shown: the phone does not send one. |
 | **⋯** | **Start at sign-in** (off unless you switch it on; it starts Ahoy with only the tray icon), **Open log folder**, **Show getting started**, **About Ahoy** (version, build, commit), **Quit Ahoy**. |
 
 Closing the window with ✕ does **not** stop Ahoy: it keeps running so that the
@@ -76,6 +79,42 @@ while it runs brings the window back. Only **Stop** (the services) and **Quit
 Ahoy** (the services and the tray icon) stop anything; both also end a running
 agent. The window is in English or Simplified Chinese, following the Windows
 display language.
+
+### Sessions
+
+Sessions are started on the iPhone; the window shows them and lets you answer
+the agent's requests for approval at the computer.
+
+- **The list.** The states are the task server's own, in the words of the
+  iPhone app: **Waiting for your approval**, **Running**, **New report** (a
+  result you have not looked at on the phone), **Failed** (the last task of the
+  session ended with an error) and **Idle**. Sessions that wait for your
+  approval come first, then the most recently active. Archived sessions are not
+  listed.
+- **One session.** Click a session to read its conversation: what you said,
+  what the agent answered, and its tool calls, each as one line with its most
+  telling argument (the command, the file), as on the phone. A tool's output is
+  one line that **Show more** opens. New lines appear while the session is
+  open (the window asks every 1.5 seconds). **Back**, or Esc, returns to the
+  list. Everything is plain text: nothing in a conversation is a link, a
+  picture or formatting, and characters that could make a command look like
+  something else (right-to-left overrides, control characters) are shown as
+  `<U+202E>`.
+- **Allow / Deny.** When the agent waits for your approval, the request is
+  shown under the conversation: the tool, the same sentence the phone shows,
+  the folder, and every argument in full (a long command scrolls inside its
+  box, and the window says how many lines it has). **Allow** lets that one
+  action run; **Deny** stops the task, as on the phone. The buttons work a
+  moment after a request appears, not at once. The phone shows the result like
+  an answer given on the phone. If the request was answered on the phone, timed
+  out or was replaced before your click arrived, the window says **Already
+  answered** and nothing is approved. A plan is approved or rejected the same
+  way. A question with several options, and a request too long to show in full
+  (over 200,000 characters), cannot be allowed here: answer on the phone.
+- **Not in the window**: typing or speaking instructions, starting, renaming,
+  pinning, archiving or stopping a session, "always allow in this session",
+  choosing a model, pictures, file changes line by line. Use the iPhone for
+  these. Reading a session here does not mark its report as read.
 
 Start Menu entries: **Ahoy**, **Ahoy (console)** and **Uninstall Ahoy**.
 **Ahoy (console)** runs the same services in a console window with key presses
@@ -167,6 +206,20 @@ web pages or other devices:
   the computer. The page cannot send a path to add; it can only ask for the
   dialog, confirm the wide folder the dialog just returned, or remove a folder
   that is in the list.
+- Sessions reach the page only through the launcher, which asks the task
+  server on `127.0.0.1` and passes on plain text. Conversation text is written
+  by an agent that reads files and web pages, so the page treats it as text and
+  nothing else: no markup, no links, no pictures, nothing loaded.
+- **Allow** and **Deny** name one request. The launcher answers a request only
+  if it showed that request, in full, for that session, and if it is still the
+  one waiting when the click arrives; otherwise nothing is approved. The answer
+  goes to the task server's `POST /console/permissions/{id}`, which needs the
+  console token (a file only your account can read), accepts it from this
+  computer only and refuses requests that carry the marks of a browser or a
+  proxy. The gateway never reads that token, so nothing the phone or the
+  network sends can come in through that door. The phone's own Allow / Deny is
+  unchanged and goes through the gateway as before; both answer the same
+  waiting request, and whoever is first wins.
 - The connection secret and the console token are never in the page, in an
   address or in a log. The pairing code is sent to the window as a grid of
   squares when you ask for it and is not stored.
@@ -178,7 +231,9 @@ workflow installs it on the runner, starts it without a person, checks both
 services and the pairing page, stops it, starts the window launcher with a
 stand-in for the browser, checks its page server and the rules above, a second
 start, Quit and "start at sign-in", and uninstalls it
-(`windows/smoke-installer.ps1`, `windows/check-ui.py`).
+(`windows/smoke-installer.ps1`, `windows/check-ui.py`). It also makes a session
+on the real task server and checks that the window's list shows it, and that
+the sessions are answered only with the window's key.
 
 ## Status
 
@@ -195,6 +250,10 @@ and `windows-installer.yml`):
   every rule under "How the window works", start/stop/restart and failures,
   adding and removing folders, a second start, Quit, start at sign-in and its
   removal by the uninstaller.
+- Sessions in the window: the list and its states, a conversation, Allow and
+  Deny through the console token against the real task server, the request
+  that was answered elsewhere first, and hostile text (markup, `javascript:`
+  links, right-to-left overrides, control characters, very long lines).
 - Finding the `claude` / `codex` program: a native `.exe`, the program behind
   npm's `.cmd` file, and the Claude Code that comes with Ahoy. The tests start
   native stand-in programs through the real `claude-agent-sdk` start-up code,
@@ -214,21 +273,26 @@ run), sign-in in a browser, scanning the code with a phone, the Windows
 Firewall prompt and the SmartScreen warning. Of the window: how the Edge
 window, the tray icon, its menu and its notice look and behave, the folder
 dialog opened from the window, bringing the window to the front, and scaling
-on high-resolution screens. The page itself was checked in a browser engine on
-macOS, in both languages, light and dark (`windows/launcher/tools/ui_preview.py`
-renders every state to PNG files).
+on high-resolution screens, and a session of a real agent in the Sessions tab
+(the tests use made-up sessions and requests). The page itself was checked in a
+browser engine on macOS, in both languages, light and dark
+(`windows/launcher/tools/ui_preview.py` renders every state to PNG files;
+`windows/launcher/tools/drive_sessions.py` clicks through a session, an Allow
+and an already answered request against stand-in services).
 
 Not there yet:
 
 - Approving the phone's requests for a folder from the computer, and AI
   provider settings. The local management API exists; nothing on Windows calls
   it yet. Allowed folders come from `ALLOWED_DIRS`, which the launcher manages.
+- In the Sessions tab: everything listed under "Not in the window" above, and
+  a notice near the clock when a session starts waiting for your approval.
 - Code signing, automatic updates.
 - The name of the paired phone (the phone does not send one), and a list of
   paired phones.
 - The remote bridge (iroh). The phone must be on the same network as the
   computer, or reach it through Tailscale.
-- A firewall rule. You allow the port by hand (see step 5 of "Install").
+- A firewall rule. You allow the port by hand (see step 4 of "Install").
 - Sending images from the agent to the phone (it uses `sips`, a macOS tool).
 - Log rotation while the service runs (logs rotate only at start).
 - Translated messages outside the window: Setup and the console launcher are

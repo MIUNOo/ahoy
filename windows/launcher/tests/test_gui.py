@@ -358,3 +358,26 @@ def test_the_tray_icon_comes_and_goes():
 def test_the_icon_file_is_found_in_the_repository():
     found = gui.icon_path()
     assert found is not None and found.name == "ahoy.ico" and found.read_bytes()[:4] == b"\x00\x00\x01\x00"
+
+
+def test_the_bundle_scan_accepts_the_page_files_and_nothing_else_next_to_them(tmp_path):
+    """windows/scan-bundle.py lets only source code into Ahoy's packages; the page is three named files."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("scan_bundle", Path(__file__).resolve().parents[2] / "scan-bundle.py")
+    scan_bundle = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(scan_bundle)
+    package = tmp_path / "python" / "Lib" / "site-packages" / "ahoy_launcher"
+    source = Path(uiserver.__file__).parent
+    (package / "ui").mkdir(parents=True)
+    (package / "gui.py").write_text("", encoding="utf-8")
+    shipped = sorted(path.name for path in (source / "ui").iterdir() if path.is_file())
+    assert shipped == ["app.css", "app.js", "page.html"]
+    for name in shipped:
+        (package / "ui" / name).write_bytes((source / "ui" / name).read_bytes())
+    problems, notes, count = scan_bundle.scan(tmp_path)
+    assert problems == [] and count == 4
+    (package / "ui" / "extra.html").write_text("<p>", encoding="utf-8")
+    (package / "page.html").write_text("<p>", encoding="utf-8")
+    problems, notes, count = scan_bundle.scan(tmp_path)
+    assert len(problems) == 2 and all("unexpected file in ahoy_launcher" in problem for problem in problems)

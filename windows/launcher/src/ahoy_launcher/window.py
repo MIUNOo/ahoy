@@ -28,6 +28,11 @@ from . import procs
 
 ENV_BROWSER = "AHOY_UI_BROWSER_CMD"
 WINDOW_SIZE = (470, 760)
+WINDOW_TITLE = "Ahoy"  # the page's <title>: what the window is called
+EDGE_WINDOW_CLASS = "Chrome_WidgetWin_1"
+# A browser that ends this soon did not close its window: it passed the page to a copy of itself
+# that was already running with the same profile.
+HANDED_OVER_SECONDS = 5.0
 EDGE_RELATIVE = ("Microsoft", "Edge", "Application", "msedge.exe")
 
 
@@ -78,8 +83,8 @@ def edge_command(edge: str, url: str, profile: Path) -> list[str]:
     ]
 
 
-def _windows_of(pid: int) -> list[int]:
-    """Visible top-level windows of a process (Windows only)."""
+def _windows_of(pid: int | None) -> list[int]:
+    """Visible top-level windows of a process; with ``None``, Edge windows that show the Ahoy page."""
     try:
         import win32gui
         import win32process
@@ -89,7 +94,13 @@ def _windows_of(pid: int) -> list[int]:
 
     def visit(hwnd, _):
         try:
-            if win32gui.IsWindowVisible(hwnd) and win32process.GetWindowThreadProcessId(hwnd)[1] == pid:
+            if not win32gui.IsWindowVisible(hwnd):
+                return True
+            if pid is not None:
+                if win32process.GetWindowThreadProcessId(hwnd)[1] == pid:
+                    found.append(hwnd)
+            elif (win32gui.GetClassName(hwnd) == EDGE_WINDOW_CLASS
+                  and win32gui.GetWindowText(hwnd) == WINDOW_TITLE):
                 found.append(hwnd)
         except Exception:
             pass
@@ -128,6 +139,8 @@ class AppWindow:
         self.log = log
         self._environ = os.environ if environ is None else environ
         self._process: subprocess.Popen | None = None
+        self._started = 0.0
+        self._handed_over = False  # the window belongs to an Edge we did not start
         self._lock = threading.Lock()
         self._closed = threading.Event()
         self.mode = ""  # how the last window was opened: edge / custom / browser
@@ -148,10 +161,12 @@ class AppWindow:
 
     def focus(self) -> bool:
         """Bring the window we opened to the front. False when there is none."""
-        process = self._process
-        if process is None or process.poll() is not None or os.name != "nt":
+        if os.name != "nt" or self.mode != "edge":
             return False
-        windows = _windows_of(process.pid)
+        process = self._process
+        windows = _windows_of(process.pid) if process is not None and process.poll() is None else []
+        if not windows and self._handed_over:
+            windows = _windows_of(None)
         if not windows:
             return False
         for hwnd in windows:
@@ -173,6 +188,7 @@ class AppWindow:
                     self._process = subprocess.Popen(
                         command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                     )
+                    self._started = time.monotonic()
                     self.log(f"Window opened ({mode}).")
                     return "opened"
                 except OSError as exc:
@@ -201,7 +217,10 @@ class AppWindow:
         process = self._process
         if process is not None and self.mode == "edge" and process.poll() is not None:
             self._process = None
-            self._closed.set()
+            if time.monotonic() - self._started > HANDED_OVER_SECONDS:
+                self._closed.set()
+            else:
+                self._handed_over = True
         if self._closed.is_set():
             self._closed.clear()
             return True
@@ -210,15 +229,17 @@ class AppWindow:
     def close(self) -> None:
         """Close the window we opened (Ahoy is quitting)."""
         process, self._process = self._process, None
-        if process is None or process.poll() is not None:
-            return
-        if os.name == "nt":
+        alive = process is not None and process.poll() is None
+        if os.name == "nt" and self.mode == "edge":
             with contextlib.suppress(Exception):
                 import win32con
                 import win32gui
 
-                for hwnd in _windows_of(process.pid):
+                for hwnd in _windows_of(process.pid) if alive else (_windows_of(None) if self._handed_over else []):
                     win32gui.PostMessage(hwnd, win32con.WM_CLOSE, 0, 0)
+        if not alive:
+            return
+        if os.name == "nt":
             deadline = time.monotonic() + 3
             while process.poll() is None and time.monotonic() < deadline:
                 time.sleep(0.1)

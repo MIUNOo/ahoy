@@ -9,8 +9,8 @@ Fails (exit code 1) when the folder contains
   private-key files (``*.key``, ``*.p8``, ``*.p12``, ``*.pfx``, ``id_rsa`` ...), ``auth.json``,
   ``credentials.json``, a ``data`` folder of the services, a database;
 - a ``.pem`` file that is not a public certificate bundle;
-- inside Ahoy's own packages: any file that is not source code or package metadata, or any private
-  key block.
+- inside Ahoy's own packages: any file that is not source code, package metadata or one of the
+  three files of the launcher's page (named one by one below), or any private key block.
 
 Private-key blocks inside third-party packages are listed but do not fail the scan (some libraries
 ship a test key); read the list. Prints what it checked. Runs on any Python 3.11+, no dependencies.
@@ -32,6 +32,8 @@ ALLOWED_NAMES: tuple[str, ...] = ()
 OWN_PACKAGES = ("voice_gateway", "task_server", "ahoy_launcher")
 OWN_SUFFIXES = (".py", ".pyc", ".typed")
 OWN_FILES = ("build.json",)
+# The page of the Ahoy window (ahoy_launcher.uiserver): exactly these, by path.
+OWN_PAGE_FILES = ("ahoy_launcher/ui/page.html", "ahoy_launcher/ui/app.css", "ahoy_launcher/ui/app.js")
 PRIVATE_KEY = b"PRIVATE KEY-----"
 MAX_CONTENT_BYTES = 4 * 1024 * 1024
 
@@ -69,7 +71,8 @@ def scan(root: Path) -> tuple[list[str], list[str], int]:
             continue
         package = own_package(path, root)
         if package and "__pycache__" not in path.parts:
-            if path.suffix not in OWN_SUFFIXES and path.name not in OWN_FILES:
+            if (path.suffix not in OWN_SUFFIXES and path.name not in OWN_FILES
+                    and not relative.endswith(tuple("site-packages/" + name for name in OWN_PAGE_FILES))):
                 problems.append(f"unexpected file in {package}: {relative}")
         try:
             if path.stat().st_size > MAX_CONTENT_BYTES and path.suffix != ".pem":

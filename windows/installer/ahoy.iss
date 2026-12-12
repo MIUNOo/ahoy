@@ -5,8 +5,14 @@
 ;   program files   %LOCALAPPDATA%\Programs\Ahoy     (replaced on every install, removed on uninstall)
 ;   settings, data  %LOCALAPPDATA%\Ahoy              (never touched by Setup; see [Code] below)
 ;
-; The Start Menu entries run the bundled Python directly (python.exe -I -m ahoy_launcher ...):
-; no script files, so nothing depends on the PowerShell execution policy.
+; The Start Menu entries run the bundled Python directly, with no script files in between, so
+; nothing depends on the PowerShell execution policy:
+;   Ahoy            pythonw.exe -I -m ahoy_launcher gui    the window and the tray icon; no console window
+;   Ahoy (console)  python.exe  -I -m ahoy_launcher        the same services in a console window, for
+;                                                          troubleshooting (and what the CI smoke test drives)
+;
+; "Start at sign-in" is a switch in the Ahoy window (off by default). It writes one value under the
+; user's Run key; the uninstaller removes that value (see [Code]).
 
 #ifndef AppVersion
   #define AppVersion "0.0.0"
@@ -64,19 +70,21 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 [InstallDelete]
 ; An older version's files must not linger next to the new ones.
 Type: filesandordirs; Name: "{app}\python"
+; Entries of the console-only version: the window does all of this now.
+Type: files; Name: "{group}\Ahoy pairing code.lnk"
+Type: files; Name: "{group}\Ahoy folders.lnk"
+Type: files; Name: "{group}\Stop Ahoy.lnk"
 
 [Files]
 Source: "{#StageDir}\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion
 
 [Icons]
-Name: "{group}\Ahoy"; Filename: "{app}\python\python.exe"; Parameters: "{#Launcher}"; WorkingDir: "{app}"; IconFilename: "{app}\ahoy.ico"; Comment: "Start Ahoy and show the pairing code"
-Name: "{group}\Ahoy pairing code"; Filename: "{app}\python\python.exe"; Parameters: "{#Launcher} pair"; WorkingDir: "{app}"; IconFilename: "{app}\ahoy.ico"; Comment: "Show the pairing code for the iPhone again"
-Name: "{group}\Ahoy folders"; Filename: "{app}\python\python.exe"; Parameters: "{#Launcher} folders"; WorkingDir: "{app}"; IconFilename: "{app}\ahoy.ico"; Comment: "Choose the folders the agent may work in"
-Name: "{group}\Stop Ahoy"; Filename: "{app}\python\python.exe"; Parameters: "{#Launcher} stop"; WorkingDir: "{app}"; IconFilename: "{app}\ahoy.ico"; Comment: "Stop Ahoy"
+Name: "{group}\Ahoy"; Filename: "{app}\python\pythonw.exe"; Parameters: "{#Launcher} gui"; WorkingDir: "{app}"; IconFilename: "{app}\ahoy.ico"; Comment: "Open Ahoy"
+Name: "{group}\Ahoy (console)"; Filename: "{app}\python\python.exe"; Parameters: "{#Launcher}"; WorkingDir: "{app}"; IconFilename: "{app}\ahoy.ico"; Comment: "Run Ahoy in a console window (troubleshooting)"
 Name: "{group}\Uninstall Ahoy"; Filename: "{uninstallexe}"
 
 [Run]
-Filename: "{app}\python\python.exe"; Parameters: "{#Launcher}"; WorkingDir: "{app}"; Description: "Start Ahoy now"; Flags: postinstall nowait skipifsilent
+Filename: "{app}\python\pythonw.exe"; Parameters: "{#Launcher} gui"; WorkingDir: "{app}"; Description: "Start Ahoy now"; Flags: postinstall nowait skipifsilent
 
 [UninstallRun]
 ; Stop a running Ahoy (and its services) before the files are removed.
@@ -85,6 +93,8 @@ Filename: "{app}\python\python.exe"; Parameters: "{#Launcher} stop --quiet"; Wor
 [UninstallDelete]
 ; Everything in the program folder, including files Python wrote there. The settings folder is elsewhere.
 Type: filesandordirs; Name: "{app}"
+; The browser profile of the Ahoy window (its size and position; no settings of the user).
+Type: filesandordirs; Name: "{localappdata}\Ahoy\run\window-profile"
 
 [Code]
 // Installing over a running copy: stop it first, so no file is in use.
@@ -105,6 +115,9 @@ procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   DataDir: String;
 begin
+  // "Start at sign-in" (ahoy_launcher.autostart): the value would point at a program that is gone.
+  if CurUninstallStep = usUninstall then
+    RegDeleteValue(HKEY_CURRENT_USER, 'Software\Microsoft\Windows\CurrentVersion\Run', 'Ahoy');
   if CurUninstallStep = usPostUninstall then
   begin
     DataDir := ExpandConstant('{localappdata}\Ahoy');

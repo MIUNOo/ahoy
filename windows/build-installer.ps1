@@ -67,6 +67,8 @@ if ($got -ne $PbsSha256) { throw "sha256 mismatch for the Python archive: expect
 Run (Join-Path $env:SystemRoot "System32\tar.exe") @("-xzf", $archive, "-C", $stage)
 $py = Join-Path $stage "python\python.exe"
 if (-not (Test-Path $py)) { throw "the archive did not contain python\python.exe" }
+# The Start Menu entry "Ahoy" runs pythonw.exe (no console window).
+if (-not (Test-Path (Join-Path $stage "python\pythonw.exe"))) { throw "the archive did not contain python\pythonw.exe" }
 $pyVersion = (& $py -I -c "import sys; print(sys.version.split()[0])").Trim()
 Write-Host "Bundled Python $pyVersion"
 

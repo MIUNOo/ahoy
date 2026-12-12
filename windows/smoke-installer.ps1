@@ -4,7 +4,9 @@
 #   pwsh -File windows/smoke-installer.ps1 -Installer build\windows-installer\Ahoy-Setup-....exe
 #
 # It installs for the current user, runs the installed launcher without a person, checks both
-# services, the pairing page, a clean stop, a reinstall that keeps the settings, and the uninstaller.
+# services, the pairing page, a clean stop, the window launcher (no console window, its page server
+# and its safety rules, a second start, Quit, start at sign-in), a reinstall that keeps the
+# settings, and the uninstaller.
 # It uses the real install and settings folders (%LOCALAPPDATA%\Programs\Ahoy, %LOCALAPPDATA%\Ahoy)
 # and refuses to start if either exists: do not run it on a computer where Ahoy is installed.
 #
@@ -22,10 +24,14 @@ $repo = Split-Path -Parent $PSScriptRoot
 $app = Join-Path $env:LOCALAPPDATA "Programs\Ahoy"
 $data = Join-Path $env:LOCALAPPDATA "Ahoy"
 $py = Join-Path $app "python\python.exe"
+$pyw = Join-Path $app "python\pythonw.exe"
+$runKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
 $menu = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\Ahoy"
 $uninstallKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{6B0C2A5E-3F0B-4E61-9C55-2D7A1E0F9A31}_is1"
 $tempBase = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { [System.IO.Path]::GetTempPath() }
 $project = Join-Path $tempBase "ahoy-smoke-project"
+# Where the stand-in for the browser writes the addresses the window launcher opens.
+$record = Join-Path $tempBase "ahoy-smoke-window.txt"
 $TaskPort = 8091
 $GatewayPort = 8092
 $token = ""
@@ -68,6 +74,30 @@ function Start-Ahoy([string[]]$extra) {
         -WorkingDirectory $app -WindowStyle Hidden -PassThru
     $null = $process.Handle  # keep the handle, so the exit code can be read later
     return $process
+}
+
+function Start-Window([string[]]$extra) {
+    # The way the Start Menu entry "Ahoy" runs it: pythonw.exe, which only starts the real launcher
+    # (python.exe in a console without a window) and exits.
+    $process = Start-Process -FilePath $pyw -ArgumentList (@("-I", "-m", "ahoy_launcher", "gui") + $extra) `
+        -WorkingDirectory $app -PassThru
+    $null = $process.Handle
+    if (-not $process.WaitForExit(60000)) { Fail "pythonw.exe did not hand over within 60 seconds"; return $false }
+    if ($process.ExitCode -ne 0) { Fail "pythonw.exe exited with code $($process.ExitCode)"; return $false }
+    return $true
+}
+
+function Wait-Running {
+    return (Wait-Until { & $py -I -m ahoy_launcher status *> $null; return ($LASTEXITCODE -eq 0) } $StartTimeoutSeconds)
+}
+
+function Autostart-Value {
+    return (Get-ItemProperty -Path $runKey -Name "Ahoy" -ErrorAction SilentlyContinue).Ahoy
+}
+
+function Opened-Windows {
+    if (Test-Path $record) { return @(Get-Content $record | Where-Object { $_.Trim() }) }
+    return @()
 }
 
 function Installed-Processes {
@@ -128,19 +158,23 @@ try {
     }
     if (-not (Test-Path $uninstallKey)) { Fail "no per-user uninstall entry in the registry" } else { Ok "per-user uninstall entry (HKCU)" }
     if (Test-Path $data) { Fail "Setup created the settings folder; only the launcher should" }
+    if (-not (Test-Path $pyw)) { Fail "pythonw.exe is not in the install folder" }
     $shell = New-Object -ComObject WScript.Shell
+    # "Ahoy" opens the window without a console; "Ahoy (console)" is the troubleshooting entry.
     $expected = @{
-        "Ahoy" = "-I -m ahoy_launcher"; "Ahoy pairing code" = "-I -m ahoy_launcher pair"
-        "Ahoy folders" = "-I -m ahoy_launcher folders"; "Stop Ahoy" = "-I -m ahoy_launcher stop"
+        "Ahoy" = @($pyw, "-I -m ahoy_launcher gui"); "Ahoy (console)" = @($py, "-I -m ahoy_launcher")
     }
     foreach ($entry in $expected.GetEnumerator()) {
         $link = Join-Path $menu "$($entry.Key).lnk"
         if (-not (Test-Path $link)) { Fail "Start Menu entry missing: $($entry.Key)"; continue }
         $shortcut = $shell.CreateShortcut($link)
-        if ($shortcut.TargetPath -ne $py -or $shortcut.Arguments -ne $entry.Value) {
+        if ($shortcut.TargetPath -ne $entry.Value[0] -or $shortcut.Arguments -ne $entry.Value[1]) {
             Fail "Start Menu entry '$($entry.Key)' runs: $($shortcut.TargetPath) $($shortcut.Arguments)"
         }
     }
+    $entries = @(Get-ChildItem $menu -Filter *.lnk | ForEach-Object { $_.BaseName } | Sort-Object)
+    if (($entries -join "|") -ne "Ahoy|Ahoy (console)|Uninstall Ahoy") { Fail "unexpected Start Menu entries: $($entries -join ', ')" }
+    if (Autostart-Value) { Fail "Setup switched start at sign-in on; it must be off until the user asks" } else { Ok "start at sign-in is off after installing" }
     if (-not (Test-Path (Join-Path $menu "Uninstall Ahoy.lnk"))) { Fail "Start Menu entry missing: Uninstall Ahoy" }
     Ok "Start Menu entries: $((Get-ChildItem $menu -Filter *.lnk | ForEach-Object { $_.BaseName }) -join ', ')"
     Get-Content (Join-Path $app "manifest.txt") -TotalCount 3 | Write-Host
@@ -220,7 +254,7 @@ try {
     if ($LASTEXITCODE -ne 0) { Fail "the pairing page is wrong or missing" }
     $output = Launcher @("pair", "--no-open", "--no-pause")
     if ($LASTEXITCODE -ne 0 -or $output -notmatch "token=\*\*\*") { Fail "the 'pair' command failed (exit code $LASTEXITCODE)`n$output" }
-    else { Ok "'Ahoy pairing code' works while Ahoy runs" }
+    else { Ok "the 'pair' command works while Ahoy runs" }
 
     # ── 6. second copy ────────────────────────────────
     Section "A second copy refuses to start"
@@ -260,17 +294,77 @@ try {
     Get-Content (Join-Path $logs "launcher.log") -Encoding utf8 | ForEach-Object { Write-Host (Hide $_) }
     if (Test-Path (Join-Path $data "run\pairing.html")) { Fail "the pairing page was not removed on stop" } else { Ok "the pairing page was removed" }
 
-    # ── 8. reinstall keeps the settings ───────────────
+    # ── 8. the window launcher ────────────────────────
+    Section "The window launcher (Start Menu entry 'Ahoy'): no console window, page server, second start, Quit"
+    Remove-Item $record -ErrorAction SilentlyContinue
+    $env:AHOY_UI_BROWSER_CMD = ConvertTo-Json -Compress @($py, "-I", (Join-Path $repo "windows\launcher\tests\fakes\record_browser.py"), $record)
+    if (-not (Start-Window @())) { throw "the window launcher did not start" }
+    if (-not (Wait-Running)) { Fail "Ahoy did not become healthy within $StartTimeoutSeconds seconds"; throw "window start failed" }
+    $running = @(Installed-Processes)
+    Write-Host "running from the install folder: $(($running | ForEach-Object { "$($_.Name)($($_.ProcessId))" }) -join ', ')"
+    if ($running | Where-Object { $_.Name -eq "pythonw.exe" }) { Fail "pythonw.exe is still running; it should only start the launcher and leave" }
+    if (@($running | Where-Object { $_.Name -eq "python.exe" }).Count -lt 3) { Fail "expected the launcher and two services, found $($running.Count) processes" }
+    $windows = @(Get-Process -Id @($running | ForEach-Object { $_.ProcessId }) -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 })
+    if ($windows) { Fail ("a process of Ahoy has a window: " + (($windows | ForEach-Object { "$($_.ProcessName)($($_.Id)) '$($_.MainWindowTitle)'" }) -join ", ")) }
+    else { Ok "no process of Ahoy has a window (no console window)" }
+    $launcherLog = Get-Content (Join-Path $data "logs\launcher.log") -Raw -Encoding utf8
+    if ($launcherLog -match "Console: attached=yes, window=(none|hidden)\.") { Ok "the launcher's own report: $($Matches[0])" }
+    else { Fail "the launcher did not report an invisible console: $(($launcherLog -split "`r?`n" | Where-Object { $_ -match 'Console:' }) -join ' ')" }
+    if ($launcherLog -match "Tray icon added\.") { Ok "the tray icon was added" }
+    elseif ($launcherLog -match "Tray icon not available here") { Write-Host "note: this machine has no notification area; the launcher runs without the tray icon" }
+    else { Fail "the launcher said nothing about the tray icon" }
+    if ((Opened-Windows).Count -ne 1) { Fail "expected the window to be opened exactly once, got $((Opened-Windows).Count)" }
+
+    & $py -I (Join-Path $repo "windows\check-ui.py") check $data $record
+    if ($LASTEXITCODE -ne 0) { Fail "the check of the window's page server failed" }
+
+    # The fix of 2026-12-10: an allowed folder with no history that is not a git repository is a project.
+    $projects = Invoke-RestMethod -Uri "http://127.0.0.1:$TaskPort/projects?refresh=true" -TimeoutSec 60
+    if (@($projects.items | Where-Object { $_.name -eq "ahoy-smoke-project" }).Count -eq 1) { Ok "the allowed folder is in the project list the phone gets ($(@($projects.items).Count) item(s))" }
+    else { Fail "the allowed folder is not in the project list: $(@($projects.items | ForEach-Object { $_.name }) -join ', ')" }
+
+    $before = (@(Installed-Processes | ForEach-Object { $_.ProcessId }) | Sort-Object) -join ","
+    if (-not (Start-Window @())) { Fail "the second start of the window launcher failed" }
+    if (-not (Wait-Until { (Opened-Windows).Count -eq 2 } 30)) { Fail "the second start did not bring the window back (opened $((Opened-Windows).Count) time(s))" }
+    Start-Sleep -Seconds 2
+    $after = (@(Installed-Processes | ForEach-Object { $_.ProcessId }) | Sort-Object) -join ","
+    if ($before -ne $after) { Fail "the second start changed the processes: $before -> $after" }
+    else { Ok "a second start shows the window of the running copy; the same $(@($before -split ',').Count) processes run" }
+
+    & $py -I (Join-Path $repo "windows\check-ui.py") quit $data $record
+    if ($LASTEXITCODE -ne 0) { Fail "Quit through the page failed" }
+    if (-not (Wait-Until { -not (Installed-Processes) } 60)) {
+        Fail ("processes left after Quit: " + ((Installed-Processes | ForEach-Object { "$($_.Name)($($_.ProcessId))" }) -join ", "))
+    } else { Ok "Quit ended the launcher and both services: no process from the install folder is running" }
+    foreach ($port in @($TaskPort, $GatewayPort)) { if (Listening $port) { Fail "port $port is still listening after Quit" } }
+    if (Test-Path (Join-Path $data "run\state.json")) { Fail "the state file is still there after Quit" }
+    $launcherLog = Get-Content (Join-Path $logs "launcher.log") -Raw -Encoding utf8
+    if ($launcherLog -notmatch "The task server stopped\." -or $launcherLog -notmatch "The gateway stopped\." -or $launcherLog -match "did not stop in time") {
+        Fail "the window launcher had to end a service by force (the services did not get the request to stop)"
+    } else { Ok "both services shut down by themselves when the window launcher asked them" }
+    if ($launcherLog -notmatch "Ahoy has quit\.") { Fail "the launcher did not finish in order" }
+    foreach ($log in Get-ChildItem $logs -File) {
+        if ((Get-Content $log.FullName -Raw -Encoding utf8) -match [regex]::Escape($token)) { Fail "the connection secret appears in $($log.Name)" }
+    }
+    if ($launcherLog -match "\?t=") { Fail "an address with a ticket appears in launcher.log" }
+    Write-Host "----- launcher.log of the window launcher -----"
+    Get-Content (Join-Path $logs "launcher.log") -Encoding utf8 | ForEach-Object { Write-Host (Hide $_) }
+    if (-not (Autostart-Value)) { Fail "the start-at-sign-in value was lost when Ahoy quit" }
+
+    # ── 9. reinstall keeps the settings ───────────────
     Section "Install again over the old copy: settings are kept"
     $envHash = (Get-FileHash $envFile).Hash
     $code = Run-Setup $Installer @("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CURRENTUSER")
     if ($code -ne 0) { Fail "the second install exited with code $code" }
     if ((Get-FileHash $envFile).Hash -ne $envHash) { Fail "installing again changed the settings file" } else { Ok "same settings file (token and folders) after installing again" }
+    if (Autostart-Value) { Ok "start at sign-in is still on after installing again" } else { Fail "installing again switched start at sign-in off" }
 
-    # ── 9. uninstall while Ahoy runs ──────────────────
-    Section "Uninstall while Ahoy is running"
-    $launcherProcess = Start-Ahoy @()
-    if (-not (Wait-Healthy $launcherProcess)) { throw "second start failed" }
+    # ── 10. uninstall while Ahoy runs ─────────────────
+    Section "Uninstall while Ahoy is running (started the way sign-in starts it)"
+    $opened = (Opened-Windows).Count
+    if (-not (Start-Window @("--background"))) { throw "the start in the background failed" }
+    if (-not (Wait-Running)) { Fail "Ahoy did not become healthy in the background"; throw "second start failed" }
+    if ((Opened-Windows).Count -ne $opened) { Fail "a start in the background opened the window" } else { Ok "started in the background: services up, no window opened" }
     $health = Invoke-RestMethod -Uri "http://127.0.0.1:$TaskPort/health" -TimeoutSec 10
     if ($health.allowed_dirs -ne 1) { Fail "the saved folder was not used on the second start" } else { Ok "started again with the saved folder" }
     $code = Run-Setup (Join-Path $app "unins000.exe") @("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART") 5
@@ -282,8 +376,8 @@ try {
     $left = Installed-Processes
     if ($left) { Fail ("processes survived the uninstall: " + (($left | ForEach-Object { "$($_.Name)($($_.ProcessId))" }) -join ", ")) }
     else { Ok "no process from the install folder survived" }
-    if (-not $launcherProcess.WaitForExit(15000)) { Fail "the launcher is still running after uninstalling" }
     foreach ($port in @($TaskPort, $GatewayPort)) { if (Listening $port) { Fail "port $port is still listening after uninstalling" } }
+    if (Autostart-Value) { Fail "the uninstaller left the start-at-sign-in value in the Run key" } else { Ok "the start-at-sign-in value was removed" }
     if (Test-Path $menu) { Fail "the Start Menu folder is still there" } else { Ok "Start Menu entries removed" }
     if (Test-Path $uninstallKey) { Fail "the uninstall entry is still in the registry" }
     if ((Test-Path $envFile) -and (Get-FileHash $envFile).Hash -eq $envHash -and (Test-Path (Join-Path $data "data"))) {
@@ -297,6 +391,8 @@ try {
     foreach ($process in Installed-Processes) { & taskkill /PID $process.ProcessId /T /F 2>$null | Out-Null }
     if ($launcherProcess -and -not $launcherProcess.HasExited) { & taskkill /PID $launcherProcess.Id /T /F 2>$null | Out-Null }
     Remove-Item Env:WS_AUTH_TOKEN -ErrorAction SilentlyContinue
+    Remove-Item Env:AHOY_UI_BROWSER_CMD -ErrorAction SilentlyContinue
+    Remove-ItemProperty -Path $runKey -Name "Ahoy" -ErrorAction SilentlyContinue
 }
 
 Write-Host ""

@@ -549,7 +549,7 @@ class TestProviders:
 
     def test_missing_cli(self):
         reg = ProviderRegistry(None, MemoryKeys(), codex_login=FixedLogin("missing"))
-        with pytest.raises(ProviderError, match="找不到 codex"):
+        with pytest.raises(ProviderError, match="找不到(能用的)? ?codex"):
             reg.launch(CODEX)
 
     def test_launch_uses_login_or_key(self):

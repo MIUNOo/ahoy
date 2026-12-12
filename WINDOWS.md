@@ -4,12 +4,9 @@ The computer side of Ahoy is two Python services: the WebSocket gateway
 (`voice_gateway`) and the task server (`task_server`), which runs Claude Code or
 Codex. They were written for macOS. This page describes the Windows port: an
 installer for Windows 10/11 (x64) that needs no Python on the computer, a small
-launcher that starts the two services and shows the pairing code, and the
-Windows rules of the two safety boundaries.
-
-There is no Windows app with windows and buttons yet. Ahoy runs in one console
-window; you choose the project folder in a normal folder dialog and pair the
-phone with a QR code shown in your browser.
+app with one window and a tray icon that starts the two services, manages the
+folders the agent may work in and shows the pairing code, and the Windows rules
+of the two safety boundaries.
 
 ## Install
 
@@ -22,19 +19,29 @@ is a test build and is **not code-signed**.
    info**, then **Run anyway**. (If your browser held the download back, choose
    Keep.) Setup installs for your account only, into
    `%LOCALAPPDATA%\Programs\Ahoy`, and adds an **Ahoy** folder to the Start Menu.
-2. Start **Ahoy** from the Start Menu (Setup offers to do it). A console window
-   opens. Keep it open: closing it stops Ahoy.
-3. The first time, a folder dialog asks for **the project folder the agent may
-   work in**. Choose the folder of one project. The agent can read and change
-   files only inside the folders chosen here. A drive, your user folder,
-   `AppData`, Windows and Program Files are refused, and the window says why;
-   Documents, Desktop and other wide folders need you to type `yes`. You can add
-   more folders now or later.
-4. The window then says whether it found Claude Code and Codex and whether they
-   are signed in. If neither is ready it shows the command to install or sign
-   in; Ahoy starts anyway, and tasks work once one of them is ready (press `R`
-   to check again).
-5. When Windows Firewall asks whether **Python** may accept connections, choose
+2. Start **Ahoy** from the Start Menu (Setup offers to do it). The Ahoy window
+   opens and an Ahoy icon appears near the clock. No console window opens. The
+   services start at once; the top of the window says **Starting…**, then
+   **Running**.
+3. **Getting started** at the top of the window lists three things to do. It
+   disappears when all three are done (**⋯ › Show getting started** brings it
+   back).
+   - **Choose a project folder.** A normal Windows folder dialog opens (it may
+     be behind the window). Choose the folder of one project. The agent can
+     read and change files only inside the folders listed under **Allowed
+     folders**. A drive, your user folder, `AppData`, Windows and Program Files
+     are refused, and the window says why; Documents, Desktop and other wide
+     folders are added only after you press **Allow the whole folder**. Ahoy
+     restarts its services by itself when the list changes.
+   - **Install and sign in to Claude Code or Codex.** The **Agent** section
+     says what Ahoy found and shows the command to install or sign in. Press
+     **Re-check** afterwards. Ahoy runs without an agent, but tasks fail.
+   - **Pair your iPhone.** **Show code** shows the pairing code in the window.
+     With the iPhone on the same Wi-Fi, scan it with the Camera and tap the Ahoy
+     link. The code contains the connection secret: do not photograph or share
+     it. It is not written to disk. The step is ticked when the phone has
+     connected once.
+4. When Windows Firewall asks whether **Python** may accept connections, choose
    **Allow** for private networks. Ahoy cannot add the rule itself, because it
    runs without administrator rights. If no question appears and the phone
    cannot connect, open PowerShell **as administrator** and run:
@@ -45,29 +52,34 @@ is a test build and is **not code-signed**.
 
    The rule is for private networks. If Windows treats your Wi-Fi as a public
    network, set it to Private (Settings › Network & internet › Wi-Fi › your
-   network); the window warns you when it sees a public network.
-6. Your browser opens a page with the **pairing code**. With the iPhone on the
-   same Wi-Fi, scan it with the Camera and tap the Ahoy link. The code is a
-   password: do not share it, and close the page when the phone is paired. The
-   page is a file on your computer, not a web page; it is deleted when Ahoy
-   stops.
+   network). The same help is under **Phone cannot connect?** next to the
+   pairing code, which also warns when it sees a public network.
 
-In the Ahoy window, press a key:
+The window:
 
-| Key | What it does |
+| Part | What it does |
 | --- | --- |
-| `P` | open the pairing code in the browser again |
-| `T` | draw the pairing code in the window instead (shows the secret link) |
-| `F` | add or remove folders the agent may work in, then restart the services |
-| `L` | open the folder with the log files |
-| `R` | restart the services and look for Claude Code / Codex again |
-| `Q` | stop Ahoy and close |
+| Status row | Running, starting, stopped or failed. **Stop** stops the services (the phone cannot connect); **Start** starts them again. When a service cannot start, the window names it, shows the last lines of its log and a **Retry** button; a port that is already in use is named. |
+| Allowed folders | **Add** opens the folder dialog; **Remove** asks once, in the window. |
+| Agent | Whether Claude Code and Codex are installed and signed in; **Re-check** looks again. |
+| Phone | Whether an iPhone is connected right now, and **Show code**. The name of the phone is not shown: the phone does not send one. |
+| **⋯** | **Start at sign-in** (off unless you switch it on; it starts Ahoy with only the tray icon), **Open log folder**, **Show getting started**, **About Ahoy** (version, build, commit), **Quit Ahoy**. |
 
-Start Menu entries: **Ahoy** (start), **Ahoy pairing code**, **Ahoy folders**,
-**Stop Ahoy**, **Uninstall Ahoy**. Only one copy of Ahoy runs at a time; a
-second start tells you so. Stopping (key `Q`, "Stop Ahoy", closing the window,
-or ending it in Task Manager) also ends everything Ahoy started, including a
-running agent.
+Closing the window with ✕ does **not** stop Ahoy: it keeps running so that the
+phone can reach the computer, and the first time a notice near the clock says
+so. Click the tray icon to open the window again; right-click it for **Open
+Ahoy**, the state, and **Quit Ahoy**. Starting **Ahoy** from the Start Menu
+while it runs brings the window back. Only **Stop** (the services) and **Quit
+Ahoy** (the services and the tray icon) stop anything; both also end a running
+agent. The window is in English or Simplified Chinese, following the Windows
+display language.
+
+Start Menu entries: **Ahoy**, **Ahoy (console)** and **Uninstall Ahoy**.
+**Ahoy (console)** runs the same services in a console window with key presses
+(`P` pairing code in the browser, `T` code in the window, `F` folders, `L` log
+folder, `R` restart, `Q` stop and close). It is there for troubleshooting: it
+prints everything it does. Only one copy of Ahoy runs at a time, window or
+console.
 
 Where things are:
 
@@ -76,28 +88,56 @@ Where things are:
 | The program (its own Python, the services, the launcher) | `%LOCALAPPDATA%\Programs\Ahoy` |
 | Your settings (`.env`: the connection secret, the folder list) | `%LOCALAPPDATA%\Ahoy\.env` |
 | The services' data (task history, console token) | `%LOCALAPPDATA%\Ahoy\data` |
-| Log files (`launcher.log` is a copy of the window) | `%LOCALAPPDATA%\Ahoy\logs` |
+| Log files (`launcher.log` is what the launcher did) | `%LOCALAPPDATA%\Ahoy\logs` |
+| What the window remembers (two yes/no facts) and its browser profile | `%LOCALAPPDATA%\Ahoy\ui.json`, `%LOCALAPPDATA%\Ahoy\run\window-profile` |
 
 Installing a newer version replaces the program and keeps your settings, so the
 phone stays paired. **Uninstall Ahoy** stops Ahoy and removes the program
-folder. It then asks whether to delete `%LOCALAPPDATA%\Ahoy` as well; the
+folder and the "start at sign-in" entry. It then asks whether to delete `%LOCALAPPDATA%\Ahoy` as well; the
 default is No, and a silent uninstall never deletes it. Delete that folder
 yourself to remove the connection secret, the folder list, the task history and
 the logs.
 
-If something goes wrong, the window stays open and shows the last lines of the
-log of the service that failed. A port that is already in use (8091 or 8092) is
-named before anything starts. You can add other options from `.env.example` to
-`%LOCALAPPDATA%\Ahoy\.env`; the launcher keeps lines it does not manage. Do not
-put a folder into `ALLOWED_DIRS` by hand unless you mean it: the launcher checks
-folders, the file does not.
+You can add other options from `.env.example` to `%LOCALAPPDATA%\Ahoy\.env`; the
+launcher keeps lines it does not manage. Do not put a folder into `ALLOWED_DIRS`
+by hand unless you mean it: the launcher checks folders, the file does not.
+
+### How the window works, and what protects it
+
+The window is a page that the launcher serves on this computer and shows in a
+Microsoft Edge window without browser controls (`msedge --app=...`, with a
+browser profile of its own). If Edge is not found, the page opens in your
+default browser. The tray icon uses pywin32. Nothing new is installed.
+
+A local page on a computer that runs coding agents must not be reachable by
+web pages or other devices:
+
+- The page server listens on `127.0.0.1` only, on a port chosen at each start.
+- The window gets a one-time ticket in its address, valid for one request and
+  two minutes. The page then carries a random key for this start of Ahoy and
+  sends it in a request header on every call. It is not a cookie, so a web page
+  in your browser cannot make the browser send it. Reloading the window makes
+  it invalid: close it and open Ahoy again.
+- Requests whose `Host` is not exactly `127.0.0.1:<port>` are refused (DNS
+  rebinding), as are requests with a foreign `Origin`, and requests that change
+  something without an `Origin`. There are no CORS headers.
+- The page loads nothing from the network, and its content policy forbids it.
+- A folder is added only through the folder dialog that the launcher opens on
+  the computer. The page cannot send a path to add; it can only ask for the
+  dialog, confirm the wide folder the dialog just returned, or remove a folder
+  that is in the list.
+- The connection secret and the console token are never in the page, in an
+  address or in a log. The pairing code is sent to the window as a grid of
+  squares when you ask for it and is not stored.
 
 The installer is built by `.github/workflows/windows-installer.yml`
 (`windows/build-installer.ps1`): python-build-standalone CPython 3.12 and every
 package pinned by sha256, the same versions as the macOS bundle. The same
 workflow installs it on the runner, starts it without a person, checks both
-services and the pairing page, stops it, and uninstalls it
-(`windows/smoke-installer.ps1`).
+services and the pairing page, stops it, starts the window launcher with a
+stand-in for the browser, checks its page server and the rules above, a second
+start, Quit and "start at sign-in", and uninstalls it
+(`windows/smoke-installer.ps1`, `windows/check-ui.py`).
 
 ## Status
 
@@ -110,6 +150,10 @@ and `windows-installer.yml`):
   reinstall keeping the settings, uninstall.
 - The launcher: first-run settings, folder choice through the allowlist check,
   one copy at a time, the pairing page, legible failures.
+- The window launcher: it starts without a console window, its page server and
+  every rule under "How the window works", start/stop/restart and failures,
+  adding and removing folders, a second start, Quit, start at sign-in and its
+  removal by the uninstaller.
 - Finding the `claude` / `codex` command (`.exe` and npm's `.cmd` shims), the
   sign-in flow, and stopping a command together with the processes it started.
 - Secrets in the Windows Credential Manager.
@@ -117,24 +161,31 @@ and `windows-installer.yml`):
 - The pairing code in the terminal.
 
 Not verified on a real Windows machine (the tests use stand-in programs and a
-runner without a desktop): a real `claude` or `codex` session end to end,
-sign-in in a browser, scanning the code with a phone, the Windows Firewall
-prompt, the SmartScreen warning, the folder dialog and the key presses in the
-window.
+runner where nobody looks at the screen): a real `claude` or `codex` session
+end to end, sign-in in a browser, scanning the code with a phone, the Windows
+Firewall prompt and the SmartScreen warning. Of the window: how the Edge
+window, the tray icon, its menu and its notice look and behave, the folder
+dialog opened from the window, bringing the window to the front, and scaling
+on high-resolution screens. The page itself was checked in a browser engine on
+macOS, in both languages, light and dark (`windows/launcher/tools/ui_preview.py`
+renders every state to PNG files).
 
 Not there yet:
 
-- A console with windows and buttons (approving requests from the computer, AI
-  provider settings). The local management API exists; nothing on Windows calls
+- Approving the phone's requests for a folder from the computer, and AI
+  provider settings. The local management API exists; nothing on Windows calls
   it yet. Allowed folders come from `ALLOWED_DIRS`, which the launcher manages.
-- Code signing, tray icon, start at sign-in, automatic updates.
+- Code signing, automatic updates.
+- The name of the paired phone (the phone does not send one), and a list of
+  paired phones.
 - The remote bridge (iroh). The phone must be on the same network as the
   computer, or reach it through Tailscale.
 - A firewall rule. You allow the port by hand (see step 5 of "Install").
 - Sending images from the agent to the phone (it uses `sips`, a macOS tool).
 - Log rotation while the service runs (logs rotate only at start).
-- Translated messages: the launcher is in English only, the services' log lines
-  are in Chinese, and some texts still say "Mac".
+- Translated messages outside the window: Setup and the console launcher are
+  in English only, the services' log lines are in Chinese, and some texts the
+  phone shows still say "Mac".
 
 ## Run from source
 

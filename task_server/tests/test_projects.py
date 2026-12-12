@@ -613,10 +613,11 @@ class TestAllowedFoldersAreProjects:
         finally:
             store.close()
 
-    def test_path_outside_home_is_sent_whole(self, tmp_path, home):
+    def test_path_outside_home_is_sent_whole(self, tmp_path, tmp_path_factory, home):
         # 不在主目录底下的（Windows 上的 D:\\work\\foo）：整条路径发过去，Windows 上换成正斜杠。
-        d = tmp_path / "elsewhere" / "proj"
-        d.mkdir(parents=True)
+        # 不能放在 tmp_path 里：假主目录的旁边，在 Windows 的表里等于「别人的用户目录」，本来就拒绝。
+        d = tmp_path_factory.mktemp("elsewhere").resolve() / "proj"
+        d.mkdir()
         store = TaskStore(tmp_path / "t.db")
         try:
             idx = ProjectIndex(

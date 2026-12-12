@@ -2,7 +2,7 @@
 
 [English](PRIVACY.md) · 简体中文
 
-生效日期：<!-- TODO: effective date -->
+生效日期：2026 年 12 月 11 日
 
 这份政策适用于 Ahoy! iPhone App、Ahoy! Mac App 和它在本机运行的服务，以及开发者运营的推送中继。
 Ahoy 是一个开源项目，由一位个人开发者（GitHub：MIUNOo）维护，不是公司。源代码是公开的，
@@ -147,8 +147,5 @@ Ahoy 是给软件开发者用的工具，不面向儿童，开发者也不会在
 
 ## 联系方式
 
-对这份政策有疑问，请在 <https://github.com/MIUNOo/ahoy/issues> 提 issue。issue 是公开的，
-请不要写入个人信息。安全问题请按 [SECURITY.md](SECURITY.md) 的说明私下报告。
-
-公开发布之前，这里会列出一个联系邮箱。
-<!-- TODO: contact email (owner to supply) -->
+对这份政策有疑问，请写信到 <ahoyahoydev@gmail.com>，或在 <https://github.com/MIUNOo/ahoy/issues> 提 issue。
+issue 是公开的，请不要在那里写入个人信息。安全问题请按 [SECURITY.md](SECURITY.md) 的说明私下报告。

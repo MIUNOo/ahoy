@@ -28,7 +28,7 @@ AHOY_UPDATE_FEED_URL =
 AHOY_UPDATE_PUBLIC_KEY =
 
 // 隐私政策的地址（2026-12-09）：进 iPhone App Info.plist 的 AhoyPrivacyPolicyURL，连接 Mac 前的同意页和
-// 设置页「隐私」都链到它。默认指向本仓库的 PRIVACY.md；fork 出去自己上架的在 Local.xcconfig 里换成自己的。
+// 设置页「隐私」都链到它。默认指向公开页面（仓库 MIUNOo/ahoy-site，内容由本仓库的 PRIVACY.md 生成）；fork 出去自己上架的在 Local.xcconfig 里换成自己的。
 // 写法同上（`//` 要拆成 /$()/）。
-AHOY_PRIVACY_URL = https:/$()/github.com/MIUNOo/ahoy/blob/master/PRIVACY.md
+AHOY_PRIVACY_URL = https:/$()/miunoo.github.io/ahoy-site/
 #include? "Local.xcconfig"

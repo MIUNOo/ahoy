@@ -4,7 +4,8 @@
 //   snap <url> <out.png> <css width> <css height> <scale> [steps.js]
 // Waits until the page sets window.__ahoyReady, then takes a WKWebView snapshot and redraws it into
 // an sRGB bitmap of exactly width*scale x height*scale pixels. With steps.js (for trying the page
-// by hand-written clicks), that script runs first and the snapshot waits for window.__stepsDone.
+// by hand-written clicks), that script runs first and the snapshot waits for window.__stepsDone;
+// window.__stepsResult, if the script sets it, is printed as one line of JSON.
 import AppKit
 import ImageIO
 import UniformTypeIdentifiers
@@ -50,13 +51,21 @@ final class Renderer: NSObject, WKNavigationDelegate {
 
     func poll() {
         tries += 1
-        if tries > 600 { fail("the page never became ready") }
+        if tries > 1800 { fail("the page never became ready") }
         let flag = ranSteps ? "window.__stepsDone === true" : "window.__ahoyReady === true"
         webView.evaluateJavaScript(flag) { value, _ in
             if (value as? Bool) == true {
                 if let steps, !self.ranSteps {
                     self.ranSteps = true
                     self.webView.evaluateJavaScript(steps) { _, _ in self.poll() }
+                    return
+                }
+                if self.ranSteps {
+                    // What the steps found out, for the caller to check: window.__stepsResult as JSON.
+                    self.webView.evaluateJavaScript("JSON.stringify(window.__stepsResult === undefined ? null : window.__stepsResult)") { result, _ in
+                        if let text = result as? String { print(text) }
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { self.snap() }
+                    }
                     return
                 }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { self.snap() }

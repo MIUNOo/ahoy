@@ -14,6 +14,8 @@ Rules this file keeps:
   and checks the folder again. Removing takes a path, but only one that is in the list.
 - **Secrets stay here.** The status never contains the connection secret or the console token; log
   excerpts have both blanked out.
+- **Sessions** come from the task server this launcher started, and an Allow / Deny goes to it with
+  the console token (:mod:`ahoy_launcher.sessions`). Only while the services run.
 - **Whether a phone is connected** is read from the gateway's own log (handshake and close lines),
   not asked over a connection: a connection would count as a device and could take a call that was
   meant for the phone.
@@ -32,7 +34,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import agents, app, envfile, folders, procs
+from . import agents, app, envfile, folders, procs, sessions
 from .paths import Paths
 
 PHASES = ("starting", "running", "restarting", "stopping", "stopped", "failed")
@@ -247,6 +249,7 @@ class Controller:
         self._network_public = False
         self._review: tuple[tuple[str, ...], float, list[dict]] | None = None
         self._revision = 0
+        self.sessions = sessions.Sessions(self._task_api, log=self.log)
 
     # ── small helpers ─────────────────────────────────
 
@@ -478,6 +481,7 @@ class Controller:
                 self.log(f"  The {service.spec.title} {words}.")
             ctx.services = []
         self.phone.stop()
+        self.sessions.forget()
         self._write_state()
 
     def _stop(self, phase: str = "stopped", reason: str = "") -> None:
@@ -709,6 +713,28 @@ class Controller:
             "rows": ["".join("1" if cell else "0" for cell in row) for row in code.modules],
             "network_public": self._network_public,
         }
+
+    # ── sessions (see ahoy_launcher.sessions) ─────────
+
+    def _task_api(self) -> sessions.TaskApi:
+        return sessions.TaskApi(app._ports(self.ctx)[0], self.paths.data / "console_token")
+
+    def session_list(self) -> dict:
+        """The sessions of the task server that this launcher started. Nothing while it is not running."""
+        if self._phase != "running":
+            return {"ok": False, "reason": "stopped"}
+        return self.sessions.list()
+
+    def session_detail(self, session_id: str, after: int) -> dict:
+        if self._phase != "running":
+            return {"ok": False, "reason": "stopped"}
+        return self.sessions.detail(session_id, after)
+
+    def session_decide(self, session_id: str, request_id: str, decision: str) -> dict:
+        """Allow / Deny clicked in the window, for exactly the request that was on screen."""
+        if self._phase != "running":
+            return {"result": "stopped"}
+        return self.sessions.decide(session_id, request_id, decision)
 
     # ── the rest ──────────────────────────────────────
 

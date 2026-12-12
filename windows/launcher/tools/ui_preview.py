@@ -28,6 +28,7 @@ REPO = HERE.parents[2]
 for extra in (HERE.parent / "src", REPO / "task_server" / "src", REPO / "voice_gateway" / "src"):
     sys.path.insert(0, str(extra))
 
+from ahoy_launcher import sessions as sessions_mod  # noqa: E402
 from ahoy_launcher import uiserver  # noqa: E402
 
 VIEW = (470, 724)  # the window is 470 x 760 with its title bar
@@ -92,7 +93,7 @@ GATEWAY_LOG = [
 ]
 
 # name -> (status, what is open in the page)
-SCENES: dict[str, tuple[dict, dict]] = {
+SCENES: dict[str, tuple] = {
     "01-first-run": (FIRST_RUN, {}),
     "02-running": (RUNNING, {}),
     "03-failed-service-log": (_with(
@@ -120,14 +121,181 @@ SCENES: dict[str, tuple[dict, dict]] = {
     "15-about": (RUNNING, {"ui": {"about": True}}),
     "16-getting-started-reopened": (RUNNING, {"ui": {"checklist": True}}),
     "17-launcher-gone": (RUNNING, {"ui": {"lost": True}}),
+    # sessions: the third value says which made-up sessions the stand-in answers with
+    "20-sessions-list": (RUNNING, {}, "list"),
+    "21-sessions-empty": (RUNNING, {}, "empty"),
+    "22-tab-badge-on-settings": (RUNNING, {"ui": {"tab": "settings"}}, "badge"),
+    "23-session-detail": (RUNNING, {"open": "s1"}, "detail"),
+    "24-approval-short-command": (RUNNING, {"open": "s1"}, "short"),
+    "25-approval-long-command": (RUNNING, {"open": "s1"}, "long"),
+    "26-already-answered": (RUNNING, {"open": "s1", "ui": {"answer": "stale"}}, "stale"),
+    "27-session-failed": (RUNNING, {"open": "s4"}, "list"),
+    "28-sessions-while-stopped": (_with(phase="stopped", phone={"known": False, "connected": 0, "paired": True}),
+                                  {"ui": {"tab": "sessions"}}, "list"),
 }
+
+
+# ── made-up sessions, in the shapes the task server sends ─────────────────
+NOW = 1_800_000_000.0
+
+
+def _iso(seconds_ago: float) -> str:
+    from datetime import datetime, timezone
+
+    return datetime.fromtimestamp(NOW - seconds_ago, timezone.utc).isoformat(timespec="seconds")
+
+
+def _session(sid, title, workdir, status, ago, *, waiting=0, unread=0, provider="Claude", model="Sonnet 4.5"):
+    return {"id": sid, "title": title, "workdir": workdir, "status": status, "last_active_at": _iso(ago),
+            "pending_permissions": waiting, "unread_reports": unread, "provider_name": provider, "model_label": model}
+
+
+TEXTS = {
+    "en": {
+        "t1": "Fix the login test", "t2": "What is this project?", "t3": "Add the release notes for 0.4",
+        "t4": "Run the nightly build", "t5": "Tidy the notes folder",
+        "ask": "The login test fails on main. Find out why and fix it.",
+        "a1": "I'll look at the failing test first.",
+        "a2": "The test expects the old redirect. The handler now sends users to /home after sign-in, "
+              "so the assertion is out of date. I'll update the test and run the suite.",
+        "a3": "The test passes now. Before I finish I want to remove the stale snapshot folder.",
+        "desc_short": "run the command rm -rf tests/__snapshots__/login",
+        "desc_long": "run the command Get-ChildItem -Recurse -Filter *.snap | Where-Object { $_.LastWriteTime -lt "
+                     "(Get-Date).AddDays(-30) } | Remove-Item -Force",
+        "fail_ask": "Run the nightly build and tell me if it passes.",
+        "fail_a": "Starting the build.",
+        "fail_err": "The agent stopped with an error: the connection to the model was lost (network timeout). "
+                    "Nothing was changed after the last step shown above.",
+    },
+    "zh": {
+        "t1": "修好登录测试", "t2": "这个项目是做什么的？", "t3": "补上 0.4 版的更新说明",
+        "t4": "跑一遍夜间构建", "t5": "整理一下笔记文件夹",
+        "ask": "main 分支上登录测试挂了，查一下原因并修好。",
+        "a1": "我先看看是哪条测试失败了。",
+        "a2": "测试还在等旧的跳转地址。现在登录成功后会跳到 /home，所以断言过时了。我来改测试，再把整套测试跑一遍。",
+        "a3": "测试已经通过了。收尾之前，我想把过期的快照文件夹删掉。",
+        "desc_short": "执行命令 rm -rf tests/__snapshots__/login",
+        "desc_long": "执行命令 Get-ChildItem -Recurse -Filter *.snap | Where-Object { $_.LastWriteTime -lt "
+                     "(Get-Date).AddDays(-30) } | Remove-Item -Force",
+        "fail_ask": "跑一遍夜间构建，告诉我过没过。",
+        "fail_a": "开始构建。",
+        "fail_err": "Agent 出错停下了：和模型的连接断了（网络超时）。上面最后一步之后没有再改动任何东西。",
+    },
+}
+
+LONG_COMMAND = "\n".join([
+    "$ErrorActionPreference = 'Stop'",
+    "$old = (Get-Date).AddDays(-30)",
+    "Get-ChildItem -Path .\\tests -Recurse -Filter *.snap |",
+    "  Where-Object { $_.LastWriteTime -lt $old } |",
+    "  ForEach-Object {",
+    "    Write-Host \"removing $($_.FullName)\"",
+    "    Remove-Item -LiteralPath $_.FullName -Force",
+    "  }",
+    "Get-ChildItem -Path .\\tests\\__snapshots__ -Directory |",
+    "  Where-Object { -not (Get-ChildItem $_.FullName) } |",
+    "  Remove-Item -Force",
+    "git add -A tests",
+    "git commit -m \"test: drop snapshots older than 30 days\"",
+    "npm run test -- --ci --reporter=dot --testPathPattern=login --updateSnapshot=false --maxWorkers=2 --silent",
+    "Write-Host 'done'",
+])
+
+
+def _events(lang: str, upto: int = 99) -> list[dict]:
+    words = TEXTS[lang]
+    rows = [
+        ("user_instruction", {"text": words["ask"]}),
+        ("assistant_text", {"text": words["a1"]}),
+        ("tool_use", {"name": "Bash", "tool_use_id": "u1", "input": {"command": "npm run test -- login"}}),
+        ("tool_result", {"tool_use_id": "u1", "is_error": True,
+                         "content": "FAIL tests/login.test.ts\n  expected redirect to /dashboard\n  received /home\n"
+                                    "Tests: 1 failed, 41 passed"}),
+        ("tool_use", {"name": "Read", "tool_use_id": "u2", "input": {"file_path": "D:\\code\\acme-web\\src\\auth\\login.ts"}}),
+        ("tool_result", {"tool_use_id": "u2", "content": "export async function login(request) {\n  ...\n}"}),
+        ("assistant_text", {"text": words["a2"]}),
+        ("tool_use", {"name": "Edit", "tool_use_id": "u3", "input": {"file_path": "tests/login.test.ts"}}),
+        ("file_diff", {"tool_use_id": "u3", "path": "tests/login.test.ts", "added": 3, "removed": 3}),
+        ("tool_result", {"tool_use_id": "u3", "content": "updated"}),
+        ("tool_use", {"name": "Bash", "tool_use_id": "u4", "input": {"command": "npm run test"}}),
+        ("tool_result", {"tool_use_id": "u4", "content": "Tests: 42 passed"}),
+        ("assistant_text", {"text": words["a3"]}),
+    ]
+    return [{"seq": index + 1, "ts": "", "kind": kind, "payload": payload, "task_id": "t1"}
+            for index, (kind, payload) in enumerate(rows[:upto])]
+
+
+def _request(lang: str, long: bool) -> dict:
+    words = TEXTS[lang]
+    return {"request_id": "req0000000a1" if not long else "req0000000b2", "task_id": "t1", "session_id": "s1",
+            "kind": "confirm", "tool": "PowerShell" if long else "Bash",
+            "description": words["desc_long"] if long else words["desc_short"],
+            "input": {"command": LONG_COMMAND if long else "rm -rf tests/__snapshots__/login"},
+            "question": "", "options": [], "dropped": 0, "plan_text": None}
+
+
+def session_data(lang: str, kind: str) -> dict:
+    """``{"sessions": [...], "tasks": [...], "events": {...}, "requests": [...]}`` for one kind of scene."""
+    words = TEXTS[lang]
+    waiting = kind in ("list", "badge", "short", "long")
+    rows = [
+        _session("s1", words["t1"], "D:\\code\\acme-web", "waiting" if waiting else "running", 120 if waiting else 5,
+                 waiting=1 if waiting else 0),
+        _session("s2", words["t2"], "D:\\Unity\\Arrow_Puzzle", "running", 20, provider="Codex", model="GPT-5 Codex"),
+        _session("s3", words["t3"], "D:\\code\\acme-web", "idle", 3 * 3600, unread=1),
+        _session("s4", words["t4"], "D:\\code\\acme-web", "idle", 5 * 3600),
+        _session("s5", words["t5"], "D:\\code\\notes", "idle", 26 * 3600),
+    ]
+    failed = [
+        {"seq": 1, "kind": "user_instruction", "payload": {"text": words["fail_ask"]}},
+        {"seq": 2, "kind": "assistant_text", "payload": {"text": words["fail_a"]}},
+        {"seq": 3, "kind": "tool_use", "payload": {"name": "Bash", "tool_use_id": "f1", "input": {"command": "npm run build:nightly"}}},
+        {"seq": 4, "kind": "tool_result", "payload": {"tool_use_id": "f1", "content": "compiled 212 modules"}},
+        {"seq": 5, "kind": "error", "payload": {"message": words["fail_err"]}},
+    ]
+    requests = []
+    if kind in ("short", "list", "badge"):
+        requests = [_request(lang, False)]
+    elif kind == "long":
+        requests = [_request(lang, True)]
+    return {
+        "sessions": [] if kind == "empty" else rows,
+        "tasks": [{"session_id": "s4", "status": "failed"}, {"session_id": "s1", "status": "running"}],
+        "events": {"s1": _events(lang, 12 if kind == "detail" else 99), "s4": failed},
+        "requests": requests,
+    }
 
 
 class StandIn:
     """Answers like :class:`ahoy_launcher.control.Controller`, with the data of one scene."""
 
-    def __init__(self, status: dict) -> None:
+    def __init__(self, status: dict, data: dict | None = None) -> None:
         self._status = status
+        self._data = data or {"sessions": [], "tasks": [], "events": {}, "requests": []}
+
+    # Sessions go through the real mapping (ahoy_launcher.sessions), fed with made-up answers of
+    # the task server.
+    def session_list(self) -> dict:
+        if self._status["phase"] != "running":
+            return {"ok": False, "reason": "stopped"}
+        last = sessions_mod.last_task_statuses(self._data["tasks"])
+        rows = sessions_mod.sort_rows([sessions_mod.session_row(view, last.get(view["id"]), NOW)
+                                       for view in self._data["sessions"]])
+        return {"ok": True, "sessions": rows, "waiting": sum(1 for row in rows if row["state"] == "waiting")}
+
+    def session_detail(self, session_id: str, after: int) -> dict:
+        view = next((item for item in self._data["sessions"] if item["id"] == session_id), None)
+        if view is None:
+            return {"ok": False, "reason": "unknown"}
+        last = sessions_mod.last_task_statuses(self._data["tasks"])
+        events = [event for event in self._data["events"].get(session_id, []) if event["seq"] > after]
+        lines, top = sessions_mod.lines_for(events)
+        requests = [sessions_mod.request_view(item) for item in self._data["requests"] if item["session_id"] == session_id]
+        return {"ok": True, "session": sessions_mod.session_row(view, last.get(session_id), NOW), "lines": lines,
+                "next": max(after, top), "earlier": False, "requests": requests}
+
+    def session_decide(self, session_id: str, request_id: str, decision: str) -> dict:
+        return {"result": "stale"}
 
     def status(self) -> dict:
         return copy.deepcopy(self._status)
@@ -152,10 +320,12 @@ class StandIn:
 
 
 def server_for(scene: str, lang: str, theme: str) -> uiserver.UiServer:
-    status, open_ = SCENES[scene]
+    status, open_, *kind = SCENES[scene]
     icon = REPO / "windows" / "installer" / "ahoy.ico"
     preview = dict(open_, theme=theme)
-    server = uiserver.UiServer(StandIn(status), lang=lang, preview=preview,
+    if not kind:  # the scenes from before the tabs show what is on the Settings tab
+        preview["ui"] = {"tab": "settings", **preview.get("ui", {})}
+    server = uiserver.UiServer(StandIn(status, session_data(lang, kind[0] if kind else "empty")), lang=lang, preview=preview,
                                icon=icon.read_bytes() if icon.is_file() else None)
     server.start()
     return server

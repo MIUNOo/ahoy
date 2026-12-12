@@ -8,11 +8,12 @@ They behave like the real ones as far as the launcher can tell: they find ``.env
 Ctrl+Break (Windows) or SIGINT. ``FAKE_<ROLE>_MODE`` in ``.env`` changes the behaviour:
 ``die`` (exit at once with a port error in the log), ``stubborn`` (ignore the request to stop),
 ``child`` (start a child process of its own and record its pid).
+
+The task stand-in also answers the session endpoints the window uses: see ``fake_tasks.py``.
 """
 
 from __future__ import annotations
 
-import json
 import os
 import signal
 import socket
@@ -20,7 +21,7 @@ import subprocess
 import sys
 import threading
 import time
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import ThreadingHTTPServer
 from pathlib import Path
 
 
@@ -66,17 +67,12 @@ def main() -> int:
     if role == "task":
         folders = [part for part in env.get("ALLOWED_DIRS", "").split(";") if part.strip()]
 
-        class Handler(BaseHTTPRequestHandler):
-            def do_GET(self):  # noqa: N802
-                body = json.dumps({"ok": self.path == "/health", "allowed_dirs": len(folders)}).encode()
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
+        # Sessions and Allow / Deny answer from sessions.json in the settings folder (see fake_tasks).
+        from fake_tasks import FakeTasks
 
-            def log_message(self, *args):
-                pass
+        tasks = FakeTasks(root, health={"ok": True, "allowed_dirs": len(folders)})
+        tasks.ensure_token()
+        Handler = tasks.handler()  # noqa: N806
 
         server = ThreadingHTTPServer(("127.0.0.1", int(env["TASK_SERVER_PORT"])), Handler)
         threading.Thread(target=server.serve_forever, daemon=True).start()

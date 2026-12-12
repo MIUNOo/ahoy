@@ -126,6 +126,10 @@ def test_every_api_call_needs_the_key(server, fake):
     assert request(server, "GET", "/api/status", key=server.key[:-1])[0] == 403
     status, _, text = request(server, "GET", "/api/status")
     assert status == 200 and json.loads(text) == {"phase": "running"}
+    for path in ("/api/sessions", "/api/session?id=s1&after=0"):
+        assert request(server, "GET", path, key=False)[0] == 403, path
+        assert request(server, "GET", path, key="wrong")[0] == 403, path
+        assert request(server, "GET", path, key=server.new_ticket())[0] == 403, path
     for path in uiserver.ACTIONS:
         assert request(server, "POST", path, key=False, body={})[0] == 403, path
         assert request(server, "POST", path, key="wrong", body={})[0] == 403, path
@@ -261,6 +265,83 @@ def test_fields_are_checked_by_name_and_type(server, fake):
     assert request(server, "POST", "/api/folders/remove", body={"path": "D:\\code\\notes"})[0] == 200
     assert request(server, "POST", "/api/autostart", body={"enabled": True})[0] == 200
     assert fake.calls == [("remove_folder", "D:\\code\\notes"), ("set_autostart", True)]
+
+
+# ── sessions ──────────────────────────────────────────
+
+
+def test_sessions_are_read_with_the_key_and_the_same_host_and_origin_rules(server, fake):
+    assert request(server, "GET", "/api/sessions")[0] == 200
+    assert request(server, "GET", "/api/session?id=s1&after=12")[0] == 200
+    assert fake.calls == [("session_list",), ("session_detail", "s1", 12)]
+    for path in ("/api/sessions", "/api/session?id=s1&after=0"):
+        assert request(server, "GET", path, host="evil.example")[0] == 403
+        assert request(server, "GET", path, host=f"localhost:{server.port}")[0] == 403
+        assert request(server, "GET", path, origin="http://evil.example")[0] == 403
+        assert request(server, "GET", path, origin=None, headers={"Sec-Fetch-Site": "cross-site"})[0] == 403
+    assert len(fake.calls) == 2
+
+
+@pytest.mark.parametrize("query", [
+    "", "id=s1", "after=0", "id=s1&after=0&x=1", "id=s1&id=s2&after=0", "id=s1&after=0&after=1",
+    "id=../tasks&after=0", "id=s1%2F..%2F..%2Ftasks&after=0", "id=s%201&after=0", "id=" + "x" * 65 + "&after=0",
+    "id=s1&after=-1", "id=s1&after=1e3", "id=s1&after=01", "id=s1&after=%D9%A3", "id=s1&after=" + "9" * 13,
+    "id=s1&after=", "id=&after=0", "id=s1;after=0",
+])
+def test_a_session_is_asked_for_by_a_plain_id_and_a_number_and_nothing_else(server, fake, query):
+    assert request(server, "GET", "/api/session" + ("?" + query if query else ""))[0] == 400
+    assert request(server, "GET", "/api/sessions?" + (query or "x=1"))[0] == 404
+    assert [call for call in fake.calls if call[0] != "log"] == []
+
+
+def test_allow_and_deny_name_the_session_and_the_request(server, fake):
+    path = "/api/sessions/decide"
+    good = {"session": "s1", "request": "reqA", "decision": "allow"}
+    for bad in ({}, {"request": "reqA", "decision": "allow"}, {**good, "extra": 1}, {**good, "request": 7},
+                {**good, "decision": True}, {**good, "session": None}, {**good, "request": ["reqA"]}):
+        assert request(server, "POST", path, body=bad)[0] == 400, bad
+    assert request(server, "POST", path, body=good, origin=None)[0] == 403        # no Origin: not our page
+    assert request(server, "POST", path, body=good, origin="http://evil.example")[0] == 403
+    assert request(server, "POST", path, body=good, key=False)[0] == 403
+    assert request(server, "POST", path, body="session=s1&request=reqA&decision=allow".encode(),
+                   content_type="application/x-www-form-urlencoded")[0] == 415
+    assert request(server, "GET", path + "?session=s1&request=reqA&decision=allow")[0] == 404  # never by address
+    assert [call for call in fake.calls if call[0] != "log"] == []
+    assert request(server, "POST", path, body=good)[0] == 200
+    assert fake.calls == [("session_decide", "s1", "reqA", "allow")]
+
+
+def test_session_text_reaches_the_page_as_data_not_markup(server):
+    """What a session contains is sent as JSON with the right type, and the page has no way to turn
+    text into elements, links or pictures."""
+    hostile = "<script>alert(1)</script><img src=x onerror=alert(1)><a href=\"javascript:alert(1)\">x</a>"
+
+    class Hostile:
+        def session_list(self):
+            return {"ok": True, "waiting": 0, "sessions": [{"id": "s1", "title": hostile, "folder": hostile}]}
+
+        def log(self, text=""):
+            pass
+
+    other = uiserver.UiServer(Hostile())
+    other.start()
+    try:
+        status, headers, text = request(other, "GET", "/api/sessions")
+    finally:
+        other.stop()
+    assert status == 200 and headers["content-type"] == "application/json"
+    assert headers["x-content-type-options"] == "nosniff"
+    assert json.loads(text)["sessions"][0]["title"] == hostile
+    script = (Path(uiserver.__file__).parent / "ui" / "app.js").read_text(encoding="utf-8")
+    # No link and no way to open an address; the only picture is the launcher's own icon.
+    for risky in ('h("a"', "href", "window.open", "location.href", "location.assign", "location.replace",
+                  "srcdoc", 'h("iframe"', 'h("script"', 'h("object"', 'h("embed"', 'h("link"', "setAttributeNS",
+                  "createContextualFragment", "DOMParser", "importScripts", "style.cssText"):
+        assert risky not in script, risky
+    assert re.findall(r'h\("img",[^)]*\)', script) == ['h("img", { src: boot.icon, alt: "" })']
+    assert script.count("src") == 1
+    # Elements are made in one place, and attributes come from the script's own literals.
+    assert script.count("document.createElement(") == 1
 
 
 # ── the page itself ───────────────────────────────────

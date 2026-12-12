@@ -176,7 +176,8 @@ def test_adding_means_the_dialog_and_nothing_else():
     assert list(inspect.signature(control.Controller.pick_folder).parameters) == ["self"]
     assert list(inspect.signature(control.Controller.confirm_pending).parameters) == ["self"]
     for name, member in inspect.getmembers(control.Controller, inspect.isfunction):
-        if name.startswith("_") or name in ("remove_folder", "request", "set_autostart", "log", "shutdown"):
+        if name.startswith("_") or name in ("remove_folder", "request", "set_autostart", "log", "shutdown",
+                                                "session_detail", "session_decide"):  # ids of sessions, not folders
             continue
         assert list(inspect.signature(member).parameters) == ["self"], name
 
@@ -494,7 +495,7 @@ def test_the_preview_scenes_have_the_shape_of_the_real_status(controller):
     assert wait_until(lambda: controller.status()["agents"] is not None, 10)
     real = controller.status()
     agent_keys = set(real["agents"][0])
-    for name, (status, _) in preview.SCENES.items():
+    for name, (status, *_) in preview.SCENES.items():
         assert _shape(status) == _shape(real), name
         for agent in status["agents"] or []:
             assert set(agent) == agent_keys, name

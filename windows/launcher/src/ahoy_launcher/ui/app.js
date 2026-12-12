@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The Ahoy window. It shows what /api/status says and calls a few actions; all decisions are made
 // by the launcher (ahoy_launcher.control). Every element is built with createElement/textContent:
-// folder names and log lines are data, never markup.
+// folder names, log lines and everything in a session (what the agent wrote, commands, file names,
+// what was said to the phone) are data, never markup. Nothing here is a link and nothing is loaded.
 (() => {
   "use strict";
   const boot = JSON.parse(document.getElementById("boot").textContent);
@@ -57,9 +58,13 @@
   let state = null;        // the last /api/status
   let failures = 0;        // polls that failed in a row
   let lastDrawn = "";
+  let sessions = null;     // the last /api/sessions
+  let detail = null;       // the open session: { id, session, lines, next, requests, earlier, error }
+  let toBottom = false;    // show the end of the conversation at the next drawing
   const ui = {
     menu: false, about: false, removing: null, checklist: false, pairing: null, pairingBase: 0,
     trouble: false, copied: null, lost: false, busy: {},
+    tab: null, open: null, expanded: {}, armed: {}, deciding: null, answer: null,
   };
 
   async function refresh() {
@@ -68,11 +73,111 @@
       failures = 0;
       ui.lost = false;
       if (ui.pairing && ui.pairing.ok && state.phone.connected > ui.pairingBase) closePairing();
+      if (ui.tab === null) {
+        // Getting started first; once it is done the window opens on the sessions.
+        const list = state.checklist;
+        ui.tab = list.folder && list.agent && list.paired ? "sessions" : "settings";
+      }
+      await refreshSessions();
     } catch (error) {
       failures += 1;
       if (failures >= 3) ui.lost = true;
     }
     render();
+  }
+
+  // ── sessions ───────────────────────────────────────
+  async function refreshSessions() {
+    if (state.phase !== "running") {
+      sessions = { ok: false, reason: "stopped" };
+      if (detail) detail.error = "stopped";
+      return;
+    }
+    try {
+      sessions = await api("/api/sessions");
+    } catch (error) {
+      sessions = { ok: false, reason: "unreachable" };
+    }
+    if (ui.open) await refreshDetail();
+  }
+
+  async function refreshDetail() {
+    const id = ui.open;
+    if (!detail || detail.id !== id) detail = { id, session: null, lines: [], next: 0, requests: [], earlier: false, error: null };
+    let found;
+    try {
+      found = await api("/api/session?id=" + encodeURIComponent(id) + "&after=" + detail.next);
+    } catch (error) {
+      found = { ok: false, reason: "unreachable" };
+    }
+    if (ui.open !== id || !detail || detail.id !== id) return;   // the user went back meanwhile
+    if (!found.ok) {
+      detail.error = found.reason;
+      return;
+    }
+    const atEnd = window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 60;
+    const last = detail.lines.length ? detail.lines[detail.lines.length - 1].seq : 0;
+    const fresh = found.lines.filter((line) => line.seq > last);
+    const before = detail.requests.map((request) => request.id).join(" ");
+    detail.error = null;
+    detail.session = found.session;
+    detail.lines = detail.lines.concat(fresh);
+    detail.next = found.next;
+    detail.earlier = detail.earlier || found.earlier;
+    detail.requests = found.requests;
+    for (const request of found.requests) arm(request.id);
+    const changed = fresh.length > 0 || before !== found.requests.map((request) => request.id).join(" ");
+    if (changed && atEnd) toBottom = true;
+  }
+
+  // Allow / Deny can be pressed a moment after a request appears, not at once: a request that
+  // arrives just as the user clicks must not get the click that was meant for something else.
+  function arm(id) {
+    if (id in ui.armed) return;
+    ui.armed[id] = !!preview;
+    if (!preview) setTimeout(() => { if (id in ui.armed) { ui.armed[id] = true; render(); } }, 900);
+  }
+
+  async function openSession(id) {
+    ui.open = id;
+    ui.expanded = {};
+    ui.armed = {};
+    ui.answer = null;
+    detail = null;
+    toBottom = true;
+    await refreshDetail();
+    toBottom = true;
+    render();
+  }
+
+  function closeSession() {
+    ui.open = null;
+    ui.answer = null;
+    ui.deciding = null;
+    detail = null;
+    render();
+    window.scrollTo(0, 0);
+  }
+
+  // The answer is for one request: the one this button was drawn for. The launcher checks that
+  // it is still the one waiting and answers "stale" otherwise.
+  async function decide(request, decision) {
+    if (ui.deciding || !ui.armed[request.id] || !detail) return;
+    const session = detail.id;
+    ui.deciding = request.id;
+    ui.answer = null;
+    render();
+    let result;
+    try {
+      result = (await api("/api/sessions/decide", { session, request: request.id, decision })).result;
+    } catch (error) {
+      result = "failed";
+    }
+    ui.deciding = null;
+    if (result === "allowed" || result === "denied") ui.answer = null;
+    else ui.answer = result === "stale" || result === "refused" ? "stale" : "failed";
+    if (ui.answer && detail) detail.requests = detail.requests.filter((item) => item.id !== request.id || ui.answer === "failed");
+    await refresh();
   }
 
   async function act(name, path, body) {
@@ -154,7 +259,7 @@
       auto.supported ? item("m-auto", t("menu_autostart"),
         () => act("auto", "/api/autostart", { enabled: !auto.enabled }), auto.enabled) : null,
       item("m-logs", t("menu_logs"), openLogs),
-      item("m-gs", t("menu_getting_started"), () => { ui.menu = false; ui.checklist = true; render(); window.scrollTo(0, 0); }),
+      item("m-gs", t("menu_getting_started"), () => { ui.menu = false; ui.checklist = true; ui.tab = "settings"; ui.open = null; detail = null; render(); window.scrollTo(0, 0); }),
       item("m-about", t("menu_about"), () => { ui.menu = false; ui.about = true; render(); }),
       h("hr"),
       item("m-quit", t("menu_quit"), () => { ui.menu = false; act("quit", "/api/quit"); }));
@@ -308,6 +413,154 @@
       button("pair", t("gs_pair_btn"), showPairing, { class: "quiet" }));
   }
 
+  // ── tabs, the session list, one session ────────────
+  function tabs() {
+    const waiting = sessions && sessions.ok ? sessions.waiting : 0;
+    const tab = (name) => h("button", {
+      id: "tab-" + name, type: "button", role: "tab", "aria-selected": String(ui.tab === name),
+      class: ui.tab === name ? "tab on" : "tab",
+      onclick: () => { ui.tab = name; render(); window.scrollTo(0, 0); },
+    }, t("tab_" + name),
+      name === "sessions" && ui.tab !== "sessions" && waiting > 0
+        ? h("span", { class: "badge", role: "status", "aria-label": t("tab_badge", { count: waiting }) }, String(waiting)) : null);
+    return h("nav", { class: "tabs", role: "tablist" }, tab("sessions"), tab("settings"));
+  }
+
+  function ago(age) {
+    if (age === null || age === undefined) return "";
+    if (age < 60) return t("time_now");
+    if (age < 3600) return t("time_min", { n: Math.floor(age / 60) });
+    if (age < 86400) return t("time_hour", { n: Math.floor(age / 3600) });
+    if (age < 172800) return t("time_yesterday");
+    return t("time_days", { n: Math.floor(age / 86400) });
+  }
+
+  function sessionList() {
+    const note = (words) => h("section", { class: "card" }, h("p", { class: "muted" }, t(words)));
+    if (state.phase === "stopped" || state.phase === "failed" || state.phase === "stopping") return note("sessions_stopped");
+    if (state.phase !== "running") return note("sessions_starting");
+    if (!sessions) return note("sessions_loading");
+    if (!sessions.ok) return note(sessions.reason === "stopped" ? "sessions_starting" : "sessions_unreachable");
+    if (!sessions.sessions.length) return note("sessions_empty");
+    return h("section", { class: "card sessions" }, sessions.sessions.map((row) => h("button", {
+      id: "s-" + row.id, type: "button", class: "session", onclick: () => openSession(row.id),
+    },
+      h("span", { class: "sdot " + row.state, "aria-hidden": "true" }),
+      h("span", { class: "session-main" },
+        h("span", { class: "session-top" },
+          h("span", { class: "session-title" }, row.title || t("session_untitled")),
+          h("span", { class: "state " + row.state }, t("state_" + row.state))),
+        h("span", { class: "session-sub" },
+          h("span", { class: "session-folder path" }, row.folder),
+          h("span", { class: "session-time" }, ago(row.age))),
+        row.agent ? h("span", { class: "session-agent" }, row.agent) : null))));
+  }
+
+  function line(item) {
+    const text = (value) => h("div", { class: "text selectable" }, value);
+    if (item.kind === "user") {
+      return h("div", { class: "line user" }, h("div", { class: "who" }, t("line_you")), text(item.text),
+        item.images ? h("div", { class: "aside" }, t("line_images_user", { n: item.images })) : null);
+    }
+    if (item.kind === "agent") return h("div", { class: "line says" }, text(item.text));
+    if (item.kind === "tool") {
+      return h("div", { class: "line tool selectable" },
+        h("span", { class: "tool-name" }, "· " + (item.image_tool ? t("line_image_tool") : item.name)), " ", item.text);
+    }
+    if (item.kind === "result") {
+      const open = !!ui.expanded[item.seq];
+      return h("div", { class: "line result" + (item.error ? " bad" : "") },
+        h("div", { class: "result-row" },
+          h("span", { class: "result-text selectable" }, "→ " + item.text),
+          item.detail ? button("x-" + item.seq, t(open ? "line_less" : "line_more"),
+            () => { if (open) delete ui.expanded[item.seq]; else ui.expanded[item.seq] = true; render(); }, { class: "quiet small" }) : null),
+        open ? h("pre", { class: "log selectable", tabindex: "0" }, item.detail) : null);
+    }
+    if (item.kind === "decision") {
+      return h("div", { class: "line aside " + (item.allow ? "ok" : "bad") }, (item.allow ? "✓ " : "✕ ") + t(item.allow ? "line_allowed" : "line_denied"));
+    }
+    if (item.kind === "turn") {
+      return h("div", { class: "line turn" }, t("line_turn", { seconds: item.seconds }) + (item.cost ? " · $" + item.cost : ""));
+    }
+    if (item.kind === "error") return h("div", { class: "bar bad selectable" }, item.text);
+    if (item.kind === "diff") {
+      return h("div", { class: "line tool selectable" }, h("span", { class: "tool-name" }, "✎"), " ", item.text,
+        " ", h("span", { class: "plus" }, "+" + item.added), " ", h("span", { class: "minus" }, "−" + item.removed));
+    }
+    if (item.kind === "changes") {
+      return h("div", { class: "line aside" }, t("line_changes", { files: item.files, added: item.added, removed: item.removed }));
+    }
+    if (item.kind === "images") {
+      return h("div", { class: "line aside" }, t("line_images_agent", { n: item.images }), item.text ? h("div", { class: "selectable" }, item.text) : null);
+    }
+    return null;
+  }
+
+  function requestCard(request) {
+    const armed = !!ui.armed[request.id];
+    const busy = ui.deciding === request.id;
+    const block = (name, value) => {
+      const count = value.split("\n").length;
+      return h("div", { class: "field" },
+        name ? h("div", { class: "field-name" }, name) : null,
+        h("pre", { class: "reqtext selectable", tabindex: "0" }, value),
+        h("p", { class: "scroll-hint", hidden: true }, t("req_lines", { n: count })));
+    };
+    const title = request.kind === "plan" ? t("req_title_plan")
+      : request.kind === "choice" ? t("req_title_choice") : t("req_title", { tool: request.tool || "?" });
+    return h("section", { class: "card request", role: "group", "aria-label": title },
+      h("div", { class: "bar-title" }, title),
+      request.description ? h("p", { class: "selectable req-words" }, request.description) : null,
+      request.question ? h("p", { class: "selectable req-words" }, request.question) : null,
+      detail.session ? h("p", { class: "req-folder" }, t("req_folder") + (boot.lang === "zh" ? "：" : ": "),
+        h("span", { class: "path selectable" }, detail.session.folder)) : null,
+      request.fields.map((field) => block(field.name, field.value)),
+      request.plan ? block("", request.plan) : null,
+      request.options.length ? h("ol", { class: "options selectable" }, request.options.map((option) => h("li", {}, option))) : null,
+      !request.complete ? h("div", { class: "bar bad" }, t("req_too_long")) : null,
+      !request.answerable ? h("p", { class: "hint" }, t("req_choice_note")) : [
+        h("p", { class: "hint" }, t(request.kind === "plan" ? "req_plan_note" : "req_deny_note")),
+        h("div", { class: "row-actions" },
+          button("deny-" + request.id, busy ? t("req_sending") : t("req_deny"), () => decide(request, "deny"),
+            { disabled: !armed || !!ui.deciding }),
+          request.complete ? button("allow-" + request.id, t("req_allow"), () => decide(request, "allow"),
+            { class: "primary", disabled: !armed || !!ui.deciding }) : null)]);
+  }
+
+  function answerNotice() {
+    if (!ui.answer) return null;
+    return h("div", { class: "bar " + (ui.answer === "stale" ? "warn" : "bad"), role: "alert" },
+      h("div", { class: "bar-title" }, t("req_" + ui.answer + "_title")),
+      h("p", {}, t("req_" + ui.answer + "_body")),
+      h("div", { class: "row-actions" }, button("answer-ok", t("btn_ok"), () => { ui.answer = null; render(); })));
+  }
+
+  function sessionDetail() {
+    const row = detail && detail.session;
+    const head = h("div", { class: "detail-head" },
+      button("back", "‹ " + t("btn_back"), closeSession),
+      h("div", { class: "detail-title" },
+        h("div", { class: "detail-name" }, row ? (row.title || t("session_untitled")) : ""),
+        row ? h("div", { class: "detail-sub" },
+          h("span", { class: "state " + row.state }, t("state_" + row.state)),
+          h("span", { class: "path" }, row.folder), row.agent ? h("span", {}, row.agent) : null) : null));
+    if (!detail || (!row && !detail.error)) return [head, h("p", { class: "muted pad" }, t("sessions_loading"))];
+    const problem = detail.error === "unknown" ? "detail_gone" : detail.error === "stopped" ? "detail_stopped"
+      : detail.error ? "sessions_unreachable" : null;
+    // A file change replaces the two lines of the tool call that made it (as on the phone).
+    const diffed = new Set(detail.lines.filter((item) => item.kind === "diff" && item.use).map((item) => item.use));
+    const shown = detail.lines.filter((item) => !(item.use && diffed.has(item.use)
+      && (item.kind === "tool" || (item.kind === "result" && !item.error))));
+    return [head,
+      problem ? h("div", { class: "bar", role: "status" }, t(problem)) : null,
+      h("div", { class: "transcript" },
+        detail.earlier ? h("div", { class: "line turn" }, t("detail_earlier")) : null,
+        shown.length || detail.requests.length || problem ? shown.map(line) : h("p", { class: "muted pad" }, t("detail_empty"))),
+      answerNotice(),
+      problem ? null : detail.requests.map(requestCard),
+      h("p", { class: "hint foot" }, t("detail_readonly"))];
+  }
+
   function qr(code) {
     const quiet = 4, span = code.size + quiet * 2;
     let d = "";
@@ -383,14 +636,17 @@
   // ── drawing ────────────────────────────────────────
   function render() {
     if (!state && !ui.lost) return;
-    const drawn = JSON.stringify([state, ui]);
+    const drawn = JSON.stringify([state, ui, sessions, detail]);
     if (drawn === lastDrawn) return;
     lastDrawn = drawn;
     const focused = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.id : null;
     const scroll = window.scrollY;
     const parts = [];
     if (state) {
-      parts.push(statusRow(), failureCards(), checklist(), folders(), agents(), phone());
+      parts.push(statusRow(), failureCards());
+      if (ui.open) parts.push(sessionDetail());
+      else if (ui.tab === "sessions") parts.push(tabs(), sessionList(), phone());
+      else parts.push(tabs(), checklist(), folders(), agents(), phone());
       if (ui.pairing) parts.push(pairingSheet());
       if (ui.about) parts.push(aboutSheet());
     }
@@ -402,7 +658,16 @@
       const again = app.querySelector('[data-id="' + focused + '"]');
       if (again && !again.disabled) again.focus({ preventScroll: true });
     }
-    window.scrollTo(0, scroll);
+    // A long command or plan is shown whole, in a box that scrolls: say so when it does.
+    for (const box of app.querySelectorAll("pre.reqtext")) {
+      if (box.scrollHeight > box.clientHeight + 2) box.nextElementSibling.hidden = false;
+    }
+    if (toBottom && ui.open) {
+      toBottom = false;
+      window.scrollTo(0, document.documentElement.scrollHeight);
+    } else {
+      window.scrollTo(0, scroll);
+    }
   }
 
   // ── wiring ─────────────────────────────────────────
@@ -413,6 +678,7 @@
       else if (ui.pairing) ui.pairing = null;
       else if (ui.about) ui.about = false;
       else if (ui.removing) ui.removing = null;
+      else if (ui.open) return closeSession();
       render();
     }
     // Reloading would ask the launcher for the page without a fresh ticket: keep the window as it is.
@@ -435,6 +701,9 @@
     if (preview) {
       if (preview.ui) Object.assign(ui, preview.ui);
       if (preview.pairing) await showPairing();
+      if (preview.open) await openSession(preview.open);
+      if (preview.ui) Object.assign(ui, preview.ui);
+      toBottom = !!ui.open;
       render();
       window.__ahoyReady = true;   // the screenshot tool waits for this
       return;

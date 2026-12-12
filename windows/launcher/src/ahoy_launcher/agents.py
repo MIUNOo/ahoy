@@ -23,6 +23,7 @@ UNKNOWN = "unknown"
 
 TITLES = {"claude": "Claude Code", "codex": "Codex"}
 LOGIN_COMMANDS = {"claude": "claude auth login", "codex": "codex login"}
+UPDATE_COMMANDS = {"claude": "claude update", "codex": "npm install -g @openai/codex@latest"}
 
 
 @dataclass(frozen=True, slots=True)
@@ -39,6 +40,8 @@ class AgentReport:
     bundled: bool = False
     # Batch files that were found but cannot be used (the program behind them was not found).
     unusable: tuple[str, ...] = field(default=())
+    # Codex only: the installed version is too old for the newest models. ("GPT-6.3-Astra", "0.177.0")
+    outdated: tuple[str, str] | None = None
 
     @property
     def title(self) -> str:
@@ -81,6 +84,17 @@ def detect(claude_bin: str | None = None, codex_bin: str | None = None) -> list[
         except Exception as exc:
             reports.append(AgentReport(name, UNKNOWN, problem=f"could not check ({exc.__class__.__name__})"))
             continue
+        outdated = None
+        if name == "codex" and view.get("version"):
+            # OpenAI offers a model only to a Codex CLI that is new enough for it; an old CLI simply
+            # does not list the newest models. Say so, with the version that is needed.
+            try:
+                from task_server.models import codex_too_old_for
+
+                newest = codex_too_old_for(str(view["version"]))
+                outdated = (newest.name, newest.min_cli) if newest else None
+            except Exception:
+                outdated = None
         reports.append(AgentReport(
             name=name,
             state=str(view.get("state") or UNKNOWN),
@@ -91,6 +105,7 @@ def detect(claude_bin: str | None = None, codex_bin: str | None = None) -> list[
             shim=str(view.get("shim") or ""),
             bundled=bool(view.get("bundled")),
             unusable=tuple(str(item) for item in view.get("unusable") or ()),
+            outdated=outdated,
         ))
     return reports
 
@@ -106,6 +121,10 @@ def describe(report: AgentReport) -> list[str]:
         if report.install:
             notes.append(f"    To update it, open PowerShell and run:  {report.install[-1]}")
         break
+    if report.outdated:
+        model, needed = report.outdated
+        notes.append(f"    This version is too old for the newest models: {model} needs {report.title} {needed} or later.")
+        notes.append(f"    To update, open PowerShell and run:  {UPDATE_COMMANDS[report.name]}")
     if report.state == CONNECTED:
         return [f"{report.title}: installed and signed in ({where}).", *notes]
     if report.state == LOGGED_OUT:

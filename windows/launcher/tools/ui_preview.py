@@ -34,12 +34,12 @@ VIEW = (470, 724)  # the window is 470 x 760 with its title bar
 
 CLAUDE_OK = {"name": "claude", "title": "Claude Code", "state": "connected", "installed": True, "version": "2.1.0",
              "bad_path": False, "key": "CLAUDE_BIN", "install": "irm https://claude.ai/install.ps1 | iex",
-             "login": "claude auth login", "bundled": False, "unusable": ""}
+             "login": "claude auth login", "bundled": False, "unusable": "", "outdated": None}
 CLAUDE_MISSING = dict(CLAUDE_OK, state="missing", installed=False, version="")
 CLAUDE_OUT = dict(CLAUDE_OK, state="logged_out")
 CODEX_MISSING = {"name": "codex", "title": "Codex", "state": "missing", "installed": False, "version": "",
                  "bad_path": False, "key": "CODEX_BIN", "install": "npm install -g @openai/codex",
-                 "login": "codex login", "bundled": False, "unusable": ""}
+                 "login": "codex login", "bundled": False, "unusable": "", "outdated": None}
 
 FOLDERS = [
     {"path": "D:\\code\\acme-web", "ok": True, "code": ""},

@@ -115,6 +115,8 @@ EN: dict[str, str] = {
     "agent_unusable": "Found {path}, but Ahoy cannot use it: it is a batch file (.cmd) and the program "
                       "behind it was not found.",
     "agent_update": "To repair it, run in PowerShell, then press Re-check:",
+    "agent_outdated": "This version is too old for the newest models: {model} needs {title} {needs} or later. "
+                      "To update, run in PowerShell, then press Re-check:",
     "agents_none": "Neither is ready yet. Ahoy runs and the phone can connect, but tasks fail until "
                    "one of them is installed and signed in.",
     "btn_recheck": "Re-check",
@@ -263,6 +265,8 @@ ZH: dict[str, str] = {
     "agent_bundled": "正在使用 Ahoy 自带的 Claude Code，没有找到你自己安装的。它和这台电脑上其他 Claude Code 共用登录状态。",
     "agent_unusable": "找到了 {path}，但 Ahoy 用不了它：这是一个批处理文件（.cmd），找不到它背后真正的程序。",
     "agent_update": "修复方法：在 PowerShell 里运行下面的命令，然后点「重新检查」",
+    "agent_outdated": "这个版本太旧，用不了最新的模型：{model} 需要 {title} {needs} 或更高版本。"
+                      "升级方法：在 PowerShell 里运行下面的命令，然后点「重新检查」",
     "agents_none": "两个都还没准备好。Ahoy 照常运行，手机也能连上，但要等其中一个装好并登录之后才能执行任务。",
     "btn_recheck": "重新检查",
     "btn_copy": "复制",

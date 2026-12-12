@@ -671,6 +671,12 @@ class Controller:
             "login": report.login_command,
             "bundled": report.bundled,
             "unusable": report.unusable[0] if report.unusable else "",
+            # Codex too old for the newest models: which model, which version it needs, how to update.
+            "outdated": (
+                {"model": report.outdated[0], "needs": report.outdated[1],
+                 "update": agents.UPDATE_COMMANDS.get(report.name, "")}
+                if report.outdated else None
+            ),
         }
 
     # ── pairing code ──────────────────────────────────

@@ -64,7 +64,7 @@ The window:
 | --- | --- |
 | Status row | Running, starting, stopped or failed. **Stop** stops the services (the phone cannot connect); **Start** starts them again. When a service cannot start, the window names it, shows the last lines of its log and a **Retry** button; a port that is already in use is named. |
 | Allowed folders | **Add** opens the folder dialog; **Remove** asks once, in the window. |
-| Agent | Whether Claude Code and Codex are installed and signed in; **Re-check** looks again. |
+| Agent | Whether Claude Code and Codex are installed and signed in; **Re-check** looks again. When the installed Codex is too old for the newest models, it says which version is needed and how to update (OpenAI offers a model only to a Codex that is new enough, so an old one does not list it on the phone). |
 | Phone | Whether an iPhone is connected right now, and **Show code**. The name of the phone is not shown: the phone does not send one. |
 | **⋯** | **Start at sign-in** (off unless you switch it on; it starts Ahoy with only the tray icon), **Open log folder**, **Show getting started**, **About Ahoy** (version, build, commit), **Quit Ahoy**. |
 

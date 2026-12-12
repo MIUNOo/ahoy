@@ -1132,7 +1132,7 @@ def create_app(
         if refresh:
             executor.models.forget(provider_id)
         try:
-            return await executor.models.list_models(provider_id)
+            return await executor.models.list_models(provider_id, fresh=refresh)
         except ProviderError as exc:
             raise HTTPException(status_code=404, detail=str(exc))
 

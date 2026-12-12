@@ -13,7 +13,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+import os
 import sqlite3
 import sys
 
@@ -28,15 +30,21 @@ from task_server.api import ActiveProject, create_app
 from task_server.executor import TaskExecutor
 from task_server.models import (
     BUILTIN,
+    CACHE_TTL,
+    FAIL_TTL,
+    STALE_MAX,
     ModelCatalog,
     check_choice,
     effort_label,
+    latest_first,
     list_url,
+    parse_claude,
     parse_codex,
     parse_openai_list,
     session_model_view,
+    usable_with_cli,
 )
-from task_server.providers import CODEX, MemoryKeys, ProviderError, ProviderRegistry
+from task_server.providers import CODEX, PRESETS, MemoryKeys, ProviderError, ProviderRegistry, check_model
 from task_server.runner import RunResult
 from task_server.runtime_state import AutoMode, PlanMode
 from task_server.store import TaskStatus, TaskStore
@@ -72,6 +80,21 @@ CODEX_ROWS = [
     },
     {"id": "gpt-h", "model": "gpt-h", "displayName": "H", "isDefault": False, "hidden": True,
      "defaultReasoningEffort": "low", "supportedReasoningEfforts": []},
+]
+
+
+# claude 握手回的 models（Agent SDK 的 ModelInfo）。
+CLAUDE_ROWS = [
+    {"value": "default", "displayName": "Default (recommended)", "description": ""},
+    {"value": "opus", "displayName": "Opus", "description": "", "supportsEffort": True,
+     "supportedEffortLevels": ["low", "medium", "high", "xhigh", "max"]},
+    {"value": "sonnet[1m]", "displayName": "Sonnet (1M)", "supportsEffort": True,
+     "supportedEffortLevels": ["max", "low", "high", "weird"]},
+    {"value": "haiku", "displayName": "Haiku", "supportsEffort": False},
+    {"value": "bad name", "displayName": "x"},
+    {"value": "opus", "displayName": "again"},
+    {"value": "claude-next-9", "displayName": "Next 9"},
+    "garbage",
 ]
 
 
@@ -122,6 +145,70 @@ class TestParse:
         assert [effort_label(e) for e in ("low", "medium", "high", "xhigh", "max", "minimal")] == [
             "低", "中", "高", "极高", "最高", "最低"]
         assert effort_label("weird") == "weird" and effort_label(None) == ""
+        assert effort_label("persistent") == "持续"
+
+    def test_openrouter_asks_for_the_newest_first(self):
+        """能调工具的有几百个、只给前 120 个：不指定顺序的话新模型可能正好被截掉。"""
+        url, style = list_url("openrouter", "https://openrouter.ai/api")
+        assert url == "https://openrouter.ai/api/v1/models?supported_parameters=tools&sort=newest" and style == "openai"
+
+    def test_claude_listing(self):
+        options = parse_claude(CLAUDE_ROWS)
+        assert [o.id for o in options] == ["opus", "sonnet[1m]", "haiku", "claude-next-9"]  # default、坏名字、重复的不要
+        by_id = {o.id: o for o in options}
+        assert by_id["opus"].efforts == ("low", "medium", "high", "xhigh", "max")
+        assert by_id["sonnet[1m]"].efforts == ("low", "high", "max")  # 只留命令行认的，从低到高
+        assert by_id["haiku"].efforts == ()
+        assert by_id["claude-next-9"].name == "Next 9"
+        with pytest.raises(ValueError):
+            parse_claude({"models": []})
+
+    def test_latest_aliases_stay_first(self):
+        merged = latest_first("claude", parse_claude(CLAUDE_ROWS))
+        ids = [o.id for o in merged]
+        assert ids[:4] == ["opus", "sonnet", "haiku", "fable"], "「最新」别名永远在最前"
+        assert ids[4:6] == ["sonnet[1m]", "claude-next-9"], "命令行多给的跟在后面"
+        assert ids[6:] == [o.id for o in BUILTIN["claude"] if not o.latest], "内置的全名补在最后"
+        assert merged[0].name == "Opus（最新）" and merged[2].efforts == (), "名字用我们的，档位用命令行给的"
+        router = latest_first("openrouter", parse_openai_list("openrouter", {"data": [
+            {"id": "new/model"}, {"id": "~anthropic/claude-haiku-latest"}]}))
+        assert [o.id for o in router] == [o.id for o in BUILTIN["openrouter"]] + ["new/model"]
+        plain = parse_openai_list("kimi", {"data": [{"id": "kimi-x"}]})
+        assert latest_first("kimi", plain) == plain, "没有别名的那几家原样"
+
+
+class TestBuiltinTables:
+    """内置表是兜底。这里只钉它自己说得通；对不对得上官方，靠表旁边记的来源和日期重查。"""
+
+    def test_every_id_is_a_valid_model_name(self):
+        for pid, options in BUILTIN.items():
+            assert len({o.id for o in options}) == len(options), pid
+            for option in options:
+                assert check_model(option.id) == option.id
+
+    def test_every_preset_default_is_offered(self):
+        for preset in PRESETS:
+            if preset.model:
+                assert any(o.id == preset.model for o in BUILTIN[preset.id]), preset.id
+
+    def test_claude_aliases_come_first_and_the_pinned_names_are_current(self):
+        ids = [o.id for o in BUILTIN["claude"]]
+        assert ids[:4] == ["opus", "sonnet", "haiku", "fable"]
+        assert [o.latest for o in BUILTIN["claude"]] == [True] * 4 + [False] * (len(ids) - 4)
+        assert {"claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"} <= set(ids)
+
+    def test_codex_newest_first_and_each_needs_a_cli_version(self):
+        ids = [o.id for o in BUILTIN[CODEX]]
+        assert ids[:2] == ["gpt-6.3-astra", "gpt-6.2-sol"]
+        assert all(o.min_cli for o in BUILTIN[CODEX])
+        assert "persistent" in BUILTIN[CODEX][0].efforts
+
+    def test_codex_fallback_only_offers_what_the_installed_cli_can_run(self):
+        old = [o.id for o in usable_with_cli(BUILTIN[CODEX], "0.160.0")]
+        assert "gpt-6.3-astra" not in old and "gpt-6.2-sol" not in old and old[0] == "gpt-6.1-terra"
+        assert [o.id for o in usable_with_cli(BUILTIN[CODEX], "codex-cli 0.166.0")][0] == "gpt-6.2-sol"
+        assert usable_with_cli(BUILTIN[CODEX], "0.177.3") == list(BUILTIN[CODEX])
+        assert usable_with_cli(BUILTIN[CODEX], "") == list(BUILTIN[CODEX]), "版本不知道就全给"
 
 
 # ── 校验 ─────────────────────────────────────────────
@@ -196,7 +283,184 @@ class TestCatalog:
         reg = registry(tmp_path, codex_login=FixedLogin("chatgpt"))
         body = await ModelCatalog(reg, codex_list=broken).list_models(CODEX)
         assert body["source"] == "builtin"
-        assert [m["id"] for m in body["models"]] == [o.id for o in BUILTIN[CODEX]]
+        # 配的默认（gpt-6.1-sol）提到第一个，其余按内置表的顺序。
+        assert [m["id"] for m in body["models"]] == ["gpt-6.1-sol"] + [
+            o.id for o in BUILTIN[CODEX] if o.id != "gpt-6.1-sol"]
+
+    async def test_codex_fallback_follows_the_installed_cli(self, tmp_path):
+        """装着的 codex 太老：兜底的列表里不出现它跑不了的新模型。"""
+        async def broken(launch):
+            raise OSError("boom")
+
+        reg = registry(tmp_path, codex_login=FixedLogin("chatgpt"))
+        old = await ModelCatalog(reg, codex_list=broken, codex_version=lambda: "0.160.0").list_models(CODEX)
+        ids = [m["id"] for m in old["models"]]
+        assert old["source"] == "builtin" and ids[0] == "gpt-6.1-sol"
+        assert "gpt-6.3-astra" not in ids and "gpt-6.2-sol" not in ids
+        new = await ModelCatalog(reg, codex_list=broken, codex_version=lambda: "0.177.3").list_models(CODEX)
+        assert {"gpt-6.3-astra", "gpt-6.2-sol"} <= {m["id"] for m in new["models"]}
+
+    async def test_codex_online_list_is_what_the_cli_says_even_when_the_cli_is_old(self, tmp_path):
+        """在线拿到了就用在线的：老 CLI 给的列表里没有新模型，我们不往里添它跑不了的；只在日志里说一次。"""
+        async def fake_list(launch):
+            return CODEX_ROWS
+
+        reg = registry(tmp_path, codex_login=FixedLogin("chatgpt"))
+        catalog = ModelCatalog(reg, codex_list=fake_list, codex_version=lambda: "0.160.0")
+        body = await catalog.list_models(CODEX)
+        assert body["source"] == "online" and [m["id"] for m in body["models"]] == ["gpt-6.1-sol", "gpt-a"]
+        assert len(catalog._warned) == 1 and "gpt-6.3-astra" in next(iter(catalog._warned))
+        catalog.forget(CODEX)
+        await catalog.list_models(CODEX)
+        assert len(catalog._warned) == 1, "同一件事只说一次"
+        quiet = ModelCatalog(reg, codex_list=fake_list, codex_version=lambda: "0.177.3")
+        await quiet.list_models(CODEX)
+        assert not quiet._warned
+
+    async def test_a_failed_refresh_keeps_the_last_online_list_for_a_while(self, tmp_path):
+        state = {"ok": True, "calls": 0}
+
+        async def flaky(launch):
+            state["calls"] += 1
+            if not state["ok"]:
+                raise OSError("offline")
+            return CODEX_ROWS
+
+        clock = Clock()
+        reg = registry(tmp_path, codex_login=FixedLogin("chatgpt"))
+        catalog = ModelCatalog(reg, codex_list=flaky, clock=clock, codex_version=lambda: "")
+        assert (await catalog.list_models(CODEX))["source"] == "online"
+        state["ok"] = False
+        clock.now += CACHE_TTL + 1
+        body = await catalog.list_models(CODEX)
+        assert body["source"] == "online" and "gpt-a" in [m["id"] for m in body["models"]], "先接着用上一次的"
+        assert state["calls"] == 2
+        await catalog.list_models(CODEX)
+        assert state["calls"] == 2, "失败之后一分钟内不再试"
+        clock.now += FAIL_TTL + 1
+        await catalog.list_models(CODEX)
+        assert state["calls"] == 3
+        # 一直拿不到：过了时限就不再拿旧的冒充，退回内置的。
+        clock.now += STALE_MAX
+        body = await catalog.list_models(CODEX)
+        assert body["source"] == "builtin" and "gpt-a" not in [m["id"] for m in body["models"]]
+        # 好了之后回到在线的。
+        state["ok"] = True
+        clock.now += FAIL_TTL + 1
+        assert (await catalog.list_models(CODEX))["source"] == "online"
+
+    async def test_failure_without_a_previous_list_retries_after_a_minute(self, tmp_path):
+        calls = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            calls.append(1)
+            return httpx.Response(500 if len(calls) == 1 else 200, json={"data": [{"id": "kimi-new"}]})
+
+        clock = Clock()
+        catalog = ModelCatalog(registry(tmp_path, {"kimi": SECRET}), http_transport=httpx.MockTransport(handler), clock=clock)
+        assert (await catalog.list_models("kimi"))["source"] == "builtin"
+        clock.now += FAIL_TTL - 1
+        assert (await catalog.list_models("kimi"))["source"] == "builtin" and len(calls) == 1
+        clock.now += 2
+        body = await catalog.list_models("kimi")
+        assert body["source"] == "online" and [m["id"] for m in body["models"]] == ["kimi-k3[1m]", "kimi-new"]
+
+    async def test_openrouter_online_keeps_the_latest_aliases_first(self, tmp_path):
+        def handler(request: httpx.Request) -> httpx.Response:
+            assert "sort=newest" in str(request.url)
+            return httpx.Response(200, json={"data": [{"id": "vendor/brand-new", "name": "Brand New"}]})
+
+        catalog = ModelCatalog(registry(tmp_path, {"openrouter": SECRET}), http_transport=httpx.MockTransport(handler))
+        body = await catalog.list_models("openrouter")
+        assert body["source"] == "online"
+        assert [m["id"] for m in body["models"]] == [o.id for o in BUILTIN["openrouter"]] + ["vendor/brand-new"]
+
+
+class TestClaudeAsksTheCli:
+    """Claude 的列表问装着的命令行（握手回的 models），但不让这一问卡住手机上的列表。"""
+
+    async def test_without_a_cli_source_nothing_is_started(self, tmp_path):
+        catalog = ModelCatalog(registry(tmp_path))
+        body = await catalog.list_models("claude", fresh=True)
+        assert body["source"] == "builtin" and not catalog._refreshing
+
+    async def test_first_answer_is_the_builtin_list_and_the_next_is_the_clis(self, tmp_path):
+        gate = asyncio.Event()
+        calls = []
+
+        async def ask():
+            calls.append(1)
+            await gate.wait()
+            return CLAUDE_ROWS
+
+        catalog = ModelCatalog(registry(tmp_path), claude_list=ask)
+        first = await catalog.list_models("claude")
+        assert first["source"] == "builtin" and first["models"][0]["id"] == "opus", "不等命令行"
+        again = await catalog.list_models("claude")
+        assert again["source"] == "builtin"
+        gate.set()
+        await catalog._refreshing["claude"]
+        assert len(calls) == 1, "同一时间只问一次"
+        body = await catalog.list_models("claude")
+        ids = [m["id"] for m in body["models"]]
+        assert body["source"] == "online" and ids[:4] == ["opus", "sonnet", "haiku", "fable"]
+        assert "sonnet[1m]" in ids and "claude-next-9" in ids and "claude-fable-5-2" in ids and "default" not in ids
+        await catalog.list_models("claude")
+        assert len(calls) == 1, "缓存着"
+
+    async def test_refresh_waits_for_the_cli(self, tmp_path):
+        async def ask():
+            return CLAUDE_ROWS
+
+        catalog = ModelCatalog(registry(tmp_path), task_model="sonnet", claude_list=ask)
+        body = await catalog.list_models("claude", fresh=True)
+        assert body["source"] == "online" and body["default_model"] == "sonnet"
+        assert body["models"][0]["id"] == "sonnet", "配的默认还是第一个"
+
+    async def test_cli_failure_is_the_builtin_list_and_is_retried_later(self, tmp_path):
+        calls = []
+
+        async def ask():
+            calls.append(1)
+            raise OSError("claude 起不来")
+
+        clock = Clock()
+        catalog = ModelCatalog(registry(tmp_path), claude_list=ask, clock=clock)
+        body = await catalog.list_models("claude", fresh=True)
+        assert body["source"] == "builtin" and [m["id"] for m in body["models"]] == [o.id for o in BUILTIN["claude"]]
+        await catalog.list_models("claude", fresh=True)
+        assert len(calls) == 1
+        clock.now += FAIL_TTL + 1
+        await catalog.list_models("claude", fresh=True)
+        assert len(calls) == 2
+
+    async def test_a_cli_that_never_answers_does_not_hang_the_list(self, tmp_path, monkeypatch):
+        from task_server import models as models_module
+
+        async def ask():
+            await asyncio.sleep(60)
+
+        monkeypatch.setattr(models_module, "CLAUDE_LIST_TIMEOUT", 0.05)
+        catalog = ModelCatalog(registry(tmp_path), claude_list=ask)
+        body = await asyncio.wait_for(catalog.list_models("claude", fresh=True), timeout=5)
+        assert body["source"] == "builtin"
+
+    async def test_an_expired_list_is_served_while_the_cli_is_asked_again(self, tmp_path):
+        rows = [list(CLAUDE_ROWS)]
+
+        async def ask():
+            return rows[0]
+
+        clock = Clock()
+        catalog = ModelCatalog(registry(tmp_path), claude_list=ask, clock=clock)
+        await catalog.list_models("claude", fresh=True)
+        rows[0] = [{"value": "claude-newer-10", "displayName": "Newer 10"}]
+        clock.now += CACHE_TTL + 1
+        stale = await catalog.list_models("claude")
+        assert "claude-next-9" in [m["id"] for m in stale["models"]], "过期的先顶着"
+        await catalog._refreshing["claude"]
+        fresh = [m["id"] for m in (await catalog.list_models("claude"))["models"]]
+        assert "claude-newer-10" in fresh and "claude-next-9" not in fresh
 
     async def test_deepseek_online_merges_the_1m_default(self, tmp_path):
         seen = {}
@@ -241,6 +505,30 @@ class TestCatalog:
     async def test_unknown_provider(self, tmp_path):
         with pytest.raises(ProviderError):
             await ModelCatalog(registry(tmp_path)).list_models("nope")
+
+
+@pytest.mark.skipif(os.name != "nt", reason="用 Windows 上 claude-agent-sdk 自带的 claude.exe 真握一次手")
+async def test_the_real_claude_answers_the_handshake_with_its_models():
+    """真的命令行、真的握手（不登录、不发对话请求）：回话里的 ``models`` 是我们解析得了的样子。
+
+    测试机上没有登录。真的 claude 在没登录时握不上手的话，这条记成跳过并写明原因（不算失败）：
+    那种情况下线上也只是退回内置的列表。
+    """
+    import warnings
+
+    from task_server import local_cli
+    from task_server.models import list_claude_models
+
+    exe = local_cli.bundled_claude()
+    assert exe is not None
+    try:
+        rows = await asyncio.wait_for(list_claude_models(str(exe)), timeout=120)
+    except Exception as exc:
+        pytest.skip(f"真的 claude 没握上手：{exc.__class__.__name__}: {str(exc)[:300]}")
+    options = parse_claude(rows)
+    warnings.warn(f"claude 握手回的模型：{[(o.id, o.efforts) for o in options]}", stacklevel=1)
+    assert options, f"回话里没有认得的模型：{rows!r}"[:500]
+    assert {"opus", "sonnet"} & {o.id for o in options}, [o.id for o in options]
 
 
 # ── 会话上的胶囊 ─────────────────────────────────────

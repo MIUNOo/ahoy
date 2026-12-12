@@ -140,6 +140,9 @@ PRESETS: tuple[Preset, ...] = (
         hint="百炼控制台申请（北京地域）",
     ),
     # platform.minimax.cn/docs/token-plan/claude-code（国内站，老域名 api.minimaxi.com 已迁到 .cn）。
+    # 2026-12-12 重查：这页现在各档都配 MiniMax-M4[1m]（并设 CLAUDE_CODE_AUTO_COMPACT_WINDOW=524288），
+    # 不再提 M3.1-Flash。出厂默认**先没换**：手上没有 MiniMax 的 Key，M4 没实测过，而且那个压缩窗口的
+    # 变量我们现在不设。M4 已经在可选的模型里（models.BUILTIN）；换默认是要人拍板的事。
     Preset(
         id="minimax",
         name="MiniMax",
@@ -162,6 +165,9 @@ PRESETS: tuple[Preset, ...] = (
     Preset(id=CUSTOM, name="自定义", hint="任何 Anthropic 兼容的地址"),
     # Codex（2026-11-14）。默认模型对过 codex 0.160.0 app-server 的 model/list（isDefault，
     # 收图）；不同账号能用的不一样，控制台可改。Key 可选：不填就用本机 codex login。
+    # 2026-12-12 重查：官方现在日常推荐 gpt-6.2-sol、最新是 gpt-6.3-astra，但它们分别要 codex
+    # 0.166.0 / 0.177.0 以上；gpt-6.1-sol 0.153.0 起都能用、也还在目录里。默认换成新的会让 CLI 没升级
+    # 的人直接跑不起来，所以**先没换**（新模型装了新 CLI 就会出现在列表里，可以选）。
     Preset(
         id=CODEX,
         name="Codex (GPT)",

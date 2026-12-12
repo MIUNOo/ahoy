@@ -77,7 +77,11 @@ jobs:
       # so its tests run here too; the Windows-only ones skip themselves with a reason.
       - name: Windows launcher tests
         working-directory: windows/launcher
-        run: python -m pytest -q
+        # Verbose and time-limited: this step hung once on the macOS runner without
+        # printing a single test, so name each test and stop early instead of
+        # burning the job's 30 minutes.
+        timeout-minutes: 6
+        run: python -u -m pytest -v -x -p no:cacheprovider
 
   relay:
     name: Relay (Node ${{ matrix.node-version }})

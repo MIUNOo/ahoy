@@ -122,7 +122,7 @@ class TestCatalogue:
         assert localize_models(view, "zh") is view
         session = {"provider_name": "通义千问", "effort": None, "effort_label": "极高"}
         assert localize_session(session, "en") == {"provider_name": "Qwen", "effort": None, "effort_label": "Extra high"}
-        assert localize_session({"effort": "max", "effort_label": "最高"}, "en")["effort_label"] == "Highest"
+        assert localize_session({"effort": "max", "effort_label": "最高"}, "en")["effort_label"] == "Max"
         assert localize_session(session, "zh") is session
 
 
@@ -140,7 +140,7 @@ class TestWindowsWording:
                 said[(key, lang)] = t(key, lang, **fields)
         assert [key for key, text in said.items() if "Mac" in text] == []
         assert t("proj_no_allowed_dirs", "en") == (
-            "No folders are allowed on this computer yet. Add one under Allowed folders in the Ahoy window."
+            "No folders are allowed on this computer yet. Add one under Allowed Folders in the Ahoy window."
         )
         assert t("access_denied", "zh", name="x") == "电脑上拒绝了对 x 的访问"
         # 填进去的值不动：一个叫 Mac 的项目照旧叫 Mac。
@@ -355,7 +355,7 @@ class TestEnglishAtTheApi:
     def test_session_view_names(self, lclient, store, workspace):
         session = store.create_session(str(workspace), provider="glm", effort="max")
         english = lclient.get(f"/sessions/{session.id}", headers=EN).json()
-        assert english["provider_name"] == "Zhipu GLM" and english["effort_label"] == "Highest"
+        assert english["provider_name"] == "Zhipu GLM" and english["effort_label"] == "Max"
         chinese = lclient.get(f"/sessions/{session.id}").json()
         assert chinese["provider_name"] == "智谱 GLM" and chinese["effort_label"] == "最高"
         assert no_cjk([row for row in lclient.get("/sessions", headers=EN).json() if row["id"] == session.id])

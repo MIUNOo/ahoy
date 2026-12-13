@@ -24,15 +24,15 @@ is a test build and is **not code-signed**.
    services start at once; the top of the window says **Starting…**, then
    **Running**.
 3. The window has two tabs, **Sessions** and **Settings**. Until the three
-   things under **Getting started** are done it opens on **Settings**, with
+   things under **Getting Started** are done it opens on **Settings**, with
    that list at the top; afterwards it opens on **Sessions** and the list is
-   gone (**⋯ › Show getting started** brings it back).
+   gone (**⋯ › Show Getting Started** brings it back).
    - **Choose a project folder.** A normal Windows folder dialog opens (it may
      be behind the window). Choose the folder of one project. The agent can
      read and change files only inside the folders listed under **Allowed
      folders**. A drive, your user folder, `AppData`, Windows and Program Files
      are refused, and the window says why; Documents, Desktop and other wide
-     folders are added only after you press **Allow the whole folder**. Ahoy
+     folders are added only after you press **Allow the Whole Folder**. Ahoy
      restarts its services by itself when the list changes.
    - **Install and sign in to Claude Code or Codex.** The **Agent** section
      says what Ahoy found and shows the command to install or sign in. Press
@@ -40,9 +40,9 @@ is a test build and is **not code-signed**.
      Claude Code does not have to be installed separately: Ahoy brings a copy
      and uses it when it finds none of yours (see "Which Claude Code and Codex
      run"). You still have to sign in once.
-   - **Pair your iPhone.** **Show code** shows the pairing code in the window.
+   - **Pair your iPhone.** **Show Code** shows the pairing code in the window.
      With the iPhone on the same Wi-Fi, scan it with the Camera and tap the Ahoy
-     link. The code contains the connection key: do not photograph or share
+     link. The code contains the connection token: do not photograph or share
      it. It is not written to disk. The step is ticked when the phone has
      connected once.
 4. When Windows Firewall asks whether **Python** may accept connections, choose
@@ -64,12 +64,12 @@ The window:
 | Part | What it does |
 | --- | --- |
 | **Sessions** tab | The sessions of the task service: title, folder, state, when it was last active, and the agent and model. See "Sessions" below. |
-| **Settings** tab | Getting started, Allowed folders and Agent. A number on the **Sessions** tab says how many sessions wait for your approval while you are here. |
+| **Settings** tab | Getting Started, Allowed Folders and Agent. A number on the **Sessions** tab says how many sessions wait for your approval while you are here. |
 | Status row | Running, starting, stopped or failed. **Stop** stops the services (the phone cannot connect); **Start** starts them again. When a service cannot start, the window names it, shows the last lines of its log and a **Retry** button; a port that is already in use is named. |
-| Allowed folders | **Add** opens the folder dialog; **Remove** asks once, in the window. |
+| Allowed Folders | **Add** opens the folder dialog; **Remove** asks once, in the window. |
 | Agent | Whether Claude Code and Codex are installed and signed in; **Check Again** looks again. When the installed Codex is too old for the newest models, it says which version is needed and how to update (OpenAI offers a model only to a Codex that is new enough, so an old one does not list it on the phone). |
-| Phone | On both tabs. Whether an iPhone is connected right now, and **Show code**. The name of the phone is not shown: the phone does not send one. |
-| **⋯** | **Start at sign-in** (off unless you switch it on; it starts Ahoy with only the tray icon), **Open log folder**, **Show getting started**, **About Ahoy** (version, build, commit), **Quit Ahoy**. |
+| Phone | On both tabs. Whether an iPhone is connected right now, and **Show Code**. The name of the phone is not shown: the phone does not send one. |
+| **⋯** | **Start at Sign-In** (off unless you switch it on; it starts Ahoy with only the tray icon), **Open Log Folder**, **Show Getting Started**, **About Ahoy** (version, build, commit), **Quit Ahoy**. |
 
 Closing the window with ✕ does **not** stop Ahoy: it keeps running so that the
 phone can reach the computer, and the first time a notice near the clock says
@@ -86,7 +86,7 @@ Sessions are started on the iPhone; the window shows them and lets you answer
 the agent's requests for approval at the computer.
 
 - **The list.** The states are the task service's own, in the words of the
-  iPhone app: **Waiting for your approval**, **Running**, **New report** (a
+  iPhone app: **Needs approval**, **Running**, **New report** (a
   result you have not looked at on the phone), **Failed** (the last task of the
   session ended with an error) and **Idle**. Sessions that wait for your
   approval come first, then the most recently active. Archived sessions are not
@@ -128,7 +128,7 @@ Where things are:
 | What | Where |
 | --- | --- |
 | The program (its own Python, the services, the launcher) | `%LOCALAPPDATA%\Programs\Ahoy` |
-| Your settings (`.env`: the connection key, the folder list) | `%LOCALAPPDATA%\Ahoy\.env` |
+| Your settings (`.env`: the connection token, the folder list) | `%LOCALAPPDATA%\Ahoy\.env` |
 | The services' data (task history, console token) | `%LOCALAPPDATA%\Ahoy\data` |
 | Log files (`launcher.log` is what the launcher did) | `%LOCALAPPDATA%\Ahoy\logs` |
 | What the window remembers (two yes/no facts) and its browser profile | `%LOCALAPPDATA%\Ahoy\ui.json`, `%LOCALAPPDATA%\Ahoy\run\window-profile` |
@@ -137,7 +137,7 @@ Installing a newer version replaces the program and keeps your settings, so the
 phone stays paired. **Uninstall Ahoy** stops Ahoy and removes the program
 folder and the "start at sign-in" entry. It then asks whether to delete `%LOCALAPPDATA%\Ahoy` as well; the
 default is No, and a silent uninstall never deletes it. Delete that folder
-yourself to remove the connection key, the folder list, the task history and
+yourself to remove the connection token, the folder list, the task history and
 the logs.
 
 You can add other options from `.env.example` to `%LOCALAPPDATA%\Ahoy\.env`; the
@@ -220,7 +220,7 @@ web pages or other devices:
   network sends can come in through that door. The phone's own Allow / Deny is
   unchanged and goes through the gateway as before; both answer the same
   waiting request, and whoever is first wins.
-- The connection key and the console token are never in the page, in an
+- The connection token and the console token are never in the page, in an
   address or in a log. The pairing code is sent to the window as a grid of
   squares when you ask for it and is not stored.
 

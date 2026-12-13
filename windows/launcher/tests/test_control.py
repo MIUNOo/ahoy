@@ -177,7 +177,7 @@ def test_adding_means_the_dialog_and_nothing_else():
     assert list(inspect.signature(control.Controller.confirm_pending).parameters) == ["self"]
     for name, member in inspect.getmembers(control.Controller, inspect.isfunction):
         if name.startswith("_") or name in ("remove_folder", "request", "set_autostart", "log", "shutdown",
-                                                "session_detail", "session_decide"):  # ids of sessions, not folders
+                                                "session_detail", "session_decide", "session_stop"):  # ids of sessions, not folders
             continue
         assert list(inspect.signature(member).parameters) == ["self"], name
 

@@ -464,7 +464,7 @@ def show_pairing(ctx: Context, *, host: str | None = None, open_page: bool | Non
         return False
     page = pairpage.write(ctx.paths.pairing_page, link)
     say(f"Pairing code for {link.host}:{link.port}")
-    say(f"  link (key hidden): {pair.redacted(link.url)}")
+    say(f"  link (token hidden): {pair.redacted(link.url)}")
     say(f"  page: {page}")
     should_open = ctx.open_browser if open_page is None else open_page
     if should_open:
@@ -609,7 +609,7 @@ def cmd_run(args: argparse.Namespace, ctx: Context) -> int:
     lock = procs.SingleInstance(ctx.paths.lock)
     if not lock.acquire():
         say("Ahoy is already running (look for the other Ahoy window).")
-        say("To see the pairing code again, open the Ahoy window and press Show code.")
+        say("To see the pairing code again, open the Ahoy window and press Show Code.")
         say("To stop it, choose Quit Ahoy in the Ahoy window, or press Q in its console window.")
         ctx.console.pause()
         return EXIT_ALREADY_RUNNING
@@ -671,7 +671,7 @@ def _run_locked(args: argparse.Namespace, ctx: Context) -> int:
 
     added = envfile.ensure_defaults(ctx.paths.env_file)
     if envfile.KEY_TOKEN in added:
-        say("  First start: created the settings file and a new connection key.")
+        say("  First start: created the settings file and a new connection token.")
     values = ctx.settings()
     task_host = envfile.effective(values, envfile.KEY_TASK_HOST, envfile.LOOPBACK)
     if task_host not in (envfile.LOOPBACK, "localhost", "::1"):

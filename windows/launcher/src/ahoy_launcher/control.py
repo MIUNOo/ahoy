@@ -720,7 +720,7 @@ class Controller:
             self.log("!! Cannot make a pairing code: no private LAN address on this computer.")
             return {"ok": False, "error": "address"}
         code = qr.encode(link.url, level="M")
-        self.log(f"Pairing code shown for {link.host}:{link.port} (key not logged).")
+        self.log(f"Pairing code shown for {link.host}:{link.port} (token not logged).")
         return {
             "ok": True,
             "host": link.host,

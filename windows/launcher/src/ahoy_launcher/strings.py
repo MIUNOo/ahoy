@@ -24,12 +24,12 @@ EN: dict[str, str] = {
     "status_stopping": "Stopping…",
     "status_stopped": "Stopped",
     "status_failed": "Could not start",
-    "sub_running": "Your phone can reach this computer.",
+    "sub_running": "Your iPhone can reach this computer.",
     "sub_starting": "The first start can take a minute.",
     "sub_restarting": "Back in a moment.",
     "sub_restarting_folders": "Restarting so that the new folder list takes effect.",
     "sub_stopping": "Closing connections.",
-    "sub_stopped": "The phone cannot connect until you start Ahoy.",
+    "sub_stopped": "The iPhone cannot connect until you start Ahoy.",
     "sub_failed": "See below for what went wrong.",
     "btn_stop": "Stop",
     "btn_start": "Start",
@@ -48,21 +48,21 @@ EN: dict[str, str] = {
     "fail_port_find": "To see which program it is, run in PowerShell:",
     "fail_error": "Ahoy hit an unexpected problem while starting.",
     "fail_log": "Last lines of {file}",
-    "btn_open_logs": "Open log folder",
+    "btn_open_logs": "Open Log Folder",
     # getting started
-    "gs_title": "Getting started",
+    "gs_title": "Getting Started",
     "gs_folder": "Choose a project folder",
-    "gs_folder_btn": "Choose folder",
+    "gs_folder_btn": "Choose Folder",
     "gs_agent": "Install and sign in to Claude Code or Codex",
     "gs_agent_done": "{agent} signed in",
     "gs_agent_btn": "How",
     "gs_pair": "Pair your iPhone",
     "gs_pair_done": "iPhone paired",
-    "gs_pair_btn": "Show code",
+    "gs_pair_btn": "Show Code",
     "gs_done": "All set. Open Ahoy on the iPhone and give it a task.",
     "gs_hide": "Hide",
     # allowed folders
-    "folders_title": "Allowed folders",
+    "folders_title": "Allowed Folders",
     "folders_hint": "The agent can read and change files only inside these folders.",
     "folders_empty": "No folder yet. The agent cannot work anywhere until you add one.",
     "folders_picking": "Choose a folder in the dialog that just opened. It may be behind this window.",
@@ -92,8 +92,8 @@ EN: dict[str, str] = {
     "wide_title": "This is a wide folder",
     "wide_body": "The agent could read and change everything in it, not just one project. "
                  "The folder of a single project is safer.",
-    "wide_confirm": "Allow the whole folder",
-    "wide_cancel": "Don't add",
+    "wide_confirm": "Allow the Whole Folder",
+    "wide_cancel": "Don't Add",
     "notice_exists": "Already in the list",
     "notice_expired": "That took too long, so nothing was added. Press Add to choose the folder again.",
     "notice_no_dialog": "The folder dialog could not be opened on this computer. "
@@ -117,41 +117,41 @@ EN: dict[str, str] = {
     "agent_update": "To repair it, run in PowerShell, then press Check Again:",
     "agent_outdated": "This version is too old for the newest models: {model} needs {title} {needs} or later. "
                       "To update, run in PowerShell, then press Check Again:",
-    "agents_none": "Neither is ready yet. Ahoy runs and the phone can connect, but tasks fail until "
+    "agents_none": "Neither is ready yet. Ahoy runs and the iPhone can connect, but tasks fail until "
                    "one of them is installed and signed in.",
     "btn_recheck": "Check Again",
     "btn_copy": "Copy",
     "copied": "Copied",
     # phone
-    "phone_label": "Phone:",
-    "phone_connected": "iPhone · connected",
+    "phone_label": "iPhone:",
+    "phone_connected": "connected",
     "phone_idle": "paired · not connected right now",
     "phone_idle_hint": "It connects when Ahoy is open on the iPhone.",
     "phone_never": "not paired yet",
     "phone_stopped": "cannot connect while Ahoy is stopped",
     # pairing code
-    "pair_title": "Pair your iPhone",
+    "pair_title": "Pair Your iPhone",
     "pair_steps": "Open the Camera on the iPhone, point it at the code and tap the Ahoy link.",
     "pair_address": "This computer: {address}",
-    "pair_secret": "This code contains the connection key. Anyone who scans it can send tasks to "
+    "pair_secret": "This code contains the connection token. Anyone who scans it can send tasks to "
                    "this computer. Do not photograph or share it.",
-    "pair_trouble": "Phone cannot connect?",
-    "pair_trouble_wifi": "The phone and this computer must be on the same Wi-Fi (or the same Tailscale network).",
+    "pair_trouble": "iPhone cannot connect?",
+    "pair_trouble_wifi": "The iPhone and this computer must be on the same Wi-Fi (or the same Tailscale network).",
     "pair_trouble_firewall": 'If Windows Firewall asked about "Python", choose Allow for private networks. '
                              "If it never asked, run this in PowerShell as administrator:",
-    "pair_trouble_public": "Windows treats the current network as Public, so the phone cannot reach this "
+    "pair_trouble_public": "Windows treats the current network as Public, so the iPhone cannot reach this "
                            "computer. If this is your home or office Wi-Fi, set it to Private in "
                            "Settings › Network & internet.",
-    "pair_error_stopped": "Start Ahoy first. The phone can only connect while Ahoy runs.",
+    "pair_error_stopped": "Start Ahoy first. The iPhone can only connect while Ahoy runs.",
     "pair_error_address": "Ahoy could not find this computer's address on a local network. Connect to the "
-                          "same Wi-Fi as the phone and try again.",
+                          "same Wi-Fi as the iPhone and try again.",
     "pair_error_settings": "Ahoy could not make a pairing code from the current settings. "
                            "See launcher.log in the log folder.",
     "btn_done": "Done",
     # menu
-    "menu_autostart": "Start at sign-in",
-    "menu_logs": "Open log folder",
-    "menu_getting_started": "Show getting started",
+    "menu_autostart": "Start at Sign-In",
+    "menu_logs": "Open Log Folder",
+    "menu_getting_started": "Show Getting Started",
     "menu_about": "About Ahoy",
     "menu_quit": "Quit Ahoy",
     "btn_close": "Close",
@@ -165,7 +165,7 @@ EN: dict[str, str] = {
     "tab_sessions": "Sessions",
     "tab_settings": "Settings",
     "tab_badge": "{count} waiting for your approval",
-    "state_waiting": "Waiting for your approval",
+    "state_waiting": "Needs approval",
     "state_running": "Running",
     "state_unread": "New report",
     "state_failed": "Failed",
@@ -199,22 +199,22 @@ EN: dict[str, str] = {
     "line_more": "Show more",
     "line_less": "Show less",
     # stopping a session
-    "btn_stop_session": "Stop session",
+    "btn_stop_session": "Stop Session",
     "stop_confirm": "Stop this session? The agent stops what it is doing and drops what is queued. "
                     "Files it has already changed stay as they are.",
-    "stop_yes": "Stop session",
-    "stop_no": "Keep it running",
+    "stop_yes": "Stop Session",
+    "stop_no": "Keep It Running",
     "stop_sending": "Stopping…",
     "stop_done_title": "Stopping",
-    "stop_done_body": "The agent stops at its current step. The phone shows the session as stopped too.",
+    "stop_done_body": "The agent stops at its current step. The iPhone shows the session as stopped too.",
     "stop_stale_title": "Nothing to stop",
-    "stop_stale_body": "This session had already finished, or it was stopped on the phone.",
+    "stop_stale_body": "This session had already finished, or it was stopped on the iPhone.",
     "stop_failed_title": "The session was not stopped",
     "stop_failed_body": "Ahoy could not pass the request to its task service. Try again, or stop the session "
                         "on the iPhone.",
     # a request that waits for an answer
     "req_title": "Authorization needed: {tool}",
-    "req_title_plan": "The agent proposes a plan",
+    "req_title_plan": "The Agent Proposes a Plan",
     "req_title_choice": "The agent needs you to pick one",
     "req_folder": "In folder",
     "req_lines": "{n} lines. Scroll to read all of it.",
@@ -227,7 +227,7 @@ EN: dict[str, str] = {
                     "Read and answer it on the iPhone, or deny it here.",
     "req_sending": "Sending…",
     "req_stale_title": "Already answered",
-    "req_stale_body": "That request is no longer waiting: it was answered on the phone, it timed out, or a newer "
+    "req_stale_body": "That request is no longer waiting: it was answered on the iPhone, it timed out, or a newer "
                       "request replaced it. Nothing was approved from this computer.",
     "req_failed_title": "Your answer was not delivered",
     "req_failed_body": "Ahoy could not pass your answer to its task service, so nothing was approved. "
@@ -245,7 +245,7 @@ EN: dict[str, str] = {
     "tray_stopped": "Ahoy is stopped",
     "tray_failed": "Ahoy could not start",
     "close_notice_title": "Ahoy is still running",
-    "close_notice_body": "Your phone can still reach this computer. To open the window again or to quit, "
+    "close_notice_body": "Your iPhone can still reach this computer. To open the window again or to quit, "
                          "click the Ahoy icon near the clock (it may be behind the ^ arrow).",
     "dialog_title": "Choose a project folder for Ahoy",
     "console_running": 'Ahoy is already running in a console window ("Ahoy (console)"). '

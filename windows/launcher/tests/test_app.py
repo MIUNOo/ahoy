@@ -160,7 +160,7 @@ def test_first_run_with_a_person_refusal_then_choice_then_quit(paths, project, f
                    network_category=lambda: "Public")
     assert app.cmd_run(run_args(no_ui=False), ctx) == app.EXIT_OK
     text = console.text
-    assert "First start: created the settings file and a new connection key." in text
+    assert "First start: created the settings file and a new connection token." in text
     token = envfile.read(paths.env_file)["WS_AUTH_TOKEN"]
     assert len(token) >= 32 and token not in text
     assert folders.REASONS["path_is_home_or_above"] in text

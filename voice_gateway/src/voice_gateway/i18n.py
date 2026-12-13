@@ -128,14 +128,14 @@ MESSAGES: dict[str, dict[str, str]] = {
     "repeat_denied": {"zh": "那条请求已经拒绝了。", "en": "That request was already denied."},
     "repeat_chosen": {"zh": "那个问题已经选好了。", "en": "That question was already answered."},
     "repeat_auto": {"zh": "那条请求已经自动批准了。", "en": "That request was already auto-approved."},
-    "repeat_cancelled": {"zh": "那件事已经取消了。", "en": "That task was already cancelled."},
+    "repeat_cancelled": {"zh": "那件事已经取消了。", "en": "That task was already canceled."},
     "repeat_handled": {"zh": "那条请求已经处理了。", "en": "That request was already handled."},
     "help_plan_short": {"zh": "按 1 批准执行，按 2 否决。", "en": "Press 1 to approve and run it, or 2 to deny it."},
     "help_choice_short": {"zh": "按 0 重听选项。", "en": "Press 0 to hear the options again."},
     # ── session.py ─────────────────────────────────────
     "uplink_silent": {
         "zh": "手机送来的全是静音：系统电话刚切换，麦克风在恢复，稍等两秒再说；一直这样就挂断重拨。",
-        "en": "I'm only getting silence from the phone. The microphone is still recovering after a phone call. "
+        "en": "I'm only getting silence from the iPhone. The microphone is still recovering after a phone call. "
         "Wait two seconds and speak again. If it keeps happening, hang up and call again.",
     },
     "echo_dropped": {
@@ -146,11 +146,11 @@ MESSAGES: dict[str, dict[str, str]] = {
     "internal_error": {"zh": "抱歉，我这边出了点问题。", "en": "Sorry, something went wrong on my end."},
     "no_mic_audio": {
         "zh": "通话里没收到手机的声音（麦克风一帧都没送上来）。挂断重拨试试。",
-        "en": "I'm not getting any sound from the phone's microphone. Hang up and call again.",
+        "en": "I'm not getting any sound from the iPhone's microphone. Hang up and call again.",
     },
     "no_ptt_audio": {
         "zh": "这一句没收到手机的声音（麦克风一帧都没送上来），没去识别。再按一次试试，不行就重开 App。",
-        "en": "I didn't get any sound from the phone's microphone that time, so there was nothing to transcribe. "
+        "en": "I didn't get any sound from the iPhone's microphone that time, so there was nothing to transcribe. "
         "Try again. If it keeps happening, restart the app.",
     },
     # ── ws_server.py：横幅、会话操作、图片 ──────────────────
@@ -299,7 +299,7 @@ MESSAGES: dict[str, dict[str, str]] = {
     },
     "handshake_bad_token": {
         "zh": "token 不匹配",
-        "en": "The connection key doesn't match this Mac. Scan the pairing code again.",
+        "en": "The connection token doesn't match this Mac. Scan the pairing code again.",
     },
     "session_crashed": {
         "zh": "会话异常：{error}",
@@ -415,13 +415,13 @@ def localize(text: str, lang: object = DEFAULT_LANG) -> str:
 # 这两张表和 ``task_server.i18n`` 的 EFFORT_EN / NAMES_EN 是同一份（两边各有一个测试对着查）。
 EFFORT_EN: dict[str, str] = {
     "none": "No thinking",
-    "minimal": "Lowest",
+    "minimal": "Minimal",
     "low": "Low",
     "medium": "Medium",
     "high": "High",
     "xhigh": "Extra high",
-    "max": "Highest",
-    "ultra": "Max",
+    "max": "Max",
+    "ultra": "Ultra",
     "persistent": "Persistent",
 }
 EFFORT_ZH: dict[str, str] = {

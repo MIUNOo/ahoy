@@ -364,15 +364,15 @@ MESSAGES: dict[str, dict[str, str]] = {
     # Windows 上没有「Mac 控制台」，电脑上批不了文件夹申请，登录靠在 PowerShell 里敲命令。
     "proj_not_allowed_windows": {
         "zh": "{name} 不在允许的文件夹里。到电脑上的 Ahoy 窗口，在「允许的文件夹」里添加它。",
-        "en": "{name} isn't in the allowed folders. Add it under Allowed folders in the Ahoy window on the computer.",
+        "en": "{name} isn't in the allowed folders. Add it under Allowed Folders in the Ahoy window on the computer.",
     },
     "proj_no_allowed_dirs_windows": {
         "zh": "这台电脑上还没有任何允许的文件夹。请在 Ahoy 窗口的「允许的文件夹」里添加一个。",
-        "en": "No folders are allowed on this computer yet. Add one under Allowed folders in the Ahoy window.",
+        "en": "No folders are allowed on this computer yet. Add one under Allowed Folders in the Ahoy window.",
     },
     "access_pending_windows": {
         "zh": "申请已经记下了，但 Windows 上还不能在电脑上批准：请到 Ahoy 窗口的「允许的文件夹」里添加这个文件夹。",
-        "en": "The request was recorded, but it can't be approved on Windows yet. Add the folder under Allowed folders in the Ahoy window.",
+        "en": "The request was recorded, but it can't be approved on Windows yet. Add the folder under Allowed Folders in the Ahoy window.",
     },
     # ── 任务出错的原因（runner / codex_runner / store，会进播报稿）────────
     "claude_error": {"zh": "claude 返回错误", "en": "Claude Code reported an error."},
@@ -456,7 +456,6 @@ _WINDOWS_WORDS: dict[str, tuple[tuple[_re.Pattern[str], str], ...]] = {
     LANG_EN: (
         (_re.compile(r"\bthe Mac console\b"), "the Ahoy window"),
         (_re.compile(r"\bMac console\b"), "Ahoy window"),
-        (_re.compile(r"\bAllowed Folders\b"), "Allowed folders"),
         (_re.compile(r"\bSystem Settings › Privacy & Security › Files and Folders\b"), "Windows settings"),
         (_re.compile(r"\bMac\b"), "computer"),
     ),
@@ -501,15 +500,15 @@ def t(key: str, lang: object = DEFAULT_LANG, **fmt: object) -> str:
 # 由网关按每条连接的语言换（``voice_gateway.i18n.localize_session``，两边的表是同一份）。
 
 EFFORT_EN: dict[str, str] = {
-    # 和 iPhone App 的英文一致（Localizable.xcstrings 里「不思考」「最低」……那几条）。
+    # 和 iPhone App 那一侧定下的叫法一致：No thinking / Minimal / Low / Medium / High / Extra high / Max / Ultra / Persistent。
     "none": "No thinking",
-    "minimal": "Lowest",
+    "minimal": "Minimal",
     "low": "Low",
     "medium": "Medium",
     "high": "High",
     "xhigh": "Extra high",
-    "max": "Highest",
-    "ultra": "Max",
+    "max": "Max",
+    "ultra": "Ultra",
     "persistent": "Persistent",
 }
 EFFORT_ZH: dict[str, str] = {
@@ -665,12 +664,12 @@ _SENTENCES_EN: dict[str, str] = {
     # local_cli
     "登录要用的本机端口被占着（可能另一个登录还开着）：关掉它再点一次「连接」":
         "The port that sign-in needs is in use, perhaps by another sign-in that is still open. Close it, then click Connect again.",
-    "登录被取消了": "Sign-in was cancelled.",
+    "登录被取消了": "Sign-in was canceled.",
     "登录超时了，再点一次「连接」": "Sign-in timed out. Click Connect again.",
     "连不上登录服务器，检查一下网络": "Can't reach the sign-in server. Check the network connection.",
     "登录没成功": "Sign-in didn't succeed.",
     "浏览器里登录中…": "Signing in in the browser…",
-    "已取消": "Cancelled",
+    "已取消": "Canceled",
     "已连接": "Connected",
     "登录窗口结束了，但还是没登上：再点一次「连接」": "The sign-in window closed, but you aren't signed in. Click Connect again.",
     # policy.resolve_workdir

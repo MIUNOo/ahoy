@@ -3395,7 +3395,7 @@ def _insecure_bind_reason(host: str, token: str) -> str | None:
     # 英文在前（2026-12-12）：这段会出现在 Windows 窗口的「启动失败」卡片里。
     return (
         f"The gateway will not start: it would listen on {host or 'every network adapter'} "
-        "without a connection key (WS_AUTH_TOKEN is empty).\n"
+        "without a connection token (WS_AUTH_TOKEN is empty).\n"
         "Anyone on the same network could then send tasks to the coding agent on this computer.\n"
         "Set WS_AUTH_TOKEN in .env (the Ahoy app on the computer creates one for you), "
         "or set WS_HOST=127.0.0.1 to use it from this computer only.\n"
@@ -3545,7 +3545,7 @@ def main() -> None:
         # 免得只盯着 log 的人不知道发生了什么。
         print(reason, file=sys.stderr, flush=True)
         log.error(
-            "The gateway will not start: no connection key (WS_AUTH_TOKEN) is set "
+            "The gateway will not start: no connection token (WS_AUTH_TOKEN) is set "
             "/ WS 网关拒绝启动：对外监听但未设 WS_AUTH_TOKEN",
             host=args.host,
         )

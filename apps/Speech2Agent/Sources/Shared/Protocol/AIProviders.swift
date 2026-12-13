@@ -346,14 +346,49 @@ enum ProviderKeychain {
 // 列表从网关的 `models` 帧来（task-server 能在线拿就在线拿，拿不到用内置的）；列表最后永远
 // 有一项「自定义…」自己敲模型名。没有强度这回事的模型（`efforts` 空）不显示「强度」那一栏。
 
-/// 强度的中文名。服务端每一档都带了 `label`，这张表只在老服务端 / 没带时兜底。
+/// 强度的名字。服务端每一档都带了 `label`，但那是**中文**（`task_server/models.py` 的 `EFFORT_LABELS`，
+/// 不跟连接的语言走）。认识的档位一律用这张表（按界面语言查；中文和服务端给的一字不差），
+/// 不认识的才用服务端给的（2026-12-12：英文界面上不再冒出「极高」）。
 enum EffortNames {
     static let table: [String: String] = [
         "none": String(localized: "不思考"), "minimal": String(localized: "最低"), "low": String(localized: "低"), "medium": String(localized: "中"),
         "high": String(localized: "高"), "xhigh": String(localized: "极高"), "max": String(localized: "最高"), "ultra": String(localized: "超高"),
+        "persistent": String(localized: "持续"),
     ]
 
     static func label(_ id: String) -> String { table[id] ?? id }
+
+    /// 服务端用的中文名（不查表的原文），用来把 `effort_label` 认回档位。
+    private static let serverNames: [String: String] = [
+        "不思考": "none", "最低": "minimal", "低": "low", "中": "medium", "高": "high", "极高": "xhigh", "最高": "max", "超高": "ultra",
+        "持续": "persistent",
+    ]
+
+    /// 会话上的 `effort_label`（服务端给的中文）→ 界面语言。`effort` 有就按档位查；没有（用的是默认档，
+    /// 服务端只给了名字）就把名字认回档位；都认不出来原样显示。
+    static func display(label: String, effort: String?) -> String {
+        if let effort, let known = table[effort] { return known }
+        if let id = serverNames[label], let known = table[id] { return known }
+        return label
+    }
+}
+
+/// 服务端原样给过来、又要上界面的名字（模型名）。task-server 的内置列表是中文写的
+/// （「Opus（最新）」「Kimi K3（1M 上下文）」），不跟连接的语言走。英文界面上把认识的几个词换掉、
+/// 全角括号换成半角；换完还带汉字就退回模型 id（至少是拉丁字母）。中文界面原样。
+enum ServerText {
+    private static let words: [(String, String)] = [
+        ("最新", "latest"), ("上下文", "context"), ("经 ", "via "), ("经", "via "), ("推荐", "recommended"), ("默认", "default"),
+    ]
+
+    static func modelName(_ name: String, id: String, language: AppLanguage = .ui) -> String {
+        guard language == .en, LocalSpeechVoice.containsHan(name) || name.contains("（") else { return name }
+        var text = name
+        for (zh, en) in words { text = text.replacingOccurrences(of: zh, with: en) }
+        text = text.replacingOccurrences(of: "（", with: " (").replacingOccurrences(of: "）", with: ")")
+            .replacingOccurrences(of: "，", with: ", ").replacingOccurrences(of: "  ", with: " ")
+        return LocalSpeechVoice.containsHan(text) ? id : text
+    }
 }
 
 struct EffortChoice: Equatable, Identifiable, Sendable {
@@ -362,7 +397,7 @@ struct EffortChoice: Equatable, Identifiable, Sendable {
 
     init(id: String, label: String? = nil) {
         self.id = id
-        self.label = label.flatMap { $0.isEmpty ? nil : $0 } ?? EffortNames.label(id)
+        self.label = EffortNames.table[id] ?? label.flatMap { $0.isEmpty ? nil : $0 } ?? id
     }
 }
 
@@ -377,7 +412,7 @@ struct ModelChoice: Equatable, Identifiable, Sendable {
 
     init(id: String, name: String? = nil, efforts: [EffortChoice] = [], defaultEffort: String? = nil) {
         self.id = id
-        self.name = name.flatMap { $0.isEmpty ? nil : $0 } ?? id
+        self.name = name.flatMap { $0.isEmpty ? nil : ServerText.modelName($0, id: id) } ?? id
         self.efforts = efforts
         self.defaultEffort = defaultEffort.flatMap { id in efforts.contains { $0.id == id } ? id : nil }
     }

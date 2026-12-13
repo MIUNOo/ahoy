@@ -45,11 +45,15 @@ struct AgentSessionInfo: Identifiable, Equatable, Sendable {
         unreadReports = json["unread_reports"]?.intValue ?? 0
         provider = json["provider"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 }
         providerName = json["provider_name"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 } ?? provider
-        model = json["model"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 }
-        modelLabel = json["model_label"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 } ?? model ?? ""
+        let modelID = json["model"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 }
+        model = modelID
+        // 服务端给的名字是中文写的（「Opus（最新）」「高」），英文界面上换成读得懂的（`ServerText` / `EffortNames`）。
+        modelLabel = json["model_label"]?.stringValue.flatMap { $0.isEmpty ? nil : ServerText.modelName($0, id: modelID ?? $0) } ?? modelID ?? ""
         modelCustom = json["model_custom"]?.boolValue ?? false
-        effort = json["effort"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 }
-        effortLabel = json["effort_label"]?.stringValue ?? effort.map(EffortNames.label) ?? ""
+        let effortID = json["effort"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 }
+        effort = effortID
+        effortLabel = json["effort_label"]?.stringValue.map { EffortNames.display(label: $0, effort: effortID) }
+            ?? effortID.map(EffortNames.label) ?? ""
         effortSupported = json["effort_supported"]?.boolValue ?? false
     }
 

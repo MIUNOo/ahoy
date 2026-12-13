@@ -244,6 +244,10 @@ final class ProviderConsole: ObservableObject {
         var request = URLRequest(url: url)
         request.httpMethod = method
         request.timeoutInterval = timeout
+        // 语言（2026-12-12）：和「允许的文件夹」那边（`ConsoleAPI`）一样带上，服务端回的话才有机会说英文。
+        if let lang = ConsoleLanguageHeader.value(for: .ui) {
+            request.setValue(lang, forHTTPHeaderField: ConsoleLanguageHeader.name)
+        }
         if let body {
             request.setValue("application/json", forHTTPHeaderField: "content-type")
             request.httpBody = try? JSONEncoder().encode(body)

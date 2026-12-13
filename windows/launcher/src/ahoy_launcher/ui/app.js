@@ -594,15 +594,19 @@
     const row = detail && detail.session;
     // A session that runs or waits can be stopped from here; the question is asked in the page.
     const active = !!row && !detail.error && (row.state === "running" || row.state === "waiting");
+    const gone = detail && (detail.error === "unknown" || detail.error === "stopped" || detail.error);
+    // The question and its outcome sit in the head, which stays in view however far the conversation is scrolled.
     const head = h("div", { class: "detail-head" },
-      button("back", "‹ " + t("btn_back"), closeSession),
-      h("div", { class: "detail-title" },
-        h("div", { class: "detail-name" }, row ? (row.title || t("session_untitled")) : ""),
-        row ? h("div", { class: "detail-sub" },
-          h("span", { class: "state " + row.state }, t("state_" + row.state)),
-          h("span", { class: "path" }, row.folder), row.agent ? h("span", {}, row.agent) : null) : null),
-      active && !ui.stopping && ui.stopped !== "done"
-        ? button("stop-session", t("btn_stop_session"), () => { ui.stopping = true; ui.stopped = null; render(); }) : null);
+      h("div", { class: "detail-row" },
+        button("back", "‹ " + t("btn_back"), closeSession),
+        h("div", { class: "detail-title" },
+          h("div", { class: "detail-name" }, row ? (row.title || t("session_untitled")) : ""),
+          row ? h("div", { class: "detail-sub" },
+            h("span", { class: "state " + row.state }, t("state_" + row.state)),
+            h("span", { class: "path" }, row.folder), row.agent ? h("span", {}, row.agent) : null) : null),
+        active && !ui.stopping && ui.stopped !== "done"
+          ? button("stop-session", t("btn_stop_session"), () => { ui.stopping = true; ui.stopped = null; render(); }) : null),
+      gone ? null : stopNotice(active));
     if (!detail || (!row && !detail.error)) return [head, h("p", { class: "muted pad" }, t("sessions_loading"))];
     const problem = detail.error === "unknown" ? "detail_gone" : detail.error === "stopped" ? "detail_stopped"
       : detail.error ? "sessions_unreachable" : null;
@@ -611,7 +615,6 @@
     const shown = detail.lines.filter((item) => !(item.use && diffed.has(item.use)
       && (item.kind === "tool" || (item.kind === "result" && !item.error))));
     return [head,
-      problem ? null : stopNotice(active),
       problem ? h("div", { class: "bar", role: "status" }, t(problem)) : null,
       h("div", { class: "transcript" },
         detail.earlier ? h("div", { class: "line turn" }, t("detail_earlier")) : null,

@@ -574,13 +574,13 @@ class TestProviders:
 
     async def test_probe_checks_account_and_model(self, fake_codex):
         binary, script, _ = fake_codex
-        script({"models": [{"id": "gpt-6.1-sol", "model": "gpt-6.1-sol", "isDefault": True}]})
+        script({"models": [{"id": "gpt-6.2-sol", "model": "gpt-6.2-sol", "isDefault": True}]})
         reg = ProviderRegistry(None, MemoryKeys(), codex_login=FixedLogin("chatgpt"))
         ok, text = await codex_runner.probe_codex(reg.launch(CODEX), codex_bin=binary)
         assert ok and "ChatGPT" in text
         reg.update(CODEX, model="gpt-nope")
         ok, text = await codex_runner.probe_codex(reg.launch(CODEX), codex_bin=binary)
-        assert not ok and "gpt-6.1-sol" in text
+        assert not ok and "gpt-6.2-sol" in text
 
 
 # ── 执行器分流 ──────────────────────────────────────────

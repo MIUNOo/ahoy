@@ -166,13 +166,13 @@ PRESETS: tuple[Preset, ...] = (
     Preset(id=CUSTOM, name="自定义", hint="任何 Anthropic 兼容的地址"),
     # Codex（2026-11-14）。默认模型对过 codex 0.160.0 app-server 的 model/list（isDefault，
     # 收图）；不同账号能用的不一样，控制台可改。Key 可选：不填就用本机 codex login。
-    # 2026-12-12 重查：官方现在日常推荐 gpt-6.2-sol、最新是 gpt-6.3-astra，但它们分别要 codex
-    # 0.166.0 / 0.177.0 以上；gpt-6.1-sol 0.153.0 起都能用、也还在目录里。默认换成新的会让 CLI 没升级
-    # 的人直接跑不起来，所以**先没换**（新模型装了新 CLI 就会出现在列表里，可以选）。
+    # 2026-12-13：默认换成官方日常推荐的 gpt-6.2-sol（要 codex 0.166.0 以上）。装着的 CLI 太老跑不了它的，
+    # 默认按内置表的版本要求退到它跑得了的最新那个同档模型（0.160.0 → gpt-6.1-sol），见
+    # ``ProviderRegistry.default_model_of`` / ``models.codex_default_for``。用户存过的模型不动。
     Preset(
         id=CODEX,
         name="Codex (GPT)",
-        model="gpt-6.1-sol",
+        model="gpt-6.2-sol",
         vision=True,
         kind=KIND_CODEX,
         hint="platform.openai.com 申请（可选；不填就用本机 codex login 的 ChatGPT 账号）",
@@ -519,6 +519,8 @@ class ProviderRegistry:
         # 2026-11-15：Claude / Codex 本机命令行在哪、登没登、「连接」（local_cli.LocalAgents）。
         # 不给 = 控制台那两行不带 local（测试、老的接线）。
         self.local = local
+        # 装着的 codex 是哪一版（测试换成假的）。None = 去问本机命令行（没接 local 就当不知道）。
+        self.codex_version: Callable[[], str] | None = None
         self._keys = keys or system_key_store()
         # 不给 = 当 Codex 没登录（测试、老的接线）。线上 __main__ 给一个真的。
         self._codex_login = codex_login
@@ -562,7 +564,29 @@ class ProviderRegistry:
         p = _PRESETS.get(pid)
         if p is None or pid == CLAUDE:
             return ""
-        return self._overrides.get(pid, {}).get("model") or p.model
+        return self._overrides.get(pid, {}).get("model") or self.default_model_of(pid)
+
+    def _codex_cli_version(self) -> str:
+        if self.codex_version is not None:
+            return self.codex_version()
+        if self.local is None:
+            return ""  # 没接本机命令行（测试、老接线）：不去找、不起进程，当不知道
+        try:
+            from .local_cli import LOCATOR
+
+            found = LOCATOR.find("codex", self.codex_bin)  # 有缓存：每次推会话事件都会问到这里
+        except Exception:
+            return ""
+        return found.version if found else ""
+
+    def default_model_of(self, provider_id: str) -> str:
+        """这家**没存过模型**时用哪个。Codex：出厂默认要是装着的 CLI 跑不了，退到它跑得了的那个。"""
+        p = _PRESETS[provider_id]
+        if p.kind != KIND_CODEX:
+            return p.model
+        from .models import codex_default_for  # 晚导入：models 要用这个模块
+
+        return codex_default_for(self._codex_cli_version(), p.model)
 
     def get(self, provider_id: str | None) -> Provider:
         pid = provider_id or CLAUDE
@@ -571,8 +595,9 @@ class ProviderRegistry:
             raise ProviderError(f"没有叫 {pid} 的 AI 接口")
         o = self._overrides.get(pid, {})
         base_url = o.get("base_url") or p.base_url
-        model = o.get("model") or p.model
-        small = p.small_model if model == p.model else ""
+        default_model = self.default_model_of(pid)
+        model = o.get("model") or default_model
+        small = p.small_model if model == default_model else ""
         login = ""
         if pid == CLAUDE:
             configured = True
@@ -594,7 +619,7 @@ class ProviderRegistry:
             small_model=small or model,
             vision=self.vision_of(pid),
             configured=configured,
-            preset_model=p.model,
+            preset_model=default_model,
             hint=p.hint,
             login=login,
         )

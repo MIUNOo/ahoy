@@ -268,8 +268,8 @@ class TestCatalog:
         catalog = ModelCatalog(reg, codex_list=fake_list, clock=clock)
         body = await catalog.list_models(CODEX)
         assert body["source"] == "online"
-        # 配的默认（gpt-6.1-sol）不在线上列表里：补进去，放第一个
-        assert [m["id"] for m in body["models"]] == ["gpt-6.1-sol", "gpt-a"]
+        # 配的默认（gpt-6.2-sol）不在线上列表里：补进去，放第一个
+        assert [m["id"] for m in body["models"]] == ["gpt-6.2-sol", "gpt-a"]
         await catalog.list_models(CODEX)
         assert len(calls) == 1
         clock.now += 601
@@ -283,9 +283,9 @@ class TestCatalog:
         reg = registry(tmp_path, codex_login=FixedLogin("chatgpt"))
         body = await ModelCatalog(reg, codex_list=broken).list_models(CODEX)
         assert body["source"] == "builtin"
-        # 配的默认（gpt-6.1-sol）提到第一个，其余按内置表的顺序。
-        assert [m["id"] for m in body["models"]] == ["gpt-6.1-sol"] + [
-            o.id for o in BUILTIN[CODEX] if o.id != "gpt-6.1-sol"]
+        # 配的默认（gpt-6.2-sol）提到第一个，其余按内置表的顺序。
+        assert [m["id"] for m in body["models"]] == ["gpt-6.2-sol"] + [
+            o.id for o in BUILTIN[CODEX] if o.id != "gpt-6.2-sol"]
 
     async def test_codex_fallback_follows_the_installed_cli(self, tmp_path):
         """装着的 codex 太老：兜底的列表里不出现它跑不了的新模型。"""
@@ -297,8 +297,11 @@ class TestCatalog:
         ids = [m["id"] for m in old["models"]]
         assert old["source"] == "builtin" and ids[0] == "gpt-6.1-sol"
         assert "gpt-6.3-astra" not in ids and "gpt-6.2-sol" not in ids
+        # 默认模型也跟着退：老 CLI 跑不了 gpt-6.2-sol，默认是它跑得了的那个。
+        assert old["default_model"] == "gpt-6.1-sol"
         new = await ModelCatalog(reg, codex_list=broken, codex_version=lambda: "0.177.3").list_models(CODEX)
         assert {"gpt-6.3-astra", "gpt-6.2-sol"} <= {m["id"] for m in new["models"]}
+        assert new["default_model"] == "gpt-6.2-sol" and new["models"][0]["id"] == "gpt-6.2-sol"
 
     async def test_codex_online_list_is_what_the_cli_says_even_when_the_cli_is_old(self, tmp_path):
         """在线拿到了就用在线的：老 CLI 给的列表里没有新模型，我们不往里添它跑不了的；只在日志里说一次。"""

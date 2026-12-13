@@ -499,3 +499,79 @@ class TestApi:
 
     def test_health_advertises_providers(self, pclient):
         assert "providers" in pclient.get("/health").json()["capabilities"]
+
+
+# ── Codex 的默认模型（2026-12-13）：gpt-6.2-sol；装着的 CLI 太老就退到它跑得了的 ──────────
+
+
+class TestCodexDefaultModel:
+    def _registry(self, tmp_path, version: str | None):
+        from test_codex_runner import FixedLogin
+
+        reg = ProviderRegistry(tmp_path / "providers.json", MemoryKeys(), codex_login=FixedLogin("chatgpt"))
+        if version is not None:
+            reg.codex_version = lambda: version
+        return reg
+
+    def test_an_up_to_date_cli_gets_the_new_default(self, tmp_path):
+        from task_server.providers import CODEX
+
+        for version in ("0.166.0", "0.177.3", "codex-cli 0.180.1"):
+            reg = self._registry(tmp_path, version)
+            assert reg.model_of(CODEX) == "gpt-6.2-sol"
+            assert reg.get(CODEX).model == "gpt-6.2-sol" and reg.launch(CODEX).model == "gpt-6.2-sol"
+            assert reg.get(CODEX).view()["preset_model"] == "gpt-6.2-sol"
+
+    def test_an_unknown_version_keeps_the_factory_default(self, tmp_path):
+        from task_server.providers import CODEX
+
+        assert self._registry(tmp_path, None).model_of(CODEX) == "gpt-6.2-sol"
+        assert self._registry(tmp_path, "").model_of(CODEX) == "gpt-6.2-sol"
+
+    @pytest.mark.parametrize("version,expected", [
+        ("0.165.9", "gpt-6.1-sol"),     # 差一点不够 0.166.0：同一档里它跑得了的最新那个
+        ("0.160.0", "gpt-6.1-sol"),
+        ("0.153.0", "gpt-6.1-sol"),
+        ("0.150.0", "gpt-5.6-luna"),    # 老到 -sol 一个都跑不了：表里第一个它跑得了的
+    ])
+    def test_a_cli_that_is_too_old_falls_back_to_what_it_can_run(self, tmp_path, version, expected):
+        from task_server.models import BUILTIN, usable_with_cli
+        from task_server.providers import CODEX
+
+        reg = self._registry(tmp_path, version)
+        assert reg.model_of(CODEX) == expected
+        assert reg.launch(CODEX).model == expected and reg.get(CODEX).view()["preset_model"] == expected
+        assert expected in {o.id for o in usable_with_cli(BUILTIN[CODEX], version)}
+
+    def test_a_saved_model_is_never_changed(self, tmp_path):
+        """用户存过的模型不动：不管是老默认、新模型，还是装着的 CLI 跑不了的。"""
+        from task_server.providers import CODEX
+
+        for saved in ("gpt-6.1-sol", "gpt-6-luna", "gpt-6.3-astra", "my-own-model"):
+            for version in ("0.150.0", "0.160.0", "0.177.3", None):
+                reg = self._registry(tmp_path, version)
+                reg.update(CODEX, model=saved)
+                again = self._registry(tmp_path, version)        # 重启之后从 providers.json 读回来
+                assert again.model_of(CODEX) == saved and again.launch(CODEX).model == saved, (saved, version)
+                reg.update(CODEX, model="")                      # 清掉：回到默认
+
+    def test_a_file_saved_before_the_change_keeps_its_model(self, tmp_path):
+        """升级前的 providers.json 里存着 gpt-6.1-sol 的（当时它不是默认、是用户选的）：照旧用它。"""
+        import json
+
+        from task_server.providers import CODEX
+
+        (tmp_path / "providers.json").write_text(
+            json.dumps({"default": "codex", "providers": {"codex": {"model": "gpt-6.1-sol"}}}), encoding="utf-8")
+        assert self._registry(tmp_path, "0.177.3").model_of(CODEX) == "gpt-6.1-sol"
+
+    def test_other_providers_are_untouched(self, tmp_path):
+        reg = self._registry(tmp_path, "0.150.0")
+        assert reg.model_of("deepseek") == "deepseek-flash[1m]" and reg.model_of("minimax") == "MiniMax-M3.1-Flash[1m]"
+
+    def test_saving_the_fallback_model_on_an_old_cli_pins_it(self, tmp_path):
+        """老 CLI 上把 gpt-6.1-sol 明确存下来的人，升级 CLI 之后还是 gpt-6.1-sol。"""
+        from task_server.providers import CODEX
+
+        self._registry(tmp_path, "0.160.0").update(CODEX, model="gpt-6.1-sol")
+        assert self._registry(tmp_path, "0.177.3").model_of(CODEX) == "gpt-6.1-sol"

@@ -110,6 +110,21 @@ struct SessionListView: View {
                 SettingsView(onSave: { model.startOrReconnect() })
             }
         }
+        #if DEBUG
+        // `-debugSheet settings|newSession`：一启动就把这张 sheet 弹出来（截图用，模拟器上没有手指）。
+        .task {
+            switch UserDefaults.standard.string(forKey: "debugSheet") {
+            case "settings": showSettings = true
+            case "newSession":
+                newProvider = model.providerMenu?.initialSelection ?? ProviderMenu.claude
+                model.requestProviders()
+                resetModelPick()
+                model.requestModels(provider: chosenProvider, force: true)
+                showNewSession = true
+            default: break
+            }
+        }
+        #endif
         // 连接前的同意页要从根上弹：这一页开着的 sheet 先收掉（见 `PairingPrompts`）。
         .dismissesForConsent($showSettings)
         .dismissesForConsent($showNewSession)

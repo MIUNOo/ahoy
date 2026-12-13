@@ -89,6 +89,8 @@ Mac：`open <产物>/Ahoy.app --args -autoOpenSession <会话id>`；模拟器：
 | `-demoMode YES` | （iPhone，没配对时才认）一启动就进演示模式：对面是手机里的脚本（`Protocol/DemoBackend.swift`），不连任何 Mac。加 `-demoOpenSession demo-web\|demo-api\|demo-docs` 接着进那个会话；再加 `-demoCallNow YES` 让 agent 几秒后回拨 |
 | `-consentPreview YES` | （iPhone）直接弹出连接前的同意页（假装要连 `studio.local`），看界面用 |
 | `-skipNotificationPrompt YES` | 启动时不弹通知授权框（模拟器上没法点掉它，截图时挡着界面） |
+| `-debugSheet settings\|newSession` | 一启动就把会话列表上的那张 sheet 弹出来：设置页 / 新会话页（模拟器上没有手指，截图用；配 `-demoMode YES` 不用连 Mac） |
+| `-debugSettingsScroll language\|recognition\|calls\|privacy\|speech\|diagnostics` | 设置页打开后滚到那一节（配 `-debugSheet settings`） |
 
 ## 日志与诊断
 

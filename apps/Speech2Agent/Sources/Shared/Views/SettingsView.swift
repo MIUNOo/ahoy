@@ -33,6 +33,22 @@ struct SettingsView: View {
     var showsCancel = true
 
     var body: some View {
+        #if DEBUG
+        // `-debugSettingsScroll language|recognition|calls|privacy|speech|diagnostics`：打开时滚到那一节
+        // （截图用，模拟器上没法滑）。Release 里就是 `form` 本身。
+        ScrollViewReader { proxy in
+            form.task {
+                guard let anchor = UserDefaults.standard.string(forKey: "debugSettingsScroll"), !anchor.isEmpty else { return }
+                try? await Task.sleep(for: .milliseconds(600))
+                proxy.scrollTo("settings.\(anchor)", anchor: .top)
+            }
+        }
+        #else
+        form
+        #endif
+    }
+
+    private var form: some View {
         // 2026-11-28：原来是一列手排的 VStack，改成系统 Form——分组、说明小字、点按区域、
         // 大字号下的折行都交给系统。设置项和它们的行为一个没变。
         Form {
@@ -69,6 +85,7 @@ struct SettingsView: View {
                     }
                 }
                 .pickerStyle(.segmented)
+                .id("settings.recognition")
                 HStack(spacing: Theme.Space.m) {
                     statusLine(model.recognitionStatusLine, active: model.clientASRActive)
                     Spacer(minLength: 0)
@@ -85,6 +102,7 @@ struct SettingsView: View {
             speechSection
             Section {
                 Toggle("回拨汇报念完不挂断，接着通话", isOn: $settings.continueAfterReport)
+                    .id("settings.calls")
                 Stepper(
                     settings.callIdleMinutes == 0
                         ? "通话里没动静也不自动挂断"
@@ -154,6 +172,7 @@ struct SettingsView: View {
             // （`AppSettings.showDiagnostics`）。日志文件的位置也收在这里。
             Section {
                 Toggle("诊断信息", isOn: $settings.showDiagnostics)
+                    .id("settings.diagnostics")
                 if settings.showDiagnostics, let path = AppLog.fileURL?.path {
                     VStack(alignment: .leading, spacing: Theme.Space.xs) {
                         Text("日志文件")
@@ -266,6 +285,7 @@ struct SettingsView: View {
                 Text(verbatim: "中文").tag(AppLanguagePreference.zh)
                 Text(verbatim: "English").tag(AppLanguagePreference.en)
             }
+            .id("settings.language")
         } header: {
             Text("语言")
         } footer: {
@@ -355,6 +375,7 @@ struct SettingsView: View {
                 ConsentDisclosure()
             }
             .padding(.vertical, Theme.Space.xs)
+            .id("settings.privacy")
             PrivacyPolicyLink()
             if model.aiConsent != nil {
                 Button("撤回同意并断开", role: .destructive) { confirmWithdraw = true }
@@ -391,6 +412,7 @@ struct SettingsView: View {
                 }
             }
             .pickerStyle(.segmented)
+            .id("settings.speech")
             statusLine(model.speechStatusLine, active: model.clientTTSActive)
             if settings.speechOutput == .onDevice {
                 Picker("合成", selection: $settings.speechEngine) {

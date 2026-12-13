@@ -27,7 +27,7 @@ import sys
 import traceback
 from pathlib import Path
 
-from . import app, autostart, control, folders, pairpage, procs, strings, tray, uiserver, window
+from . import app, autostart, control, folders, notify, pairpage, procs, strings, tray, uiserver, window
 
 STATE_UI = "ui"  # in state.json: the running launcher has a window to show
 
@@ -165,6 +165,7 @@ def run(args: argparse.Namespace, ctx: app.Context) -> int:
         message_box(strings.text(lang, "crash_body") + "\n" + str(paths.logs))
     finally:
         for name, close in (
+            ("notifier", lambda part: part.stop()),
             ("controller", lambda part: part.shutdown()),
             ("window", lambda part: part.close()),
             ("tray", lambda part: part.stop()),
@@ -185,6 +186,27 @@ def run(args: argparse.Namespace, ctx: app.Context) -> int:
         say("Ahoy has quit.")
         ctx.console.close_copy()
     return code
+
+
+def approval_notifier(controller, server, view, icon_tray, lang: str, say) -> notify.Notifier:
+    """The check for sessions that start waiting for approval while the window is closed or behind."""
+    def show(notice: notify.Notice, title: str) -> None:
+        def clicked() -> None:
+            controller.focus_session(notice.session)
+            view.open()
+
+        heading, body = notify.notice_text(lambda key, **values: strings.text(lang, key, **values), notice, title)
+        if icon_tray.notify(heading, body, on_click=clicked):
+            say("Notice: a session needs approval.")   # not its title: launcher.log is kept on disk
+
+    return notify.Notifier(
+        running=lambda: controller.phase == "running",
+        waiting=controller.waiting_requests,
+        title_of=controller.sessions.title_of,
+        attended=server.attended,
+        enabled=lambda: controller.prefs.get("notify_approval"),
+        show=show, log=say,
+    )
 
 
 def _run_locked(args: argparse.Namespace, ctx: app.Context, lang: str, parts: dict) -> int:
@@ -235,6 +257,10 @@ def _run_locked(args: argparse.Namespace, ctx: app.Context, lang: str, parts: di
         )
         parts["tray"] = icon_tray
         icon_tray.start()
+        if icon_tray.added:
+            parts["notifier"] = approval_notifier(controller, server, view, icon_tray, lang, say)
+            controller.notify_supported = True
+            parts["notifier"].start()
 
     controller.start_worker()
     controller.request("start")

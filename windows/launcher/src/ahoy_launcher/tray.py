@@ -12,10 +12,12 @@ returns False and Ahoy runs without the icon; if Explorer restarts, the icon is 
 from __future__ import annotations
 
 import threading
+import time
 from collections.abc import Callable
 from pathlib import Path
 
 MenuItems = list[tuple[str, Callable[[], None] | None]]
+NOTICE_CLICK_SECONDS = 60.0
 
 
 def available() -> bool:
@@ -45,6 +47,7 @@ class Tray:
         self._thread: threading.Thread | None = None
         self._ready = threading.Event()
         self._notice: tuple[str, str] | None = None
+        self._notice_click: tuple[Callable[[], None], float] | None = None  # what a click on the notice does
         self._actions: dict[int, Callable[[], None]] = {}
 
     # ── from other threads ────────────────────────────
@@ -69,10 +72,15 @@ class Tray:
         """The text under the mouse changed."""
         self._post(self._WM_REFRESH)
 
-    def notify(self, title: str, body: str) -> bool:
-        """Show a notice at the icon. False when there is no icon to show it at."""
+    def notify(self, title: str, body: str, on_click: Callable[[], None] | None = None) -> bool:
+        """Show a notice at the icon. False when there is no icon to show it at.
+
+        ``on_click`` is what a click on this notice does (for the next minute); without it, and for
+        a click on the icon itself, the window opens.
+        """
         if not self.added:
             return False
+        self._notice_click = (on_click, time.monotonic()) if on_click is not None else None
         self._notice = (title, body)
         self._post(self._WM_NOTICE)
         return True
@@ -198,11 +206,20 @@ class Tray:
     def _on_icon(self, hwnd, message, wparam, lparam):
         import win32con
 
-        if lparam in (win32con.WM_LBUTTONUP, win32con.WM_LBUTTONDBLCLK, self._NIN_BALLOONUSERCLICK):
+        if lparam == self._NIN_BALLOONUSERCLICK:
+            self._call(self.notice_action())
+        elif lparam in (win32con.WM_LBUTTONUP, win32con.WM_LBUTTONDBLCLK):
             self._call(self.on_click)
         elif lparam in (win32con.WM_RBUTTONUP, win32con.WM_CONTEXTMENU):
             self._show_menu()
         return 0
+
+    def notice_action(self) -> Callable[[], None]:
+        """What a click on the notice that is showing does: its own action while it is fresh."""
+        click, self._notice_click = self._notice_click, None
+        if click is not None and time.monotonic() - click[1] < NOTICE_CLICK_SECONDS:
+            return click[0]
+        return self.on_click
 
     def _show_menu(self) -> None:
         import win32con

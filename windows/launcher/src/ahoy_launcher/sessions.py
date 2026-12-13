@@ -528,6 +528,35 @@ class Sessions:
         self._log(f"Request {'allowed' if decision == 'allow' else 'denied'} on this computer.")
         return {"result": "allowed" if decision == "allow" else "denied"}
 
+    def waiting_requests(self) -> list[dict] | None:
+        """The requests that wait right now, for the tray notice: ids, kind and tool name, nothing else.
+
+        None when the task service could not be asked. No argument of a request leaves here.
+        """
+        try:
+            found = self._requests(self._api())
+        except (Unreachable, Refused):
+            return None
+        waiting = []
+        for item in found:
+            request_id, session_id = item.get("request_id"), item.get("session_id")
+            if (isinstance(request_id, str) and ID.match(request_id)
+                    and isinstance(session_id, str) and ID.match(session_id)):
+                kind = item.get("kind") if item.get("kind") in ("confirm", "plan", "choice") else "confirm"
+                waiting.append({"id": request_id, "session": session_id, "kind": kind,
+                                "tool": one_line(item.get("tool"), 40)})
+        return waiting
+
+    def title_of(self, session_id: str) -> str:
+        """The title of one session, cleaned and short ("" when it cannot be read)."""
+        if not isinstance(session_id, str) or not ID.match(session_id):
+            return ""
+        try:
+            view = self._api().get(f"/sessions/{session_id}")
+        except (Unreachable, Refused):
+            return ""
+        return one_line(view.get("title"), 60) if isinstance(view, dict) else ""
+
     def stop(self, session_id: str) -> dict:
         """Stop the session the user is looking at. ``stale`` = there was nothing left to stop."""
         if not isinstance(session_id, str) or not ID.match(session_id):

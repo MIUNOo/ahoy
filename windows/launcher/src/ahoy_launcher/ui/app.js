@@ -45,6 +45,8 @@
 
   async function api(path, body) {
     const options = { method: body === undefined ? "GET" : "POST", headers: { "X-Ahoy-Key": KEY }, cache: "no-store" };
+    // The launcher shows no tray notice for what can be seen here: say when this window is in front.
+    if (path === "/api/status" && document.visibilityState === "visible" && document.hasFocus()) options.headers["X-Ahoy-Front"] = "1";
     if (body !== undefined) {
       options.headers["Content-Type"] = "application/json";
       options.body = JSON.stringify(body);
@@ -66,6 +68,7 @@
     trouble: false, copied: null, lost: false, busy: {},
     tab: null, open: null, expanded: {}, armed: {}, deciding: null, answer: null,
     stopping: false, stopBusy: false, stopped: null,   // Stop: confirm shown, request on its way, how it ended
+    focusSeq: null,                                    // the last clicked notice this page acted on
   };
 
   async function refresh() {
@@ -80,6 +83,13 @@
         ui.tab = list.folder && list.agent && list.paired ? "sessions" : "settings";
       }
       await refreshSessions();
+      // A notice at the tray icon was clicked: open the session it was about, once.
+      if (state.focus && state.focus.seq !== ui.focusSeq) {
+        ui.focusSeq = state.focus.seq;
+        ui.tab = "sessions";
+        ui.menu = false; ui.about = false; ui.pairing = null;
+        if (state.phase === "running" && ui.open !== state.focus.session) await openSession(state.focus.session);
+      }
     } catch (error) {
       failures += 1;
       if (failures >= 3) ui.lost = true;
@@ -282,6 +292,8 @@
     return h("div", { class: "menu", role: "menu", onclick: (event) => event.stopPropagation() },
       auto.supported ? item("m-auto", t("menu_autostart"),
         () => act("auto", "/api/autostart", { enabled: !auto.enabled }), auto.enabled) : null,
+      state.notify && state.notify.supported ? item("m-notify", t("menu_notify"),
+        () => act("notify", "/api/notify", { enabled: !state.notify.enabled }), state.notify.enabled) : null,
       item("m-logs", t("menu_logs"), openLogs),
       item("m-gs", t("menu_getting_started"), () => { ui.menu = false; ui.checklist = true; ui.tab = "settings"; ui.open = null; detail = null; render(); window.scrollTo(0, 0); }),
       item("m-about", t("menu_about"), () => { ui.menu = false; ui.about = true; render(); }),

@@ -50,6 +50,10 @@ from . import strings
 
 HOST = "127.0.0.1"
 KEY_HEADER = "X-Ahoy-Key"
+# The page sends this with its status request while its window is visible and has the keyboard:
+# the launcher then needs no tray notice for what the user can see.
+FRONT_HEADER = "X-Ahoy-Front"
+FRONT_SECONDS = 4.0
 TICKET_SECONDS = 120.0
 MAX_BODY = 16 * 1024
 
@@ -66,6 +70,7 @@ ACTIONS: dict[str, dict[str, type]] = {
     "/api/agents/recheck": {},
     "/api/pairing": {},
     "/api/autostart": {"enabled": bool},
+    "/api/notify": {"enabled": bool},
     "/api/logs/open": {},
     "/api/bye": {},
     # Allow / Deny for the request on screen: the session it belongs to, its id, the answer.
@@ -149,6 +154,7 @@ class UiServer:
         self._tickets: dict[str, float] = {}
         self._lock = threading.Lock()
         self.last_seen = 0.0  # when the page last asked for the status
+        self.last_front = None  # when it last asked while its window was in front (it says so in a header)
         self._httpd = _Server((HOST, port), self._handler())
         self.port: int = self._httpd.server_address[1]
         self._thread: threading.Thread | None = None
@@ -170,6 +176,10 @@ class UiServer:
             self._thread.join(5)
             self._thread = None
         self._httpd.server_close()
+
+    def attended(self) -> bool:
+        """Is the window in front right now (as far as its last status requests say)?"""
+        return self.last_front is not None and self.clock() - self.last_front < FRONT_SECONDS
 
     # ── tickets ───────────────────────────────────────
 
@@ -226,6 +236,8 @@ class UiServer:
             return controller.pairing()
         if path == "/api/autostart":
             return controller.set_autostart(body["enabled"])
+        if path == "/api/notify":
+            return controller.set_notify(body["enabled"])
         if path == "/api/logs/open":
             return controller.open_logs()
         if path == "/api/sessions/decide":
@@ -314,6 +326,8 @@ class UiServer:
                     return self._deny()
                 if parts.path == "/api/status" and not parts.query:
                     ui.last_seen = ui.clock()
+                    if self.headers.get(FRONT_HEADER) == "1":
+                        ui.last_front = ui.last_seen
                     return self._json(ui.controller.status())
                 if parts.path == "/api/sessions" and not parts.query:
                     return self._json(ui.controller.session_list())

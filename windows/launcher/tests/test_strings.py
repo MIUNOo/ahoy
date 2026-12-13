@@ -67,7 +67,8 @@ def test_every_text_the_page_asks_for_exists():
 def test_no_text_is_left_unused():
     used_elsewhere = {"dialog_title", "console_running", "crash_body", "close_notice_title", "close_notice_body",
                       "expired_title", "expired_body", "tray_open", "tray_quit", "tray_running", "tray_starting",
-                      "tray_stopped", "tray_failed"}
+                      "tray_stopped", "tray_failed", "notify_title", "notify_title_choice", "notify_body",
+                      "notify_body_plan", "notify_body_choice"}
     prefixes = tuple(re.findall(r"""\"([a-z_]+_)\" \+""", SCRIPT))  # "status_" + phase and the like
     assert {"status_", "sub_", "service_", "reason_", "pair_error_"} <= set(prefixes)
     for key in strings.EN:

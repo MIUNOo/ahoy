@@ -28,6 +28,7 @@ REPO = HERE.parents[2]
 for extra in (HERE.parent / "src", REPO / "task_server" / "src", REPO / "voice_gateway" / "src"):
     sys.path.insert(0, str(extra))
 
+from ahoy_launcher import control as control_mod  # noqa: E402
 from ahoy_launcher import sessions as sessions_mod  # noqa: E402
 from ahoy_launcher import uiserver  # noqa: E402
 
@@ -60,6 +61,8 @@ RUNNING = {
     "phone": {"known": True, "connected": 1, "paired": True},
     "checklist": {"folder": True, "agent": True, "agent_title": "Claude Code", "agent_signed_in": True, "paired": True},
     "autostart": {"supported": True, "enabled": False},
+    "notify": {"supported": True, "enabled": True},
+    "focus": None,
     "network_public": False,
     "build": {"version": "0.1.0", "build": "412", "commit": "abc1234"},
 }
@@ -132,6 +135,14 @@ SCENES: dict[str, tuple] = {
     "27-session-failed": (RUNNING, {"open": "s4"}, "list"),
     "28-sessions-while-stopped": (_with(phase="stopped", phone={"known": False, "connected": 0, "paired": True}),
                                   {"ui": {"tab": "sessions"}}, "list"),
+    # Stop for one session: the question in the page, and the three ways it can end
+    "29-stop-confirm": (RUNNING, {"open": "s1", "ui": {"stopping": True}}, "detail"),
+    "30-stopping": (RUNNING, {"open": "s1", "ui": {"stopped": "done"}}, "detail"),
+    "31-stop-nothing-to-stop": (RUNNING, {"open": "s3", "ui": {"stopped": "stale"}}, "list"),
+    "32-stop-not-delivered": (RUNNING, {"open": "s1", "ui": {"stopped": "failed"}}, "detail"),
+    "33-stop-while-waiting-for-approval": (RUNNING, {"open": "s1", "ui": {"stopping": True}}, "short"),
+    "34-menu-notices-off": (_with(notify={"supported": True, "enabled": False},
+                                  autostart={"supported": True, "enabled": True}), {"ui": {"menu": True}}),
 }
 
 
@@ -321,6 +332,11 @@ class StandIn:
 
 def server_for(scene: str, lang: str, theme: str) -> uiserver.UiServer:
     status, open_, *kind = SCENES[scene]
+    # The failure card shows the log the way the controller hands it over for this language.
+    status = copy.deepcopy(status)
+    for failure in status.get("failures") or []:
+        for log in failure.get("logs") or []:
+            log["lines"] = control_mod.log_excerpt(log["lines"], lang)
     icon = REPO / "windows" / "installer" / "ahoy.ico"
     preview = dict(open_, theme=theme)
     if not kind:  # the scenes from before the tabs show what is on the Settings tab

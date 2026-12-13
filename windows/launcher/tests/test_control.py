@@ -177,7 +177,8 @@ def test_adding_means_the_dialog_and_nothing_else():
     assert list(inspect.signature(control.Controller.confirm_pending).parameters) == ["self"]
     for name, member in inspect.getmembers(control.Controller, inspect.isfunction):
         if name.startswith("_") or name in ("remove_folder", "request", "set_autostart", "log", "shutdown",
-                                                "session_detail", "session_decide", "session_stop"):  # ids of sessions, not folders
+                                                "session_detail", "session_decide", "session_stop", "focus_session",
+                                                "set_notify"):  # ids of sessions and switches, not folders
             continue
         assert list(inspect.signature(member).parameters) == ["self"], name
 
@@ -420,7 +421,8 @@ def test_prefs_survive_and_ignore_rubbish(tmp_path):
     assert not prefs.get("close_notice_shown") and not prefs.get("paired_once")
     prefs.set("close_notice_shown", True)
     prefs.set("unknown", True)
-    assert json.loads(path.read_text(encoding="utf-8")) == {"paired_once": False, "close_notice_shown": True}
+    assert json.loads(path.read_text(encoding="utf-8")) == {
+        "paired_once": False, "close_notice_shown": True, "notify_approval": True}
     assert control.Prefs(path).get("close_notice_shown")
     path.write_text('{"paired_once": "yes", "close_notice_shown": 1}', encoding="utf-8")
     assert not control.Prefs(path).get("paired_once")

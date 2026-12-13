@@ -157,6 +157,9 @@ CAPABILITIES: tuple[str, ...] = (
     # 本机窗口答权限请求（2026-12-12）：POST /console/permissions/{request_id}（要 X-Console-Token，
     # 只收 allow / deny）。Windows 启动器的会话页用它；和 /permissions/{id} 答的是同一个 Future。
     "console_permissions",
+    # 本机窗口停一个会话（2026-12-12）：POST /console/sessions/{session_id}/cancel（要 X-Console-Token）。
+    # 和手机按住打断走的是同一个 executor.cancel_session；``stopped`` 说停了几个，0 = 本来就没在做。
+    "console_session_cancel",
 )
 
 # 进程启动时刻（墙钟）。和 CAPABILITIES 一起回答「这个进程是什么时候的代码」。
@@ -1477,6 +1480,31 @@ def create_app(
             status=str(task.status),
             session_id=task.session_id,
         )
+
+    @app.post("/console/sessions/{session_id}/cancel", dependencies=[Depends(require_console)])
+    async def cancel_session_at_console(
+        session_id: str, lang: str = Depends(request_lang)
+    ) -> dict[str, Any]:
+        """坐在电脑前的人在本机窗口里点了 [停止]（Windows 启动器的会话页，2026-12-12）。
+
+        和 ``POST /sessions/{session_id}/cancel``（手机按住打断）停的是同一批任务、走同一个
+        ``executor.cancel_session``，事件照样推给所有设备——手机上那个会话当场停下。区别只在入口：
+        这里要本机口令，日志里记的是「本机控制台」。
+
+        回 ``{stopped, spoken, session_id, task_id, status}``。``stopped`` = 停了几个任务；0 不是错误
+        （点下去的那一刻任务恰好做完、或者已经在手机上停了），窗口据此说「已经停了」。
+        """
+        _get_session(session_id, lang)
+        stopped = await executor.cancel_session(session_id)
+        log.info("本机控制台停了会话", session=session_id, stopped=len(stopped))
+        first = stopped[0] if stopped else None
+        return {
+            "stopped": len(stopped),
+            "spoken": t("cancel_announcement" if stopped else "nothing_to_stop", lang),
+            "session_id": session_id,
+            "task_id": first.id if first else None,
+            "status": str(first.status) if first else None,
+        }
 
     @app.post("/tasks", response_model=SpokenReply)
     async def create_task(payload: CreateTask, lang: str = Depends(request_lang)) -> SpokenReply:

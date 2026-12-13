@@ -14,6 +14,8 @@ Where the data comes from (all of it exists for the phone already, see ``task_se
   computer only, without the marks of a browser or a proxy. The gateway never reads that file, so
   nothing the phone or the network sends can arrive through this door. The token is read for each
   request and is never logged, returned or stored.
+- ``POST /console/sessions/{session_id}/cancel``: Stop. The same door and the same token. It stops
+  what the session is doing and what it has queued, the way "hold to interrupt" does on the phone.
 
 Rules this file keeps, each with a test (``tests/test_sessions.py``):
 
@@ -27,6 +29,8 @@ Rules this file keeps, each with a test (``tests/test_sessions.py``):
   it is no longer waiting (answered on the phone, timed out, replaced by a newer one) the answer is
   ``stale`` and nothing is approved. The task server checks the same thing once more.
 - **A request that could not be shown in full cannot be allowed here**, only denied.
+- **Stop names one session**, and only one the task server listed to this launcher. A session that
+  has nothing to stop any more (finished, or stopped on the phone) answers ``stale``.
 """
 
 from __future__ import annotations
@@ -376,6 +380,27 @@ class TaskApi:
             headers={"Content-Type": "application/json", CONSOLE_TOKEN_HEADER: token, **self._headers},
         ))
 
+    def _token(self) -> str:
+        try:
+            token = self.token_file.read_text(encoding="utf-8").strip()
+        except OSError:
+            token = ""
+        if len(token) < 32:
+            raise Refused(403)
+        return token
+
+    def stop(self, session_id: str) -> int:
+        """Stop what one session is doing, as the person at this computer. Returns how many tasks were stopped."""
+        if not ID.match(session_id):
+            raise Refused(400)
+        answer = self._send(urllib.request.Request(
+            f"{self.base}/console/sessions/{session_id}/cancel",
+            data=b"{}",
+            method="POST",
+            headers={"Content-Type": "application/json", CONSOLE_TOKEN_HEADER: self._token(), **self._headers},
+        ))
+        return _number(answer.get("stopped")) if isinstance(answer, dict) else 0
+
 
 # ── what the controller calls ─────────────────────────
 
@@ -502,6 +527,32 @@ class Sessions:
         self._drop(request_id)
         self._log(f"Request {'allowed' if decision == 'allow' else 'denied'} on this computer.")
         return {"result": "allowed" if decision == "allow" else "denied"}
+
+    def stop(self, session_id: str) -> dict:
+        """Stop the session the user is looking at. ``stale`` = there was nothing left to stop."""
+        if not isinstance(session_id, str) or not ID.match(session_id):
+            return {"result": "refused"}
+        with self._lock:
+            known = session_id in self._known
+        if not known:
+            return {"result": "refused"}       # not a session the task server listed to this launcher
+        try:
+            stopped = self._api().stop(session_id)
+        except Refused as exc:
+            if exc.status == 404:
+                return {"result": "stale"}     # the session is gone
+            self._log(f"!! the task service refused the stop from this computer (HTTP {exc.status})")
+            return {"result": "failed"}
+        except Unreachable:
+            return {"result": "failed"}
+        with self._lock:
+            self._listed = None
+            for request_id in [key for key, shown in self._shown.items() if shown[0] == session_id]:
+                self._shown.pop(request_id, None)
+        if not stopped:
+            return {"result": "stale"}
+        self._log("Session stopped on this computer.")
+        return {"result": "stopped"}
 
     def _drop(self, request_id: str) -> None:
         with self._lock:

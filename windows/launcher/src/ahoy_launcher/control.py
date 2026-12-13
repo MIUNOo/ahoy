@@ -752,6 +752,12 @@ class Controller:
             return {"result": "stopped"}
         return self.sessions.decide(session_id, request_id, decision)
 
+    def session_stop(self, session_id: str) -> dict:
+        """Stop clicked (and confirmed) in the window, for the session that was on screen."""
+        if self._phase != "running":
+            return {"result": "failed"}
+        return self.sessions.stop(session_id)
+
     # ── the rest ──────────────────────────────────────
 
     def set_autostart(self, enabled: bool) -> dict:

@@ -22,7 +22,7 @@ malicious web page would love to talk to, so the rules are strict and each has a
   policy that forbids everything else.
 - **Sessions are text.** The list, a conversation and its waiting request come from
   :mod:`ahoy_launcher.sessions` as plain data and are shown with ``textContent``. Allow / Deny names
-  the session and the request; the launcher answers that request or nothing.
+  the session and the request; the launcher answers that request or nothing. Stop names the session.
 - **No secrets of the services** in the page, in addresses or in logs (requests are not logged at
   all). The pairing code is sent as a grid of squares when the page asks for it and is not stored.
 
@@ -70,6 +70,8 @@ ACTIONS: dict[str, dict[str, type]] = {
     "/api/bye": {},
     # Allow / Deny for the request on screen: the session it belongs to, its id, the answer.
     "/api/sessions/decide": {"session": str, "request": str, "decision": str},
+    # Stop for the session on screen.
+    "/api/sessions/stop": {"session": str},
 }
 _ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 _AFTER = re.compile(r"^(0|[1-9][0-9]{0,11})$")
@@ -228,6 +230,8 @@ class UiServer:
             return controller.open_logs()
         if path == "/api/sessions/decide":
             return controller.session_decide(body["session"], body["request"], body["decision"])
+        if path == "/api/sessions/stop":
+            return controller.session_stop(body["session"])
         if path == "/api/bye":
             if self.on_bye is not None:
                 self.on_bye()

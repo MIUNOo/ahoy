@@ -445,3 +445,18 @@ def test_the_pairing_code_is_a_grid_of_squares_not_the_link(real, paths):
     assert not paths.pairing_page.exists()
     for log in paths.logs.glob("launcher*"):
         assert TOKEN not in log.read_text(encoding="utf-8")
+
+
+def test_stop_names_the_session_and_nothing_else(server, fake):
+    path = "/api/sessions/stop"
+    good = {"session": "s1"}
+    for bad in ({}, {"session": 7}, {"session": None}, {**good, "extra": 1}, {"request": "s1"}, {"session": ["s1"]}):
+        assert request(server, "POST", path, body=bad)[0] == 400, bad
+    assert request(server, "POST", path, body=good, origin=None)[0] == 403
+    assert request(server, "POST", path, body=good, origin="http://evil.example")[0] == 403
+    assert request(server, "POST", path, body=good, key=False)[0] == 403
+    assert request(server, "POST", path, body=b"session=s1", content_type="application/x-www-form-urlencoded")[0] == 415
+    assert request(server, "GET", path + "?session=s1")[0] == 404           # never by address
+    assert [call for call in fake.calls if call[0] != "log"] == []
+    assert request(server, "POST", path, body=good)[0] == 200
+    assert fake.calls == [("session_stop", "s1")]

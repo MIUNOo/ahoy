@@ -9,8 +9,15 @@ from __future__ import annotations
 
 import pytest
 
-from voice_gateway import i18n, keychain_secrets, usage, ws_server
-from voice_gateway.config import settings
+from voice_gateway import i18n
+
+# 先于别的模块：有些模块在导入时就把目录里的句子取成常量（taskclient.INTERRUPT_NEEDS_RESTART……）。
+# 测试按 macOS 的说法断言，所以在 Windows 上跑也得让这些常量是 macOS 的说法（2026-12-13：只在
+# 用例里改这个开关不够，常量早在导入时就按 Windows 取好了，两处对不上）。
+i18n.WINDOWS = False
+
+from voice_gateway import keychain_secrets, usage, ws_server  # noqa: E402
+from voice_gateway.config import settings  # noqa: E402
 
 
 @pytest.fixture(autouse=True)

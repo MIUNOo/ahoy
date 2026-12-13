@@ -193,7 +193,7 @@ allowed folders, the task history, the logs) are always in
   this does not stop a command that the user approved from writing there:
   keep Ahoy out of your project folders if you can.
 - A silent install: `Ahoy-Setup-....exe /VERYSILENT /CURRENTUSER /DIR="D:\Apps\Ahoy"`.
-  A folder that Setup refuses ends a silent install with exit code 8 and
+  A folder that Setup refuses ends a silent install with exit code 7 and
   nothing installed; the reason is in the Setup log (`/LOG=file`).
 
 ### Language

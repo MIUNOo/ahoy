@@ -183,7 +183,9 @@ try {
     if (-not (Test-Path $uninstallKey)) { Fail "no per-user uninstall entry in the registry" } else { Ok "per-user uninstall entry (HKCU)" }
     if (Test-Path $data) { Fail "Setup created the settings folder; only the launcher should" }
     if (-not (Test-Path $pyw)) { Fail "pythonw.exe is not in the install folder" }
-    $shell = New-Object -ComObject WScript.Shell
+    # Shell.Application reads a shortcut as Unicode. (WScript.Shell reads it through the ANSI code page
+    # and returns "??" for the Chinese characters of the chosen folder.)
+    $shellFolder = (New-Object -ComObject Shell.Application).Namespace($menu)
     # "Ahoy" opens the window without a console; "Ahoy (console)" is the troubleshooting entry.
     $expected = @{
         "Ahoy" = @($pyw, "-I -m ahoy_launcher gui"); "Ahoy (console)" = @($py, "-I -m ahoy_launcher")
@@ -191,9 +193,14 @@ try {
     foreach ($entry in $expected.GetEnumerator()) {
         $link = Join-Path $menu "$($entry.Key).lnk"
         if (-not (Test-Path $link)) { Fail "Start Menu entry missing: $($entry.Key)"; continue }
-        $shortcut = $shell.CreateShortcut($link)
-        if ($shortcut.TargetPath -ne $entry.Value[0] -or $shortcut.Arguments -ne $entry.Value[1]) {
-            Fail "Start Menu entry '$($entry.Key)' runs: $($shortcut.TargetPath) $($shortcut.Arguments)"
+        $item = $shellFolder.ParseName("$($entry.Key).lnk")
+        if (-not $item) { $item = @($shellFolder.Items() | Where-Object { $_.Name -eq $entry.Key -or $_.Name -eq "$($entry.Key).lnk" })[0] }
+        if (-not $item -or -not $item.IsLink) { Fail "Start Menu entry '$($entry.Key)' cannot be read as a shortcut"; continue }
+        $shortcut = $item.GetLink
+        if ($shortcut.Path -ne $entry.Value[0] -or $shortcut.Arguments -ne $entry.Value[1]) {
+            Fail "Start Menu entry '$($entry.Key)' runs: $($shortcut.Path) $($shortcut.Arguments)"
+        } elseif ($shortcut.WorkingDirectory -ne $app) {
+            Fail "Start Menu entry '$($entry.Key)' starts in $($shortcut.WorkingDirectory), not in the install folder"
         }
     }
     $entries = @(Get-ChildItem $menu -Filter *.lnk | ForEach-Object { $_.BaseName } | Sort-Object)

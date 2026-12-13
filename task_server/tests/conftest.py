@@ -21,8 +21,13 @@ from typing import Any
 
 import pytest
 
-from task_server import executor as executor_module
 from task_server import i18n as i18n_module
+
+# 先于别的模块：有些模块在导入时就把目录里的句子取成常量（progress.PROGRESS_IDLE、
+# providers.CODEX_MISSING 旁边那几句……）。测试按 macOS 的说法断言，在 Windows 上跑也一样。
+i18n_module.WINDOWS = False
+
+from task_server import executor as executor_module  # noqa: E402
 from task_server.executor import TaskExecutor
 from task_server.policy import ExecutionPolicy
 from task_server.runner import Decision, RunResult, ToolRequest

@@ -58,7 +58,7 @@ def test_every_text_the_page_asks_for_exists():
     for service in ("task-server", "ws-gateway"):
         assert f"service_{service}" in strings.EN
     for code in (allowlist.CODE_NOT_FOUND, allowlist.CODE_NOT_DIR, allowlist.CODE_NO_ACCESS, allowlist.CODE_ROOT,
-                 allowlist.CODE_HOME, allowlist.CODE_SYSTEM, allowlist.CODE_SENSITIVE, "not_storable", "unknown"):
+                 allowlist.CODE_HOME, allowlist.CODE_SYSTEM, allowlist.CODE_SENSITIVE, allowlist.CODE_AHOY, "not_storable", "unknown"):
         assert f"reason_{code}" in strings.EN, code
     for error in ("stopped", "address", "settings"):
         assert f"pair_error_{error}" in strings.EN

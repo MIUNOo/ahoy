@@ -122,3 +122,29 @@ class TestOnWindows:
     def test_odd_spellings_are_refused(self, project):
         for raw in (str(project) + ".", str(project) + ":stream", "C:", "NUL"):
             assert not folders.check(raw).ok, raw
+
+
+# ── the folder Ahoy is installed in ───────────────────
+
+
+def test_the_install_folder_is_found_from_the_bundled_python_and_refused_as_a_work_folder(tmp_path, monkeypatch):
+    from ahoy_launcher import paths
+
+    install = tmp_path / "Apps" / "Ahoy 安装"
+    (install / "python").mkdir(parents=True)
+    assert paths.install_dir(str(install / "python")) is None          # no ahoy.ico next to it: not an install
+    (install / "ahoy.ico").write_bytes(b"ico")
+    assert paths.install_dir(str(install / "python")) == install
+    assert paths.install_dir(str(tmp_path / "venv")) is None           # running from source
+
+    monkeypatch.setattr(paths, "install_dir", lambda prefix=None: install)
+    env: dict[str, str] = {}
+    assert paths.announce_install_dir(env) == install and env == {paths.ENV_INSTALL_DIR: str(install)}
+    kept = {paths.ENV_INSTALL_DIR: "X:\\elsewhere"}
+    paths.announce_install_dir(kept)
+    assert kept == {paths.ENV_INSTALL_DIR: "X:\\elsewhere"}
+
+    monkeypatch.setenv(paths.ENV_INSTALL_DIR, str(install))
+    for refused in (install, install / "python"):
+        verdict = folders.check(str(refused))
+        assert not verdict.ok and verdict.code == "path_is_ahoy" and "installed in" in verdict.reason

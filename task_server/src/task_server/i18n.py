@@ -346,6 +346,10 @@ MESSAGES: dict[str, dict[str, str]] = {
         "zh": "这里放着密钥或系统数据，不能加：{name}",
         "en": "This holds keys or system data and can't be added: {name}",
     },
+    "allow_path_ahoy": {
+        "zh": "这是 Ahoy 自己的安装文件夹，不能加：{name}",
+        "en": "This is the folder Ahoy is installed in and can't be added: {name}",
+    },
     "allow_path_broad": {
         "zh": "{name} 范围很大，里面什么都有。确认要整个放开吗？",
         "en": "{name} is a wide folder. The agent could read and change everything in it. Allow the whole folder?",
@@ -740,6 +744,8 @@ _DETAIL_EN: tuple[tuple[_re.Pattern[str], str], ...] = (
     (_re.compile(r"^工作目录不存在或无法解析：(?P<x>.+)$"), "The folder {x} doesn't exist or can't be opened."),
     (_re.compile(r"^工作目录不是一个目录：(?P<x>.+)$"), "{x} isn't a folder."),
     (_re.compile(r"^(?P<x>.+) 不在允许的工作目录白名单内$"), "{x} isn't in the allowed folders."),
+    (_re.compile(r"^(?P<x>.+) 是 Ahoy 自己的安装文件夹，不能在里面工作$"),
+     "{x} is the folder Ahoy is installed in. The agent can't work there."),
     (_re.compile(r"^(?P<x>.+) 不在允许的目录白名单内$"), "{x} is outside the allowed folders."),
     (_re.compile(r"^这是不允许自动执行的操作（(?P<what>.+)）$"), "This kind of action is never run from Ahoy ({what})."),
     # agent_images

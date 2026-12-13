@@ -85,6 +85,7 @@ EN: dict[str, str] = {
                         "The agent must not work there.",
     "reason_path_is_sensitive": "This folder holds keys, passwords or program settings (for example AppData or "
                            ".ssh). The agent must not work there.",
+    "reason_path_is_ahoy": "This is the folder Ahoy itself is installed in. The agent must not work there.",
     "reason_not_storable": "The name of this folder contains characters that Ahoy's settings file cannot "
                            "hold safely (a semicolon, ' #', quotes at the ends or ${...}). Rename the "
                            "folder or choose another one.",
@@ -318,6 +319,7 @@ ZH: dict[str, str] = {
                       "请改选某一个项目的文件夹。",
     "reason_path_is_system": "这是系统文件夹（Windows、Program Files、其他用户的文件之类）。Agent 不能在这里工作。",
     "reason_path_is_sensitive": "这个文件夹里放着密钥、密码或程序设置（比如 AppData、.ssh）。Agent 不能在这里工作。",
+    "reason_path_is_ahoy": "这是 Ahoy 自己的安装文件夹。Agent 不能在这里工作。",
     "reason_not_storable": "这个文件夹的名字里有 Ahoy 的设置文件存不了的字符（分号、“ #”、首尾的引号或 ${...}）。"
                            "请给文件夹改个名字，或者换一个文件夹。",
     "reason_unknown": "Ahoy 不接受这个文件夹。",

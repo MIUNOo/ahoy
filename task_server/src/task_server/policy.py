@@ -205,6 +205,29 @@ CODE_NO_ALLOWED_DIRS = "no_allowed_dirs"
 CODE_WORKDIR_MISSING = "workdir_missing"
 CODE_WORKDIR_NOT_DIR = "workdir_not_dir"
 CODE_WORKDIR_NOT_ALLOWED = "workdir_not_allowed"
+CODE_WORKDIR_IS_AHOY = "workdir_is_ahoy"
+
+# Ahoy 自己装在哪（2026-12-12，Windows 安装包可以选安装位置了）。启动器把安装文件夹放进这个环境变量；
+# 没设（macOS、从源码跑）就没有这一条。默认位置在 AppData 里，名单本来就整棵拒掉；装到别处之后
+# 靠这里：**agent 不能在 Ahoy 的程序文件夹里干活、也不能用文件工具改里面的文件**——那里面是
+# 管着它的那套代码。安装文件夹外面那一圈（比如装在某个项目树里）照常能用。
+ENV_INSTALL_DIR = "AHOY_INSTALL_DIR"
+
+
+def install_dir() -> Path | None:
+    raw = (os.environ.get(ENV_INSTALL_DIR) or "").strip()
+    if not raw:
+        return None
+    try:
+        return Path(raw).resolve()
+    except (OSError, RuntimeError):
+        return Path(raw)
+
+
+def inside_install_dir(path: Path) -> bool:
+    """``path`` 是不是 Ahoy 的安装文件夹或者在它里面。"""
+    root = install_dir()
+    return root is not None and contains(root, path)
 
 
 def _normalized(path: Path) -> str:
@@ -255,6 +278,10 @@ def resolve_workdir(requested: str | Path, allowed_dirs: list[Path]) -> Path:
         raise PolicyViolation(
             f"工作目录不是一个目录：{resolved}", code=CODE_WORKDIR_NOT_DIR, path=resolved
         )
+    if inside_install_dir(resolved):
+        raise PolicyViolation(
+            f"{resolved} 是 Ahoy 自己的安装文件夹，不能在里面工作", code=CODE_WORKDIR_IS_AHOY, path=resolved
+        )
 
     for allowed in allowed_dirs:
         try:
@@ -302,6 +329,9 @@ def path_allowed(path: str | Path, allowed_dirs: list[Path]) -> bool:
         return False
     # Windows：解析完还带着设备前缀或 ``..``（没折叠掉）的，不知道它到底指哪，不放。
     if os.name == "nt" and (winpaths.is_device_path(str(target)) or ".." in target.parts):
+        return False
+    # Ahoy 自己的程序文件：就算外面那一圈在名单里，也不放。
+    if inside_install_dir(target):
         return False
 
     for allowed in (*allowed_dirs, *_path_exceptions()):

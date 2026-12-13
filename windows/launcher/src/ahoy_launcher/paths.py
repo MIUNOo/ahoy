@@ -29,6 +29,9 @@ from dataclasses import dataclass
 from pathlib import Path
 
 ENV_HOME = "AHOY_HOME"
+# The folder the program is installed in, for the services' folder check (task_server.policy): the
+# agent must not work inside Ahoy's own program files, wherever the user chose to install them.
+ENV_INSTALL_DIR = "AHOY_INSTALL_DIR"
 SERVICES = ("task-server", "ws-gateway")
 
 
@@ -110,6 +113,27 @@ class Paths:
         for folder in (self.root, self.data, self.logs, self.run):
             folder.mkdir(parents=True, exist_ok=True)
         return created
+
+
+def install_dir(prefix: str | None = None) -> Path | None:
+    """Where Setup put the program: the folder that holds ``python\\`` and ``ahoy.ico``. None from source."""
+    import sys
+
+    python = Path(sys.prefix if prefix is None else prefix)
+    root = python.parent
+    if python.name.lower() == "python" and (root / "ahoy.ico").is_file():
+        return root
+    return None
+
+
+def announce_install_dir(environ=None) -> Path | None:
+    """Put the install folder into the environment of this process (the launcher checks folders
+    itself) and so of the services it starts. An existing value is kept (tests)."""
+    env = os.environ if environ is None else environ
+    found = install_dir()
+    if found is not None and not (env.get(ENV_INSTALL_DIR) or "").strip():
+        env[ENV_INSTALL_DIR] = str(found)
+    return found
 
 
 def default_paths(environ: Mapping[str, str] | None = None) -> Paths:

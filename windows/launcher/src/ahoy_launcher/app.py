@@ -34,7 +34,7 @@ from dataclasses import dataclass, field
 from types import SimpleNamespace
 
 from . import agents, envfile, folders, pairpage, procs
-from .paths import BuildInfo, Paths, build_info, default_paths
+from .paths import BuildInfo, Paths, announce_install_dir, build_info, default_paths, install_dir
 
 START_TIMEOUT_SECONDS = 150.0
 POLL_SECONDS = 0.25
@@ -665,6 +665,8 @@ def _run_locked(args: argparse.Namespace, ctx: Context) -> int:
     say = ctx.console.say
     say(f"Ahoy {ctx.build.label}")
     say(f"  settings and data: {ctx.paths.root}")
+    if install_dir() is not None:
+        say(f"  program: {install_dir()}")
     procs.clear_state(ctx.paths)
     pairpage.remove(ctx.paths.pairing_page)
     procs.write_state(ctx.paths, [])
@@ -937,6 +939,7 @@ def main(argv: list[str] | None = None, *, ctx: Context | None = None) -> int:
     if not argv or argv[0].startswith("-") and argv[0] not in ("-h", "--help"):
         argv = ["run", *argv]
     args = build_parser().parse_args(argv)
+    announce_install_dir()
     _prepare_output()
     _quiet_library_logging()
     command = args.command or "run"

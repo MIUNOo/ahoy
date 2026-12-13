@@ -42,6 +42,7 @@ REASONS = {
         "This folder holds keys, passwords or program settings (for example AppData or .ssh). "
         "The agent must not work there."
     ),
+    allowlist.CODE_AHOY: "This is the folder Ahoy itself is installed in. The agent must not work there.",
 }
 REASON_UNKNOWN = "Ahoy does not accept this folder."
 REASON_SEPARATOR = (

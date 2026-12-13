@@ -20,6 +20,7 @@ from task_server.policy import (
     ExecutionPolicy,
     PolicyViolation,
     contains,
+    path_allowed,
     resolve_workdir,
 )
 
@@ -183,3 +184,68 @@ class TestExecutionPolicy:
         allowed, outside = sandbox
         policy = ExecutionPolicy(workdir=allowed / "demo", allowed_dirs=(allowed,))
         assert policy.dir_whitelist == [allowed]
+
+
+# ── Ahoy 自己的安装文件夹（2026-12-12，Windows 安装包可以选位置）────────
+
+
+class TestInstallFolder:
+    """装到哪都一样：agent 不能在 Ahoy 的程序文件夹里干活；外面那一圈照常能用。"""
+
+    @pytest.fixture
+    def tree(self, tmp_path, monkeypatch):
+        from task_server import policy as policy_module
+
+        project = tmp_path / "code" / "acme"
+        install = project / "tools" / "Ahoy 安装"          # 装在一个项目树里面，名字带空格和中文
+        (install / "python").mkdir(parents=True)
+        (project / "src").mkdir()
+        monkeypatch.setenv(policy_module.ENV_INSTALL_DIR, str(install))
+        return project.resolve(), install.resolve()
+
+    def test_without_the_variable_nothing_changes(self, tmp_path, monkeypatch):
+        from task_server import policy as policy_module
+
+        monkeypatch.delenv(policy_module.ENV_INSTALL_DIR, raising=False)
+        assert policy_module.install_dir() is None
+        assert not policy_module.inside_install_dir(tmp_path)
+        assert path_allowed(tmp_path / "x.py", [tmp_path])
+
+    def test_the_install_folder_cannot_be_added(self, tree):
+        from task_server.allowlist import CODE_AHOY, AllowlistError, check_addable
+
+        project, install = tree
+        for refused in (install, install / "python"):
+            with pytest.raises(AllowlistError) as caught:
+                check_addable(refused)
+            assert caught.value.code == CODE_AHOY
+
+    def test_the_tree_around_it_stays_usable(self, tree):
+        """装在项目树里，不会让那个项目用不了：项目照常加、照常当工作目录、里面的文件照常能改。"""
+        from task_server.allowlist import AllowlistError, check_addable
+
+        project, install = tree
+        try:
+            resolved, _ = check_addable(project)
+        except AllowlistError as exc:                      # 测试临时目录在 Windows 上可能落在别的拒绝规则里
+            pytest.skip(f"the temporary folder itself is refused here ({exc.code})")
+        assert resolved == project
+        assert resolve_workdir(project, [project]) == project
+        assert path_allowed(project / "src" / "main.py", [project])
+        assert path_allowed(project / "tools" / "other.txt", [project])
+
+    def test_but_not_the_program_files_inside_it(self, tree):
+        from task_server.policy import CODE_WORKDIR_IS_AHOY
+
+        project, install = tree
+        assert not path_allowed(install / "python" / "Lib" / "site-packages" / "task_server" / "policy.py", [project])
+        assert not path_allowed(install / "ahoy.ico", [project])
+        assert not path_allowed(install, [project, install])            # 就算有人手写进 ALLOWED_DIRS 也不放
+        for inside in (install, install / "python"):
+            with pytest.raises(PolicyViolation) as caught:
+                resolve_workdir(inside, [project, install])
+            assert caught.value.code == CODE_WORKDIR_IS_AHOY
+        from task_server.i18n import localize_detail
+
+        english = localize_detail(str(caught.value), "en")
+        assert english.endswith("is the folder Ahoy is installed in. The agent can't work there.")

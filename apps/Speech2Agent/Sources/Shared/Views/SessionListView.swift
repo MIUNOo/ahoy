@@ -382,11 +382,9 @@ struct SessionListView: View {
         }
     }
 
-    /// `last_active_at` 是 ISO 串。只显示到分钟 —— 秒和时区在列表上没人看。
+    /// `last_active_at` 是 ISO 串（UTC）。换到本地时区、按界面语言排，只到分钟（`ConsoleText.sessionTime`）。
     private func shortTime(_ iso: String) -> String {
-        guard !iso.isEmpty else { return "" }
-        let head = iso.prefix(16).replacingOccurrences(of: "T", with: " ")
-        return String(head.dropFirst(5))  // 去掉年份
+        ConsoleText.sessionTime(iso)
     }
 
     private var statusBar: some View {

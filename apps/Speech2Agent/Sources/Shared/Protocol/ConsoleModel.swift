@@ -87,9 +87,50 @@ enum ConsoleText {
         case .zh:
             formatter.dateFormat = today ? "HH:mm" : "M月d日 HH:mm"
         case .en:
-            if today { formatter.dateFormat = "HH:mm" } else { formatter.setLocalizedDateFormatFromTemplate("MMMd HH:mm") }
+            // 12 小时制（2026-12-12）：en_US 的读者不看「14:05」。
+            formatter.setLocalizedDateFormatFromTemplate(today ? "jmm" : "MMMd jmm")
         }
         return formatter.string(from: date)
+    }
+
+    /// 会话列表一行里的「最后活动时间」（2026-12-12）。`last_active_at` 是 task-server 给的 ISO 串，**UTC**
+    /// （`2026-12-12T06:05:33.123456+00:00`）；以前直接截字符串显示成「12-12 06:05」，是 UTC 的钟点，
+    /// 不是用户这里的。现在换到本地时区，按界面语言排（和 `clock` 同一套）。
+    /// 串里不带时区（演示模式的假数据）按本地时间算；认不出来的原样显示。
+    static func sessionTime(_ iso: String, now: Date = Date(), calendar: Calendar = .current, language: AppLanguage = .ui) -> String {
+        guard !iso.isEmpty else { return "" }
+        guard let date = parseISO(iso, calendar: calendar) else { return iso }
+        return clock(date, now: now, calendar: calendar, language: language)
+    }
+
+    static func parseISO(_ iso: String, calendar: Calendar = .current) -> Date? {
+        let pattern = #"^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2}))?(?:\.\d+)?(Z|[+-]\d{2}:?\d{2})?$"#
+        guard let re = try? NSRegularExpression(pattern: pattern),
+              let m = re.firstMatch(in: iso, range: NSRange(iso.startIndex..., in: iso)) else { return nil }
+        func part(_ i: Int) -> String? {
+            Range(m.range(at: i), in: iso).map { String(iso[$0]) }
+        }
+        var c = DateComponents()
+        c.year = part(1).flatMap(Int.init)
+        c.month = part(2).flatMap(Int.init)
+        c.day = part(3).flatMap(Int.init)
+        c.hour = part(4).flatMap(Int.init)
+        c.minute = part(5).flatMap(Int.init)
+        c.second = part(6).flatMap(Int.init) ?? 0
+        var gregorian = Calendar(identifier: .gregorian)
+        if let zone = part(7) {
+            if zone == "Z" {
+                gregorian.timeZone = TimeZone(secondsFromGMT: 0)!
+            } else {
+                let digits = zone.dropFirst().replacingOccurrences(of: ":", with: "")
+                guard digits.count == 4, let hh = Int(digits.prefix(2)), let mm = Int(digits.suffix(2)),
+                      let tz = TimeZone(secondsFromGMT: (zone.hasPrefix("-") ? -1 : 1) * (hh * 3600 + mm * 60)) else { return nil }
+                gregorian.timeZone = tz
+            }
+        } else {
+            gregorian.timeZone = calendar.timeZone
+        }
+        return gregorian.date(from: c)
     }
 }
 

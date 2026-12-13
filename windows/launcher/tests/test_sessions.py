@@ -474,3 +474,15 @@ def test_the_controller_answers_only_while_running_and_forgets_on_stop(paths, fa
         assert fake.token_file.read_text(encoding="utf-8").strip() not in found.ctx.console.text
     finally:
         found.shutdown()
+
+
+def test_the_task_service_is_asked_in_the_language_of_the_window(tasks):
+    """English window: every request carries ``X-Speech-Lang: en`` (names of AI providers, error texts)."""
+    def seen():
+        return [json.loads(line) for line in tasks.seen.read_text(encoding="utf-8").splitlines()]
+
+    sessions.Sessions(lambda: sessions.TaskApi(tasks.port, tasks.token_file, lang="en")).list()
+    assert seen() and all(entry["lang"] == "en" for entry in seen())
+    tasks.seen.unlink()
+    sessions.Sessions(lambda: sessions.TaskApi(tasks.port, tasks.token_file, lang="zh")).list()
+    assert seen() and all(entry["lang"] == "" for entry in seen())

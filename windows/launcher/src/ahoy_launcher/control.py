@@ -41,11 +41,18 @@ PHASES = ("starting", "running", "restarting", "stopping", "stopped", "failed")
 PENDING_SECONDS = 180.0
 POLL_SECONDS = 0.3
 LOG_LINES = 12
+LOG_LOOKBACK = 120          # lines read from the end of a log before the excerpt is chosen
 FOLDER_REVIEW_SECONDS = 5.0
 
 _ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 _PEER = re.compile(r"(?:^|\s)peer=(\S+)")
 _PLATFORM = re.compile(r"(?:^|\s)platform=(\S+)")
+# The services write their logs for the developer, in Chinese. In the failure card of an English
+# window the routine lines (level info or debug) that are written in Chinese are left out; warnings,
+# errors and Python's own messages stay. The lines a failed start is likely to end with are written
+# in English first by the services themselves (see WINDOWS.md, "Language").
+_ROUTINE_LINE = re.compile(r"\[(?:info|debug)\s*\]")
+_CHINESE = re.compile(r"[\u3400-\u9fff]")
 # The gateway's log lines for a device that authenticated and for a connection that ended
 # (voice_gateway.ws_server._handle). A test checks that the gateway still writes these words.
 LOG_HANDSHAKE = "WS 握手通过"
@@ -88,6 +95,13 @@ class Prefs:
 
 
 # ── is a phone connected? ─────────────────────────────
+
+
+def log_excerpt(lines: list[str], lang: str, limit: int = LOG_LINES) -> list[str]:
+    """The last lines of a service log as the failure card shows them, for a window in ``lang``."""
+    if lang != "zh":
+        lines = [line for line in lines if not (_ROUTINE_LINE.search(line) and _CHINESE.search(line))]
+    return lines[-limit:]
 
 
 def parse_gateway_line(line: str) -> tuple[str, str, str] | None:
@@ -222,8 +236,10 @@ class Controller:
         state_extra: dict | None = None,
         open_folder: Callable[[Path], bool] = _open_folder,
         clock: Callable[[], float] = time.monotonic,
+        lang: str = "en",
     ) -> None:
         self.ctx = ctx
+        self.lang = lang  # the language of the window: for log excerpts and what the task service is asked for
         self.paths: Paths = ctx.paths
         self.prefs = prefs or Prefs(self.paths.ui_prefs)
         self.autostart = autostart or NoAutostart()
@@ -379,7 +395,7 @@ class Controller:
         hide = self._secrets()
         found = []
         for path in (self.paths.log_file(service), self.paths.start_log_file(service)):
-            lines = procs.tail(path, LOG_LINES, hide=hide)
+            lines = log_excerpt(procs.tail(path, LOG_LOOKBACK, hide=hide), self.lang)
             if lines:
                 found.append({"file": path.name, "lines": lines})
         return found
@@ -458,7 +474,7 @@ class Controller:
                 for ready, service in zip((task_ready, gateway_ready), list(ctx.services)) if not ready
             ])
             return
-        self.log(f"Ahoy is running: task server on 127.0.0.1:{task_port}, gateway on port {ws_port}.")
+        self.log(f"Ahoy is running: task service on 127.0.0.1:{task_port}, gateway on port {ws_port}.")
         self._set_phase("running")
 
     def _write_state(self, task_port: int | None = None, ws_port: int | None = None) -> None:
@@ -704,7 +720,7 @@ class Controller:
             self.log("!! Cannot make a pairing code: no private LAN address on this computer.")
             return {"ok": False, "error": "address"}
         code = qr.encode(link.url, level="M")
-        self.log(f"Pairing code shown for {link.host}:{link.port} (secret not logged).")
+        self.log(f"Pairing code shown for {link.host}:{link.port} (key not logged).")
         return {
             "ok": True,
             "host": link.host,
@@ -717,7 +733,7 @@ class Controller:
     # ── sessions (see ahoy_launcher.sessions) ─────────
 
     def _task_api(self) -> sessions.TaskApi:
-        return sessions.TaskApi(app._ports(self.ctx)[0], self.paths.data / "console_token")
+        return sessions.TaskApi(app._ports(self.ctx)[0], self.paths.data / "console_token", lang=self.lang)
 
     def session_list(self) -> dict:
         """The sessions of the task server that this launcher started. Nothing while it is not running."""

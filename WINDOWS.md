@@ -1,7 +1,7 @@
 # Ahoy on Windows (experimental)
 
 The computer side of Ahoy is two Python services: the WebSocket gateway
-(`voice_gateway`) and the task server (`task_server`), which runs Claude Code or
+(`voice_gateway`) and the task service (`task_server`), which runs Claude Code or
 Codex. They were written for macOS. This page describes the Windows port: an
 installer for Windows 10/11 (x64) that needs no Python on the computer, a small
 app with one window and a tray icon that starts the two services, manages the
@@ -36,13 +36,13 @@ is a test build and is **not code-signed**.
      restarts its services by itself when the list changes.
    - **Install and sign in to Claude Code or Codex.** The **Agent** section
      says what Ahoy found and shows the command to install or sign in. Press
-     **Re-check** afterwards. Ahoy runs without an agent, but tasks fail.
+     **Check Again** afterwards. Ahoy runs without an agent, but tasks fail.
      Claude Code does not have to be installed separately: Ahoy brings a copy
      and uses it when it finds none of yours (see "Which Claude Code and Codex
      run"). You still have to sign in once.
    - **Pair your iPhone.** **Show code** shows the pairing code in the window.
      With the iPhone on the same Wi-Fi, scan it with the Camera and tap the Ahoy
-     link. The code contains the connection secret: do not photograph or share
+     link. The code contains the connection key: do not photograph or share
      it. It is not written to disk. The step is ticked when the phone has
      connected once.
 4. When Windows Firewall asks whether **Python** may accept connections, choose
@@ -63,11 +63,11 @@ The window:
 
 | Part | What it does |
 | --- | --- |
-| **Sessions** tab | The sessions of the task server: title, folder, state, when it was last active, and the agent and model. See "Sessions" below. |
+| **Sessions** tab | The sessions of the task service: title, folder, state, when it was last active, and the agent and model. See "Sessions" below. |
 | **Settings** tab | Getting started, Allowed folders and Agent. A number on the **Sessions** tab says how many sessions wait for your approval while you are here. |
 | Status row | Running, starting, stopped or failed. **Stop** stops the services (the phone cannot connect); **Start** starts them again. When a service cannot start, the window names it, shows the last lines of its log and a **Retry** button; a port that is already in use is named. |
 | Allowed folders | **Add** opens the folder dialog; **Remove** asks once, in the window. |
-| Agent | Whether Claude Code and Codex are installed and signed in; **Re-check** looks again. When the installed Codex is too old for the newest models, it says which version is needed and how to update (OpenAI offers a model only to a Codex that is new enough, so an old one does not list it on the phone). |
+| Agent | Whether Claude Code and Codex are installed and signed in; **Check Again** looks again. When the installed Codex is too old for the newest models, it says which version is needed and how to update (OpenAI offers a model only to a Codex that is new enough, so an old one does not list it on the phone). |
 | Phone | On both tabs. Whether an iPhone is connected right now, and **Show code**. The name of the phone is not shown: the phone does not send one. |
 | **⋯** | **Start at sign-in** (off unless you switch it on; it starts Ahoy with only the tray icon), **Open log folder**, **Show getting started**, **About Ahoy** (version, build, commit), **Quit Ahoy**. |
 
@@ -85,7 +85,7 @@ display language.
 Sessions are started on the iPhone; the window shows them and lets you answer
 the agent's requests for approval at the computer.
 
-- **The list.** The states are the task server's own, in the words of the
+- **The list.** The states are the task service's own, in the words of the
   iPhone app: **Waiting for your approval**, **Running**, **New report** (a
   result you have not looked at on the phone), **Failed** (the last task of the
   session ended with an error) and **Idle**. Sessions that wait for your
@@ -128,7 +128,7 @@ Where things are:
 | What | Where |
 | --- | --- |
 | The program (its own Python, the services, the launcher) | `%LOCALAPPDATA%\Programs\Ahoy` |
-| Your settings (`.env`: the connection secret, the folder list) | `%LOCALAPPDATA%\Ahoy\.env` |
+| Your settings (`.env`: the connection key, the folder list) | `%LOCALAPPDATA%\Ahoy\.env` |
 | The services' data (task history, console token) | `%LOCALAPPDATA%\Ahoy\data` |
 | Log files (`launcher.log` is what the launcher did) | `%LOCALAPPDATA%\Ahoy\logs` |
 | What the window remembers (two yes/no facts) and its browser profile | `%LOCALAPPDATA%\Ahoy\ui.json`, `%LOCALAPPDATA%\Ahoy\run\window-profile` |
@@ -137,7 +137,7 @@ Installing a newer version replaces the program and keeps your settings, so the
 phone stays paired. **Uninstall Ahoy** stops Ahoy and removes the program
 folder and the "start at sign-in" entry. It then asks whether to delete `%LOCALAPPDATA%\Ahoy` as well; the
 default is No, and a silent uninstall never deletes it. Delete that folder
-yourself to remove the connection secret, the folder list, the task history and
+yourself to remove the connection key, the folder list, the task history and
 the logs.
 
 You can add other options from `.env.example` to `%LOCALAPPDATA%\Ahoy\.env`; the
@@ -213,14 +213,14 @@ web pages or other devices:
 - **Allow** and **Deny** name one request. The launcher answers a request only
   if it showed that request, in full, for that session, and if it is still the
   one waiting when the click arrives; otherwise nothing is approved. The answer
-  goes to the task server's `POST /console/permissions/{id}`, which needs the
+  goes to the task service's `POST /console/permissions/{id}`, which needs the
   console token (a file only your account can read), accepts it from this
   computer only and refuses requests that carry the marks of a browser or a
   proxy. The gateway never reads that token, so nothing the phone or the
   network sends can come in through that door. The phone's own Allow / Deny is
   unchanged and goes through the gateway as before; both answer the same
   waiting request, and whoever is first wins.
-- The connection secret and the console token are never in the page, in an
+- The connection key and the console token are never in the page, in an
   address or in a log. The pairing code is sent to the window as a grid of
   squares when you ask for it and is not stored.
 
@@ -232,7 +232,7 @@ services and the pairing page, stops it, starts the window launcher with a
 stand-in for the browser, checks its page server and the rules above, a second
 start, Quit and "start at sign-in", and uninstalls it
 (`windows/smoke-installer.ps1`, `windows/check-ui.py`). It also makes a session
-on the real task server and checks that the window's list shows it, and that
+on the real task service and checks that the window's list shows it, and that
 the sessions are answered only with the window's key.
 
 ## Status
@@ -251,7 +251,7 @@ and `windows-installer.yml`):
   adding and removing folders, a second start, Quit, start at sign-in and its
   removal by the uninstaller.
 - Sessions in the window: the list and its states, a conversation, Allow and
-  Deny through the console token against the real task server, the request
+  Deny through the console token against the real task service, the request
   that was answered elsewhere first, and hostile text (markup, `javascript:`
   links, right-to-left overrides, control characters, very long lines).
 - Finding the `claude` / `codex` program: a native `.exe`, the program behind
@@ -353,7 +353,7 @@ For development, or if you do not want the installer. You need Windows 10 or 11
    New-NetFirewallRule -DisplayName "Ahoy gateway" -Direction Inbound -Protocol TCP -LocalPort 8092 -Action Allow -Profile Private
    ```
 
-   Only the gateway port (8092) needs to be reachable. Keep the task server on
+   Only the gateway port (8092) needs to be reachable. Keep the task service on
    `127.0.0.1`.
 
 6. Pair the phone. With the phone on the same Wi-Fi:

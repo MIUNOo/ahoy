@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import pytest
 
-from voice_gateway import keychain_secrets, usage, ws_server
+from voice_gateway import i18n, keychain_secrets, usage, ws_server
 from voice_gateway.config import settings
 
 
@@ -24,4 +24,7 @@ def _isolate_usage_and_cache(monkeypatch, tmp_path):
     monkeypatch.setattr(ws_server, "_push", None)
     # 登录钥匙串（2026-12-06）：调 ws_server.main() 的用例不许读这台 Mac 上真的钥匙串。
     monkeypatch.setattr(keychain_secrets, "ENABLED", False)
+    # 目录里的句子按 macOS 的说法断言（「Mac」）；Windows 上换词的那一层由
+    # test_i18n_catalogue.TestWindowsWording 单独开着测。
+    monkeypatch.setattr(i18n, "WINDOWS", False)
     yield

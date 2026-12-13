@@ -125,7 +125,7 @@ begin
     begin
       if MsgBox('Ahoy has been removed.' + #13#10 + #13#10 +
                 'Do you also want to delete your Ahoy settings and data?' + #13#10 + DataDir + #13#10 + #13#10 +
-                'This deletes the connection secret (the phone must be paired again), the list of folders, the task history and the logs.' + #13#10 +
+                'This deletes the connection key (the phone must be paired again), the list of folders, the task history and the logs.' + #13#10 +
                 'Choose No to keep them for a later install.',
                 mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES then
         DelTree(DataDir, True, True, True);

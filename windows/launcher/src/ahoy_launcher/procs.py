@@ -206,7 +206,7 @@ class ServiceSpec:
 
 
 SERVICE_SPECS = (
-    ServiceSpec("task-server", "task server", "task_server"),
+    ServiceSpec("task-server", "task service", "task_server"),
     ServiceSpec("ws-gateway", "gateway", "voice_gateway.ws_server"),
 )
 

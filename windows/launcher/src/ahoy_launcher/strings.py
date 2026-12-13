@@ -36,7 +36,7 @@ EN: dict[str, str] = {
     "btn_retry": "Retry",
     "btn_more": "More",
     # failure card
-    "service_task-server": "task server",
+    "service_task-server": "task service",
     "service_ws-gateway": "gateway",
     "fail_exited": "The {service} stopped while starting (exit code {code}).",
     "fail_died": "The {service} stopped unexpectedly (exit code {code}).",
@@ -114,12 +114,12 @@ EN: dict[str, str] = {
                      "It shares the sign-in of any Claude Code on this computer.",
     "agent_unusable": "Found {path}, but Ahoy cannot use it: it is a batch file (.cmd) and the program "
                       "behind it was not found.",
-    "agent_update": "To repair it, run in PowerShell, then press Re-check:",
+    "agent_update": "To repair it, run in PowerShell, then press Check Again:",
     "agent_outdated": "This version is too old for the newest models: {model} needs {title} {needs} or later. "
-                      "To update, run in PowerShell, then press Re-check:",
+                      "To update, run in PowerShell, then press Check Again:",
     "agents_none": "Neither is ready yet. Ahoy runs and the phone can connect, but tasks fail until "
                    "one of them is installed and signed in.",
-    "btn_recheck": "Re-check",
+    "btn_recheck": "Check Again",
     "btn_copy": "Copy",
     "copied": "Copied",
     # phone
@@ -133,7 +133,7 @@ EN: dict[str, str] = {
     "pair_title": "Pair your iPhone",
     "pair_steps": "Open the Camera on the iPhone, point it at the code and tap the Ahoy link.",
     "pair_address": "This computer: {address}",
-    "pair_secret": "This code contains the connection secret. Anyone who scans it can send tasks to "
+    "pair_secret": "This code contains the connection key. Anyone who scans it can send tasks to "
                    "this computer. Do not photograph or share it.",
     "pair_trouble": "Phone cannot connect?",
     "pair_trouble_wifi": "The phone and this computer must be on the same Wi-Fi (or the same Tailscale network).",
@@ -160,7 +160,7 @@ EN: dict[str, str] = {
     "about_build": "Build",
     "about_commit": "Commit",
     "about_dev": "development copy",
-    "about_license": "Open source under the AGPL-3.0 licence. This is an unsigned test build.",
+    "about_license": "Open source under the AGPL-3.0 license. This is an unsigned test build.",
     # tabs and sessions
     "tab_sessions": "Sessions",
     "tab_settings": "Settings",
@@ -174,7 +174,7 @@ EN: dict[str, str] = {
     "sessions_empty": "No sessions yet. Sessions are started from Ahoy on the iPhone.",
     "sessions_stopped": "Ahoy is stopped. Start it to see the sessions.",
     "sessions_starting": "The sessions appear here when Ahoy is running.",
-    "sessions_unreachable": "Ahoy could not read the sessions from its task server. Trying again…",
+    "sessions_unreachable": "Ahoy could not read the sessions from its task service. Trying again…",
     "sessions_loading": "Loading…",
     "time_now": "just now",
     "time_min": "{n} min ago",
@@ -216,7 +216,7 @@ EN: dict[str, str] = {
     "req_stale_body": "That request is no longer waiting: it was answered on the phone, it timed out, or a newer "
                       "request replaced it. Nothing was approved from this computer.",
     "req_failed_title": "Your answer was not delivered",
-    "req_failed_body": "Ahoy could not pass your answer to its task server, so nothing was approved. "
+    "req_failed_body": "Ahoy could not pass your answer to its task service, so nothing was approved. "
                        "Try again, or answer on the iPhone.",
     # window without a launcher behind it
     "lost_title": "Ahoy has quit",

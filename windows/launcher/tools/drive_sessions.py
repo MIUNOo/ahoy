@@ -139,7 +139,7 @@ def main() -> int:
 
         os.environ["PYTHONPATH"] = str(FAKES)
         procs.interpreter_args = lambda: [sys.executable]
-        procs.SERVICE_SPECS = (procs.ServiceSpec("task-server", "task server", "ahoy_fake_service task"),
+        procs.SERVICE_SPECS = (procs.ServiceSpec("task-server", "task service", "ahoy_fake_service task"),
                                procs.ServiceSpec("ws-gateway", "gateway", "ahoy_fake_service gateway"))
         real_start = procs.start_service
 

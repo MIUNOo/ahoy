@@ -193,7 +193,7 @@ def _run_locked(args: argparse.Namespace, ctx: app.Context, lang: str, parts: di
     procs.clear_state(paths)
     pairpage.remove(paths.pairing_page)
 
-    controller = control.Controller(ctx, autostart=autostart.Autostart())
+    controller = control.Controller(ctx, autostart=autostart.Autostart(), lang=lang)
     parts["controller"] = controller
     icon = icon_path()
     icon_bytes = None

@@ -176,7 +176,7 @@ class TestWhichClaude:
         text = str(caught.value)
         assert "PowerShell" in text and "irm https://claude.ai/install.ps1 | iex" in text and "Mac" not in text
         english = runner.claude_missing("en")
-        assert "PowerShell" in english and "Re-check" in english and "Mac" not in english
+        assert "Ahoy window" in english and "Check Again" in english and "Mac" not in english
 
     def test_spaces_and_non_ascii_in_the_path(self, as_windows, tmp_path, monkeypatch):
         home = tmp_path / ODD_HOME
@@ -419,7 +419,7 @@ def test_codex_missing_text_has_an_english_form():
 
     chinese = "这台电脑上找不到能用的 codex 命令行：在 PowerShell 里运行 npm install -g @openai/codex"
     english = providers.localize_provider_error(chinese, "en")
-    assert english.startswith("Can't find a codex command line") and "PowerShell" in english and "Mac" not in english
+    assert english.startswith("Ahoy can't find Codex") and "Ahoy window" in english and "Mac" not in english
     if os.name == "nt":
         assert providers.CODEX_MISSING.startswith("这台电脑上找不到能用的 codex 命令行")
     else:

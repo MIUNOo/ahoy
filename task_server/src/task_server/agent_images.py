@@ -53,6 +53,7 @@ from typing import Any
 
 import structlog
 
+from .i18n import is_en, localize_detail
 from .images import ImageRejected, StoredImage
 from .policy import contains
 
@@ -83,6 +84,14 @@ TOOL_FULL_NAME = f"mcp__{TOOL_SERVER_NAME}__{TOOL_NAME}"
 
 # 追加到系统提示后面的那一段。只在这个工具真挂上了的时候才加（没有会话的任务
 # 不挂工具，提示里提它只会让模型去调一个不存在的工具）。
+IMAGE_TOOL_PROMPT_EN = f"""\
+- The user is on their phone and can't see this computer's screen. When a picture would help them
+  understand the result (a screenshot, a chart, how the interface looks, a generated image), send the
+  image file with {TOOL_FULL_NAME} and one short line of explanation. Don't send unrelated or repeated
+  images; at most {MAX_AGENT_IMAGES_PER_TASK} per turn. Images you looked at with Read and images made
+  in this turn are sent to the user automatically, so don't send those again.
+"""
+
 IMAGE_TOOL_PROMPT = f"""\
 - 用户在手机上，看不到这台 Mac 的屏幕。当一张图能帮用户理解结果时（截图、图表、
   界面效果、生成的图片），用 {TOOL_FULL_NAME} 把图片文件发给用户，附一句简短说明；
@@ -316,6 +325,8 @@ class AgentImageSender:
     # 敏感文件规则（diffs.SensitiveRules），命中的不发。None = 不查。
     is_sensitive: Callable[[str], bool] | None = None
     limit: int = MAX_AGENT_IMAGES_PER_TASK
+    # 任务的语言（2026-12-12）：工具回给模型的那几句（也出现在会话记录里）跟着它。
+    lang: str = "zh"
     sent: int = 0
     _seen: set[tuple[str, int, int]] = field(default_factory=set)
 
@@ -435,6 +446,11 @@ class AgentImageSender:
         return stored, f"已发给用户（{stored.width}×{stored.height}）"
 
 
+def image_tool_prompt(lang: str = "zh") -> str:
+    """追加到系统提示后面的那一段，按任务的语言。"""
+    return IMAGE_TOOL_PROMPT_EN if is_en(lang) else IMAGE_TOOL_PROMPT
+
+
 def _command_paths(command: str) -> list[str]:
     """Bash 命令里像图片路径的那几段（去重保序）。
 
@@ -461,16 +477,32 @@ def build_image_tool(sender: AgentImageSender):
     的那份配置（``create_sdk_mcp_server`` 的返回值）。"""
     from claude_agent_sdk import create_sdk_mcp_server, tool
 
+    english = is_en(sender.lang)
+
     @tool(
         TOOL_NAME,
-        "把这台 Mac 上的一张图片（截图、图表、生成的图片）发到用户的手机上给他看。"
-        "用户在手机上，看不到 Mac 的屏幕。path 是图片文件的路径（PNG / JPEG / GIF / WebP / HEIC），"
-        "caption 是一句简短说明（可选）。",
+        (
+            "Send one image on this computer (a screenshot, a chart, a generated image) to the user's phone. "
+            "The user is on their phone and can't see this computer's screen. path is the image file "
+            "(PNG, JPEG, GIF, WebP or HEIC); caption is one short line of explanation (optional)."
+        ) if english else (
+            "把这台 Mac 上的一张图片（截图、图表、生成的图片）发到用户的手机上给他看。"
+            "用户在手机上，看不到 Mac 的屏幕。path 是图片文件的路径（PNG / JPEG / GIF / WebP / HEIC），"
+            "caption 是一句简短说明（可选）。"
+        ),
         {
             "type": "object",
             "properties": {
-                "path": {"type": "string", "description": "图片文件的路径（绝对路径或相对工作目录）"},
-                "caption": {"type": "string", "description": "给用户看的一句说明，可以不填"},
+                "path": {
+                    "type": "string",
+                    "description": "Path of the image file (absolute, or relative to the working folder)"
+                    if english else "图片文件的路径（绝对路径或相对工作目录）",
+                },
+                "caption": {
+                    "type": "string",
+                    "description": "One line shown to the user with the image (optional)"
+                    if english else "给用户看的一句说明，可以不填",
+                },
             },
             "required": ["path"],
         },
@@ -486,7 +518,7 @@ async def handle_tool_call(sender: AgentImageSender, args: dict[str, Any]) -> di
     raw = args.get("path") if isinstance(args, dict) else None
     caption = args.get("caption") if isinstance(args, dict) else None
     if not isinstance(raw, str) or not raw.strip():
-        return _tool_text("没给图片路径（path）", error=True)
+        return _tool_text(localize_detail("没给图片路径（path）", sender.lang), error=True)
     try:
         _stored, message = await sender.send(
             sender._absolute(raw.strip(), None),
@@ -495,11 +527,11 @@ async def handle_tool_call(sender: AgentImageSender, args: dict[str, Any]) -> di
             origin="tool",
         )
     except ImageRejected as exc:
-        return _tool_text(f"发不了：{exc}", error=True)
-    except Exception as exc:
+        return _tool_text(localize_detail(f"发不了：{exc}", sender.lang), error=True)
+    except Exception:
         log.warning("发图工具出错", exc_info=True)
-        return _tool_text(f"发不了：{exc.__class__.__name__}", error=True)
-    return _tool_text(message)
+        return _tool_text(localize_detail("发不了：图片转换失败", sender.lang), error=True)
+    return _tool_text(localize_detail(message, sender.lang))
 
 
 def _tool_text(text: str, *, error: bool = False) -> dict[str, Any]:

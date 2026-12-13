@@ -271,11 +271,10 @@ def build_announcement(
     reply_max_chars = reply_limit(lang) if reply_max_chars is None else reply_max_chars
 
     if pending_action:
-        # 英文：描述本身是小写开头的半句（「run the command …」），首字母大写一下。
-        action = pending_action[:1].upper() + pending_action[1:] if is_en(lang) else pending_action
+        # 英文：描述本身是小写开头的半句（「run the command …」），接在「The agent wants to」后面。
         return to_speech(
-            t("needs_confirm", lang, action=action.rstrip(".")) if is_en(lang)
-            else t("needs_confirm", lang, action=action),
+            t("needs_confirm", lang, action=pending_action.rstrip(".")) if is_en(lang)
+            else t("needs_confirm", lang, action=pending_action),
             max_chars=max_chars,
             lang=lang,
         )

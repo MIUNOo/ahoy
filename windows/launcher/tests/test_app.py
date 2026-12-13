@@ -92,7 +92,7 @@ def test_start_pair_and_stop_without_a_person(paths, project, fake_services, mak
     text = ctx.console.text
     assert TOKEN not in text
     assert "New-NetFirewallRule" in text and f"-LocalPort {fake_services['ws']}" in text
-    assert "The task server stopped." in text and "The gateway stopped." in text
+    assert "The task service stopped." in text and "The gateway stopped." in text
     assert "stopped cleanly" in paths.log_file("task-server").read_text(encoding="utf-8")
     assert app.cmd_status(argparse.Namespace(), make_ctx()) == 1
 
@@ -160,7 +160,7 @@ def test_first_run_with_a_person_refusal_then_choice_then_quit(paths, project, f
                    network_category=lambda: "Public")
     assert app.cmd_run(run_args(no_ui=False), ctx) == app.EXIT_OK
     text = console.text
-    assert "First start: created the settings file and a new connection secret." in text
+    assert "First start: created the settings file and a new connection key." in text
     token = envfile.read(paths.env_file)["WS_AUTH_TOKEN"]
     assert len(token) >= 32 and token not in text
     assert folders.REASONS["path_is_home_or_above"] in text
@@ -203,7 +203,7 @@ def test_with_a_person_a_failed_start_keeps_the_window_and_can_retry(paths, proj
     ctx = make_ctx(console=console)
     assert app.cmd_run(run_args(no_ui=False, folder=[str(project)]), ctx) == app.EXIT_OK
     text = console.text
-    assert "The task server stopped while starting" in text
+    assert "The task service stopped while starting" in text
     assert "Ahoy is NOT running. Press R to try again" in text
     assert text.index("Ahoy is NOT running") < text.index("Ahoy is running.")
 

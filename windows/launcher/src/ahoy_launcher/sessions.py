@@ -42,6 +42,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 CONSOLE_TOKEN_HEADER = "X-Console-Token"
+# The task service answers in English when asked with this header (names of AI providers, error
+# texts); without it, in Chinese. The same header the gateway sends for an English phone.
+LANG_HEADER = "X-Speech-Lang"
 ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 DECISIONS = ("allow", "deny")
 
@@ -330,10 +333,11 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 class TaskApi:
     """Requests to the task server on this computer. No proxy, no redirects, nothing logged."""
 
-    def __init__(self, port: int, token_file: Path, timeout: float = 5.0) -> None:
+    def __init__(self, port: int, token_file: Path, timeout: float = 5.0, lang: str = "en") -> None:
         self.base = f"http://127.0.0.1:{int(port)}"
         self.token_file = token_file
         self.timeout = timeout
+        self._headers = {LANG_HEADER: "en"} if lang == "en" else {}
         self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
 
     def _send(self, request: urllib.request.Request) -> object:
@@ -353,7 +357,7 @@ class TaskApi:
             raise Unreachable() from None
 
     def get(self, path: str) -> object:
-        return self._send(urllib.request.Request(self.base + path, method="GET"))
+        return self._send(urllib.request.Request(self.base + path, method="GET", headers=dict(self._headers)))
 
     def decide(self, request_id: str, decision: str) -> None:
         """Answer one request as the person at this computer. Raises :class:`Refused` (409 = no longer waiting)."""
@@ -369,7 +373,7 @@ class TaskApi:
             f"{self.base}/console/permissions/{request_id}",
             data=json.dumps({"decision": decision}).encode("utf-8"),
             method="POST",
-            headers={"Content-Type": "application/json", CONSOLE_TOKEN_HEADER: token},
+            headers={"Content-Type": "application/json", CONSOLE_TOKEN_HEADER: token, **self._headers},
         ))
 
 
@@ -491,7 +495,7 @@ class Sessions:
             if exc.status == 409:
                 self._drop(request_id)
                 return {"result": "stale"}
-            self._log(f"!! the task server refused the answer from this computer (HTTP {exc.status})")
+            self._log(f"!! the task service refused the answer from this computer (HTTP {exc.status})")
             return {"result": "failed"}
         except Unreachable:
             return {"result": "failed"}

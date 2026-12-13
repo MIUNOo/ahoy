@@ -504,3 +504,33 @@ def test_the_preview_scenes_have_the_shape_of_the_real_status(controller):
         for failure in status["failures"]:
             assert {"kind", "service", "port", "logs", "port_hint"} <= set(failure), name
         assert status["phase"] in control.PHASES
+
+
+# ── the log excerpt of the failure card ───────────────
+
+
+def test_an_english_window_leaves_out_routine_chinese_log_lines():
+    lines = [
+        "2026-12-12 20:28:52 [info     ] WS 网关启动                        version=0.9.0",
+        "2026-12-12 20:28:52 [info     ] 云端语音（火山）已配置",
+        "2026-12-12 20:28:52 [warning  ] Cloud speech is off (no Volcano credentials). / 未配置火山凭据",
+        "2026-12-12 20:28:53 [info     ] Uvicorn running on http://127.0.0.1:8091",
+        "Traceback (most recent call last):",
+        "OSError: [Errno 10048] error while attempting to bind on address ('0.0.0.0', 8092)",
+        "2026-12-12 20:28:53 [error    ] 起不来",
+    ]
+    english = control.log_excerpt(lines, "en")
+    assert english == lines[2:]                      # warnings, errors, Python's own lines and English stay
+    assert control.log_excerpt(lines, "zh") == lines  # a Chinese window shows the log as it is
+    assert control.log_excerpt(["x"] * 40, "en") == ["x"] * control.LOG_LINES
+
+
+def test_the_failure_card_uses_the_window_language(make_ctx):
+    ctx = make_ctx()
+    log = ctx.paths.log_file("ws-gateway")
+    log.parent.mkdir(parents=True, exist_ok=True)
+    log.write_text("x [info     ] WS 网关启动\nx [error    ] OSError: port in use\n", encoding="utf-8")
+    english = control.Controller(ctx, lang="en")._tails("ws-gateway")
+    chinese = control.Controller(ctx, lang="zh")._tails("ws-gateway")
+    assert english[0]["lines"] == ["x [error    ] OSError: port in use"]
+    assert len(chinese[0]["lines"]) == 2

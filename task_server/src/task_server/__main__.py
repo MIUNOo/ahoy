@@ -92,7 +92,11 @@ def main() -> None:
     allowlist = AllowList(data_dir / "allowed_dirs.json")
     allowed = allowlist.dirs()
     if not allowed:
-        log.warning("允许的文件夹为空：任务服务锁着，请在 Mac 控制台「允许的文件夹」里添加一个")
+        # 英文在前（2026-12-12）：全新安装第一次启动就会写这一行，Windows 窗口的失败卡片会引它。
+        log.warning(
+            "No allowed folders yet: no task can run until one is added in the Ahoy app on this computer "
+            "/ 允许的文件夹为空：任务服务锁着，请在 Mac 控制台「允许的文件夹」里添加一个"
+        )
 
     store = TaskStore(settings.db_path)
     # 用工厂而不是各自 new 一个：裸接线没法测，互斥就只在单测里成立，

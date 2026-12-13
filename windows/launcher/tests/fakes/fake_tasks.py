@@ -116,7 +116,8 @@ class FakeTasks:
                 if parts.path == "/health":
                     return self._json(fake.health)
                 fake._note(fake.seen, {"at": time.time(), "path": parts.path,
-                                       "token": "x-console-token" in {name.lower() for name in self.headers}})
+                                       "token": "x-console-token" in {name.lower() for name in self.headers},
+                                       "lang": self.headers.get("X-Speech-Lang") or ""})
                 scenario = fake.load()
                 if parts.path == "/sessions":
                     return self._json(scenario["sessions"])

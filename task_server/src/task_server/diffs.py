@@ -71,6 +71,13 @@ _AUTOJUNK_LINES = 4000
 
 HIDDEN_TEXT = "（敏感文件，内容已隐藏）"
 
+
+def hidden_text(lang: str = "zh") -> str:
+    """「内容已隐藏」那一句，按任务的语言（2026-12-12）。中文就是 :data:`HIDDEN_TEXT`。"""
+    from .i18n import t
+
+    return t("diff_hidden", lang)
+
 # ── 敏感文件 ────────────────────────────────────────────
 
 # 默认规则。不含 "/" 的规则比文件名（不分大小写），含 "/" 的比整条路径。
@@ -174,7 +181,7 @@ def target_path(tool_input: dict[str, Any]) -> str | None:
     return None
 
 
-def redact_input(tool_input: dict[str, Any], rules: SensitiveRules) -> dict[str, Any]:
+def redact_input(tool_input: dict[str, Any], rules: SensitiveRules, lang: str = "zh") -> dict[str, Any]:
     """敏感文件的工具入参：路径留着，内容换成一句「已隐藏」。
 
     不是敏感文件就原样返回（同一个对象，不拷贝）。
@@ -185,7 +192,7 @@ def redact_input(tool_input: dict[str, Any], rules: SensitiveRules) -> dict[str,
     cleaned = dict(tool_input)
     for key in _CONTENT_KEYS:
         if key in cleaned:
-            cleaned[key] = HIDDEN_TEXT
+            cleaned[key] = hidden_text(lang)
     return cleaned
 
 
@@ -584,8 +591,16 @@ class DiffTracker:
     （可能好几个文件）。它们一样进汇总。
     """
 
-    def __init__(self, workdir: Path | None, rules: SensitiveRules | None = None) -> None:
+    def _bulk_name(self, count: int) -> str:
+        from .i18n import t
+
+        return t("diff_bulk_count", self._lang, count=count) if count else t("diff_bulk_many", self._lang)
+
+    def __init__(
+        self, workdir: Path | None, rules: SensitiveRules | None = None, *, lang: str = "zh"
+    ) -> None:
         self._workdir = workdir
+        self._lang = lang
         self._rules = rules or SensitiveRules()
         self._pending: dict[str, _Pending] = {}
         # 路径 → 这一轮第一次改它之前的样子
@@ -847,7 +862,7 @@ class DiffTracker:
             "tool_use_id": None,
             "via_tool_use_id": tool_use_id,
             "path": "",
-            "name": f"{count} 个文件" if count else "很多文件",
+            "name": self._bulk_name(count),
             "dir": "",
             "change": "bulk",
             "added": 0,

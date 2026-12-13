@@ -282,7 +282,7 @@ try {
     $launcherLog = Get-Content (Join-Path $logs "launcher.log") -Raw -Encoding utf8
     if ($taskLog -notmatch "Application shutdown complete") { Fail "the task server log has no clean-shutdown line" }
     if ($gatewayLog -notmatch "WS 网关已停止") { Fail "the gateway log has no clean-stop line" }
-    if ($launcherLog -notmatch "The task server stopped\." -or $launcherLog -notmatch "The gateway stopped\.") { Fail "the launcher had to end a service by force" }
+    if ($launcherLog -notmatch "The task service stopped\." -or $launcherLog -notmatch "The gateway stopped\.") { Fail "the launcher had to end a service by force" }
     else { Ok "both services shut down by themselves when asked" }
     foreach ($log in Get-ChildItem $logs -File) {
         if ((Get-Content $log.FullName -Raw -Encoding utf8) -match [regex]::Escape($token)) { Fail "the connection secret appears in $($log.Name)" }
@@ -339,7 +339,7 @@ try {
     foreach ($port in @($TaskPort, $GatewayPort)) { if (Listening $port) { Fail "port $port is still listening after Quit" } }
     if (Test-Path (Join-Path $data "run\state.json")) { Fail "the state file is still there after Quit" }
     $launcherLog = Get-Content (Join-Path $logs "launcher.log") -Raw -Encoding utf8
-    if ($launcherLog -notmatch "The task server stopped\." -or $launcherLog -notmatch "The gateway stopped\." -or $launcherLog -match "did not stop in time") {
+    if ($launcherLog -notmatch "The task service stopped\." -or $launcherLog -notmatch "The gateway stopped\." -or $launcherLog -match "did not stop in time") {
         Fail "the window launcher had to end a service by force (the services did not get the request to stop)"
     } else { Ok "both services shut down by themselves when the window launcher asked them" }
     if ($launcherLog -notmatch "Ahoy has quit\.") { Fail "the launcher did not finish in order" }

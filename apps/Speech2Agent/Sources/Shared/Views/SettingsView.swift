@@ -203,6 +203,11 @@ struct SettingsView: View {
         #endif
     }
 
+    /// 「连接」这一节的标题。单独一个键（2026-12-12）：中文和「连接」按钮同字，英文是 Connection / Connect。
+    private static var connectionHeader: LocalizedStringResource {
+        LocalizedStringResource("SETTINGS_CONNECTION_SECTION", defaultValue: "连接")
+    }
+
     /// 连接那一节：已配对 → 配对信息 +（折起来的）手填两栏；没配对 → 直接是手填两栏。
     @ViewBuilder
     private var connectionSection: some View {
@@ -217,13 +222,13 @@ struct SettingsView: View {
                     model.exitDemo()
                 }
             } header: {
-                Text("连接")
+                Text(Self.connectionHeader)
             }
         } else if let name = pairedName {
             Section {
                 pairedRow(name)
             } header: {
-                Text("连接")
+                Text(Self.connectionHeader)
             } footer: {
                 Text("重新配对：在 Mac 菜单栏点「显示配对码」，用 iPhone 相机再扫一次，新的会替掉旧的。")
             }
@@ -236,7 +241,7 @@ struct SettingsView: View {
             Section {
                 manualFields
             } header: {
-                Text("连接")
+                Text(Self.connectionHeader)
             } footer: {
                 manualFooter
             }
@@ -245,7 +250,7 @@ struct SettingsView: View {
         Section {
             manualFields
         } header: {
-            Text("连接")
+            Text(Self.connectionHeader)
         } footer: {
             manualFooter
         }

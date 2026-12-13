@@ -182,7 +182,7 @@ enum PairingReadiness {
                 title: String(localized: "网关只监听本机，手机连不上"),
                 // 删掉这一行也行：代码默认 0.0.0.0，局域网和 Tailscale 两边都进得来（2026-10-25，D9）。
                 detail: mode == .bundled
-                    ? String(localized: "Ahoy 现在设成了只让这台 Mac 自己连（网络范围是 \(bind)），手机连不进来。") + networkRangeFix
+                    ? Sentences.join(String(localized: "Ahoy 现在设成了只让这台 Mac 自己连（网络范围是 \(bind)），手机连不进来。"), networkRangeFix)
                     : String(localized: "把 .env 里的 WS_HOST=\(bind) 改成 WS_HOST=0.0.0.0（或删掉这一行，代码默认就是 0.0.0.0），再在「更多」里重启网关。")
             )
         }
@@ -231,8 +231,9 @@ enum PairingReadiness {
             }
             return .blocked(
                 title: String(localized: "\(why.title)，这台 Mac 也没连局域网"),
-                detail: String(localized: "Mac 现在没有局域网地址（Wi-Fi、网线都没连上），同一个 Wi-Fi 下的码也出不了。")
-                    + String(localized: "连上和 iPhone 同一个 Wi-Fi 再点一次显示配对码；要在外面也能用，\(why.fix)")
+                detail: Sentences.join(
+                    String(localized: "Mac 现在没有局域网地址（Wi-Fi、网线都没连上），同一个 Wi-Fi 下的码也出不了。"),
+                    String(localized: "连上和 iPhone 同一个 Wi-Fi 再点一次显示配对码；要在外面也能用，\(why.fix)"))
             )
         }
         var host = LANAddress.bonjourHost(localHostName: lan.localHostName) ?? lanIP.ipv4
@@ -243,10 +244,11 @@ enum PairingReadiness {
             guard rawBind == lanIP.ipv4 else {
                 return .blocked(
                     title: String(localized: "网关只监听 \(rawBind)，同一个 Wi-Fi 下的手机连不上"),
-                    detail: (quiet
-                        ? String(localized: "网关没在这台 Mac 的局域网地址 \(lanIP.ipv4) 上听。")
-                        : String(localized: "\(why.title)，只能出局域网码，可网关没在这台 Mac 的局域网地址 \(lanIP.ipv4) 上听。"))
-                        + (mode == .bundled
+                    detail: Sentences.join(
+                        quiet
+                            ? String(localized: "网关没在这台 Mac 的局域网地址 \(lanIP.ipv4) 上听。")
+                            : String(localized: "\(why.title)，只能出局域网码，可网关没在这台 Mac 的局域网地址 \(lanIP.ipv4) 上听。"),
+                        mode == .bundled
                             ? networkRangeFix
                             : String(localized: "把 .env 里的 WS_HOST 改成 0.0.0.0（或删掉这一行，代码默认就是 0.0.0.0），再在「更多」里重启网关。"))
                 )
@@ -265,8 +267,11 @@ enum PairingReadiness {
                     fix = why.fix
                 } else {
                     // 码里已经有 id：服务起来之后手机自己就走得通，不用重扫。
-                    let rescan = irohID == nil ? String(localized: "，再点一次显示配对码") : String(localized: "（码不用重扫）")
-                    fix = String(localized: "在「…」菜单里启动远程服务\(rescan)；或者\(why.fix)")
+                    // 两句整句各查各的表（2026-12-12）：以前把「，再点一次显示配对码」/「（码不用重扫）」当半句
+                    // 插进去，英文拼不顺。中文拼出来和以前一字不差。
+                    fix = irohID == nil
+                        ? String(localized: "在「…」菜单里启动远程服务，再点一次显示配对码；或者\(why.fix)")
+                        : String(localized: "在「…」菜单里启动远程服务（码不用重扫）；或者\(why.fix)")
                 }
                 notes.insert(String(localized: "\(why.title)，这个码只在同一个 Wi-Fi 下能用（在家里）。要在外面也能用，\(fix)"), at: 0)
             }
@@ -298,7 +303,7 @@ enum PairingReadiness {
         let what = String(localized: "现在是 \(raw)，应该是一个端口号，比如 8092。")
         switch mode {
         case .repository: return what
-        case .bundled: return what + String(localized: "在「…」菜单的「高级设置…」里改「网关端口」，保存后再点一次显示配对码。")
+        case .bundled: return Sentences.join(what, String(localized: "在「…」菜单的「高级设置…」里改「网关端口」，保存后再点一次显示配对码。"))
         }
     }
 

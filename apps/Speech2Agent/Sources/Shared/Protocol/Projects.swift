@@ -114,7 +114,8 @@ struct ProjectSection: Equatable, Identifiable, Sendable {
 
     var title: String {
         switch kind {
-        case .favorites: return String(localized: "收藏")
+        // 小节标题单独一个键（2026-12-12）：中文和「收藏」这个动作同字，英文是 Favorites / Favorite。
+        case .favorites: return String(localized: "PROJECTS_FAVORITES_SECTION", defaultValue: "收藏")
         case .recent: return String(localized: "最近")
         case .onMac: return String(localized: "Mac 上的项目")
         }

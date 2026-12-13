@@ -68,6 +68,10 @@ struct AgentSessionInfo: Identifiable, Equatable, Sendable {
 
     var displayTitle: String { title.isEmpty ? String(localized: "（未命名）") : title }
 
+    /// 找不到这个会话时标题位置上的字。中文和列表标题「会话」是同一个词，英文不是（Sessions / Session），
+    /// 所以单独一个键（2026-12-12）。
+    static var fallbackTitle: String { String(localized: "SESSION_FALLBACK_TITLE", defaultValue: "会话") }
+
     /// 列表页那一列中文状态。服务端的枚举是 idle / running / waiting。
     var statusLabel: String {
         switch status {

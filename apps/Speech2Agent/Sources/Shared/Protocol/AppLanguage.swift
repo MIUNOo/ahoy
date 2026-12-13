@@ -76,6 +76,20 @@ enum AppLanguage: String, CaseIterable, Sendable {
     )
 }
 
+/// 把几句各自查过表的话接成一段（2026-12-12，英文走查）。中文句子之间不加空格（老样子，
+/// 单测钉着的中文一字不变）；英文句子之间要一个空格——以前靠英文译文末尾留一个空格凑，
+/// 漏一处就是「…Wi-Fi?It reconnects…」。译文首尾不许带空格（`LocalizationTests` 查）。
+enum Sentences {
+    static func join(_ parts: [String], language: AppLanguage = .ui) -> String {
+        let kept = parts.filter { !$0.isEmpty }
+        return kept.joined(separator: language == .en ? " " : "")
+    }
+
+    static func join(_ parts: String..., language: AppLanguage = .ui) -> String {
+        join(parts, language: language)
+    }
+}
+
 /// 语音此刻用的语言（识别 / 播报 / 网关）：纯函数文案（`OnDeviceFallback.reason` 一类）
 /// 要说「中文模型」还是「英文模型」时看它。`AppModel` 在启动和换语言时写，默认 = 界面语言。
 enum VoiceLanguageHint {

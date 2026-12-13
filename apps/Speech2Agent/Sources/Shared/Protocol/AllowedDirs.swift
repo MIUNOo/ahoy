@@ -134,7 +134,8 @@ enum ConsoleRejection {
             case .repository:
                 fix = String(localized: "关掉占着端口的那一份，或者把 .env 里的 TASK_SERVER_PORT 和 TASK_SERVER_URL 换一个端口，然后重启任务服务。")
             }
-            return String(localized: "\(where_)应答的不是 Ahoy 自己的任务服务（自己这份没在运行），它不认这台 Mac 的口令。") + fix
+            return Sentences.join(
+                String(localized: "\(where_)应答的不是 Ahoy 自己的任务服务（自己这份没在运行），它不认这台 Mac 的口令。"), fix)
         }
         return String(localized: "\(where_)的任务服务不认这台 Mac 的本机口令：它可能不是 Ahoy 自己这一份（另一份安装或别的用户占着同一个端口），也可能启动之后数据目录换过。在「…」菜单里重启任务服务再试。")
     }
@@ -183,8 +184,9 @@ struct BroadConfirmQueue: Equatable, Sendable {
 
         /// 卡片正文：允许了会怎样、为什么多问这一句。
         var message: String {
-            String(localized: "允许后，手机上的会话能读写这个文件夹里的所有文件，包括里面的子文件夹。")
-                + String(localized: "多问这一句，是因为它在桌面、文稿、下载这类常放私人文件的地方，或者它本身范围很大。确认里面只有你愿意交给 AI 的东西，再点「仍然允许」。")
+            Sentences.join(
+                String(localized: "允许后，手机上的会话能读写这个文件夹里的所有文件，包括里面的子文件夹。"),
+                String(localized: "多问这一句，是因为它在桌面、文稿、下载这类常放私人文件的地方，或者它本身范围很大。确认里面只有你愿意交给 AI 的东西，再点「仍然允许」。"))
         }
     }
 

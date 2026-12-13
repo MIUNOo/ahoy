@@ -178,7 +178,8 @@ struct BulkChange: Equatable, Sendable {
 
     /// 「新建 3 · 删除 2 · 修改 1」，0 的不说。
     var breakdown: String {
-        [("新建", created), ("删除", deleted), ("修改", modified), ("重命名", renamed)]
+        [(String(localized: "新建"), created), (String(localized: "删除"), deleted),
+         (String(localized: "修改"), modified), (String(localized: "重命名"), renamed)]
             .filter { $0.1 > 0 }
             .map { "\($0.0) \($0.1)" }
             .joined(separator: " · ")

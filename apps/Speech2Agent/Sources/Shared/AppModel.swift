@@ -3185,7 +3185,7 @@ final class AppModel: ObservableObject {
     #endif
 
     private func title(of sessionID: String) -> String {
-        sessions.first { $0.id == sessionID }?.displayTitle ?? String(localized: "会话")
+        sessions.first { $0.id == sessionID }?.displayTitle ?? AgentSessionInfo.fallbackTitle
     }
 
     // ── 手机本机识别（2026-10-20）──────────────────────

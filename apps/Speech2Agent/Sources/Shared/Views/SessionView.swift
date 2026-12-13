@@ -88,7 +88,7 @@ struct SessionView: View {
             DiffScreen(target: target, model: model)
         }
         #endif
-        .navigationTitle(model.boundSession?.displayTitle ?? String(localized: "会话"))
+        .navigationTitle(model.boundSession?.displayTitle ?? AgentSessionInfo.fallbackTitle)
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif

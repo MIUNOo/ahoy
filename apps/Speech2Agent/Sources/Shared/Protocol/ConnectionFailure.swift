@@ -103,9 +103,10 @@ enum ConnectionFailure: Equatable, Sendable {
         case .macNotFound:
             // 只有局域网地址会归到这一类（2026-10-25，D9）。最后半句是 iOS「本地网络」
             // 授权被拒时的样子——症状和不在同一个 Wi-Fi 下分不开，一起说。
-            return String(localized: "这个配对码只能在同一个 Wi-Fi 下用：手机和 \(macName) 连的是同一个 Wi-Fi 吗？")
-                + String(localized: "回到那个 Wi-Fi 这里会自己连上；要在外面也能用，Mac 和 iPhone 都装上 Tailscale 再重新配对。")
-                + String(localized: "明明在同一个 Wi-Fi 下还连不上，看看「设置 › 隐私与安全性 › 本地网络」里 Ahoy 开着没有。")
+            return Sentences.join(
+                String(localized: "这个配对码只能在同一个 Wi-Fi 下用：手机和 \(macName) 连的是同一个 Wi-Fi 吗？"),
+                String(localized: "回到那个 Wi-Fi 这里会自己连上；要在外面也能用，Mac 和 iPhone 都装上 Tailscale 再重新配对。"),
+                String(localized: "明明在同一个 Wi-Fi 下还连不上，看看「设置 › 隐私与安全性 › 本地网络」里 Ahoy 开着没有。"))
         case .macUnreachable:
             return String(localized: "\(macName) 可能睡着了、断网了，或 Mac 上的 Tailscale 没开。")
         case .unauthorized:

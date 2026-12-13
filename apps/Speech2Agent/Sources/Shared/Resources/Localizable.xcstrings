@@ -11,16 +11,6 @@
         }
       }
     },
-    "\n远程：%@" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "\nRemote: %@"
-          }
-        }
-      }
-    },
     " " : {
       "localizations" : {
         "en" : {
@@ -46,7 +36,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%@, the answer isn't coming from Ahoy's own task service (its own copy isn't running), and it doesn't accept this Mac's token. "
+            "value" : "%@, something other than Ahoy’s own task service is answering (Ahoy’s isn’t running), and it doesn’t accept this Mac’s local token."
           }
         }
       }
@@ -56,7 +46,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%@, the task service doesn't accept this Mac's local token: it may not be Ahoy's own copy (another install or another user is on the same port), or its data folder was replaced after it started. Restart the task service from the \"…\" menu and try again."
+            "value" : "%@, the task service doesn’t accept this Mac’s local token. It may not be Ahoy’s own copy (another install or another user may be using the same port), or its data folder changed after it started. Restart the task service from the “…” menu and try again."
           }
         }
       }
@@ -66,7 +56,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "iOS pauses the app while it's in the background. Reports arrive when you open the app; if notifications (Bark) are set up, you get a notification first — tap it to listen."
+            "value" : "iOS pauses the app in the background. Reports arrive when you open the app. If Bark notifications are set up, you get a notification first; tap it to listen."
           }
         }
       }
@@ -76,7 +66,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Connection passcode set on the Mac; leave empty if none"
+            "value" : "Connection token set on your Mac; leave empty if none"
           }
         }
       }
@@ -86,7 +76,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The Mac has no local-network address right now (neither Wi-Fi nor Ethernet is connected), so a pairing code can't be shown. Connect to the same Wi-Fi as the iPhone and show the pairing code again."
+            "value" : "This Mac has no local network address (neither Wi-Fi nor Ethernet is connected), so it can’t create a pairing code. Connect to the same Wi-Fi as your iPhone, then click Show Pairing Code again."
           }
         }
       }
@@ -96,7 +86,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Cloud speech isn't set up; iPhone on-device speech works without it"
+            "value" : "Cloud speech isn’t set up. On-device speech on iPhone works without it."
           }
         }
       }
@@ -106,7 +96,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The task service couldn't restart. Try again in a moment; if it still fails, check the log."
+            "value" : "The task service couldn’t restart. Try again in a moment. If it still fails, check the log."
           }
         }
       }
@@ -116,7 +106,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Open Tailscale in the menu bar and sign in first, then show the pairing code again."
+            "value" : "Open Tailscale from the menu bar and sign in, then click Show Pairing Code again."
           }
         }
       }
@@ -126,7 +116,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Quit whatever is holding the port (another copy of Ahoy, or Ahoy running under another user on this Mac), or give the task service a different port in Advanced Settings… in the \"…\" menu, then restart the task service."
+            "value" : "Quit whatever is using the port (another copy of Ahoy, or Ahoy running under another user account on this Mac), or choose a different task service port in Advanced Settings in the “…” menu. Then restart the task service."
           }
         }
       }
@@ -136,7 +126,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Quit whatever is holding the port, or change TASK_SERVER_PORT and TASK_SERVER_URL in .env to another port, then restart the task service."
+            "value" : "Quit whatever is using the port, or change TASK_SERVER_PORT and TASK_SERVER_URL in .env to another port. Then restart the task service."
           }
         }
       }
@@ -146,7 +136,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The gateway was still running after turning it off. Try the switch again; if it still fails, check the log."
+            "value" : "The gateway is still running after being turned off. Try the switch again. If it still fails, check the log."
           }
         }
       }
@@ -166,7 +156,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "In your region, Ahoy doesn't use the iPhone's system call screen: callbacks ring inside the app and as a notification, and the report plays when you answer; calls take place inside the app."
+            "value" : "In your region, Ahoy doesn’t use the iPhone’s system call screen. Callbacks ring in the app and arrive as a notification, the report plays when you answer, and calls take place in the app."
           }
         }
       }
@@ -176,7 +166,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Saved, but the remote service didn't restart. Stop and start it again from the … menu."
+            "value" : "Saved, but the remote service didn’t restart. Stop it and start it again from the “…” menu."
           }
         }
       }
@@ -196,7 +186,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The control script couldn't run. In Settings, check that Repository Path points to the Ahoy repository folder."
+            "value" : "The control script couldn’t run. In Settings, check that the repository path points to the Ahoy repository folder."
           }
         }
       }
@@ -358,7 +348,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Enter your Mac's address. On the same Wi-Fi, an address like ws://192.168.1.20:8092 works. With Tailscale, use the Mac's name ending in .ts.net (ws://your-mac.tailXXXX.ts.net:8092), not a number address that starts with 100 (the iPhone blocks those). Token is the connection passcode set on the Mac; leave it empty if there is none. Scanning the pairing code fills in both fields for you."
+            "value" : "Enter your Mac’s address. On the same Wi-Fi, use an address like ws://192.168.1.20:8092. With Tailscale, use your Mac’s name ending in .ts.net (ws://your-mac.tailXXXX.ts.net:8092), not a numeric address starting with 100, which iPhone blocks. Token is the connection token set on your Mac; leave it empty if there isn’t one. Scanning the pairing code fills in both fields for you."
           }
         }
       }
@@ -368,7 +358,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The gateway isn't listening on this Mac's LAN address %@. "
+            "value" : "The gateway isn’t listening on this Mac’s local network address, %@."
           }
         }
       }
@@ -378,7 +368,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The gateway couldn't be turned off. Wait a moment and try the switch again; if it still fails, check the log."
+            "value" : "The gateway couldn’t be turned off. Wait a moment and try the switch again. If it still fails, check the log."
           }
         }
       }
@@ -388,7 +378,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The gateway couldn't be turned on. Try the switch again; if it still fails, check the log."
+            "value" : "The gateway couldn’t be turned on. Try the switch again. If it still fails, check the log."
           }
         }
       }
@@ -398,7 +388,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The gateway couldn't restart. Try turning it off and on; if it still fails, check the log."
+            "value" : "The gateway couldn’t restart. Turn it off and on again. If it still fails, check the log."
           }
         }
       }
@@ -418,7 +408,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Cloud speech isn't set up on this Mac, so the gateway can't listen or speak. Text still shows as usual."
+            "value" : "Cloud speech isn’t set up on the Mac, so the gateway can’t listen or speak. Text still appears as usual."
           }
         }
       }
@@ -428,7 +418,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "This Mac isn't on a local network"
+            "value" : "This Mac isn’t on a local network"
           }
         }
       }
@@ -438,7 +428,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The system call screen isn't available here"
+            "value" : "The system call screen isn’t available here"
           }
         }
       }
@@ -448,7 +438,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The remote service is coming online: for now this code only works on the same Wi-Fi; in a moment it will work away from home too (no need to scan again)."
+            "value" : "The remote service is coming online. For now this code only works on the same Wi-Fi; soon it will work away from home too (no need to scan again)."
           }
         }
       }
@@ -458,7 +448,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The remote service isn't running, so this code only works on the same Wi-Fi (at home). To use it away from home, start the remote service from the \"…\" menu (no need to scan again)."
+            "value" : "The remote service isn’t running, so this code only works on the same Wi-Fi (at home). To use it away from home, start the remote service from the “…” menu (no need to scan again)."
           }
         }
       }
@@ -468,7 +458,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The remote service isn't running, so this code only works on the same Wi-Fi (at home). To use it away from home, start the remote service from the \"…\" menu, then show the pairing code again."
+            "value" : "The remote service isn’t running, so this code only works on the same Wi-Fi (at home). To use it away from home, start the remote service from the “…” menu, then click Show Pairing Code again."
           }
         }
       }
@@ -478,7 +468,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The remote service couldn't be stopped. Try again from the … menu; if it still fails, check the log."
+            "value" : "The remote service couldn’t be stopped. Try again from the “…” menu. If it still fails, check the log."
           }
         }
       }
@@ -488,7 +478,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The remote service couldn't be started. Try again from the … menu; if it still fails, check the log."
+            "value" : "The remote service couldn’t be started. Try again from the “…” menu. If it still fails, check the log."
           }
         }
       }
@@ -498,7 +488,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The remote service couldn't restart. Stop and start it from the … menu; if it still fails, check the log."
+            "value" : "The remote service couldn’t restart. Stop it and start it again from the “…” menu. If it still fails, check the log."
           }
         }
       }
@@ -508,7 +498,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "For the gateway on this Mac, use ws://127.0.0.1:8092. Token is the gateway's connection passcode; leave it empty if there is none."
+            "value" : "For the gateway on this Mac, use ws://127.0.0.1:8092. Token is the gateway’s connection token; leave it empty if there isn’t one."
           }
         }
       }
@@ -528,17 +518,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Pairing is no longer valid. Stopped retrying."
-          }
-        }
-      }
-    },
-    "，再点一次显示配对码" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : ", then show the pairing code again"
+            "value" : "Pairing is no longer valid. Ahoy stopped retrying."
           }
         }
       }
@@ -568,7 +548,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "… more lines too long to show: %@"
+            "value" : "… %@ more lines are too long to show"
           }
         }
       }
@@ -578,7 +558,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "… more changed lines: %@"
+            "value" : "… %@ more changed lines"
           }
         }
       }
@@ -610,7 +590,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "WS_PORT in .env is wrong"
+            "value" : "WS_PORT in .env isn’t valid"
           }
         }
       }
@@ -645,22 +625,12 @@
         }
       }
     },
-    "（码不用重扫）" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "(no need to scan again)"
-          }
-        }
-      }
-    },
     "（空）" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "(empty)"
+            "value" : "No allowed folders"
           }
         }
       }
@@ -680,23 +650,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%.1fx"
-          }
-        }
-      }
-    },
-    "%@\n(%@)%@" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%1$@\n(%2$@)%3$@"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%1$@\n(%2$@)%3$@"
+            "value" : "%.1f×"
           }
         }
       }
@@ -706,7 +660,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%1$@ %2$@ connected to %3$@"
+            "value" : "%1$@ %2$@ · connected for %3$@"
           }
         },
         "zh-Hans" : {
@@ -722,7 +676,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%@ may be asleep, offline, or Tailscale on the Mac is off."
+            "value" : "%@ may be asleep or offline, or Tailscale may be off on your Mac."
           }
         }
       }
@@ -752,7 +706,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%@, and not on the local network either"
+            "value" : "%@, and this Mac isn’t on a local network either"
           }
         }
       }
@@ -762,7 +716,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%1$@, but the pairing code can only be a local-network one, and the gateway isn't listening on this Mac's LAN address %2$@."
+            "value" : "%1$@, so only a same-Wi-Fi pairing code is possible, but the gateway isn’t listening on this Mac’s local network address, %2$@."
           }
         },
         "zh-Hans" : {
@@ -778,7 +732,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%1$@, this code only works on the same Wi-Fi (at home). To use it away from home, %2$@"
+            "value" : "%1$@, so this code only works on the same Wi-Fi (at home). To use it away from home: %2$@"
           }
         },
         "zh-Hans" : {
@@ -794,7 +748,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%@, and this Mac isn't on a local network either"
+            "value" : "%@, and this Mac isn’t on a local network either"
           }
         }
       }
@@ -1094,7 +1048,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Not answered after %lld s"
+            "value" : "No answer after %lld s"
           }
         }
       }
@@ -1170,7 +1124,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Image from the agent, tap to view full size"
+            "value" : "Image from the agent. Tap to view full size."
           }
         }
       }
@@ -1180,7 +1134,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The agent is working · voice is off"
+            "value" : "Agent is working · Voice off"
           }
         }
       }
@@ -1240,7 +1194,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The AI can't be changed once the session is created; the model and effort can still be changed inside the session. Enter keys in the Mac console under \"…\" › \"AI Providers\"."
+            "value" : "The AI can’t be changed after the session is created. You can still change the model and effort in the session. Add keys in the Mac console under “…” › AI Providers."
           }
         }
       }
@@ -1300,7 +1254,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Get a key at %@. Leave the model name empty to use the recommended one."
+            "value" : "Get a key at %@. Leave the model name empty to use the recommended model."
           }
         }
       }
@@ -1310,7 +1264,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The key is too long. Check that you didn't paste extra text."
+            "value" : "The key is too long. Check that you didn’t paste extra text."
           }
         }
       }
@@ -1340,7 +1294,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Couldn't save the key to the Keychain (is it locked?)"
+            "value" : "Couldn’t save the key to the keychain. Is the keychain locked?"
           }
         }
       }
@@ -1350,7 +1304,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The key contains invalid characters (spaces, quotes, Chinese text?). Copy it again."
+            "value" : "The key contains characters that aren’t allowed (spaces, quotes, or non-Latin text). Copy it again."
           }
         }
       }
@@ -1360,7 +1314,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The token in the Mac app's own settings differs from .env, so the Mac can't connect to the gateway."
+            "value" : "The token in the Mac app’s settings doesn’t match .env, so this Mac can’t connect to the gateway."
           }
         }
       }
@@ -1370,7 +1324,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Mac uses Volcano only"
+            "value" : "Mac uses Volcengine only"
           }
         }
       }
@@ -1380,7 +1334,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Mac uses gateway synthesis only"
+            "value" : "Mac uses gateway speech only"
           }
         }
       }
@@ -1390,7 +1344,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Denied on the Mac"
+            "value" : "Denied on your Mac"
           }
         }
       }
@@ -1400,7 +1354,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The key on the Mac has changed. Choose \"Show Pairing Code\" in the Mac menu bar and scan again."
+            "value" : "The connection token on your Mac changed. Click Show Pairing Code in the Mac menu bar and scan again."
           }
         }
       }
@@ -1410,7 +1364,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Hold-to-talk on the Mac goes through the gateway's Volcano voice, which only speaks Chinese. For English, use on-device recognition and speech on the iPhone."
+            "value" : "Hold to Talk on the Mac uses the gateway’s Volcengine speech, which only supports Chinese. For English, use on-device recognition and speech on iPhone."
           }
         }
       }
@@ -1420,7 +1374,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The gateway on the Mac is an old version and doesn't support on-device speech (restart the gateway)"
+            "value" : "The gateway on your Mac is out of date and doesn’t support on-device speech. Restart the gateway."
           }
         }
       }
@@ -1430,7 +1384,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The gateway on the Mac is an old version and doesn't support on-device recognition (restart the gateway)"
+            "value" : "The gateway on your Mac is out of date and doesn’t support on-device recognition. Restart the gateway."
           }
         }
       }
@@ -1440,7 +1394,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The gateway on the Mac is too old to accept images: restart the gateway in the Mac console"
+            "value" : "The gateway on your Mac is out of date and can’t accept images. Restart it from the Mac console."
           }
         }
       }
@@ -1450,7 +1404,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Projects on the Mac"
+            "value" : "Projects on Your Mac"
           }
         }
       }
@@ -1460,7 +1414,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Ahoy must be installed and open on the Mac."
+            "value" : "Install and open Ahoy on your Mac first."
           }
         }
       }
@@ -1470,7 +1424,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "No allowed folders on the Mac yet"
+            "value" : "No allowed folders on your Mac yet"
           }
         }
       }
@@ -1480,7 +1434,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Mac didn't respond"
+            "value" : "Your Mac isn’t responding"
           }
         }
       }
@@ -1490,7 +1444,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The Mac has no local-network address right now (neither Wi-Fi nor Ethernet is connected), so a same-Wi-Fi code can't be shown either."
+            "value" : "This Mac has no local network address (neither Wi-Fi nor Ethernet is connected), so it can’t create a same-Wi-Fi code either."
           }
         }
       }
@@ -1500,7 +1454,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Mac app isn't running"
+            "value" : "The gateway on your Mac is off"
           }
         }
       }
@@ -1510,7 +1464,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The Mac can't reach the gateway, so it can't see the phone"
+            "value" : "This Mac can’t reach the gateway, so it can’t see your iPhone"
           }
         }
       }
@@ -1530,7 +1484,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Tailscale reports the name \"%@\", which isn't in *.ts.net form. Check this Mac's settings in Tailscale first."
+            "value" : "Tailscale reports the name “%@”, which doesn’t end in .ts.net. Check this Mac’s settings in Tailscale."
           }
         }
       }
@@ -1550,7 +1504,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Tailscale gave no readable status (exit code %d). Make sure it's running."
+            "value" : "Tailscale gave no readable status (exit code %d). Make sure it’s running."
           }
         }
       }
@@ -1580,7 +1534,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "ws://192.168.x.x:8092 or Tailscale's ws://your-mac.tailXXXX.ts.net:8092"
+            "value" : "ws://192.168.x.x:8092 or Tailscale’s ws://your-mac.tailXXXX.ts.net:8092"
           }
         }
       }
@@ -1634,7 +1588,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Use %@ from the next message"
+            "value" : "Using %@ from your next message"
           }
         }
       }
@@ -1644,7 +1598,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "New settings apply from the next message"
+            "value" : "New settings apply from your next message"
           }
         }
       }
@@ -1664,7 +1618,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Unavailable, switched to Volcano: %@"
+            "value" : "Unavailable; using Volcengine instead: %@"
           }
         }
       }
@@ -1674,7 +1628,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Unavailable, switched to gateway synthesis: %@"
+            "value" : "Unavailable; using gateway speech instead: %@"
           }
         }
       }
@@ -1695,7 +1649,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Don't include this image"
+            "value" : "Don’t include this image"
           }
         }
       }
@@ -1725,7 +1679,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Can't tell which image"
+            "value" : "Can’t tell which image"
           }
         }
       }
@@ -1735,7 +1689,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Unreachable"
+            "value" : "Test failed"
           }
         }
       }
@@ -1755,7 +1709,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Couldn't install the Chinese model: %@"
+            "value" : "Couldn’t install the Chinese speech model: %@"
           }
         }
       }
@@ -1765,7 +1719,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The Chinese model is still downloading"
+            "value" : "The Chinese speech model is still downloading"
           }
         }
       }
@@ -1845,7 +1799,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The relay address must be https://your-relay-address (no spaces or quotes). Leave it empty to use the public relay."
+            "value" : "The relay address must look like https://relay.example.com, with no spaces or quotes. Leave it empty to use the public relay."
           }
         }
       }
@@ -1875,7 +1829,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%@ characters used today. At the limit, the system voice is used for the rest of the day; fixed phrases (greetings, receipts, confirmations) are synthesized once and stored on the phone, so they cost nothing afterward. The key is stored only in this iPhone's Keychain, never logged or sent to the Mac."
+            "value" : "%@ characters used today. At the limit, the system voice takes over for the rest of the day. Fixed phrases (greetings, acknowledgments, confirmations) are synthesized once and stored on your iPhone, so they cost nothing afterward. The key is stored only in this iPhone’s keychain; it’s never logged or sent to your Mac."
           }
         }
       }
@@ -1885,7 +1839,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Today's direct Volcano usage has reached the limit of %@ characters"
+            "value" : "Today’s Volcengine direct usage reached the limit of %@ characters"
           }
         }
       }
@@ -1925,7 +1879,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Repo"
+            "value" : "Repository"
           }
         }
       }
@@ -1935,7 +1889,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "There's no .env in the repo root. Create one following the README, then come back."
+            "value" : "There’s no .env file in the repository root. Create one by following the README, then try again."
           }
         }
       }
@@ -1945,7 +1899,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Repo path"
+            "value" : "Repository path"
           }
         }
       }
@@ -1955,7 +1909,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Task done"
+            "value" : "Task finished"
           }
         }
       }
@@ -1965,7 +1919,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Task Service"
+            "value" : "Task service"
           }
         }
       }
@@ -1975,7 +1929,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The task service hit an error (HTTP %@)"
+            "value" : "The task service returned an error (HTTP %@)"
           }
         }
       }
@@ -1985,7 +1939,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Task service error (HTTP %lld)"
+            "value" : "The task service returned an error (HTTP %lld)"
           }
         }
       }
@@ -2005,7 +1959,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The task service is an old version without AI Providers: restart it from the \"…\" menu"
+            "value" : "The task service is out of date and doesn’t support AI Providers. Restart it from the “…” menu."
           }
         }
       }
@@ -2015,7 +1969,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The task service is an older version without “Allowed Folders”. Restart it from the “…” menu."
+            "value" : "The task service is out of date and doesn’t support allowed folders. Restart it from the “…” menu."
           }
         }
       }
@@ -2025,7 +1979,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Couldn't understand the task service's reply"
+            "value" : "Couldn’t read the task service’s reply"
           }
         }
       }
@@ -2035,7 +1989,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The task is still running. Archiving stops it at the current step; it won't keep running in the background."
+            "value" : "The task is still running. Archiving stops it at the current step; it won’t keep running in the background."
           }
         }
       }
@@ -2045,7 +1999,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Session"
+            "value" : "Sessions"
           }
         }
       }
@@ -2055,7 +2009,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Sessions can only work inside allowed folders. Add one first."
+            "value" : "Sessions can only work in allowed folders. Add one first."
           }
         }
       }
@@ -2065,7 +2019,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The session stays in this project. Projects outside the Mac’s allowed folders need a request, and only a click on the Mac approves it."
+            "value" : "The session stays in this project. A project outside your Mac’s allowed folders needs a request, which must be approved on the Mac."
           }
         }
       }
@@ -2105,7 +2059,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "You're on a call in this session. Archiving will hang up first."
+            "value" : "You’re on a call in this session. Archiving will hang up first."
           }
         }
       }
@@ -2145,7 +2099,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Save key to Keychain"
+            "value" : "Save Key to Keychain"
           }
         }
       }
@@ -2175,7 +2129,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Edit"
+            "value" : "Modified"
           }
         }
       }
@@ -2185,7 +2139,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "On duty: stay connected in the background to receive callbacks"
+            "value" : "Stay connected in the background to receive callbacks"
           }
         }
       }
@@ -2205,7 +2159,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Couldn't reconnect to the gateway after stopping. Check the address and token in Settings."
+            "value" : "Couldn’t reconnect to the gateway after stopping it. Check the address and token in Settings."
           }
         }
       }
@@ -2235,7 +2189,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Stop Reading"
+            "value" : "Stop Speaking"
           }
         }
       }
@@ -2305,7 +2259,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Install Tailscale on both the Mac and iPhone, sign in with the same account, then show the pairing code again."
+            "value" : "Install Tailscale on both this Mac and your iPhone and sign in to the same account, then click Show Pairing Code again."
           }
         }
       }
@@ -2315,7 +2269,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Open Tailscale in the menu bar and sign in first (currently %@), then show the pairing code again."
+            "value" : "Open Tailscale from the menu bar and sign in (it’s currently %@), then click Show Pairing Code again."
           }
         }
       }
@@ -2325,7 +2279,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Check what's wrong with Tailscale (%@), then show the pairing code again."
+            "value" : "Check what’s wrong with Tailscale (%@), then click Show Pairing Code again."
           }
         }
       }
@@ -2355,7 +2309,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "When off, long lines don't wrap; swipe sideways to read them"
+            "value" : "When off, long lines don’t wrap; swipe sideways to read them"
           }
         }
       }
@@ -2385,7 +2339,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Built-in list; once a key is set, the latest list is fetched from %@"
+            "value" : "Built-in list. After you add a key, the latest list is fetched from %@."
           }
         }
       }
@@ -2405,7 +2359,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Lowest"
+            "value" : "Minimal"
           }
         }
       }
@@ -2425,7 +2379,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The last synthesis hit a permanent error"
+            "value" : "The most recent synthesis failed with a permanent error"
           }
         }
       }
@@ -2435,7 +2389,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The last recognition hit a permanent error"
+            "value" : "The most recent recognition failed with a permanent error"
           }
         }
       }
@@ -2445,7 +2399,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Highest"
+            "value" : "Max"
           }
         }
       }
@@ -2455,7 +2409,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Couldn't write .env: %@"
+            "value" : "Couldn’t write to .env: %@"
           }
         }
       }
@@ -2465,7 +2419,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Error %1$@: %2$@"
+            "value" : "%1$@ error: %2$@"
           }
         },
         "zh-Hans" : {
@@ -2481,18 +2435,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "List just fetched from %@"
-          }
-        }
-      }
-    },
-    "创建" : {
-      "extractionState" : "stale",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Create"
+            "value" : "List fetched from %@ just now"
           }
         }
       }
@@ -2502,7 +2445,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Delete"
+            "value" : "Deleted"
           }
         }
       }
@@ -2558,7 +2501,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Add to List"
+            "value" : "Always Allow"
           }
         }
       }
@@ -2610,7 +2553,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Couldn't get the original image: %@ (tap to retry)"
+            "value" : "Couldn’t load the original image: %@ (tap to retry)"
           }
         }
       }
@@ -2620,7 +2563,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Open MagicDNS on the DNS page of the Tailscale admin console, then show the pairing code again."
+            "value" : "Turn on MagicDNS on the DNS page of the Tailscale admin console, then click Show Pairing Code again."
           }
         }
       }
@@ -2630,7 +2573,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Open in System Settings"
+            "value" : "Open Settings"
           }
         }
       }
@@ -2680,7 +2623,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Cancel Pairing"
+            "value" : "Unpair"
           }
         }
       }
@@ -2721,7 +2664,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Probe A only: after answering, plays one 3-second 440 Hz tone (the current playback engine, the path suspected of being silent), pauses 0.5 s, then plays a 0.4-second 880 Hz beep over the path known to work. \"Long tone → beep\" means that path works; only the \"beep\" means it really sent no frames."
+            "value" : "Probe A only: after answering, plays one 3-second 440 Hz tone (the current playback engine, the path suspected of being silent), pauses 0.5 s, then plays a 0.4-second 880 Hz beep over the path known to work. “Long tone → beep” means that path works; only the “beep” means it really sent no frames."
           }
         }
       }
@@ -2752,7 +2695,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Optional: OpenAI API key; leave empty to use the account signed in on this Mac"
+            "value" : "Optional: OpenAI API key. Leave empty to use the account signed in on this Mac."
           }
         }
       }
@@ -2762,7 +2705,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Speech"
+            "value" : "Voice engine"
           }
         }
       }
@@ -2782,7 +2725,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Synthesis came back empty"
+            "value" : "The synthesized audio was empty"
           }
         }
       }
@@ -2792,7 +2735,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Synthesis has reached today's limit and is disabled; it resumes tomorrow"
+            "value" : "Speech synthesis reached today’s limit and is paused until tomorrow"
           }
         }
       }
@@ -2822,7 +2765,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Rejected"
+            "value" : "Deny"
           }
         }
       }
@@ -2852,7 +2795,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Couldn't reconnect to the gateway after starting. Check the address and token in Settings."
+            "value" : "Couldn’t reconnect to the gateway after starting it. Check the address and token in Settings."
           }
         }
       }
@@ -2882,7 +2825,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The connection to the Mac dropped and the call was hung up."
+            "value" : "The connection to your Mac dropped, so the call ended."
           }
         }
       }
@@ -2892,7 +2835,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "It reconnects by itself once you're back on that Wi-Fi. To use it away from home, install Tailscale on both the Mac and iPhone and pair again."
+            "value" : "Ahoy reconnects automatically when you’re back on that Wi-Fi. To use it away from home, install Tailscale on both your Mac and iPhone, then pair again."
           }
         }
       }
@@ -2945,13 +2888,13 @@
               "one" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "Already %lld image attached"
+                  "value" : "The maximum of %lld image is already attached"
                 }
               },
               "other" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "Already %lld images attached"
+                  "value" : "The maximum of %lld images is already attached"
                 }
               }
             }
@@ -2964,7 +2907,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The image data is corrupt"
+            "value" : "The image data is damaged"
           }
         }
       }
@@ -2974,7 +2917,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The image didn't upload"
+            "value" : "The image couldn’t be uploaded"
           }
         }
       }
@@ -2984,7 +2927,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Couldn't get the image, tap to retry"
+            "value" : "Couldn’t load the image. Tap to retry."
           }
         }
       }
@@ -2994,7 +2937,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Turn on the gateway in the Mac menu bar; this will connect by itself once it's on."
+            "value" : "Turn on the gateway from the Mac menu bar. Ahoy reconnects automatically once it’s on."
           }
         }
       }
@@ -3014,23 +2957,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Click the Ahoy icon in the Mac menu bar, choose \"Show Pairing Code\", and scan it with the camera."
-          }
-        }
-      }
-    },
-    "在「…」菜单里启动远程服务%@；或者%@" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Start the remote service from the \"…\" menu%1$@; or %2$@"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "在「…」菜单里启动远程服务%1$@；或者%2$@"
+            "value" : "Click the Ahoy icon in the Mac menu bar, choose Show Pairing Code, and scan the code with your iPhone camera."
           }
         }
       }
@@ -3040,7 +2967,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Swipe left on a row in the session list (right-click on Mac) to archive it."
+            "value" : "To archive a session, swipe left on it in the session list (or right-click on Mac)."
           }
         }
       }
@@ -3060,7 +2987,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Away from home, the phone needs Tailscale on (%@)"
+            "value" : "Away from home, your iPhone needs Tailscale turned on (%@)"
           }
         }
       }
@@ -3070,7 +2997,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Sign in in the browser that opened; this will change to \"✓ Connected\" when done."
+            "value" : "Sign in using the browser window that opened. This changes to “✓ Connected” when you’re done."
           }
         }
       }
@@ -3090,7 +3017,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Open Ahoy on your phone and it will connect by itself"
+            "value" : "Open Ahoy on your iPhone and it connects automatically"
           }
         }
       }
@@ -3110,7 +3037,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The running service is an old version (no interrupt support). Choose \"Restart Task Service\" under \"…\" at the top right"
+            "value" : "The running task service is out of date and can’t interrupt. Choose Restart Task Service from the “…” menu at the top right."
           }
         }
       }
@@ -3130,7 +3057,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Address + Key"
+            "value" : "Address + key"
           }
         }
       }
@@ -3140,7 +3067,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Fill in"
+            "value" : "Set Up"
           }
         }
       }
@@ -3160,7 +3087,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Sound plays through %@"
+            "value" : "Audio output: %@"
           }
         }
       }
@@ -3200,7 +3127,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Too many, not checked individually"
+            "value" : "Too many to check individually"
           }
         }
       }
@@ -3240,7 +3167,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "It isn’t in an allowed folder yet. “Allow Once” covers just this one session (within 10 minutes); “Add to List” won’t ask again."
+            "value" : "It isn’t in an allowed folder yet. “Allow Once” covers only this one session (within 10 minutes). “Always Allow” adds it to your allowed folders, so Ahoy won’t ask again."
           }
         }
       }
@@ -3260,7 +3187,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "All conversation history is kept; restore it from \"Archived Sessions\"."
+            "value" : "The conversation history is kept. You can restore the session from Archived Sessions."
           }
         }
       }
@@ -3270,7 +3197,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Show Full Text"
+            "value" : "Show full text"
           }
         }
       }
@@ -3280,7 +3207,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Show File List"
+            "value" : "Show file list"
           }
         }
       }
@@ -3290,7 +3217,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Show Preview"
+            "value" : "Show preview"
           }
         }
       }
@@ -3336,7 +3263,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Saved. Scan the pairing code again with the phone afterward."
+            "value" : "Saved. Scan the pairing code again with your iPhone."
           }
         }
       }
@@ -3356,7 +3283,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Closed"
+            "value" : "Off"
           }
         }
       }
@@ -3366,7 +3293,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Off · the phone can't connect and won't get a callback when work finishes"
+            "value" : "Off · your iPhone can’t connect, and you won’t get a callback when a task finishes"
           }
         }
       }
@@ -3426,7 +3353,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Cancelled"
+            "value" : "Canceled"
           }
         }
       }
@@ -3446,7 +3373,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Copied, paste it into a terminal and run it"
+            "value" : "Copied. Paste it into Terminal and run it."
           }
         }
       }
@@ -3466,7 +3393,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Already in the Keychain; leave empty to keep it"
+            "value" : "Saved in the keychain; leave empty to keep it"
           }
         }
       }
@@ -3516,7 +3443,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Archived, task stopped"
+            "value" : "Archived and task stopped"
           }
         }
       }
@@ -3526,7 +3453,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Archived \"%@\""
+            "value" : "Archived “%@”"
           }
         }
       }
@@ -3636,7 +3563,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Muted, the microphone sends no audio"
+            "value" : "Muted. The microphone sends no audio."
           }
         }
       }
@@ -3646,7 +3573,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Turn On On-Device Speech"
+            "value" : "Use On-Device Speech"
           }
         }
       }
@@ -3677,7 +3604,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "When on, after you answer a call it only plays three test tones in turn (440 / 660 / 880 Hz, 1.5 s each), reads no report and doesn't hang up on its own; search the log for \"%@\" for the result. Keep it off normally."
+            "value" : "When on, after you answer a call it only plays three test tones in turn (440 / 660 / 880 Hz, 1.5 s each), reads no report and doesn’t hang up on its own; search the log for “%@” for the result. Keep it off normally."
           }
         }
       }
@@ -3687,7 +3614,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Abnormal"
+            "value" : "Problem"
           }
         }
       }
@@ -3717,7 +3644,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Archive \"%@\"?"
+            "value" : "Archive “%@”?"
           }
         }
       }
@@ -3747,7 +3674,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Forget this Mac's address and key?"
+            "value" : "Forget this Mac’s address and connection token?"
           }
         }
       }
@@ -3757,7 +3684,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Don't hang up after reading: after you take a callback, the call stays open once the report is read, so you can reply or give new work by voice and hang up yourself; when off, it hangs up 2 s after reading. It only counts as idle when nobody speaks and the agent isn't working. Silence costs nothing; auto hang-up guards against forgotten calls and saves battery."
+            "value" : "Stay on the call: after you answer a callback and the report is read, the call stays open so you can reply or give new tasks by voice; hang up when you’re done. When off, the call ends 2 seconds after the report. A call counts as inactive only when nobody is speaking and the agent isn’t working. Silence costs nothing; hanging up automatically saves battery and covers calls you forget to end."
           }
         }
       }
@@ -3787,7 +3714,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Restore \"%@\""
+            "value" : "Restore “%@”"
           }
         }
       }
@@ -3797,7 +3724,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "After restoring, the Mac can hear you"
+            "value" : "After you unmute, your Mac can hear you"
           }
         }
       }
@@ -3807,7 +3734,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Restore Default"
+            "value" : "Reset to Default"
           }
         }
       }
@@ -3817,7 +3744,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "or drag folders in"
+            "value" : "or drag folders here"
           }
         }
       }
@@ -3857,7 +3784,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Phone"
+            "value" : "iPhone"
           }
         }
       }
@@ -3867,7 +3794,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Sessions from your phone can only read and write inside these folders. Changes apply immediately; after you remove one, existing sessions in it stop working from their next message."
+            "value" : "Sessions started from your iPhone can only read and write inside these folders. Changes take effect immediately. After you remove a folder, existing sessions in it stop working from their next message."
           }
         }
       }
@@ -3877,7 +3804,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "When the phone isn't on the same Wi-Fi, it connects through this Mac's remote service (iroh): direct if hole-punching works, otherwise via relay."
+            "value" : "When your iPhone isn’t on the same Wi-Fi, it connects through this Mac’s remote service (iroh): directly when possible, otherwise through a relay."
           }
         }
       }
@@ -3887,7 +3814,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "A phone connecting from outside needs a token. Run in the repo root:\n%@\nThen restart the gateway under \"More\" and show the pairing code again."
+            "value" : "An iPhone connecting from outside your network needs a token. In the repository root, run:\n%@\nThen restart the gateway from the “…” menu and click Show Pairing Code again."
           }
         }
       }
@@ -3897,7 +3824,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "\"New Session\" on both phone and Mac preselects this."
+            "value" : "New Session on both iPhone and Mac starts with this selected."
           }
         }
       }
@@ -3907,7 +3834,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The phone and callbacks after work finishes both depend on it"
+            "value" : "Your iPhone connection and task callbacks both depend on it"
           }
         }
       }
@@ -3917,7 +3844,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "On This Phone"
+            "value" : "On This iPhone"
           }
         }
       }
@@ -3927,7 +3854,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "On this phone: the Mac only sends the text to speak; the phone synthesizes and plays it itself, so the gateway spends nothing on synthesis. The system voice is free and offline; Volcano (direct from phone) uses your own key and your own quota, and if it can't connect or times out, that one sentence falls back to the system voice. If the gateway is too old, it switches back to Mac synthesis automatically."
+            "value" : "On this iPhone: your Mac sends only the text to speak, and your iPhone synthesizes and plays it, so the gateway pays nothing for synthesis. The system voice is free and works offline. Volcengine (direct) uses your own key and quota; if it can’t connect or times out, that sentence uses the system voice instead. If the gateway is out of date, speech switches back to the Mac automatically."
           }
         }
       }
@@ -3937,7 +3864,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "On this phone: the iPhone recognizes your speech as text and sends only the text to the Mac, costing nothing on Volcano; the first use downloads the system's speech model. If unavailable (system older than iOS 26, model can't install, errors, gateway on the Mac too old), it falls back to Volcano automatically."
+            "value" : "On this iPhone: your iPhone turns speech into text and sends only the text to your Mac, so there’s no Volcengine cost. The first use downloads the system speech model. If it’s unavailable (iOS earlier than 26, the model can’t be installed, an error occurs, or the gateway on your Mac is out of date), recognition falls back to Volcengine automatically."
           }
         }
       }
@@ -3947,7 +3874,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The phone is offline"
+            "value" : "Your iPhone is offline"
           }
         }
       }
@@ -3957,7 +3884,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The phone can't connect and won't get a callback when work finishes"
+            "value" : "Your iPhone can’t connect, and you won’t get a callback when a task finishes"
           }
         }
       }
@@ -3967,7 +3894,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Open Tailscale on the iPhone; this will connect by itself once it's up."
+            "value" : "Open Tailscale on your iPhone. Ahoy reconnects automatically once it’s connected."
           }
         }
       }
@@ -3987,7 +3914,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Call Mac"
+            "value" : "Your Mac"
           }
         }
       }
@@ -3997,7 +3924,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Couldn't call the Mac: %@"
+            "value" : "Couldn’t call your Mac: %@"
           }
         }
       }
@@ -4007,7 +3934,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "After scanning it returns here automatically; confirm and you're connected."
+            "value" : "After you scan, Ahoy brings you back here. Confirm to connect."
           }
         }
       }
@@ -4037,7 +3964,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Can't find the Mac"
+            "value" : "Can’t find your Mac"
           }
         }
       }
@@ -4057,7 +3984,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Change WS_HOST in .env to 0.0.0.0 (or delete the line; the code defaults to 0.0.0.0), then restart the gateway under \"More\"."
+            "value" : "Change WS_HOST in .env to 0.0.0.0 (or delete the line; the default is 0.0.0.0), then restart the gateway from the “…” menu."
           }
         }
       }
@@ -4067,7 +3994,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Change WS_HOST=%@ in .env to WS_HOST=0.0.0.0 (or delete the line; the code defaults to 0.0.0.0), then restart the gateway under \"More\"."
+            "value" : "Change WS_HOST=%@ in .env to WS_HOST=0.0.0.0 (or delete the line; the default is 0.0.0.0), then restart the gateway from the “…” menu."
           }
         }
       }
@@ -4107,7 +4034,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Can't get this Mac's Tailscale name"
+            "value" : "Can’t get this Mac’s Tailscale name"
           }
         }
       }
@@ -4127,7 +4054,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Hang Up, Stop and Archive"
+            "value" : "Hang Up, Stop, and Archive"
           }
         }
       }
@@ -4148,7 +4075,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "After you tap, the lock-screen / full-screen call UI rings. Answer, then hold the phone to your ear or use the speaker and listen for \"long tone → beep\"."
+            "value" : "After you tap, the lock-screen / full-screen call UI rings. Answer, then hold the phone to your ear or use the speaker and listen for “long tone → beep”."
           }
         }
       }
@@ -4199,7 +4126,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Change Access Token"
+            "value" : "New Access Token"
           }
         }
       }
@@ -4209,7 +4136,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Change App ID"
+            "value" : "New App ID"
           }
         }
       }
@@ -4219,7 +4146,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Change the model / effort, effective from the next message"
+            "value" : "Change the model or effort. Applies from your next message."
           }
         }
       }
@@ -4229,7 +4156,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Change the model and effort, effective from the next message"
+            "value" : "Changes the model and effort from your next message"
           }
         }
       }
@@ -4249,7 +4176,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Near today's limit (recognition %1$@ / synthesis %2$@ chars)"
+            "value" : "Near today’s limit (recognition %1$@ / synthesis %2$@ chars)"
           }
         },
         "zh-Hans" : {
@@ -4305,7 +4232,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Favorites"
+            "value" : "Favorite"
           }
         }
       }
@@ -4315,7 +4242,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Collapse"
+            "value" : "Hide"
           }
         }
       }
@@ -4325,7 +4252,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Collapse Full Text"
+            "value" : "Hide full text"
           }
         }
       }
@@ -4335,7 +4262,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Collapse File List"
+            "value" : "Hide file list"
           }
         }
       }
@@ -4345,7 +4272,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Collapse Preview"
+            "value" : "Hide preview"
           }
         }
       }
@@ -4355,7 +4282,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Change Key / Model Name"
+            "value" : "Edit key or model name"
           }
         }
       }
@@ -4397,7 +4324,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Changed, earlier content wasn't kept"
+            "value" : "Changed, earlier content wasn’t kept"
           }
         }
       }
@@ -4417,7 +4344,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Model name and key changes apply from the next message; existing sessions keep their provider."
+            "value" : "Model name and key changes apply from the next message. Existing sessions keep their provider."
           }
         }
       }
@@ -4427,7 +4354,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Couldn't get the changes"
+            "value" : "Couldn’t load the changes"
           }
         }
       }
@@ -4437,7 +4364,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Scan the pairing code again with the phone afterward."
+            "value" : "Scan the pairing code again with your iPhone afterward."
           }
         }
       }
@@ -4447,7 +4374,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Change Model Name"
+            "value" : "Edit model name"
           }
         }
       }
@@ -4457,7 +4384,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Change model name / enter an API key (optional)"
+            "value" : "Edit model name or add an API key (optional)"
           }
         }
       }
@@ -4467,7 +4394,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The file is too large, no line-by-line diff"
+            "value" : "The file is too large to compare line by line"
           }
         }
       }
@@ -4477,7 +4404,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The file is too large (%@), no line-by-line diff"
+            "value" : "The file is too large (%@) to compare line by line"
           }
         }
       }
@@ -4487,7 +4414,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Disconnected, reconnecting in %1$llds (attempt %2$lld)"
+            "value" : "Disconnected. Reconnecting in %1$lld s (attempt %2$lld)"
           }
         },
         "zh-Hans" : {
@@ -4523,7 +4450,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Default for New Sessions"
+            "value" : "Default for new sessions"
           }
         }
       }
@@ -4565,7 +4492,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "New"
+            "value" : "Added"
           }
         }
       }
@@ -4575,7 +4502,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "New (empty file)"
+            "value" : "Added (empty file)"
           }
         }
       }
@@ -4585,7 +4512,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Choose which provider's models new sessions use; once created, a session stays with that provider. Claude and Codex (GPT) use the account signed in on this Mac; if you aren't signed in, click \"Connect\" and sign in in the browser. Compatible providers need a key. Approvals, changes and images work as usual. Keys are stored only in this Mac's Keychain, never on the phone."
+            "value" : "Choose which provider’s models new sessions use. Once created, a session stays with its provider. Claude and Codex (GPT) use the account signed in on this Mac; if you aren’t signed in, click Connect and sign in using your browser. Compatible providers need an API key. Approvals, file changes, and images work the same with every provider. Keys are stored only in this Mac’s keychain and never go to your iPhone."
           }
         }
       }
@@ -4595,7 +4522,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "If it still won't connect on the same Wi-Fi, check that Ahoy is on under Settings › Privacy & Security › Local Network."
+            "value" : "If it still won’t connect on the same Wi-Fi, check that Ahoy is turned on in Settings › Privacy & Security › Local Network."
           }
         }
       }
@@ -4625,7 +4552,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "More: restart, AI Providers, remote connection, connection details"
+            "value" : "More: restart, AI providers, remote connection, connection details"
           }
         }
       }
@@ -4635,7 +4562,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "For more natural voices: in iPhone Settings → Accessibility → Spoken Content → Voices → Chinese, download an \"Enhanced\" or \"Premium\" voice (tens to hundreds of MB), then come back and tap \"Refresh Voice List\"."
+            "value" : "For more natural voices, go to Settings → Accessibility → Spoken Content → Voices → Chinese on your iPhone and download an Enhanced or Premium voice (tens to hundreds of MB). Then come back and tap Refresh Voice List."
           }
         }
       }
@@ -4645,7 +4572,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "For more natural voices: in iPhone Settings → Accessibility → Spoken Content → Voices → English, download an \"Enhanced\" or \"Premium\" voice (tens to hundreds of MB), then come back and tap \"Refresh Voice List\"."
+            "value" : "For more natural voices, go to Settings → Accessibility → Spoken Content → Voices → English on your iPhone and download an Enhanced or Premium voice (tens to hundreds of MB). Then come back and tap Refresh Voice List."
           }
         }
       }
@@ -4687,7 +4614,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "An image didn't upload. Pick it again."
+            "value" : "An image couldn’t be uploaded. Choose it again."
           }
         }
       }
@@ -4707,7 +4634,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Read This Aloud"
+            "value" : "Read Aloud"
           }
         }
       }
@@ -4787,7 +4714,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Always for This Session"
+            "value" : "Always Allow for This Session"
           }
         }
       }
@@ -4797,7 +4724,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "This Device"
+            "value" : "This Mac"
           }
         }
       }
@@ -4807,7 +4734,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "On-device speech ready: Volcano (direct from phone)"
+            "value" : "On-device speech ready: Volcengine (direct)"
           }
         }
       }
@@ -4837,7 +4764,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "On-device speech ready (switches over once the gateway connects)"
+            "value" : "On-device speech ready (starts when the gateway connects)"
           }
         }
       }
@@ -4877,7 +4804,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "On-device recognition ready (switches over once the gateway connects)"
+            "value" : "On-device recognition ready (starts when the gateway connects)"
           }
         }
       }
@@ -4937,7 +4864,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Release: the image is sent with your next message"
+            "value" : "Drop to send the image with your next message"
           }
         }
       }
@@ -5037,7 +4964,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Downloading the Chinese model %lld%%"
+            "value" : "Downloading the Chinese speech model %lld%%"
           }
         }
       }
@@ -5047,7 +4974,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Downloading the Chinese model…"
+            "value" : "Downloading the Chinese speech model…"
           }
         }
       }
@@ -5057,7 +4984,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Downloading the English model %lld%%"
+            "value" : "Downloading the English speech model %lld%%"
           }
         }
       }
@@ -5067,7 +4994,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Downloading the English model…"
+            "value" : "Downloading the English speech model…"
           }
         }
       }
@@ -5087,7 +5014,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Getting the changes…"
+            "value" : "Loading changes…"
           }
         }
       }
@@ -5097,7 +5024,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Getting the model list…"
+            "value" : "Loading models…"
           }
         }
       }
@@ -5117,7 +5044,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Connecting the call…"
+            "value" : "Connecting call…"
           }
         }
       }
@@ -5127,7 +5054,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Looking up this Mac's address…"
+            "value" : "Looking up this Mac’s address…"
           }
         }
       }
@@ -5167,7 +5094,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Reading each provider's status…"
+            "value" : "Checking each provider…"
           }
         }
       }
@@ -5177,7 +5104,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Reading the list…"
+            "value" : "Loading allowed folders…"
           }
         }
       }
@@ -5227,7 +5154,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Asking the gateway who's connected…"
+            "value" : "Checking which devices are connected…"
           }
         }
       }
@@ -5247,7 +5174,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "No daily limit on direct Volcano usage"
+            "value" : "No daily limit for Volcengine direct"
           }
         }
       }
@@ -5257,7 +5184,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Direct Volcano usage is limited to %@ characters a day"
+            "value" : "Volcengine direct is limited to %@ characters a day"
           }
         }
       }
@@ -5277,7 +5204,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Not running; the gateway can be on but can't dispatch work"
+            "value" : "Not running, so the gateway can’t hand off tasks even when it’s on"
           }
         }
       }
@@ -5287,7 +5214,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Volcano App ID / Access Token not filled in"
+            "value" : "Volcengine App ID or Access Token is missing"
           }
         }
       }
@@ -5297,7 +5224,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Not saved: %@"
+            "value" : "Couldn’t save: %@"
           }
         }
       }
@@ -5307,7 +5234,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Couldn't find %@. Install it in a terminal (either one):"
+            "value" : "Couldn’t find %@. Install it from Terminal using either command:"
           }
         }
       }
@@ -5317,7 +5244,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Not changed"
+            "value" : "Couldn’t change"
           }
         }
       }
@@ -5347,7 +5274,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "No Photos permission: allow \"Add Photos Only\" in Settings › Ahoy › Photos"
+            "value" : "Ahoy can’t add to Photos. In Settings, allow “Add Photos Only” under Ahoy › Photos."
           }
         }
       }
@@ -5367,7 +5294,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "No such provider"
+            "value" : "That provider doesn’t exist"
           }
         }
       }
@@ -5377,7 +5304,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "No connection"
+            "value" : "No connections"
           }
         }
       }
@@ -5397,7 +5324,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "If you aren't signed in, tap \"Connect\" on this row. Leave the model name empty to use the recommended one; get a key at %@."
+            "value" : "If you aren’t signed in, click Connect in this row. Leave the model name empty to use the recommended model. Get a key at %@."
           }
         }
       }
@@ -5407,7 +5334,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Tailscale isn't installed"
+            "value" : "Tailscale isn’t installed"
           }
         }
       }
@@ -5417,7 +5344,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Not connected to the Mac"
+            "value" : "Not connected to your Mac"
           }
         }
       }
@@ -5427,7 +5354,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Not connected to the Mac, the image wasn't sent"
+            "value" : "Not connected to your Mac, so the image wasn’t sent"
           }
         }
       }
@@ -5437,7 +5364,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Not connected to the Mac, can't change"
+            "value" : "Not connected to your Mac, so this can’t be changed"
           }
         }
       }
@@ -5447,7 +5374,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Not connected to the Mac; try again once connected"
+            "value" : "Not connected to your Mac. Try again once connected."
           }
         }
       }
@@ -5457,7 +5384,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Not connected to the Mac. Request again once connected."
+            "value" : "Not connected to your Mac. Request again once connected."
           }
         }
       }
@@ -5487,7 +5414,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Browser didn't open? Tap here"
+            "value" : "Browser didn’t open? Click here"
           }
         }
       }
@@ -5497,7 +5424,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Signing in in the browser…"
+            "value" : "Signing in using your browser…"
           }
         }
       }
@@ -5517,7 +5444,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Add an Allowed Folder…"
+            "value" : "Add Allowed Folder…"
           }
         }
       }
@@ -5567,7 +5494,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Volcano (Mac)"
+            "value" : "Volcengine (Mac)"
           }
         }
       }
@@ -5577,7 +5504,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Volcano (direct from phone)"
+            "value" : "Volcengine (direct)"
           }
         }
       }
@@ -5587,7 +5514,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Direct Volcano got stuck midway"
+            "value" : "Volcengine direct stalled partway through"
           }
         }
       }
@@ -5597,7 +5524,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Direct Volcano error: %@"
+            "value" : "Volcengine direct error: %@"
           }
         }
       }
@@ -5607,7 +5534,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Direct Volcano wasn't used; this sentence uses the system voice instead: %@"
+            "value" : "Volcengine direct failed, so this sentence uses the system voice: %@"
           }
         }
       }
@@ -5617,7 +5544,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Direct Volcano timed out waiting for the first packet"
+            "value" : "Volcengine direct timed out before the first audio arrived"
           }
         }
       }
@@ -5627,7 +5554,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Choose \"Show Pairing Code\""
+            "value" : "Choose Show Pairing Code"
           }
         }
       }
@@ -5637,7 +5564,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Choose \"Show Pairing Code\" and scan it with the iPhone camera"
+            "value" : "Click Show Pairing Code and scan it with your iPhone camera"
           }
         }
       }
@@ -5647,7 +5574,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Tap \"+\" at the top right to create one."
+            "value" : "Use + at the top right to start one."
           }
         }
       }
@@ -5657,7 +5584,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Only \"Standard\" quality Chinese voices are installed, which sound rather robotic."
+            "value" : "Only Standard-quality Chinese voices are installed, and they sound robotic."
           }
         }
       }
@@ -5667,7 +5594,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Only \"Standard\" quality English voices are installed, which sound rather robotic."
+            "value" : "Only Standard-quality English voices are installed, and they sound robotic."
           }
         }
       }
@@ -5677,7 +5604,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "It's currently %@, but it should be a port number, such as 8092."
+            "value" : "It’s currently %@. It should be a port number, such as 8092."
           }
         }
       }
@@ -5690,13 +5617,13 @@
               "one" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "%lld task is unfinished. Restarting the task service interrupts it (marked \"interrupted by service restart\"); dispatch it again afterward if needed."
+                  "value" : "%lld task is still running. Restarting the task service interrupts it (it’s marked as interrupted by a service restart). You can send it again afterward."
                 }
               },
               "other" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "%lld tasks are unfinished. Restarting the task service interrupts them (marked \"interrupted by service restart\"); dispatch them again afterward if needed."
+                  "value" : "%lld tasks are still running. Restarting the task service interrupts them (they’re marked as interrupted by a service restart). You can send them again afterward."
                 }
               }
             }
@@ -5709,7 +5636,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Scan this code with the iPhone camera"
+            "value" : "Scan this code with your iPhone camera"
           }
         }
       }
@@ -5719,7 +5646,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Scan that code with the iPhone's built-in camera"
+            "value" : "Scan the code with your iPhone’s Camera app"
           }
         }
       }
@@ -5729,7 +5656,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Use the gateway on the Mac to synthesize (Volcano)"
+            "value" : "Synthesize on the Mac’s gateway (Volcengine)"
           }
         }
       }
@@ -5739,7 +5666,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Recognize with Volcano (audio goes to the Mac)"
+            "value" : "Recognize with Volcengine (audio goes to your Mac)"
           }
         }
       }
@@ -5749,7 +5676,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Read this line aloud with the device's speech synthesis"
+            "value" : "Reads this line aloud using the device’s speech synthesis"
           }
         }
       }
@@ -5759,7 +5686,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Request Access on the Mac"
+            "value" : "Request Access on Mac"
           }
         }
       }
@@ -5769,7 +5696,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The request timed out unanswered. You can request again."
+            "value" : "Nobody answered the request before it timed out. You can request again."
           }
         }
       }
@@ -5789,7 +5716,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Empty = n0 public relay"
+            "value" : "Leave empty for the n0 public relay"
           }
         }
       }
@@ -5799,7 +5726,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Empty = the server's current project directory"
+            "value" : "Leave empty for the Mac’s current project folder"
           }
         }
       }
@@ -5809,7 +5736,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Leave empty to use n0's public relay: fast overseas, slower in China (measured 400–600 ms). If you run your own iroh-relay, enter https://your-relay-address."
+            "value" : "Leave empty to use n0’s public relay, which is fast outside China and slower inside (400–600 ms measured). If you run your own iroh-relay, enter its address, such as https://relay.example.com."
           }
         }
       }
@@ -5819,7 +5746,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Sign-in didn't succeed"
+            "value" : "Sign-in failed"
           }
         }
       }
@@ -5899,7 +5826,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Retry Now"
+            "value" : "Try Again"
           }
         }
       }
@@ -5909,7 +5836,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Port: %@ · includes the connection key (hidden)"
+            "value" : "Port: %@ · includes the connection token (not shown)"
           }
         }
       }
@@ -5951,7 +5878,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "First time: run ./scripts/install-launchagents.sh iroh in the repo root (Xcode required), then start and stop it from the \"…\" menu."
+            "value" : "First time: run ./scripts/install-launchagents.sh iroh in the repository root (requires Xcode). After that, start and stop it from the “…” menu."
           }
         }
       }
@@ -5961,7 +5888,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Got nothing after %lld s, try again later"
+            "value" : "No response after %lld seconds. Try again later."
           }
         }
       }
@@ -5971,7 +5898,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Got nothing after 15 s, try again later"
+            "value" : "No response after 15 seconds. Try again later."
           }
         }
       }
@@ -5981,7 +5908,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Waiting for your approval"
+            "value" : "Needs approval"
           }
         }
       }
@@ -6023,7 +5950,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Waiting for the Mac…"
+            "value" : "Waiting for approval on your Mac…"
           }
         }
       }
@@ -6043,7 +5970,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Paste API Key"
+            "value" : "Paste API key"
           }
         }
       }
@@ -6053,7 +5980,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "System older than iOS 26"
+            "value" : "iOS earlier than 26"
           }
         }
       }
@@ -6063,7 +5990,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The system didn't give us the microphone and earpiece, so the call was hung up."
+            "value" : "iOS didn’t give Ahoy the microphone and speaker, so the call ended."
           }
         }
       }
@@ -6073,7 +6000,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The system's on-device recognition doesn't support Chinese (zh-CN)"
+            "value" : "The system’s on-device recognition doesn’t support Chinese (zh-CN)"
           }
         }
       }
@@ -6083,7 +6010,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The system's on-device recognition doesn't support English (en-US)"
+            "value" : "The system’s on-device recognition doesn’t support English (en-US)"
           }
         }
       }
@@ -6093,7 +6020,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "System Voice"
+            "value" : "System voice"
           }
         }
       }
@@ -6103,7 +6030,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "No Chinese voice on the system"
+            "value" : "No Chinese voice is installed"
           }
         }
       }
@@ -6113,7 +6040,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "No English voice on the system"
+            "value" : "No English voice is installed"
           }
         }
       }
@@ -6123,7 +6050,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Result %1$@: %2$@"
+            "value" : "%1$@ result: %2$@"
           }
         },
         "zh-Hans" : {
@@ -6209,7 +6136,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The gateway is stopping, please wait"
+            "value" : "The gateway is stopping. One moment."
           }
         }
       }
@@ -6229,7 +6156,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The gateway is off, so the phone can't connect"
+            "value" : "The gateway is off, so your iPhone can’t connect"
           }
         }
       }
@@ -6239,7 +6166,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The gateway only listens on %@, so phones on the same Wi-Fi can't connect"
+            "value" : "The gateway only listens on %@, so an iPhone on the same Wi-Fi can’t connect"
           }
         }
       }
@@ -6249,7 +6176,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The gateway only listens locally, so the phone can't connect"
+            "value" : "The gateway only accepts connections from this Mac, so your iPhone can’t connect"
           }
         }
       }
@@ -6259,7 +6186,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The gateway is starting, please wait"
+            "value" : "The gateway is starting. One moment."
           }
         }
       }
@@ -6269,7 +6196,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "No synthesis since the gateway started"
+            "value" : "No speech synthesized since the gateway started"
           }
         }
       }
@@ -6279,7 +6206,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "No recognition since the gateway started"
+            "value" : "No speech recognized since the gateway started"
           }
         }
       }
@@ -6289,7 +6216,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The image the gateway returned is empty"
+            "value" : "The gateway returned an empty image"
           }
         }
       }
@@ -6309,7 +6236,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The gateway stopped, reconnecting…"
+            "value" : "The gateway stopped. Reconnecting…"
           }
         }
       }
@@ -6319,7 +6246,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Gateway closed"
+            "value" : "Gateway is off"
           }
         }
       }
@@ -6329,7 +6256,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The gateway started, reconnecting…"
+            "value" : "The gateway started. Reconnecting…"
           }
         }
       }
@@ -6339,7 +6266,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The gateway restarted, reconnecting…"
+            "value" : "The gateway restarted. Reconnecting…"
           }
         }
       }
@@ -6349,7 +6276,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Gateway switch"
+            "value" : "Gateway"
           }
         }
       }
@@ -6359,7 +6286,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The gateway has no connection key set"
+            "value" : "The gateway has no connection token"
           }
         }
       }
@@ -6379,7 +6306,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Gateway running · the Mac can't reach it"
+            "value" : "Gateway running · this Mac can’t connect"
           }
         }
       }
@@ -6389,7 +6316,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Gateway running · phone not connected"
+            "value" : "Gateway running · iPhone not connected"
           }
         }
       }
@@ -6399,7 +6326,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Gateway running · phone status unknown"
+            "value" : "Gateway running · iPhone status unknown"
           }
         }
       }
@@ -6419,7 +6346,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The gateway is restarting, please wait"
+            "value" : "The gateway is restarting. One moment."
           }
         }
       }
@@ -6429,7 +6356,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "This will connect by itself once the network is back."
+            "value" : "Ahoy reconnects automatically when the network is back."
           }
         }
       }
@@ -6459,7 +6386,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Auto · on"
+            "value" : "Auto · On"
           }
         }
       }
@@ -6519,7 +6446,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Auto-approve didn't switch; it's still off."
+            "value" : "Auto-approve couldn’t be changed. It’s still off."
           }
         }
       }
@@ -6529,7 +6456,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Auto-approve didn't switch; it's still on."
+            "value" : "Auto-approve couldn’t be changed. It’s still on."
           }
         }
       }
@@ -6539,7 +6466,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The gateway didn't confirm the auto-approve switch (going by the server's last report: %@). The gateway may need a restart."
+            "value" : "The gateway didn’t confirm the auto-approve change (the server last reported: %@). The gateway may need a restart."
           }
         }
       }
@@ -6549,7 +6476,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Wrap Lines"
+            "value" : "Wrap lines"
           }
         }
       }
@@ -6569,7 +6496,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Custom (type on the left)"
+            "value" : "Custom (type it on the left)"
           }
         }
       }
@@ -6579,7 +6506,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Couldn't install the English model: %@"
+            "value" : "Couldn’t install the English speech model: %@"
           }
         }
       }
@@ -6589,7 +6516,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The English model is still downloading"
+            "value" : "The English speech model is still downloading"
           }
         }
       }
@@ -6599,7 +6526,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "English needs on-device recognition and speech on the phone; the Volcano voice on the Mac only speaks Chinese."
+            "value" : "English needs on-device recognition and speech on iPhone. Volcengine speech on the Mac only supports Chinese."
           }
         }
       }
@@ -6609,7 +6536,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The menu bar uses it to build the absolute path of scripts/gatewayctl.sh for starting and stopping the gateway. If it's wrong, the button reports \"couldn't start\"."
+            "value" : "The menu bar uses this to find scripts/gatewayctl.sh, which starts and stops the gateway. If the path is wrong, the gateway can’t start."
           }
         }
       }
@@ -6619,7 +6546,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "After installing, click \"Check Again\" on the right."
+            "value" : "After installing, click Check Again on the right."
           }
         }
       }
@@ -6629,7 +6556,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Installed, but the system still says it isn't"
+            "value" : "Installed, but the system still reports it missing"
           }
         }
       }
@@ -6639,7 +6566,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "To show the agent an image: click \"+\", drag the image into this window, or paste a screenshot with ⌘V"
+            "value" : "To show the agent an image, click +, drag an image into this window, or paste a screenshot with ⌘V"
           }
         }
       }
@@ -6700,7 +6627,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Recognition and synthesis have reached today's limit and are disabled; they resume tomorrow"
+            "value" : "Recognition and speech synthesis reached today’s limit and are paused until tomorrow"
           }
         }
       }
@@ -6710,7 +6637,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Recognition, speech and what the agent says switch right away. English needs on-device recognition and speech (choose \"On This Phone\" in the two sections below); the first use downloads the system's English model."
+            "value" : "Recognition, speech, and the agent’s spoken replies switch right away. English needs on-device recognition and speech (choose On This iPhone in the two sections below). The first use downloads the system’s English speech model."
           }
         }
       }
@@ -6730,7 +6657,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Recognition has reached today's limit and is disabled; it resumes tomorrow"
+            "value" : "Recognition reached today’s limit and is paused until tomorrow"
           }
         }
       }
@@ -6750,7 +6677,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Preview"
+            "value" : "Play Sample"
           }
         }
       }
@@ -6770,7 +6697,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Speaking Rate"
+            "value" : "Speaking rate"
           }
         }
       }
@@ -6790,7 +6717,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Speech Synthesis"
+            "value" : "Speech synthesis"
           }
         }
       }
@@ -6800,7 +6727,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Speech Recognition"
+            "value" : "Speech recognition"
           }
         }
       }
@@ -6810,7 +6737,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Can't read Tailscale's status"
+            "value" : "Can’t read Tailscale’s status"
           }
         }
       }
@@ -6830,7 +6757,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Can’t read the local token (data/console_token). It’s created the first time the task service starts; if you moved the data folder, check “Repository Path”."
+            "value" : "Can’t read the local token (data/console_token). It’s created the first time the task service starts. If you moved the data folder, check the repository path."
           }
         }
       }
@@ -6851,7 +6778,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Couldn't start %1$@: %2$@ (check the repo path in Settings)"
+            "value" : "Couldn’t start %1$@: %2$@ (check the repository path in Settings)"
           }
         },
         "zh-Hans" : {
@@ -6867,7 +6794,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Max"
+            "value" : "Ultra"
           }
         }
       }
@@ -6877,7 +6804,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Higher means longer thinking and higher cost; \"Medium\" or \"High\" is usually enough for work."
+            "value" : "Higher effort means longer thinking and higher cost. Medium or High is usually enough."
           }
         }
       }
@@ -6887,7 +6814,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Couldn't run the Tailscale command line: %@"
+            "value" : "Couldn’t run the Tailscale command-line tool: %@"
           }
         }
       }
@@ -6897,7 +6824,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Follow System"
+            "value" : "System"
           }
         }
       }
@@ -6907,7 +6834,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The path must be inside an allowed folder on the Mac; ~ means that Mac’s home folder."
+            "value" : "The path must be inside an allowed folder on your Mac. ~ means your Mac’s home folder."
           }
         }
       }
@@ -6927,7 +6854,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Running · up %@"
+            "value" : "Running for %@"
           }
         }
       }
@@ -6937,7 +6864,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Running · the phone and callbacks both depend on it"
+            "value" : "Running · your iPhone connection and callbacks depend on it"
           }
         }
       }
@@ -6987,7 +6914,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "No allowed folders yet, so your phone can’t start sessions. Add one first."
+            "value" : "No allowed folders yet, so your iPhone can’t start sessions. Add one first."
           }
         }
       }
@@ -6997,7 +6924,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Not connected to the Mac's gateway yet"
+            "value" : "Not connected to the gateway on your Mac yet"
           }
         }
       }
@@ -7007,7 +6934,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Never paired"
+            "value" : "Not paired yet"
           }
         }
       }
@@ -7037,7 +6964,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "This isn't an Ahoy pairing code"
+            "value" : "This isn’t an Ahoy pairing code"
           }
         }
       }
@@ -7047,7 +6974,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "This folder can’t be found any more"
+            "value" : "This folder can’t be found anymore"
           }
         }
       }
@@ -7057,7 +6984,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "This model can see images"
+            "value" : "This model accepts images"
           }
         }
       }
@@ -7067,7 +6994,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "This code lets someone dispatch work to Claude Code; don't share a screenshot of it.\nIt hides itself after 2 minutes, when you switch away, or when the window loses focus."
+            "value" : "This code lets someone send tasks to Claude Code on this Mac. Don’t share a screenshot of it.\nIt hides automatically after 2 minutes, when you switch away, or when the window loses focus."
           }
         }
       }
@@ -7077,7 +7004,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "This pairing code can't be used"
+            "value" : "This pairing code can’t be used"
           }
         }
       }
@@ -7087,7 +7014,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "This pairing code only works on the same Wi-Fi: are the phone and %@ on the same Wi-Fi?"
+            "value" : "This pairing code only works on the same Wi-Fi. Are your iPhone and %@ on the same Wi-Fi?"
           }
         }
       }
@@ -7097,7 +7024,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "This project isn’t in the Mac’s allowed folders. Open the picker to request access."
+            "value" : "This project isn’t in your Mac’s allowed folders. Open the picker to request access."
           }
         }
       }
@@ -7107,7 +7034,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "This device doesn't support the system's on-device recognition"
+            "value" : "This device doesn’t support the system’s on-device recognition"
           }
         }
       }
@@ -7117,7 +7044,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "This provider's model name"
+            "value" : "This provider’s model name"
           }
         }
       }
@@ -7127,7 +7054,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The image is still too large after compression. Try another one."
+            "value" : "This image is still too large after compression. Try a different one."
           }
         }
       }
@@ -7137,7 +7064,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Can't open this image (not an image, or an unknown format)"
+            "value" : "This image can’t be opened. It isn’t an image, or its format isn’t supported."
           }
         }
       }
@@ -7227,7 +7154,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Remote service isn't running"
+            "value" : "Remote service isn’t running"
           }
         }
       }
@@ -7237,7 +7164,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Remote service isn't installed"
+            "value" : "Remote service isn’t installed"
           }
         }
       }
@@ -7267,7 +7194,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Once connected to the gateway on your Mac, sessions appear here."
+            "value" : "Sessions appear here once Ahoy connects to the gateway on your Mac."
           }
         }
       }
@@ -7287,7 +7214,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Connect to the same Wi-Fi as the iPhone and show the pairing code again; to use it away from home, %@"
+            "value" : "Connect to the same Wi-Fi as your iPhone, then click Show Pairing Code again. To use it away from home: %@"
           }
         }
       }
@@ -7297,7 +7224,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Can't reach the Mac"
+            "value" : "Can’t reach your Mac"
           }
         }
       }
@@ -7307,7 +7234,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Can't reach the task service (is it running?)"
+            "value" : "Can’t reach the task service. Is it running?"
           }
         }
       }
@@ -7367,7 +7294,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Connection Settings"
+            "value" : "Settings"
           }
         }
       }
@@ -7387,7 +7314,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Quit Ahoy (gateway keeps running)"
+            "value" : "Quit Ahoy (Gateway Keeps Running)"
           }
         }
       }
@@ -7417,7 +7344,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Choose a Project"
+            "value" : "Choose Project"
           }
         }
       }
@@ -7427,7 +7354,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Choose folders your phone’s sessions may read and write"
+            "value" : "Choose folders that sessions from your iPhone can read and write"
           }
         }
       }
@@ -7437,7 +7364,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Reachable"
+            "value" : "Test passed"
           }
         }
       }
@@ -7447,7 +7374,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Notifications aren't allowed, so there's no alert when a task finishes"
+            "value" : "Notifications are off, so you won’t be alerted when a task finishes"
           }
         }
       }
@@ -7457,7 +7384,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Call"
+            "value" : "Calls"
           }
         }
       }
@@ -7477,7 +7404,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Can't preview during a call. Hang up and try again."
+            "value" : "You can’t play a sample during a call. Hang up and try again."
           }
         }
       }
@@ -7509,7 +7436,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Dispatch by Call"
+            "value" : "Start Call"
           }
         }
       }
@@ -7517,9 +7444,21 @@
     "通话里 %lld 分钟没动静就自动挂断" : {
       "localizations" : {
         "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Hang up automatically after %lld minutes of silence on a call"
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Hang up after %lld minute of inactivity"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Hang up after %lld minutes of inactivity"
+                }
+              }
+            }
           }
         }
       }
@@ -7529,7 +7468,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Can't play sound on the call, so it was hung up. Use \"Hold to Talk\" instead."
+            "value" : "The call couldn’t play audio, so it ended. Use Hold to Talk instead."
           }
         }
       }
@@ -7539,7 +7478,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Can't receive your voice on the call (%@). Hang up and use \"Hold to Talk\"."
+            "value" : "The call can’t hear you (%@). Hang up and use Hold to Talk instead."
           }
         }
       }
@@ -7549,7 +7488,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Don't hang up automatically when the call is silent"
+            "value" : "Never hang up inactive calls"
           }
         }
       }
@@ -7569,7 +7508,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The pairing code is incomplete. Choose \"Show Pairing Code\" on the Mac again."
+            "value" : "The pairing code is incomplete. Click Show Pairing Code on your Mac again."
           }
         }
       }
@@ -7579,7 +7518,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The pairing code is from a newer version. Update the app first."
+            "value" : "This pairing code needs a newer version of Ahoy. Update the app first."
           }
         }
       }
@@ -7589,7 +7528,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The pairing code has no connection key"
+            "value" : "The pairing code has no connection token"
           }
         }
       }
@@ -7599,7 +7538,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The address %@ in the pairing code isn't a Tailscale or local-network address, so it's not accepted"
+            "value" : "The pairing code’s address, %@, isn’t a Tailscale or local network address, so Ahoy won’t use it"
           }
         }
       }
@@ -7609,7 +7548,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The port in the pairing code is wrong"
+            "value" : "The pairing code’s port isn’t valid"
           }
         }
       }
@@ -7619,7 +7558,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The remote id in the pairing code is wrong"
+            "value" : "The pairing code’s remote ID isn’t valid"
           }
         }
       }
@@ -7629,7 +7568,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Replay"
+            "value" : "Repeat"
           }
         }
       }
@@ -7659,7 +7598,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Couldn't reconnect to the gateway after restarting. Check the address and token in Settings."
+            "value" : "Couldn’t reconnect to the gateway after restarting it. Check the address and token in Settings."
           }
         }
       }
@@ -7719,7 +7658,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Rename"
+            "value" : "Renamed"
           }
         }
       }
@@ -7759,7 +7698,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "To pair again: choose \"Show Pairing Code\" in the Mac menu bar and scan it again with the iPhone camera; the new one replaces the old."
+            "value" : "To pair again, click Show Pairing Code in the Mac menu bar and scan it with your iPhone camera. The new pairing replaces the old one."
           }
         }
       }
@@ -7769,7 +7708,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Retry"
+            "value" : "Try Again"
           }
         }
       }
@@ -7799,7 +7738,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Needs your choice"
+            "value" : "Choose an option"
           }
         }
       }
@@ -7809,7 +7748,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Authorization needed: %@"
+            "value" : "Permission needed: %@"
           }
         }
       }
@@ -7819,7 +7758,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Restart needed to use interrupt"
+            "value" : "Restart needed before you can interrupt"
           }
         }
       }
@@ -7839,7 +7778,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "When muted, no microphone audio is sent"
+            "value" : "While muted, no microphone audio is sent"
           }
         }
       }
@@ -7869,7 +7808,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Project Directory"
+            "value" : "Project folder"
           }
         }
       }
@@ -7879,7 +7818,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Project directory %@"
+            "value" : "Project folder %@"
           }
         }
       }
@@ -7889,7 +7828,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Out of quota or authentication failed (%@)"
+            "value" : "Out of quota, or authentication failed (%@)"
           }
         }
       }
@@ -7939,7 +7878,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Microphone not started"
+            "value" : "Mic Not Ready"
           }
         }
       }
@@ -7949,7 +7888,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Microphone not authorized"
+            "value" : "No Mic Access"
           }
         }
       }
@@ -7959,7 +7898,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Microphone not authorized, listen-only"
+            "value" : "No microphone access. You can listen but not talk."
           }
         }
       }
@@ -7969,7 +7908,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The microphone isn't connected, retrying automatically… or hang up and use Hold to Talk"
+            "value" : "The microphone isn’t responding. Retrying automatically… You can also hang up and use Hold to Talk."
           }
         }
       }
@@ -7979,7 +7918,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The microphone couldn't start, listen-only"
+            "value" : "The microphone couldn’t start. You can listen but not talk."
           }
         }
       }
@@ -7999,7 +7938,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Off by default. When on, the phone can ring and take callbacks from the lock screen or other apps, but it keeps the speaker busy in the background (looping silence): other apps' music is interrupted, Bluetooth headphones stay claimed, and it uses more battery. When off, the app holds neither the speaker nor the microphone when idle; the system freezes it soon after it goes to the background, callbacks fall back to Bark notifications, and you tap the notification to answer."
+            "value" : "Off by default. When on, your iPhone can ring for callbacks from the Lock Screen or while you use other apps. The cost: in the background it keeps the speaker busy (looping silence), which interrupts music in other apps, holds on to Bluetooth headphones, and uses more battery. When off, the app doesn’t hold the speaker or microphone while idle. iOS suspends it soon after it goes to the background, and callbacks fall back to Bark notifications that you tap to answer."
           }
         }
       }
@@ -8019,7 +7958,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The microphone could not start, so the call was not connected."
+            "value" : "The microphone couldn’t start, so the call didn’t connect."
           }
         }
       }
@@ -8049,7 +7988,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Turn on when troubleshooting: the session page shows a microphone readout (how much audio was sent and how loud it is), the console's \"…\" menu lists connection details, and the log file location appears here. Attach that file when you report a problem."
+            "value" : "Turn on when troubleshooting: the session screen shows a microphone readout (how much audio was sent and how loud it is), the console’s “…” menu lists connection details, and the log file location appears here. Attach that file when you report a problem."
           }
         }
       }
@@ -8059,7 +7998,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Turn on when troubleshooting: the session page shows a microphone readout (how much audio was sent and how loud it is), and the log file location appears here. Attach that file when you report a problem."
+            "value" : "Turn on when troubleshooting: the session screen shows a microphone readout (how much audio was sent and how loud it is), and the log file location appears here. Attach that file when you report a problem."
           }
         }
       }
@@ -8129,7 +8068,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "More: restart, AI Providers, remote connection"
+            "value" : "More: restart, AI providers, remote connection"
           }
         }
       }
@@ -8139,7 +8078,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The session stays in this one folder, which must be in the Mac's allowed folders."
+            "value" : "The session stays in this one folder, which must be inside your Mac’s allowed folders."
           }
         }
       }
@@ -8267,7 +8206,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Couldn't reach your Mac. Open Ahoy to hear it when it's back."
+            "value" : "Couldn’t reach your Mac. Open Ahoy to hear it when it’s back."
           }
         }
       }
@@ -8287,7 +8226,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "This build doesn't include push."
+            "value" : "This build doesn’t include push notifications."
           }
         }
       }
@@ -8297,7 +8236,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "This build has no push service set up, so callbacks can't work."
+            "value" : "This build has no push service set up, so callbacks can’t work."
           }
         }
       }
@@ -8307,7 +8246,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Off. Your Mac won't call you."
+            "value" : "Off. Your Mac won’t call you."
           }
         }
       }
@@ -8347,7 +8286,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Ahoy on your Mac doesn't accept this push service."
+            "value" : "Ahoy on your Mac doesn’t accept this push service."
           }
         }
       }
@@ -8357,7 +8296,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Notifications are off, so your Mac can't reach you."
+            "value" : "Notifications are off, so your Mac can’t reach you."
           }
         }
       }
@@ -8377,7 +8316,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Can't reach the push service right now. Ahoy will keep trying."
+            "value" : "Can’t reach the push service right now. Ahoy will keep trying."
           }
         }
       }
@@ -8387,7 +8326,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The push service doesn't support this copy of Ahoy."
+            "value" : "The push service doesn’t support this copy of Ahoy."
           }
         }
       }
@@ -8417,7 +8356,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "You'll get a notification. Tap it to answer."
+            "value" : "You’ll get a notification. Tap it to answer."
           }
         }
       }
@@ -8467,7 +8406,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "System calls aren't used in your region, so Ahoy notifies you instead."
+            "value" : "System calls aren’t used in your region, so Ahoy notifies you instead."
           }
         }
       }
@@ -8477,7 +8416,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Your Mac calls you when a task finishes or needs you. Pushes carry no content."
+            "value" : "Your Mac calls you when a task finishes or needs you. The push notifications carry no content."
           }
         }
       }
@@ -8487,7 +8426,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "While off, your Mac won't use push. On duty is on, so the app stays connected in the background and can still ring."
+            "value" : "While off, your Mac won’t use push to call you. Because “Stay connected in the background” is on, the app stays connected and can still ring."
           }
         }
       }
@@ -8497,7 +8436,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "While off, your Mac won't call you. Reports wait until you open Ahoy."
+            "value" : "While off, your Mac won’t call you. Reports wait until you open Ahoy."
           }
         }
       }
@@ -8547,7 +8486,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Your Mac hasn't registered this iPhone yet. Try again shortly."
+            "value" : "Your Mac hasn’t registered this iPhone yet. Try again shortly."
           }
         }
       }
@@ -8557,7 +8496,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Couldn't send it. Try again later."
+            "value" : "Couldn’t send it. Try again later."
           }
         }
       }
@@ -8617,7 +8556,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Ahoy isn't in the Applications folder, so it can't start its background services from here. Drag Ahoy into the Applications folder and open it from there."
+            "value" : "Ahoy isn’t in the Applications folder, so it can’t start its background services from here. Drag Ahoy into the Applications folder and open it from there."
           }
         }
       }
@@ -8627,7 +8566,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Ahoy's background services are turned off in System Settings › General › Login Items & Extensions. Turn Ahoy on there and try again."
+            "value" : "Ahoy’s background services are turned off in System Settings › General › Login Items & Extensions. Turn Ahoy on there and try again."
           }
         }
       }
@@ -8637,7 +8576,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Ahoy couldn't control its background services. Check the log folder, or quit Ahoy and open it again."
+            "value" : "Ahoy couldn’t control its background services. Check the log folder, or quit Ahoy and open it again."
           }
         }
       }
@@ -8647,7 +8586,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Ahoy's background services aren't set up yet (an earlier installation was found, or the ports it needs are in use), so they can't start for now."
+            "value" : "Ahoy’s background services aren’t set up yet (an earlier installation was found, or the ports it needs are in use), so they can’t start for now."
           }
         }
       }
@@ -8657,7 +8596,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Ahoy's settings file hasn't been created yet. Quit Ahoy, open it again, then try this again."
+            "value" : "Ahoy’s settings file hasn’t been created yet. Quit Ahoy, open it again, then try this again."
           }
         }
       }
@@ -8667,7 +8606,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Ahoy's settings are missing the connection key. Quit Ahoy and open it again (it adds one automatically), then restart the gateway under \"More\" and show the pairing code again."
+            "value" : "Ahoy’s settings are missing the connection key. Quit Ahoy and open it again (it adds one automatically), then restart the gateway under “More” and show the pairing code again."
           }
         }
       }
@@ -8677,7 +8616,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Ahoy is running from where it was downloaded, so it can't start its background services from here. Drag Ahoy into the Applications folder and open it from there."
+            "value" : "Ahoy is running from where it was downloaded, so it can’t start its background services from here. Drag Ahoy into the Applications folder and open it from there."
           }
         }
       }
@@ -8687,7 +8626,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Ahoy.app's built-in background service is running on this Mac (%@). Stop it in Ahoy.app first, then start it here."
+            "value" : "Ahoy.app’s built-in background service is running on this Mac (%@). Stop it in Ahoy.app first, then start it here."
           }
         }
       }
@@ -8697,7 +8636,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Couldn't write Ahoy's settings file: %@"
+            "value" : "Couldn’t write Ahoy’s settings file: %@"
           }
         }
       }
@@ -8717,7 +8656,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Can’t read the local token. It’s created the first time the task service starts; restart the task service from the \"…\" menu and try again."
+            "value" : "Can’t read the local token. It’s created the first time the task service starts. Restart the task service from the “…” menu and try again."
           }
         }
       }
@@ -8757,7 +8696,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "An earlier installation of Ahoy's services is already running on this Mac (%@). Ahoy won't compete with it; stop that one first, then try again."
+            "value" : "An earlier installation of Ahoy’s services is already running on this Mac (%@). Ahoy won’t compete with it; stop that one first, then try again."
           }
         }
       }
@@ -8767,7 +8706,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The remote service hasn't run yet. Choose Start Remote Service in the \"…\" menu."
+            "value" : "The remote service hasn’t run yet. Choose Start Remote Service from the “…” menu."
           }
         }
       }
@@ -8807,7 +8746,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "That didn't work. Everything is back the way it was."
+            "value" : "That didn’t work. Everything is back the way it was."
           }
         }
       }
@@ -8817,7 +8756,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "That didn't work."
+            "value" : "That didn’t work."
           }
         }
       }
@@ -8837,7 +8776,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Switched back to the previous install. Sessions from after the switch stay in Ahoy's own data; the previous install can't see them."
+            "value" : "Switched back to the previous install. Sessions from after the switch stay in Ahoy’s own data; the previous install can’t see them."
           }
         }
       }
@@ -8857,7 +8796,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "If you switch back, Ahoy's background services stop and the previous install runs again. Sessions created after the switch stay with Ahoy; the previous install can't see them."
+            "value" : "If you switch back, Ahoy’s background services stop and the previous install runs again. Sessions created after the switch stay with Ahoy; the previous install can’t see them."
           }
         }
       }
@@ -8897,7 +8836,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Couldn't move the old services' files: %@"
+            "value" : "Couldn’t move the old services’ files: %@"
           }
         }
       }
@@ -8907,7 +8846,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Couldn't save to the keychain. Try again; if it still fails, open Keychain Access and check whether the login keychain is locked."
+            "value" : "Couldn’t save to the keychain. Try again; if it still fails, open Keychain Access and check whether the login keychain is locked."
           }
         }
       }
@@ -8917,7 +8856,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The value for “%@” contains characters that aren't allowed."
+            "value" : "The value for “%@” contains characters that aren’t allowed."
           }
         }
       }
@@ -8927,7 +8866,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Cloud Voice"
+            "value" : "Cloud Speech"
           }
         }
       }
@@ -8937,7 +8876,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Optional. With Volcengine credentials, the gateway can listen and speak (Chinese), so devices without on-device speech get audio too. iPhone on-device recognition and speech don't need it."
+            "value" : "Optional. With Volcengine credentials, the gateway can listen and speak (Chinese), so devices without on-device speech get audio too. iPhone on-device recognition and speech don’t need it."
           }
         }
       }
@@ -8987,7 +8926,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The Access Token is kept in this Mac's keychain, not in the settings file. A limit of 0 means no limit; once a limit is reached, cloud voice is off for the rest of the day."
+            "value" : "The Access Token is kept in this Mac’s keychain, not in the settings file. A limit of 0 means no limit; once a limit is reached, cloud speech is off for the rest of the day."
           }
         }
       }
@@ -8997,7 +8936,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "A limit of 0 means no limit; once a limit is reached, cloud voice is off for the rest of the day."
+            "value" : "A limit of 0 means no limit; once a limit is reached, cloud speech is off for the rest of the day."
           }
         }
       }
@@ -9267,7 +9206,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Allow Ahoy's background services"
+            "value" : "Allow Ahoy’s background services"
           }
         }
       }
@@ -9297,7 +9236,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Couldn't create a connection token"
+            "value" : "Couldn’t create a connection token"
           }
         }
       }
@@ -9307,7 +9246,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Ahoy's installation is incomplete"
+            "value" : "Ahoy’s installation is incomplete"
           }
         }
       }
@@ -9317,7 +9256,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Ahoy was opened straight from where it was downloaded, so its background services can't start from here. Drag Ahoy into the Applications folder and open it from there."
+            "value" : "Ahoy was opened straight from where it was downloaded, so its background services can’t start from here. Drag Ahoy into the Applications folder and open it from there."
           }
         }
       }
@@ -9337,7 +9276,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Ahoy isn't in the Applications folder, so its background services can't start from here. Drag Ahoy into the Applications folder and open it from there."
+            "value" : "Ahoy isn’t in the Applications folder, so its background services can’t start from here. Drag Ahoy into the Applications folder and open it from there."
           }
         }
       }
@@ -9347,7 +9286,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Ahoy's background services are turned off in System Settings › General › Login Items & Extensions. Turn Ahoy on there; setup continues when you come back."
+            "value" : "Ahoy’s background services are turned off in System Settings › General › Login Items & Extensions. Turn Ahoy on there; setup continues when you come back."
           }
         }
       }
@@ -9357,7 +9296,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "This Mac already has Ahoy services installed from source (%@). The two can't run at the same time. Choose one:"
+            "value" : "This Mac already has Ahoy services installed from source (%@). The two can’t run at the same time. Choose one:"
           }
         }
       }
@@ -9367,7 +9306,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Earlier Ahoy services are running on this Mac, but their folder can't be found, so they can't be imported. Choose one:"
+            "value" : "Earlier Ahoy services are running on this Mac, but their folder can’t be found, so they can’t be imported. Choose one:"
           }
         }
       }
@@ -9387,7 +9326,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "This Mac couldn't provide random numbers just now. Quit Ahoy and open it again."
+            "value" : "This Mac couldn’t provide random numbers just now. Quit Ahoy and open it again."
           }
         }
       }
@@ -9447,7 +9386,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The old install stops (and is kept) and Ahoy sets up from scratch. Your iPhone needs to pair again, and earlier sessions won't show here."
+            "value" : "The old install stops (and is kept) and Ahoy sets up from scratch. Your iPhone needs to pair again, and earlier sessions won’t show here."
           }
         }
       }
@@ -9477,7 +9416,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Couldn't read the previous install's settings file."
+            "value" : "Couldn’t read the previous install’s settings file."
           }
         }
       }
@@ -9487,7 +9426,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Ahoy's background services didn't start (%@)."
+            "value" : "Ahoy’s background services didn’t start (%@)."
           }
         }
       }
@@ -9497,7 +9436,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The previous install's services wouldn't stop (%@)."
+            "value" : "The previous install’s services wouldn’t stop (%@)."
           }
         }
       }
@@ -9507,7 +9446,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Couldn't write the settings file: %@"
+            "value" : "Couldn’t write the settings file: %@"
           }
         }
       }
@@ -9517,7 +9456,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Couldn't create a connection token."
+            "value" : "Couldn’t create a connection token."
           }
         }
       }
@@ -9547,7 +9486,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Couldn't copy the session data: %@"
+            "value" : "Couldn’t copy the session data: %@"
           }
         }
       }
@@ -9557,7 +9496,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Couldn't copy the remote connection identity: %@"
+            "value" : "Couldn’t copy the remote connection identity: %@"
           }
         }
       }
@@ -9587,7 +9526,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Ahoy on your Mac is newer than on this iPhone. Update Ahoy on this iPhone (TestFlight) to get the new features."
+            "value" : "Ahoy on your Mac is newer than on this iPhone. Update Ahoy on this iPhone to get the new features."
           }
         }
       }
@@ -9637,7 +9576,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The background services don't match this Ahoy. Quit and reopen Ahoy; if that doesn't help, reinstall Ahoy."
+            "value" : "The background services don’t match this Ahoy. Quit and reopen Ahoy; if that doesn’t help, reinstall Ahoy."
           }
         }
       }
@@ -9657,7 +9596,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Ahoy on this iPhone is too old, so your Mac won't let it connect. Update Ahoy on this iPhone (TestFlight)."
+            "value" : "Ahoy on this iPhone is too old, so your Mac won’t let it connect. Update Ahoy on this iPhone."
           }
         }
       }
@@ -9707,7 +9646,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Services that aren't running will use the new settings when they next start."
+            "value" : "Services that aren’t running will use the new settings when they next start."
           }
         }
       }
@@ -9787,7 +9726,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The App ID contains characters that aren't allowed."
+            "value" : "The App ID contains characters that aren’t allowed."
           }
         }
       }
@@ -9797,7 +9736,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Cloud voice is on: the gateway can listen and speak."
+            "value" : "Cloud speech is on: the gateway can listen and speak."
           }
         }
       }
@@ -9807,7 +9746,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Cloud voice is off."
+            "value" : "Cloud speech is off."
           }
         }
       }
@@ -9817,7 +9756,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Cloud voice is off: %@ missing."
+            "value" : "Cloud speech is off: %@ missing."
           }
         }
       }
@@ -9827,7 +9766,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The gateway isn't running, so cloud voice status isn't available."
+            "value" : "The gateway isn’t running, so cloud speech status isn’t available."
           }
         }
       }
@@ -9837,7 +9776,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "This Wi-Fi and remote (recommended)"
+            "value" : "Same Wi-Fi and remote (recommended)"
           }
         }
       }
@@ -9867,7 +9806,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Your iPhone connects directly when it's on the same Wi-Fi as this Mac, and through Ahoy's encrypted remote connection when it isn't."
+            "value" : "Your iPhone connects directly when it’s on the same Wi-Fi as this Mac, and through Ahoy’s encrypted remote connection when it isn’t."
           }
         }
       }
@@ -9877,7 +9816,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "iPhones on the same Wi-Fi can't connect directly, only through the remote connection. This version can't create a pairing code for that yet."
+            "value" : "iPhones on the same Wi-Fi can’t connect directly, only through the remote connection. This version can’t create a pairing code for that yet."
           }
         }
       }
@@ -9967,7 +9906,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "You usually don't need to change these. After saving, the background services that use them restart automatically."
+            "value" : "You usually don’t need to change these. After saving, the background services that use them restart automatically."
           }
         }
       }
@@ -10057,7 +9996,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "When on, what you say and the AI's replies are written to the background services' logs, which helps with troubleshooting. Logs stay on this Mac; it's best to leave this off normally."
+            "value" : "When on, what you say and the AI’s replies are written to the background services’ logs, which helps with troubleshooting. Logs stay on this Mac; it’s best to leave this off normally."
           }
         }
       }
@@ -10127,7 +10066,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Used when a new session doesn't pick a model."
+            "value" : "Used when a new session doesn’t pick a model."
           }
         }
       }
@@ -10197,7 +10136,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The token your iPhone uses to connect to this Mac; it's part of the pairing code. If you think it leaked (for example, you sent someone a screenshot of the code), create a new one."
+            "value" : "The token your iPhone uses to connect to this Mac; it’s part of the pairing code. If you think it leaked (for example, you sent someone a screenshot of the code), create a new one."
           }
         }
       }
@@ -10247,7 +10186,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "This Mac couldn't provide random numbers just now. Try again in a moment."
+            "value" : "This Mac couldn’t provide random numbers just now. Try again in a moment."
           }
         }
       }
@@ -10257,7 +10196,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Cloud Voice…"
+            "value" : "Cloud Speech…"
           }
         }
       }
@@ -10297,7 +10236,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Imported from your previous install. Use it for a while; if everything works, click Everything Works to clean up the old install. If something's wrong, you can switch back."
+            "value" : "Imported from your previous install. Use it for a while; if everything works, click Everything Works to clean up the old install. If something’s wrong, you can switch back."
           }
         }
       }
@@ -10317,7 +10256,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "These folders can't be allowed anymore and weren't brought over: %@"
+            "value" : "These folders can’t be allowed anymore and weren’t brought over: %@"
           }
         }
       }
@@ -10327,7 +10266,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Stopping the previous install's services…"
+            "value" : "Stopping the previous install’s services…"
           }
         }
       }
@@ -10367,7 +10306,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Starting Ahoy's background services…"
+            "value" : "Starting Ahoy’s background services…"
           }
         }
       }
@@ -10397,7 +10336,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "That didn't work. Putting everything back…"
+            "value" : "That didn’t work. Putting everything back…"
           }
         }
       }
@@ -10407,7 +10346,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Port %@ is in use by another program (another copy of Ahoy, or Ahoy running under another user on this Mac), so this service can't start. Quit whatever is using the port and try again; or pick a different port in \"…\" › Advanced Settings… — if you change the gateway port, the iPhone has to scan the pairing code again."
+            "value" : "Port %@ is in use by another app (another copy of Ahoy, or Ahoy running under another user account on this Mac), so this service can’t start. Quit whatever is using the port and try again, or choose a different port in “…” › Advanced Settings. If you change the gateway port, your iPhone has to scan the pairing code again."
           }
         }
       }
@@ -10417,7 +10356,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Ahoy is currently set to accept connections from this Mac only (Network Access is %@), so the iPhone can't get in. "
+            "value" : "Ahoy is currently set to accept connections from this Mac only (Network Access is %@), so your iPhone can’t connect."
           }
         }
       }
@@ -10427,7 +10366,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : " Change \"Gateway port\" in \"…\" › Advanced Settings…, save, then click Show Pairing Code again."
+            "value" : "Change Gateway port in “…” › Advanced Settings, save, then click Show Pairing Code again."
           }
         }
       }
@@ -10437,7 +10376,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "In \"…\" › Advanced Settings…, set \"Network Access\" to \"%@\". The gateway restarts by itself when you save; then click Show Pairing Code again."
+            "value" : "In “…” › Advanced Settings, set Network Access to “%@”. The gateway restarts automatically when you save; then click Show Pairing Code again."
           }
         }
       }
@@ -10447,7 +10386,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The gateway port isn't valid"
+            "value" : "The gateway port isn’t valid"
           }
         }
       }
@@ -10467,7 +10406,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Remote service: couldn't start"
+            "value" : "Remote service: couldn’t start"
           }
         }
       }
@@ -10487,7 +10426,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Once allowed, sessions started from your phone can read and write every file in this folder, including its subfolders. "
+            "value" : "Once allowed, sessions started from your phone can read and write every file in this folder, including its subfolders."
           }
         }
       }
@@ -10707,7 +10646,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The demo doesn't connect to a Mac. To connect your own, exit the demo, then scan the pairing code on your Mac."
+            "value" : "The demo doesn’t connect to a Mac. To connect your own, exit the demo, then scan the pairing code on your Mac."
           }
         }
       }
@@ -10717,7 +10656,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The demo doesn't use push notifications. After you connect your own Mac, you can choose here how callbacks reach you."
+            "value" : "The demo doesn’t use push notifications. After you connect your own Mac, you can choose here how callbacks reach you."
           }
         }
       }
@@ -10840,6 +10779,87 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Ahoy disconnects from your Mac right away and won't connect again until you agree. Your pairing is kept, so you won't need to scan again."
+          }
+        }
+      }
+    },
+    "SESSION_FALLBACK_TITLE" : {
+      "comment" : "Title shown in place of a session's name when the session can't be found. Singular; the list title uses the key 会话 (Sessions).",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Session"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "会话"
+          }
+        }
+      }
+    },
+    "SETTINGS_CONNECTION_SECTION" : {
+      "comment" : "Settings section header (a noun). The button uses the key 连接 (Connect).",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Connection"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "连接"
+          }
+        }
+      }
+    },
+    "PROJECTS_FAVORITES_SECTION" : {
+      "comment" : "Project picker section header. The action uses the key 收藏 (Favorite).",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Favorites"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "收藏"
+          }
+        }
+      }
+    },
+    "持续" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Persistent"
+          }
+        }
+      }
+    },
+    "在「…」菜单里启动远程服务，再点一次显示配对码；或者%@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Start the remote service from the “…” menu, then click Show Pairing Code again. Or: %@"
+          }
+        }
+      }
+    },
+    "在「…」菜单里启动远程服务（码不用重扫）；或者%@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Start the remote service from the “…” menu (no need to scan again). Or: %@"
           }
         }
       }

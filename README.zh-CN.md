@@ -31,13 +31,18 @@ Ahoy 就是让这件事成立的一套东西：一个 Mac App、一个 iPhone Ap
   <img src="assets/demo/ahoy-demo.zh.gif" alt="动画演示：在 iPhone 上按住按钮，让 Mac 上的 agent 去修一个时好时坏的测试；手机锁屏期间 agent 自己干活，干完后给你打电话口头汇报，你按 1 批准推送" width="800">
 </p>
 
-<!-- 真机截图待补：iPhone 会话页、一次批准请求、Mac 控制台首页、选项目页。 -->
+<p align="center">
+  <img src="assets/screenshots/iphone-approval.zh.png" alt="iPhone 会话页：通话中 agent 请求授权执行一条命令，下面是允许、拒绝、本会话总是三个按钮" width="260">
+  &nbsp;&nbsp;
+  <img src="assets/screenshots/iphone-call.zh.png" alt="iPhone 通话中：agent 正在说话，底部是挂断、静音和快捷按键" width="260">
+</p>
+
+<!-- 待补：Mac 控制台首页、选项目页。 -->
 
 > **现状：还很早期。** Ahoy 是一个人写的，在作者自己的 Mac 和 iPhone 上每天在用。目前还没有的：
 >
-> - **没有公开的 iPhone 版。** Mac App 可以直接下载；iPhone App 在这里贴出 TestFlight 链接之前，
->   要你自己用 Xcode 编。用免费 Apple ID 编的版本 7 天过期，也收不到 Apple 推送，
->   所以只有 App 连着的时候手机才会响。
+> - **iPhone App 目前是 TestFlight 测试版**，还没上 App Store：[加入测试](https://testflight.apple.com/join/JJNJaRwb)。
+>   中国大陆区的 Apple 账号装不了。
 > - **只支持 Apple 芯片的 Mac**，macOS 14.5 及以上。
 > - **免费语音要 iOS 26。** 更老的 iPhone，以及 Mac App 里的语音，要靠可选的云端语音（火山引擎，只支持中文），
 >   不配就只有文字。
@@ -79,8 +84,9 @@ Ahoy 就是让这件事成立的一套东西：一个 Mac App、一个 iPhone Ap
    把 **Ahoy** 拖进「应用程序」。App 已签名并经过 Apple 公证。打开它，macOS 会提示 Ahoy 添加了后台项目：
    那是它的三个服务（网关、任务服务、远程服务），关掉窗口后照常运行，回拨才到得了。保持允许；
    问麦克风和本地网络权限时也选允许。
-2. **iPhone。** 目前没有公开的版本。在这里贴出 TestFlight 链接之前，要用 Xcode 26 和你自己的 Apple ID 编：
-   clone 这个仓库，照[编译 iPhone App](#6-编译-iphone-app)做，几分钟的事。
+2. **iPhone。** 用 TestFlight 装测试版：[testflight.apple.com/join/JJNJaRwb](https://testflight.apple.com/join/JJNJaRwb)。
+   在 iPhone 上打开这个链接；没装过 Apple 的 TestFlight App 的话它会先让你装。
+   也可以用 Xcode 26 自己编：[编译 iPhone App](#6-编译-iphone-app)。
 3. **配对。** 照着 Mac 控制台上的**开始使用**卡片做：连接 Claude 或 Codex，加上允许 agent 干活的文件夹，
    再点**显示配对码**，用 iPhone 的相机扫。
 4. **开口。** iPhone 上点**新会话**，选一个项目，按住**按住说话**，说一句比如「跟我讲讲这个项目是干什么的」，
@@ -157,7 +163,7 @@ Ahoy 就是让这件事成立的一套东西：一个 Mac App、一个 iPhone Ap
 
   有请求等你批准时，说出口的话不算回答。
 - **回拨。** Ahoy 在后台时 Mac 怎么叫到你，看是哪种版本：
-  - **带 Apple 推送的版本**（计划中的 TestFlight 版，或者用付费开发者账号配上
+  - **带 Apple 推送的版本**（TestFlight 版，或者用付费开发者账号配上
     [自己的中继](relay/README.md#self-hosting-if-you-build-the-app-yourself)编出来的）。
     任务干完或需要你时，Mac 请一个无状态的推送中继叫醒 iPhone，在系统来电界面响铃；中继看不到你的任何内容。
     iPhone 设置里的**回拨**一节显示现在能不能叫到你，可以选响铃、通知或关，还能发一个测试通知。

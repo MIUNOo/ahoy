@@ -38,15 +38,20 @@ want to keep the agent busy while they are away from the keyboard.
   <img src="assets/demo/ahoy-demo.en.gif" alt="Animated demo: you hold a button on the iPhone and ask the agent on your Mac to fix a flaky test, the agent works while the phone is locked, then it phones you with a spoken report and you press 1 to approve the push" width="800">
 </p>
 
-<!-- REAL SCREENSHOTS STILL TO COME: iPhone session page, an approval request, the Mac console home, the project picker. -->
+<p align="center">
+  <img src="assets/screenshots/iphone-approval.en.png" alt="iPhone session page: the agent reports that the tests pass and asks permission to run git push, with Allow, Deny and Always Allow for This Session buttons" width="260">
+  &nbsp;&nbsp;
+  <img src="assets/screenshots/iphone-callback.en.png" alt="The agent calling back: a banner reading Needs your approval with Later and Answer buttons" width="260">
+</p>
+<p align="center"><sub>Screens from the app's built-in demo, which runs without a Mac.</sub></p>
+
+<!-- STILL TO COME: the Mac console home and the project picker. -->
 
 > **Status: early.** Ahoy is built by one person and used daily on the author's
 > own Mac and iPhone. What is not there yet:
 >
-> - **No public iPhone build.** The Mac app is a download; the iPhone app you
->   build yourself with Xcode until a TestFlight link is posted here. With a
->   free Apple ID that build expires after 7 days and cannot be woken by Apple
->   push, so the phone rings only while the app is connected.
+> - **The iPhone app is a TestFlight beta**, not yet on the App Store:
+>   [join the beta](https://testflight.apple.com/join/JJNJaRwb). It is not offered in mainland China.
 > - **Apple Silicon only**, macOS 14.5 or later.
 > - **Free voice needs iOS 26.** Older iPhones, and voice in the Mac app, need
 >   an optional cloud speech service (Volcengine, Chinese only); without it
@@ -99,10 +104,11 @@ this repository.
    three services (gateway, task service, remote service), which keep running
    after you close the window so callbacks still arrive. Leave them allowed,
    and allow the microphone and local network when asked.
-2. **iPhone.** There is no public build yet. Until a TestFlight link is posted
-   here, build the app with Xcode 26 and your own Apple ID: clone this
-   repository and follow
-   [Build the iPhone app](#6-build-the-iphone-app). It takes a few minutes.
+2. **iPhone.** Install the beta through TestFlight:
+   [testflight.apple.com/join/JJNJaRwb](https://testflight.apple.com/join/JJNJaRwb). Open the link on
+   the iPhone; it installs Apple's TestFlight app first if you do not have it.
+   You can also build the app yourself with Xcode 26:
+   [Build the iPhone app](#6-build-the-iphone-app).
 3. **Pair.** Follow the **Get Started** card on the Mac console: connect Claude
    or Codex, add the folders the agent may work in, then choose **Show Pairing
    Code** and scan it with the iPhone's Camera app.
@@ -208,7 +214,7 @@ The licences of the bundled third-party software are in
   While a request is waiting, spoken words are not taken as an answer.
 - **Callbacks.** How your Mac reaches you while Ahoy is in the background
   depends on the build.
-  - **Builds with Apple push** (the planned TestFlight build, or one you build
+  - **Builds with Apple push** (the TestFlight build, or one you build
     with a paid developer account and
     [your own relay](relay/README.md#self-hosting-if-you-build-the-app-yourself)).
     When a task finishes or needs you, your Mac asks a stateless push relay to

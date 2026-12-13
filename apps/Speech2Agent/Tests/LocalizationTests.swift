@@ -31,6 +31,157 @@ final class LocalizationTests: XCTestCase {
         }.sorted()
     }
 
+    // ── 英文走查的护栏（2026-12-12）────────────────────
+    //
+    // 字符串表这一页由 `CatalogLint` 查：缺英文、英文没译完、英文里混进汉字 / 全角标点、英文还是那句中文、
+    // 首尾多出空格、占位符两边对不上。代码那一页由 `SourceScan` 查：界面上会查表的中文原文，表里得有。
+    // 两个检查器各有一条「故意弄坏」的自测，护栏自己坏了也会红。
+
+    func testCatalogPassesTheLint() throws {
+        XCTAssertEqual(CatalogLint.problems(try catalog("Localizable")), [])
+        XCTAssertEqual(CatalogLint.problems(try catalog("InfoPlist")), [])
+    }
+
+    func testCatalogLintCatchesBrokenEntries() {
+        func unit(_ v: String, state: String = "translated") -> [String: Any] { ["stringUnit": ["state": state, "value": v]] }
+        func entry(en: Any?, zh: String? = nil) -> [String: Any] {
+            var locs: [String: Any] = [:]
+            if let en { locs["en"] = en }
+            if let zh { locs["zh-Hans"] = unit(zh) }
+            return ["localizations": locs]
+        }
+        let plural: [String: Any] = ["variations": ["plural": ["one": unit("%lld 个 session"), "other": unit("%lld sessions")]]]
+        let broken: [String: Any] = [
+            "没有英文": entry(en: nil),
+            "英文是空的": entry(en: unit("")),
+            "还没译完": entry(en: unit("Half done", state: "needs_review")),
+            "混了汉字": entry(en: unit("Open 设置")),
+            "全角标点": entry(en: unit("Saved（hidden）")),
+            "原样照抄": entry(en: unit("原样照抄")),
+            "MANUAL_KEY": entry(en: unit("照抄中文"), zh: "照抄中文"),
+            "尾巴有空格": entry(en: unit("Trailing space ")),
+            "第 %lld 步：%@": entry(en: unit("Step %@")),
+            "%lld 个会话": entry(en: plural),
+            // 下面几条是好的：两种语言本来就一样的（产品名、型号、纯占位符），不该报。
+            "Ahoy!": entry(en: unit("Ahoy!")),
+            "Token": entry(en: unit("Token")),
+            "%lld": entry(en: unit("%lld")),
+            "PUSH_TITLE": entry(en: unit("Ahoy!"), zh: "Ahoy!"),
+            " · 延迟 %@ ms": entry(en: unit(" · latency %@ ms")),
+            "已保存": entry(en: unit("Saved")),
+        ]
+        let problems = CatalogLint.problems(broken)
+        for key in ["没有英文", "英文是空的", "还没译完", "混了汉字", "全角标点", "原样照抄", "MANUAL_KEY", "尾巴有空格", "第 %lld 步：%@", "%lld 个会话"] {
+            XCTAssertTrue(problems.contains { $0.contains("「\(key)」") }, "该报没报：\(key)\n\(problems)")
+        }
+        for key in ["Ahoy!", "Token", "%lld", "PUSH_TITLE", " · 延迟 %@ ms", "已保存"] {
+            XCTAssertFalse(problems.contains { $0.contains("「\(key)」") }, "不该报：\(key)\n\(problems)")
+        }
+    }
+
+    func testEveryLocalizedLiteralInSourcesIsInTheCatalog() throws {
+        let strings = try catalog("Localizable")
+        let known = Set(strings.keys.map(SourceScan.normalize))
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources")
+        let files = (FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil)?.allObjects as? [URL] ?? [])
+            .filter { $0.pathExtension == "swift" }
+        XCTAssertGreaterThan(files.count, 100)
+        var found = 0
+        var missing: [String] = []
+        for file in files {
+            let source = try String(contentsOf: file, encoding: .utf8)
+            for literal in SourceScan.localizedLiterals(in: source) {
+                found += 1
+                if !known.contains(SourceScan.normalize(literal.key)) {
+                    missing.append("\(file.lastPathComponent):\(literal.line) 「\(literal.key)」")
+                }
+            }
+        }
+        XCTAssertGreaterThan(found, 900, "扫描器没扫到东西，多半是它自己坏了")
+        XCTAssertEqual(missing, [], "代码里会查表的字，表里没有（英文界面上会原样显示中文）：编一次让 Xcode 同步，再补英文")
+    }
+
+    func testSourceScanFindsLocalizedLiteralsAndSkipsLogs() {
+        let source = """
+        // Text("注释里的不算")
+        AppLog.info("日志不算 \\(count)")
+        let a = String(localized: "第 \\(n) 步：\\(String(describing: x))")
+        Text("已保存")
+        Button(done ? "完成" : "取消") {}
+        .alert(
+            "重启任务服务？",
+            isPresented: $shown
+        )
+        let plain = "不查表的串"
+        Label("100% 完成 \\(name)", systemImage: "checkmark")
+        """
+        let keys = SourceScan.localizedLiterals(in: source).map(\.key)
+        XCTAssertEqual(keys, ["第 %@ 步：%@", "已保存", "完成", "取消", "重启任务服务？", "100%% 完成 %@"])
+        XCTAssertEqual(SourceScan.normalize("第 %lld 步：%@"), SourceScan.normalize("第 %@ 步：%@"))
+        XCTAssertEqual(SourceScan.normalize("未连接 %1$@：%2$@"), SourceScan.normalize("未连接 %@：%@"))
+        XCTAssertNotEqual(SourceScan.normalize("已保存"), SourceScan.normalize("已保存。"))
+    }
+
+    // ── 拼句子、时间、服务端给的名字 ─────────────────────
+
+    func testSentencesJoinWithASpaceOnlyInEnglish() {
+        XCTAssertEqual(Sentences.join(["第一句。", "第二句。"], language: .zh), "第一句。第二句。")
+        XCTAssertEqual(Sentences.join(["First.", "Second."], language: .en), "First. Second.")
+        XCTAssertEqual(Sentences.join(["First.", "", "Third."], language: .en), "First. Third.", "空的那句不占位")
+        XCTAssertEqual(Sentences.join("一。", "二。"), "一。二。", "单测 bundle 里是中文：和以前直接相加一字不差")
+    }
+
+    func testSessionTimeUsesLocalTimeZoneAndLanguage() {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(secondsFromGMT: -8 * 3600)!
+        let now = ConsoleText.parseISO("2026-12-12T20:00:00+00:00")!
+        // 服务端给的是 UTC：06:05 UTC = 前一天 22:05（UTC-8）。
+        let utc = "2026-12-12T06:05:33.123456+00:00"
+        XCTAssertEqual(ConsoleText.sessionTime(utc, now: now, calendar: cal, language: .zh), "12月11日 22:05")
+        let en = ConsoleText.sessionTime(utc, now: now, calendar: cal, language: .en)
+        XCTAssertTrue(en.contains("Dec 11") && en.contains("10:05") && en.contains("PM"), en)
+        // 今天的只说钟点。
+        XCTAssertEqual(ConsoleText.sessionTime("2026-12-12T18:30:00Z", now: now, calendar: cal, language: .zh), "10:30")
+        let today = ConsoleText.sessionTime("2026-12-12T18:30:00Z", now: now, calendar: cal, language: .en)
+        XCTAssertTrue(today.hasPrefix("10:30") && today.contains("AM") && !today.contains("Dec"), today)
+        // 不带时区（演示模式的假数据）按本地时间算。
+        XCTAssertEqual(ConsoleText.sessionTime("2026-12-12T09:15:00", now: now, calendar: cal, language: .zh), "09:15")
+        XCTAssertEqual(ConsoleText.sessionTime("", now: now, calendar: cal, language: .en), "")
+        XCTAssertEqual(ConsoleText.sessionTime("昨天下午", now: now, calendar: cal, language: .en), "昨天下午", "认不出来的不丢")
+    }
+
+    func testEnglishClockIsTwelveHour() {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(identifier: "UTC")!
+        let now = ConsoleText.parseISO("2026-12-12T20:00:00Z")!
+        let at = ConsoleText.parseISO("2026-12-12T14:05:00Z")!
+        let text = ConsoleText.clock(at, now: now, calendar: cal, language: .en)
+        XCTAssertTrue(text.hasPrefix("2:05") && text.contains("PM"), text)
+        XCTAssertEqual(ConsoleText.clock(at, now: now, calendar: cal, language: .zh), "14:05")
+    }
+
+    func testServerModelNamesAreReadableInEnglish() {
+        XCTAssertEqual(ServerText.modelName("Opus（最新）", id: "opus", language: .en), "Opus (latest)")
+        XCTAssertEqual(ServerText.modelName("Kimi K3（1M 上下文）", id: "kimi-k3[1m]", language: .en), "Kimi K3 (1M context)")
+        XCTAssertEqual(ServerText.modelName("Claude Sonnet（最新，经 OpenRouter）", id: "~anthropic/claude-sonnet-latest", language: .en),
+                       "Claude Sonnet (latest, via OpenRouter)")
+        XCTAssertEqual(ServerText.modelName("公司自己训的模型", id: "acme-coder-2", language: .en), "acme-coder-2", "换不干净就退回模型 id")
+        XCTAssertEqual(ServerText.modelName("gpt-6.1-sol", id: "gpt-6.1-sol", language: .en), "gpt-6.1-sol")
+        XCTAssertEqual(ServerText.modelName("Opus（最新）", id: "opus", language: .zh), "Opus（最新）", "中文界面原样")
+    }
+
+    func testKnownEffortLevelsUseTheAppsOwnNames() {
+        // 服务端的 label 是中文、不跟语言走；认识的档位用 App 自己的表（单测 bundle 里表是中文原文）。
+        XCTAssertEqual(EffortChoice(id: "high", label: "高").label, EffortNames.label("high"))
+        XCTAssertEqual(EffortChoice(id: "xhigh", label: "随便什么").label, EffortNames.label("xhigh"))
+        XCTAssertEqual(EffortChoice(id: "turbo", label: "涡轮").label, "涡轮", "不认识的档位用服务端给的")
+        XCTAssertEqual(EffortChoice(id: "turbo").label, "turbo")
+        XCTAssertEqual(EffortNames.display(label: "高", effort: nil), EffortNames.label("high"), "只有名字也认得回档位")
+        XCTAssertEqual(EffortNames.display(label: "高", effort: "max"), EffortNames.label("max"))
+        XCTAssertEqual(EffortNames.display(label: "涡轮", effort: nil), "涡轮")
+    }
+
     func testEveryUIKeyHasEnglish() throws {
         let strings = try catalog("Localizable")
         XCTAssertGreaterThan(strings.count, 600)
@@ -180,5 +331,210 @@ final class LocalizationTests: XCTestCase {
         let other = now.addingTimeInterval(-3 * 86_400)
         XCTAssertTrue(ConsoleText.clock(other, now: now, calendar: cal, language: .zh).contains("月"))
         XCTAssertFalse(ConsoleText.clock(other, now: now, calendar: cal, language: .en).contains("月"))
+    }
+}
+
+/// 字符串表的检查（2026-12-12，英文走查）。输入是 `.xcstrings` 的 `strings` 那一层；输出一条条问题，空 = 没问题。
+enum CatalogLint {
+    /// 汉字、假名、谚文、CJK 标点（「」、。）、全角字符（（）：，！）。
+    static func containsCJK(_ s: String) -> Bool {
+        s.unicodeScalars.contains {
+            switch $0.value {
+            case 0x2E80...0x9FFF, 0xAC00...0xD7AF, 0xF900...0xFAFF, 0xFE30...0xFE4F, 0xFF00...0xFFEF: return true
+            default: return false
+            }
+        }
+    }
+
+    static func containsHan(_ s: String) -> Bool {
+        s.unicodeScalars.contains { (0x3400...0x9FFF).contains($0.value) }
+    }
+
+    static func specifiers(_ s: String) -> [String] {
+        let re = try! NSRegularExpression(pattern: "%(?:\\d+\\$)?(?:\\.\\d+)?(?:lld|ld|d|@|f|%)")
+        return re.matches(in: s, range: NSRange(s.startIndex..., in: s)).map {
+            String(s[Range($0.range, in: s)!]).replacingOccurrences(of: "\\d+\\$", with: "", options: .regularExpression)
+        }.sorted()
+    }
+
+    /// 一种语言下的所有取值和状态：单值，或复数变体里的每一支。
+    static func units(_ entry: [String: Any], _ lang: String) -> [(value: String, state: String)] {
+        guard let loc = (entry["localizations"] as? [String: Any])?[lang] as? [String: Any] else { return [] }
+        func read(_ unit: Any?) -> (value: String, state: String)? {
+            guard let unit = unit as? [String: Any], let value = unit["value"] as? String else { return nil }
+            return (value, unit["state"] as? String ?? "")
+        }
+        if let single = read(loc["stringUnit"]) { return [single] }
+        let plural = (loc["variations"] as? [String: Any])?["plural"] as? [String: Any] ?? [:]
+        return plural.keys.sorted().compactMap { read((plural[$0] as? [String: Any])?["stringUnit"]) }
+    }
+
+    static func problems(_ strings: [String: Any]) -> [String] {
+        var out: [String] = []
+        for key in strings.keys.sorted() where !key.isEmpty {
+            guard let entry = strings[key] as? [String: Any] else { out.append("「\(key)」不是一条词条"); continue }
+            let english = units(entry, "en")
+            // 中文原文：手动维护的键（PUSH_TITLE、SESSION_FALLBACK_TITLE……）看 zh-Hans 那一栏，别的键本身就是。
+            let chinese = units(entry, "zh-Hans").first?.value ?? key
+            if english.isEmpty { out.append("「\(key)」缺英文"); continue }
+            for unit in english {
+                let v = unit.value
+                if v.isEmpty { out.append("「\(key)」英文是空的") }
+                if unit.state != "translated" { out.append("「\(key)」英文的状态是 \(unit.state)，不是 translated") }
+                if containsCJK(v) { out.append("「\(key)」英文里有汉字或全角标点：\(v)") }
+                // 原文带汉字、英文却一字不差 = 没翻。原文不带汉字的（产品名、型号、占位符）本来就该一样。
+                if containsHan(chinese), v == chinese { out.append("「\(key)」英文还是中文原文") }
+                if v.hasPrefix(" ") != chinese.hasPrefix(" ") || (v.hasSuffix(" ") && !chinese.hasSuffix(" ") && !allowedTrailingSpace.contains(key)) {
+                    out.append("「\(key)」英文首尾的空格和原文对不上：两句话相接用 Sentences.join，别在译文里留空格")
+                }
+                if specifiers(v) != specifiers(chinese) { out.append("「\(key)」占位符对不上：\(v)") }
+            }
+        }
+        return out
+    }
+
+    /// 顿号在英文里是「逗号 + 空格」，尾巴上的空格是它自己的一部分。
+    static let allowedTrailingSpace: Set<String> = ["、"]
+}
+
+/// 在 Swift 源码里找「会去查字符串表的中文字面量」（2026-12-12）。不是 Swift 语法分析，只认这几种写法：
+/// `String(localized: "…")`、`Text("…")` / `Button("…")` 这类直接收 `LocalizedStringKey` 的调用、
+/// 以及它们参数里的 `条件 ? "甲" : "乙"`。注释和别的字符串（日志、协议字面量）不算。
+enum SourceScan {
+    struct Literal: Equatable {
+        var key: String
+        var line: Int
+    }
+
+    /// 直接收本地化键的调用（字面量紧跟在它的左括号后面）。
+    static let calls: Set<String> = [
+        "Text", "Button", "Label", "Toggle", "Picker", "Section", "TextField", "SecureField", "Menu", "Link",
+        "LabeledContent", "DisclosureGroup", "ProgressView", "ContentUnavailableView", "NavigationLink", "Stepper",
+        "help", "navigationTitle", "accessibilityLabel", "accessibilityHint", "accessibilityValue",
+        "confirmationDialog", "alert", "LocalizedStringKey", "LocalizedStringResource",
+    ]
+
+    /// 键里的占位符统一成一个记号：`%lld`、`%@`、`%1$@` 在这里都算同一个（代码里看不出插值的类型）。
+    static func normalize(_ key: String) -> String {
+        // 先把 `%%` 收成 `%`：`String(format: String(localized: "%.1f 倍"), …)` 这种写法里字面量的 % 就是占位符，
+        // 表里的键不带转义；有插值的串（`"100% \\(x)"`）表里才写成 `%%`。两种都要对得上。
+        key.replacingOccurrences(of: "%%", with: "%")
+            .replacingOccurrences(of: "%(?:\\d+\\$)?(?:\\.\\d+)?(?:lld|ld|d|@|f)", with: "%#", options: .regularExpression)
+    }
+
+    static func localizedLiterals(in source: String) -> [Literal] {
+        let chars = Array(source)
+        var out: [Literal] = []
+        var i = 0
+        var line = 1
+        // 最近一次「直接收键的调用」的左括号到现在，括号还没合上：里面的 `? "甲" : "乙"` 也算。
+        var localizingDepth: [Int] = []
+        var depth = 0
+        func word(before index: Int) -> String {
+            var j = index
+            while j >= 0, chars[j].isWhitespace { j -= 1 }
+            var end = j
+            guard end >= 0 else { return "" }
+            if chars[end] == ":" {
+                // `String(localized: "…")`
+                end -= 1
+                var start = end
+                while start >= 0, chars[start].isLetter { start -= 1 }
+                let label = String(chars[(start + 1)...max(start + 1, end)])
+                // 带标签的参数（`verbatim:`、`systemImage:`）不是三目的那个冒号。
+                return label.isEmpty || !(label.first?.isLetter ?? false) ? ":" : label + ":"
+            }
+            guard chars[end] == "(" else { return String(chars[end]) }
+            end -= 1
+            var start = end
+            while start >= 0, chars[start].isLetter || chars[start].isNumber || chars[start] == "_" { start -= 1 }
+            guard start < end else { return "(" }
+            return String(chars[(start + 1)...end])
+        }
+        while i < chars.count {
+            let c = chars[i]
+            if c == "\n" { line += 1; i += 1; continue }
+            if c == "/", i + 1 < chars.count, chars[i + 1] == "/" {
+                while i < chars.count, chars[i] != "\n" { i += 1 }
+                continue
+            }
+            if c == "(" {
+                depth += 1
+                if calls.contains(word(before: i)) { localizingDepth.append(depth) }
+                i += 1
+                continue
+            }
+            if c == ")" {
+                if localizingDepth.last == depth { localizingDepth.removeLast() }
+                depth -= 1
+                i += 1
+                continue
+            }
+            if c == "/", i + 1 < chars.count, chars[i + 1] == "*" {
+                i += 2
+                while i + 1 < chars.count, !(chars[i] == "*" && chars[i + 1] == "/") {
+                    if chars[i] == "\n" { line += 1 }
+                    i += 1
+                }
+                i += 2
+                continue
+            }
+            // 原始字符串 #"…"# 和多行字符串 \"\"\"…\"\"\"：里面可以有落单的引号，整段跳过（界面字不用这两种写法）。
+            if c == "#", i + 1 < chars.count, chars[i + 1] == "\"" {
+                i += 2
+                while i + 1 < chars.count, !(chars[i] == "\"" && chars[i + 1] == "#") {
+                    if chars[i] == "\n" { line += 1 }
+                    i += 1
+                }
+                i += 2
+                continue
+            }
+            if c == "\"", i + 2 < chars.count, chars[i + 1] == "\"", chars[i + 2] == "\"" {
+                i += 3
+                while i + 2 < chars.count, !(chars[i] == "\"" && chars[i + 1] == "\"" && chars[i + 2] == "\"") {
+                    if chars[i] == "\n" { line += 1 }
+                    i += 1
+                }
+                i += 3
+                continue
+            }
+            guard c == "\"" else { i += 1; continue }
+            // 字面量：读到配对的引号，插值 `\( … )` 整段换成 %@。
+            let before = word(before: i - 1)
+            let startLine = line
+            var key = ""
+            var j = i + 1
+            while j < chars.count, chars[j] != "\"" {
+                if chars[j] == "\\", j + 1 < chars.count {
+                    if chars[j + 1] == "(" {
+                        var nest = 1
+                        j += 2
+                        while j < chars.count, nest > 0 {
+                            if chars[j] == "(" { nest += 1 } else if chars[j] == ")" { nest -= 1 }
+                            j += 1
+                        }
+                        key += "%@"
+                        continue
+                    }
+                    switch chars[j + 1] {
+                    case "n": key += "\n"
+                    case "t": key += "\t"
+                    default: key.append(chars[j + 1])
+                    }
+                    j += 2
+                    continue
+                }
+                if chars[j] == "\n" { line += 1 }
+                key += chars[j] == "%" ? "%%" : String(chars[j])
+                j += 1
+            }
+            i = j + 1
+            guard CatalogLint.containsHan(key) else { continue }
+            let direct = before == "localized:" || calls.contains(before)
+            // 三目里的两支：前面是 `?` 或 `:`，而且人在一个收键的调用里面。
+            let ternary = (before == "?" || before == ":") && localizingDepth.last == depth
+            if direct || ternary { out.append(Literal(key: key, line: startLine)) }
+        }
+        return out
     }
 }

@@ -381,6 +381,7 @@ def test_the_token_is_not_sent_to_a_redirect_and_no_proxy_is_used(tmp_path, monk
     class Elsewhere(BaseHTTPRequestHandler):
         def do_POST(self):  # noqa: N802
             got.append({"path": self.path, "token": self.headers.get("X-Console-Token")})
+            self.rfile.read(int(self.headers.get("Content-Length") or 0))
             self.send_response(200)
             self.send_header("Content-Length", "2")
             self.end_headers()
@@ -393,6 +394,9 @@ def test_the_token_is_not_sent_to_a_redirect_and_no_proxy_is_used(tmp_path, monk
 
     class Redirecting(BaseHTTPRequestHandler):
         def do_POST(self):  # noqa: N802
+            # Read the body first: answering while it is still unread makes Windows reset
+            # the connection now and then, and the client then sees "unreachable", not 307.
+            self.rfile.read(int(self.headers.get("Content-Length") or 0))
             self.send_response(307)
             self.send_header("Location", f"http://127.0.0.1:{other.server_address[1]}/stolen")
             self.send_header("Content-Length", "0")

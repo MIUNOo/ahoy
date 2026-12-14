@@ -32,7 +32,7 @@ import structlog
 
 from . import winpaths
 from .fsperm import restrict_to_user
-from .policy import contains, guarded_path
+from .policy import contains, guarded_path, inside_install_dir
 
 log = structlog.get_logger(__name__)
 
@@ -52,6 +52,7 @@ CODE_ROOT = "path_is_root"
 CODE_HOME = "path_is_home_or_above"
 CODE_SYSTEM = "path_is_system"
 CODE_SENSITIVE = "path_is_sensitive"
+CODE_AHOY = "path_is_ahoy"  # Ahoy 自己的安装文件夹（或它里面），见 policy.install_dir
 CODE_BROAD = "path_is_broad"  # 只是警告级：加 confirm_broad 就放行
 CODE_FROM_ENV = "path_from_env"
 CODE_NOT_LISTED = "path_not_listed"
@@ -150,6 +151,8 @@ def check_addable(requested: str | Path) -> tuple[Path, list[str]]:
         raise AllowlistError(CODE_NO_ACCESS, path=str(resolved)) from exc
     if not is_dir:
         raise AllowlistError(CODE_NOT_DIR, path=str(resolved))
+    if inside_install_dir(resolved):
+        raise AllowlistError(CODE_AHOY, path=str(resolved))
     if windows:
         return _check_windows(resolved)
 

@@ -47,6 +47,9 @@ class TestNormalize:
         assert normalize_lang(raw) == "zh"
 
 
+ENGLISH_SAYS_LESS = {"session_list_failed", "handshake_not_hello", "session_crashed", "frame_incomplete"}
+
+
 class TestCatalog:
     def test_every_entry_has_english(self):
         missing = [key for key, entry in MESSAGES.items() if not entry.get("en")]
@@ -61,7 +64,13 @@ class TestCatalog:
             if key == "waiting_notice":
                 # 英文不用「有 / 另外有」那个 lead。
                 zh.discard("lead")
+            if key in ENGLISH_SAYS_LESS:
+                # 英文不把给开发者看的原文（异常、帧名、字段名）拿给用户看。
+                assert en <= zh, key
+                continue
             assert zh == en, key
+            one = {name for _, name, _, _ in fmt.parse(entry.get("en_one", "")) if name}
+            assert one <= en, key
 
     def test_scattered_chinese_constants_match_the_catalog(self):
         """这些常量没改成从目录取（老测试按原文断言），但必须和目录逐字相同。"""
@@ -169,7 +178,8 @@ class TestBannersFollowTheConnection:
         conn = WsConnection(fake)
         conn.lang = "en"
         await conn.send_text("session_op", op="pin", session_id="", ok=False, message="没有指明是哪个会话")
-        assert fake.text_frames[0]["message"] == "No session was specified"
+        assert fake.text_frames[0]["message"] == t("no_session_named", "en")
+        assert "which session" in fake.text_frames[0]["message"]
 
     async def test_chinese_connection_is_untouched(self):
         fake = FakeServerConn()
@@ -184,8 +194,8 @@ class TestBannersFollowTheConnection:
         assert report_unspoken_message(item) == "有一条汇报没念出来：一个任务。文字在 App 的会话记录里能看到。"
 
     def test_agent_image_cue(self):
-        assert agent_image_cue(1, "en") == "Sent you an image"
-        assert agent_image_cue(3, "en") == "Sent you 3 images"
+        assert agent_image_cue(1, "en") == "The agent sent you an image."
+        assert agent_image_cue(3, "en") == "The agent sent you 3 images."
         assert agent_image_cue(2) == "发来两张图"
 
 

@@ -22,7 +22,7 @@ malicious web page would love to talk to, so the rules are strict and each has a
   policy that forbids everything else.
 - **Sessions are text.** The list, a conversation and its waiting request come from
   :mod:`ahoy_launcher.sessions` as plain data and are shown with ``textContent``. Allow / Deny names
-  the session and the request; the launcher answers that request or nothing.
+  the session and the request; the launcher answers that request or nothing. Stop names the session.
 - **No secrets of the services** in the page, in addresses or in logs (requests are not logged at
   all). The pairing code is sent as a grid of squares when the page asks for it and is not stored.
 
@@ -50,6 +50,10 @@ from . import strings
 
 HOST = "127.0.0.1"
 KEY_HEADER = "X-Ahoy-Key"
+# The page sends this with its status request while its window is visible and has the keyboard:
+# the launcher then needs no tray notice for what the user can see.
+FRONT_HEADER = "X-Ahoy-Front"
+FRONT_SECONDS = 4.0
 TICKET_SECONDS = 120.0
 MAX_BODY = 16 * 1024
 
@@ -66,10 +70,13 @@ ACTIONS: dict[str, dict[str, type]] = {
     "/api/agents/recheck": {},
     "/api/pairing": {},
     "/api/autostart": {"enabled": bool},
+    "/api/notify": {"enabled": bool},
     "/api/logs/open": {},
     "/api/bye": {},
     # Allow / Deny for the request on screen: the session it belongs to, its id, the answer.
     "/api/sessions/decide": {"session": str, "request": str, "decision": str},
+    # Stop for the session on screen.
+    "/api/sessions/stop": {"session": str},
 }
 _ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 _AFTER = re.compile(r"^(0|[1-9][0-9]{0,11})$")
@@ -147,6 +154,7 @@ class UiServer:
         self._tickets: dict[str, float] = {}
         self._lock = threading.Lock()
         self.last_seen = 0.0  # when the page last asked for the status
+        self.last_front = None  # when it last asked while its window was in front (it says so in a header)
         self._httpd = _Server((HOST, port), self._handler())
         self.port: int = self._httpd.server_address[1]
         self._thread: threading.Thread | None = None
@@ -168,6 +176,10 @@ class UiServer:
             self._thread.join(5)
             self._thread = None
         self._httpd.server_close()
+
+    def attended(self) -> bool:
+        """Is the window in front right now (as far as its last status requests say)?"""
+        return self.last_front is not None and self.clock() - self.last_front < FRONT_SECONDS
 
     # ── tickets ───────────────────────────────────────
 
@@ -224,10 +236,14 @@ class UiServer:
             return controller.pairing()
         if path == "/api/autostart":
             return controller.set_autostart(body["enabled"])
+        if path == "/api/notify":
+            return controller.set_notify(body["enabled"])
         if path == "/api/logs/open":
             return controller.open_logs()
         if path == "/api/sessions/decide":
             return controller.session_decide(body["session"], body["request"], body["decision"])
+        if path == "/api/sessions/stop":
+            return controller.session_stop(body["session"])
         if path == "/api/bye":
             if self.on_bye is not None:
                 self.on_bye()
@@ -310,6 +326,8 @@ class UiServer:
                     return self._deny()
                 if parts.path == "/api/status" and not parts.query:
                     ui.last_seen = ui.clock()
+                    if self.headers.get(FRONT_HEADER) == "1":
+                        ui.last_front = ui.last_seen
                     return self._json(ui.controller.status())
                 if parts.path == "/api/sessions" and not parts.query:
                     return self._json(ui.controller.session_list())

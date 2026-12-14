@@ -92,6 +92,10 @@ def scan(root: Path) -> tuple[list[str], list[str], int]:
 
 
 def main(argv: list[str]) -> int:
+    # The folder may have any name the user chose (Chinese, say); the console may not be able to show it.
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="backslashreplace")
     if len(argv) != 1:
         print(__doc__)
         return 2

@@ -9,9 +9,10 @@ request, so that a test changes what "the task server" knows by rewriting that f
 in the shapes of ``task_server.api``. Answering a request works like the real thing as far as the
 launcher can tell: ``POST /console/permissions/{id}`` needs the console token from
 ``data/console_token`` and no trace of a browser (403 otherwise), ``POST /permissions/{id}`` is the
-phone's door without a token, and both answer 409 when the request is not waiting any more. Every
-answer and every refusal is written to ``decisions.jsonl``, with the door it came through and
-whether the token was right, never the token itself.
+phone's door without a token, and both answer 409 when the request is not waiting any more.
+``POST /console/sessions/{id}/cancel`` (the same token) stops a session that runs or waits and says
+how many tasks it stopped. Every answer and every refusal is written to ``decisions.jsonl``, with
+the door it came through and whether the token was right, never the token itself.
 """
 
 from __future__ import annotations
@@ -96,6 +97,26 @@ class FakeTasks:
             self._note(self.record, {"request": request_id, "decision": decision, "door": door, "status": 200})
             return 200
 
+    def stop(self, session_id: str) -> int | None:
+        """Stop a session: how many tasks were stopped (0 = nothing was running), None = no such session."""
+        with _LOCK:
+            scenario = self.load()
+            session = next((item for item in scenario["sessions"] if item.get("id") == session_id), None)
+            if session is None:
+                self._note(self.record, {"session": session_id, "stop": True, "door": "console", "status": 404})
+                return None
+            stopped = 1 if session.get("status") in ("running", "waiting") else 0
+            if stopped:
+                session["status"], session["pending_permissions"] = "idle", 0
+                scenario["requests"] = [item for item in scenario["requests"] if item.get("session_id") != session_id]
+                for task in scenario["tasks"]:
+                    if task.get("session_id") == session_id:
+                        task["status"] = "cancelled"
+                self.save(scenario)
+            self._note(self.record, {"session": session_id, "stop": True, "door": "console", "status": 200,
+                                     "stopped": stopped})
+            return stopped
+
     def handler(self) -> type[BaseHTTPRequestHandler]:
         fake = self
 
@@ -116,7 +137,8 @@ class FakeTasks:
                 if parts.path == "/health":
                     return self._json(fake.health)
                 fake._note(fake.seen, {"at": time.time(), "path": parts.path,
-                                       "token": "x-console-token" in {name.lower() for name in self.headers}})
+                                       "token": "x-console-token" in {name.lower() for name in self.headers},
+                                       "lang": self.headers.get("X-Speech-Lang") or ""})
                 scenario = fake.load()
                 if parts.path == "/sessions":
                     return self._json(scenario["sessions"])
@@ -145,9 +167,19 @@ class FakeTasks:
                 decision = body.get("decision") if isinstance(body, dict) else None
                 console = re.fullmatch(r"/console/permissions/([^/]+)", self.path)
                 phone = re.fullmatch(r"/permissions/([^/]+)", self.path)
+                stop = re.fullmatch(r"/console/sessions/([^/]+)/cancel", self.path)
+                offered = self.headers.get("X-Console-Token") or ""
+                browser = any(name in self.headers for name in ("Origin", "Sec-Fetch-Site", "X-Forwarded-For"))
+                if stop:
+                    if not secrets.compare_digest(offered.encode(), fake.ensure_token().encode()) or browser:
+                        fake._note(fake.record, {"session": stop.group(1), "stop": True, "door": "console",
+                                                 "status": 403})
+                        return self._json({"detail": "console only", "code": "console_only"}, 403)
+                    stopped = fake.stop(stop.group(1))
+                    if stopped is None:
+                        return self._json({"detail": "no such session"}, 404)
+                    return self._json({"stopped": stopped, "spoken": "", "session_id": stop.group(1)})
                 if console:
-                    offered = self.headers.get("X-Console-Token") or ""
-                    browser = any(name in self.headers for name in ("Origin", "Sec-Fetch-Site", "X-Forwarded-For"))
                     if not secrets.compare_digest(offered.encode(), fake.ensure_token().encode()) or browser:
                         fake._note(fake.record, {"request": console.group(1), "decision": decision,
                                                  "door": "console", "status": 403})

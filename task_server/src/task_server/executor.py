@@ -92,7 +92,7 @@ from .store import (
     session_view,
     workdir_key,
 )
-from .i18n import is_en, t
+from .i18n import is_en, localize_detail, t
 from .logredact import said
 from .summarize import build_announcement, to_speech
 from .titles import TitleSources
@@ -490,7 +490,9 @@ class TaskExecutor:
             workdir = resolve_workdir(task.workdir, allowed_now)
         except PolicyViolation as exc:
             bound.warning("拒绝执行：越过安全边界", error=str(exc))
-            await self._fail_and_announce(task, t("workdir_rejected", task.lang, reason=exc))
+            await self._fail_and_announce(
+                task, t("workdir_rejected", task.lang, reason=localize_detail(str(exc), task.lang))
+            )
             return
 
         policy = ExecutionPolicy(
@@ -1534,5 +1536,5 @@ class TaskExecutor:
             with contextlib.suppress(ValueError):
                 self._resolve(
                     task_id,
-                    Decision(allow=False, message="服务正在关闭", interrupt=True),
+                    Decision(allow=False, message=t("service_closing"), interrupt=True),
                 )

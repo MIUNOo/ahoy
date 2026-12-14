@@ -1,7 +1,7 @@
 # Ahoy on Windows (experimental)
 
 The computer side of Ahoy is two Python services: the WebSocket gateway
-(`voice_gateway`) and the task server (`task_server`), which runs Claude Code or
+(`voice_gateway`) and the task service (`task_server`), which runs Claude Code or
 Codex. They were written for macOS. This page describes the Windows port: an
 installer for Windows 10/11 (x64) that needs no Python on the computer, a small
 app with one window and a tray icon that starts the two services, manages the
@@ -17,37 +17,39 @@ is a test build and is **not code-signed**.
 1. Run `Ahoy-Setup-<version>-<build>-<commit>.exe`. Windows SmartScreen shows
    "Windows protected your PC" because the file is unsigned: choose **More
    info**, then **Run anyway**. (If your browser held the download back, choose
-   Keep.) Setup installs for your account only, into
-   `%LOCALAPPDATA%\Programs\Ahoy`, and adds an **Ahoy** folder to the Start Menu.
+   Keep.) Setup installs for your account only and adds an **Ahoy** folder to
+   the Start Menu. On the **Select Destination Location** page you can choose
+   the folder for the program; the suggestion is
+   `%LOCALAPPDATA%\Programs\Ahoy`. See "Choosing the install folder" below.
 2. Start **Ahoy** from the Start Menu (Setup offers to do it). The Ahoy window
    opens and an Ahoy icon appears near the clock. No console window opens. The
    services start at once; the top of the window says **Starting…**, then
    **Running**.
 3. The window has two tabs, **Sessions** and **Settings**. Until the three
-   things under **Getting started** are done it opens on **Settings**, with
+   things under **Getting Started** are done it opens on **Settings**, with
    that list at the top; afterwards it opens on **Sessions** and the list is
-   gone (**⋯ › Show getting started** brings it back).
+   gone (**⋯ › Show Getting Started** brings it back).
    - **Choose a project folder.** A normal Windows folder dialog opens (it may
      be behind the window). Choose the folder of one project. The agent can
      read and change files only inside the folders listed under **Allowed
      folders**. A drive, your user folder, `AppData`, Windows and Program Files
      are refused, and the window says why; Documents, Desktop and other wide
-     folders are added only after you press **Allow the whole folder**. Ahoy
+     folders are added only after you press **Allow the Whole Folder**. Ahoy
      restarts its services by itself when the list changes.
    - **Install and sign in to Claude Code or Codex.** The **Agent** section
      says what Ahoy found and shows the command to install or sign in. Press
-     **Re-check** afterwards. Ahoy runs without an agent, but tasks fail.
+     **Check Again** afterwards. Ahoy runs without an agent, but tasks fail.
      Claude Code does not have to be installed separately: Ahoy brings a copy
      and uses it when it finds none of yours (see "Which Claude Code and Codex
      run"). You still have to sign in once.
-   - **Pair your iPhone.** **Show code** shows the pairing code in the window.
+   - **Pair your iPhone.** **Show Code** shows the pairing code in the window.
      With the iPhone on the same Wi-Fi, scan it with the Camera and tap the Ahoy
-     link. The code contains the connection secret: do not photograph or share
-     it. It is not written to disk. The step is ticked when the phone has
+     link. The code contains the connection token: do not photograph or share
+     it. It is not written to disk. The step is ticked when the iPhone has
      connected once.
 4. When Windows Firewall asks whether **Python** may accept connections, choose
    **Allow** for private networks. Ahoy cannot add the rule itself, because it
-   runs without administrator rights. If no question appears and the phone
+   runs without administrator rights. If no question appears and the iPhone
    cannot connect, open PowerShell **as administrator** and run:
 
    ```powershell
@@ -56,44 +58,44 @@ is a test build and is **not code-signed**.
 
    The rule is for private networks. If Windows treats your Wi-Fi as a public
    network, set it to Private (Settings › Network & internet › Wi-Fi › your
-   network). The same help is under **Phone cannot connect?** next to the
+   network). The same help is under **iPhone cannot connect?** next to the
    pairing code, which also warns when it sees a public network.
 
 The window:
 
 | Part | What it does |
 | --- | --- |
-| **Sessions** tab | The sessions of the task server: title, folder, state, when it was last active, and the agent and model. See "Sessions" below. |
-| **Settings** tab | Getting started, Allowed folders and Agent. A number on the **Sessions** tab says how many sessions wait for your approval while you are here. |
-| Status row | Running, starting, stopped or failed. **Stop** stops the services (the phone cannot connect); **Start** starts them again. When a service cannot start, the window names it, shows the last lines of its log and a **Retry** button; a port that is already in use is named. |
-| Allowed folders | **Add** opens the folder dialog; **Remove** asks once, in the window. |
-| Agent | Whether Claude Code and Codex are installed and signed in; **Re-check** looks again. When the installed Codex is too old for the newest models, it says which version is needed and how to update (OpenAI offers a model only to a Codex that is new enough, so an old one does not list it on the phone). |
-| Phone | On both tabs. Whether an iPhone is connected right now, and **Show code**. The name of the phone is not shown: the phone does not send one. |
-| **⋯** | **Start at sign-in** (off unless you switch it on; it starts Ahoy with only the tray icon), **Open log folder**, **Show getting started**, **About Ahoy** (version, build, commit), **Quit Ahoy**. |
+| **Sessions** tab | The sessions of the task service: title, folder, state, when it was last active, and the agent and model. See "Sessions" below. |
+| **Settings** tab | Getting Started, Allowed Folders and Agent. A number on the **Sessions** tab says how many sessions wait for your approval while you are here. |
+| Status row | Running, starting, stopped or failed. **Stop** stops the services (the iPhone cannot connect); **Start** starts them again. When a service cannot start, the window names it, shows the last lines of its log and a **Retry** button; a port that is already in use is named. |
+| Allowed Folders | **Add** opens the folder dialog; **Remove** asks once, in the window. |
+| Agent | Whether Claude Code and Codex are installed and signed in; **Check Again** looks again. When the installed Codex is too old for the newest models, it says which version is needed and how to update (OpenAI offers a model only to a Codex that is new enough, so an old one does not list it on the iPhone). |
+| iPhone | On both tabs. Whether an iPhone is connected right now, and **Show Code**. The name of the iPhone is not shown: the iPhone does not send one. |
+| **⋯** | **Start at Sign-In** (off unless you switch it on; it starts Ahoy with only the tray icon), **Notify me when a session needs approval** (on unless you switch it off), **Open Log Folder**, **Show Getting Started**, **About Ahoy** (version, build, commit), **Quit Ahoy**. |
 
 Closing the window with ✕ does **not** stop Ahoy: it keeps running so that the
-phone can reach the computer, and the first time a notice near the clock says
+iPhone can reach the computer, and the first time a notice near the clock says
 so. Click the tray icon to open the window again; right-click it for **Open
 Ahoy**, the state, and **Quit Ahoy**. Starting **Ahoy** from the Start Menu
 while it runs brings the window back. Only **Stop** (the services) and **Quit
 Ahoy** (the services and the tray icon) stop anything; both also end a running
 agent. The window is in English or Simplified Chinese, following the Windows
-display language.
+display language (see "Language").
 
 ### Sessions
 
 Sessions are started on the iPhone; the window shows them and lets you answer
 the agent's requests for approval at the computer.
 
-- **The list.** The states are the task server's own, in the words of the
-  iPhone app: **Waiting for your approval**, **Running**, **New report** (a
-  result you have not looked at on the phone), **Failed** (the last task of the
+- **The list.** The states are the task service's own, in the words of the
+  iPhone app: **Needs approval**, **Running**, **New report** (a
+  result you have not looked at on the iPhone), **Failed** (the last task of the
   session ended with an error) and **Idle**. Sessions that wait for your
   approval come first, then the most recently active. Archived sessions are not
   listed.
 - **One session.** Click a session to read its conversation: what you said,
   what the agent answered, and its tool calls, each as one line with its most
-  telling argument (the command, the file), as on the phone. A tool's output is
+  telling argument (the command, the file), as on the iPhone. A tool's output is
   one line that **Show more** opens. New lines appear while the session is
   open (the window asks every 1.5 seconds). **Back**, or Esc, returns to the
   list. Everything is plain text: nothing in a conversation is a link, a
@@ -101,20 +103,35 @@ the agent's requests for approval at the computer.
   something else (right-to-left overrides, control characters) are shown as
   `<U+202E>`.
 - **Allow / Deny.** When the agent waits for your approval, the request is
-  shown under the conversation: the tool, the same sentence the phone shows,
+  shown under the conversation: the tool, the same sentence the iPhone shows,
   the folder, and every argument in full (a long command scrolls inside its
   box, and the window says how many lines it has). **Allow** lets that one
-  action run; **Deny** stops the task, as on the phone. The buttons work a
-  moment after a request appears, not at once. The phone shows the result like
-  an answer given on the phone. If the request was answered on the phone, timed
+  action run; **Deny** stops the task, as on the iPhone. The buttons work a
+  moment after a request appears, not at once. The iPhone shows the result like
+  an answer given on the iPhone. If the request was answered on the iPhone, timed
   out or was replaced before your click arrived, the window says **Already
   answered** and nothing is approved. A plan is approved or rejected the same
   way. A question with several options, and a request too long to show in full
-  (over 200,000 characters), cannot be allowed here: answer on the phone.
+  (over 200,000 characters), cannot be allowed here: answer on the iPhone.
+- **Stop Session.** A session that is running or needs approval has a **Stop
+  Session** button. The window asks once, in the page: **Stop Session** or
+  **Keep It Running**. Stopping does what "hold to interrupt" does on the
+  iPhone: the agent stops at its current step, a request that was waiting is
+  denied, and tasks that were queued in that session are dropped. Files it
+  already changed stay as they are. The iPhone shows the session stop. If
+  there was nothing left to stop (it had finished, or was stopped on the
+  iPhone), the window says **Nothing to stop**.
+- **A notice when a session needs approval.** While the window is closed or
+  behind other windows, a notice at the Ahoy icon near the clock says
+  "*session title* needs your approval" and names the tool. It never shows the
+  command or the file: a notice can appear on a locked screen. Click it to
+  open the window on that session. One notice per request; none for a request
+  that was answered on the iPhone within a few seconds, and none while the
+  window is in front. Switch it off under **⋯**.
 - **Not in the window**: typing or speaking instructions, starting, renaming,
-  pinning, archiving or stopping a session, "always allow in this session",
-  choosing a model, pictures, file changes line by line. Use the iPhone for
-  these. Reading a session here does not mark its report as read.
+  pinning or archiving a session, "always allow in this session", choosing a
+  model, pictures, file changes line by line. Use the iPhone for these.
+  Reading a session here does not mark its report as read.
 
 Start Menu entries: **Ahoy**, **Ahoy (console)** and **Uninstall Ahoy**.
 **Ahoy (console)** runs the same services in a console window with key presses
@@ -127,22 +144,76 @@ Where things are:
 
 | What | Where |
 | --- | --- |
-| The program (its own Python, the services, the launcher) | `%LOCALAPPDATA%\Programs\Ahoy` |
-| Your settings (`.env`: the connection secret, the folder list) | `%LOCALAPPDATA%\Ahoy\.env` |
+| The program (its own Python, the services, the launcher) | The folder you chose in Setup; `%LOCALAPPDATA%\Programs\Ahoy` unless you changed it |
+| Your settings (`.env`: the connection token, the folder list) | `%LOCALAPPDATA%\Ahoy\.env` |
 | The services' data (task history, console token) | `%LOCALAPPDATA%\Ahoy\data` |
 | Log files (`launcher.log` is what the launcher did) | `%LOCALAPPDATA%\Ahoy\logs` |
-| What the window remembers (two yes/no facts) and its browser profile | `%LOCALAPPDATA%\Ahoy\ui.json`, `%LOCALAPPDATA%\Ahoy\run\window-profile` |
+| What the window remembers (three yes/no facts) and its browser profile | `%LOCALAPPDATA%\Ahoy\ui.json`, `%LOCALAPPDATA%\Ahoy\run\window-profile` |
 
 Installing a newer version replaces the program and keeps your settings, so the
-phone stays paired. **Uninstall Ahoy** stops Ahoy and removes the program
-folder and the "start at sign-in" entry. It then asks whether to delete `%LOCALAPPDATA%\Ahoy` as well; the
+iPhone stays paired. **Uninstall Ahoy** stops Ahoy and removes the program
+and the "start at sign-in" entry. It then asks whether to delete `%LOCALAPPDATA%\Ahoy` as well; the
 default is No, and a silent uninstall never deletes it. Delete that folder
-yourself to remove the connection secret, the folder list, the task history and
+yourself to remove the connection token, the folder list, the task history and
 the logs.
 
 You can add other options from `.env.example` to `%LOCALAPPDATA%\Ahoy\.env`; the
 launcher keeps lines it does not manage. Do not put a folder into `ALLOWED_DIRS`
 by hand unless you mean it: the launcher checks folders, the file does not.
+
+### Choosing the install folder
+
+Setup asks where to put the program the first time you install Ahoy. Only the
+program goes there. Your settings and data (the connection token, the list of
+allowed folders, the task history, the logs) are always in
+`%LOCALAPPDATA%\Ahoy`, whatever you choose; Setup says so on the page.
+
+- **Any folder your account can write to**: another drive (`D:\Apps\Ahoy`), a
+  name with spaces or Chinese characters. Setup never asks for administrator
+  rights. If you choose a folder your account cannot write to (for example
+  under `C:\Program Files`), it says so and lets you choose again; it does not
+  elevate.
+- **A new or empty folder.** Setup refuses a folder that already has other
+  files in it, because it replaces the `python` folder inside the install
+  folder on every install. It also refuses the settings folder.
+- **Installing again uses the same folder.** When Ahoy is installed already,
+  Setup does not ask: it installs over that copy and shows its folder on the
+  **Ready to Install** page. A silent install (`/DIR=...`) over an existing
+  copy also stays where Ahoy is, so there are never two copies. To move Ahoy,
+  uninstall it and install again; your settings are kept.
+- **Uninstalling** removes what Setup installed and the `python` folder. It
+  does not delete other files you may have put into the install folder.
+- **The agent cannot work in the install folder**, wherever it is: **Add**
+  refuses it ("This is the folder Ahoy itself is installed in"), a session
+  cannot use it as its folder, and the agent's file tools are refused inside
+  it even when a folder around it is allowed. If you install Ahoy inside a
+  project tree (`D:\code\tools\Ahoy`), the tree itself (`D:\code`) can still be
+  an allowed folder and works as before; only the Ahoy folder inside it is
+  closed. Shell commands are not parsed for paths (see "Command review"), so
+  this does not stop a command that the user approved from writing there:
+  keep Ahoy out of your project folders if you can.
+- A silent install: `Ahoy-Setup-....exe /VERYSILENT /CURRENTUSER /DIR="D:\Apps\Ahoy"`.
+  A folder that Setup refuses ends a silent install with exit code 7 and
+  nothing installed; the reason is in the Setup log (`/LOG=file`).
+
+### Language
+
+- **The window, the tray icon and its notices** follow the Windows display
+  language: Simplified Chinese on a Chinese Windows, English everywhere else.
+- **What the iPhone shows and says** follows the language of the iPhone app,
+  which it tells the computer when it connects: spoken reports, requests for
+  approval, errors, the names of models, effort levels and AI providers. An
+  iPhone in English gets no Chinese. Texts say "computer" and "the Ahoy
+  window" on Windows where they say "Mac" and "the Mac console" on macOS.
+- **A request for approval** is described in the language of the iPhone that
+  started the task, also when it is shown in the window.
+- **Setup, the uninstaller and "Ahoy (console)"** are in English only.
+- **The log files** are written for the developer, mostly in Chinese. The few
+  lines a failed start usually ends with (no cloud speech set up, no allowed
+  folder yet, the gateway refusing to start without a connection token) are
+  written in English first. In an English window, the failure card leaves out
+  routine log lines that are in Chinese and keeps warnings, errors and
+  Python's own messages; the log folder has the complete files.
 
 ### Which Claude Code and Codex run
 
@@ -213,14 +284,23 @@ web pages or other devices:
 - **Allow** and **Deny** name one request. The launcher answers a request only
   if it showed that request, in full, for that session, and if it is still the
   one waiting when the click arrives; otherwise nothing is approved. The answer
-  goes to the task server's `POST /console/permissions/{id}`, which needs the
+  goes to the task service's `POST /console/permissions/{id}`, which needs the
   console token (a file only your account can read), accepts it from this
   computer only and refuses requests that carry the marks of a browser or a
-  proxy. The gateway never reads that token, so nothing the phone or the
-  network sends can come in through that door. The phone's own Allow / Deny is
+  proxy. The gateway never reads that token, so nothing the iPhone or the
+  network sends can come in through that door. The iPhone's own Allow / Deny is
   unchanged and goes through the gateway as before; both answer the same
   waiting request, and whoever is first wins.
-- The connection secret and the console token are never in the page, in an
+- **Stop Session** names one session, and only one the task service listed to
+  this window. It goes to `POST /console/sessions/{id}/cancel`, through the
+  same door as Allow and Deny (console token, this computer only, no browser
+  or proxy marks).
+- The check behind the tray notice asks the task service on `127.0.0.1` every
+  three seconds while Ahoy runs, and not at all while it is stopped. It reads
+  which requests wait and the title of a session; no command or file name
+  leaves the launcher that way, and `launcher.log` records only that a notice
+  was shown.
+- The connection token and the console token are never in the page, in an
   address or in a log. The pairing code is sent to the window as a grid of
   squares when you ask for it and is not stored.
 
@@ -231,8 +311,12 @@ workflow installs it on the runner, starts it without a person, checks both
 services and the pairing page, stops it, starts the window launcher with a
 stand-in for the browser, checks its page server and the rules above, a second
 start, Quit and "start at sign-in", and uninstalls it
-(`windows/smoke-installer.ps1`, `windows/check-ui.py`). It also makes a session
-on the real task server and checks that the window's list shows it, and that
+(`windows/smoke-installer.ps1`, `windows/check-ui.py`). All of that runs from a
+chosen install folder with a space and Chinese characters in its name, outside
+the user profile. It then checks the folders Setup must refuse (not writable,
+other files in it, the settings folder), an install to the default folder, and
+an install over it that asks for another folder and must stay where it is. It also makes a session
+on the real task service and checks that the window's list shows it, and that
 the sessions are answered only with the window's key.
 
 ## Status
@@ -242,17 +326,21 @@ and `windows-installer.yml`):
 
 - Both services start, answer, and stop cleanly on Ctrl+C or when the launcher
   asks them to.
-- The installer: per-user install, start, stop with no process left behind,
-  reinstall keeping the settings, uninstall.
+- The installer: per-user install into a chosen folder (space and Chinese
+  characters in the name, another drive than the profile) and into the default
+  folder, start, stop with no process left behind, reinstall keeping the
+  settings and the folder, the folders Setup refuses, uninstall.
 - The launcher: first-run settings, folder choice through the allowlist check,
   one copy at a time, the pairing page, legible failures.
 - The window launcher: it starts without a console window, its page server and
   every rule under "How the window works", start/stop/restart and failures,
   adding and removing folders, a second start, Quit, start at sign-in and its
   removal by the uninstaller.
-- Sessions in the window: the list and its states, a conversation, Allow and
-  Deny through the console token against the real task server, the request
-  that was answered elsewhere first, and hostile text (markup, `javascript:`
+- Sessions in the window: the list and its states, a conversation, Allow,
+  Deny and Stop Session through the console token against the real task
+  service, the request that was answered elsewhere first, which requests get a
+  tray notice (once each, not when answered at once, not with the window in
+  front, not when switched off), and hostile text (markup, `javascript:`
   links, right-to-left overrides, control characters, very long lines).
 - Finding the `claude` / `codex` program: a native `.exe`, the program behind
   npm's `.cmd` file, and the Claude Code that comes with Ahoy. The tests start
@@ -274,7 +362,12 @@ Firewall prompt and the SmartScreen warning. Of the window: how the Edge
 window, the tray icon, its menu and its notice look and behave, the folder
 dialog opened from the window, bringing the window to the front, and scaling
 on high-resolution screens, and a session of a real agent in the Sessions tab
-(the tests use made-up sessions and requests). The page itself was checked in a
+(the tests use made-up sessions and requests). Of the tray notice: that
+Windows shows it, how it looks, that a click on it opens the session, and
+whether Focus Assist or a full-screen app holds it back. Of Setup: the
+**Select Destination Location** page as a person sees it (the note about the
+settings folder, the messages for a refused folder); the runner only installs
+silently. The page itself was checked in a
 browser engine on macOS, in both languages, light and dark
 (`windows/launcher/tools/ui_preview.py` renders every state to PNG files;
 `windows/launcher/tools/drive_sessions.py` clicks through a session, an Allow
@@ -282,22 +375,20 @@ and an already answered request against stand-in services).
 
 Not there yet:
 
-- Approving the phone's requests for a folder from the computer, and AI
+- Approving the iPhone's requests for a folder from the computer, and AI
   provider settings. The local management API exists; nothing on Windows calls
   it yet. Allowed folders come from `ALLOWED_DIRS`, which the launcher manages.
-- In the Sessions tab: everything listed under "Not in the window" above, and
-  a notice near the clock when a session starts waiting for your approval.
+- In the Sessions tab: everything listed under "Not in the window" above.
 - Code signing, automatic updates.
-- The name of the paired phone (the phone does not send one), and a list of
-  paired phones.
-- The remote bridge (iroh). The phone must be on the same network as the
+- The name of the paired phone (the iPhone does not send one), and a list of
+  paired iPhones.
+- The remote bridge (iroh). The iPhone must be on the same network as the
   computer, or reach it through Tailscale.
 - A firewall rule. You allow the port by hand (see step 4 of "Install").
-- Sending images from the agent to the phone (it uses `sips`, a macOS tool).
+- Sending images from the agent to the iPhone (it uses `sips`, a macOS tool).
 - Log rotation while the service runs (logs rotate only at start).
-- Translated messages outside the window: Setup and the console launcher are
-  in English only, the services' log lines are in Chinese, and some texts the
-  phone shows still say "Mac".
+- Setup and the console launcher in Chinese (see "Language"). Moving an
+  installed copy to another folder without uninstalling it.
 
 ## Run from source
 
@@ -353,10 +444,10 @@ For development, or if you do not want the installer. You need Windows 10 or 11
    New-NetFirewallRule -DisplayName "Ahoy gateway" -Direction Inbound -Protocol TCP -LocalPort 8092 -Action Allow -Profile Private
    ```
 
-   Only the gateway port (8092) needs to be reachable. Keep the task server on
+   Only the gateway port (8092) needs to be reachable. Keep the task service on
    `127.0.0.1`.
 
-6. Pair the phone. With the phone on the same Wi-Fi:
+6. Pair the iPhone. With the iPhone on the same Wi-Fi:
 
    ```powershell
    .venv\Scripts\python -m voice_gateway.pair
@@ -391,7 +482,7 @@ The two boundaries are the same as on macOS. Only their tables are different.
 
 ### Allowed folders
 
-The phone can ask for a folder; it can never add or approve one. Adding and
+The iPhone can ask for a folder; it can never add or approve one. Adding and
 approving need the local console token, which only a program on this computer
 can read (`data\console_token`, restricted to your account). That rule is
 unchanged. On Windows the file permissions are set through the access control
@@ -407,6 +498,7 @@ and short names (`PROGRA~1`) are expanded. Comparison ignores case.
 | `C:\Windows`, `Program Files` (both), `ProgramData`, the recycle bin and other system folders, on any drive | refused, with everything inside |
 | Other users' profiles, including `Public` | refused, with everything inside |
 | `AppData`, `.ssh`, `.aws`, `.gnupg`, `.kube`, `.docker` in your profile | refused, with everything inside |
+| The folder Ahoy is installed in, wherever you put it | refused, with everything inside; the agent's file tools are refused there even inside an allowed folder |
 | Network paths that point back at this computer, administrative shares (`C$`), WSL file systems | refused |
 | Documents, Desktop, Downloads, Pictures, Music, Videos, OneDrive (also when redirected elsewhere), any folder directly in your profile, the root of a network share | "broad": needs a second confirmation on the computer |
 | Anything else | allowed |

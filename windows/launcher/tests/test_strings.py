@@ -34,6 +34,17 @@ def test_the_chinese_texts_are_chinese():
         assert text != strings.EN[key], key
 
 
+def test_the_english_texts_are_english():
+    """No Chinese, no full-width punctuation, and nothing shouted (the tagline is the product's own)."""
+    wide = re.compile(r"[\u3000-\u303f\u3400-\u9fff\uff00-\uffef「」『』《》]")
+    assert [key for key, text in strings.EN.items() if wide.search(text)] == []
+    assert [key for key, text in strings.EN.items() if "!" in text and key != "about_tagline"] == []
+    # The words the iPhone app uses for the same things (its English strings): one name each.
+    everything = " ".join(strings.EN.values())
+    for avoided in ("task server", "connection secret", "Re-check", "licence"):
+        assert avoided not in everything, avoided
+
+
 def test_every_text_the_page_asks_for_exists():
     asked = set(re.findall(r"""\bt\("([a-z_\-]+)\"""", SCRIPT))
     asked |= set(re.findall(r"""(?:words|hint) = "([a-z_]+)\"""", SCRIPT))
@@ -47,7 +58,7 @@ def test_every_text_the_page_asks_for_exists():
     for service in ("task-server", "ws-gateway"):
         assert f"service_{service}" in strings.EN
     for code in (allowlist.CODE_NOT_FOUND, allowlist.CODE_NOT_DIR, allowlist.CODE_NO_ACCESS, allowlist.CODE_ROOT,
-                 allowlist.CODE_HOME, allowlist.CODE_SYSTEM, allowlist.CODE_SENSITIVE, "not_storable", "unknown"):
+                 allowlist.CODE_HOME, allowlist.CODE_SYSTEM, allowlist.CODE_SENSITIVE, allowlist.CODE_AHOY, "not_storable", "unknown"):
         assert f"reason_{code}" in strings.EN, code
     for error in ("stopped", "address", "settings"):
         assert f"pair_error_{error}" in strings.EN
@@ -56,7 +67,8 @@ def test_every_text_the_page_asks_for_exists():
 def test_no_text_is_left_unused():
     used_elsewhere = {"dialog_title", "console_running", "crash_body", "close_notice_title", "close_notice_body",
                       "expired_title", "expired_body", "tray_open", "tray_quit", "tray_running", "tray_starting",
-                      "tray_stopped", "tray_failed"}
+                      "tray_stopped", "tray_failed", "notify_title", "notify_title_choice", "notify_body",
+                      "notify_body_plan", "notify_body_choice"}
     prefixes = tuple(re.findall(r"""\"([a-z_]+_)\" \+""", SCRIPT))  # "status_" + phase and the like
     assert {"status_", "sub_", "service_", "reason_", "pair_error_"} <= set(prefixes)
     for key in strings.EN:
@@ -80,7 +92,7 @@ def test_the_language_follows_the_windows_display_language(monkeypatch):
 
 
 def test_filling_in_values():
-    assert strings.text("en", "fail_port", port=8091, service="task server").startswith("Port 8091, which the task server")
+    assert strings.text("en", "fail_port", port=8091, service="task service").startswith("Port 8091, which the task service")
     assert "8091" in strings.text("zh", "fail_port", port=8091, service="任务服务")
     assert strings.text("xx", "btn_stop") == "Stop"
     assert strings.text("en", "no_such_key") == "no_such_key"

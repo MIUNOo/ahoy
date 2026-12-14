@@ -193,7 +193,16 @@ from .usage import process_ledger
 from .vad import VoiceActivityDetector
 from .dialog import APP_DECISION_HELP, DialogRouter, decision_confirmation, render_announcement
 from .gate import AGENT_WAITING
-from .i18n import LANG_EN, LANG_ZH, is_en, localize, normalize_lang, t
+from .i18n import (
+    LANG_EN,
+    LANG_ZH,
+    UNDECLARED_LANG,
+    is_en,
+    localize,
+    localize_session,
+    normalize_lang,
+    t,
+)
 from . import keychain_secrets, servicelog
 from .buildinfo import service_info
 from .protocol_version import (
@@ -648,6 +657,14 @@ class WsConnection:
         addr = self._ws.remote_address
         return f"{addr[0]}:{addr[1]}" if addr else "unknown"
 
+    def handshake_error_text(self, exc: Exception) -> str:
+        """握手没过时回给对面的那句话。报过语言的照它说；还没报的说 ``UNDECLARED_LANG``。"""
+        lang = self.lang if self.lang_declared else UNDECLARED_LANG
+        text = str(exc)
+        if text.startswith("期待 hello 帧"):
+            return t("handshake_not_hello", lang, type=text.rsplit(" ", 1)[-1])
+        return localize(text, lang)
+
     async def handshake(
         self, expected_token: str, *, timeout: float = HANDSHAKE_TIMEOUT
     ) -> None:
@@ -672,6 +689,11 @@ class WsConnection:
             raise WsProtocolError("握手帧不是合法 JSON") from exc
         if not isinstance(msg, dict) or msg.get("type") != "hello":
             raise WsProtocolError(f"期待 hello 帧，收到 {msg.get('type')!r}")
+        # 语言先记下（2026-12-12）：token 不对时回的那句 error 也要说对面的话。它只决定那一句
+        # 用哪门语言，不透露任何东西。
+        if "lang" in msg:
+            self.lang = normalize_lang(msg.get("lang"))
+            self.lang_declared = True
         if expected_token and msg.get("token") != expected_token:
             raise WsUnauthorized("token 不匹配")
 
@@ -683,9 +705,6 @@ class WsConnection:
         self.presence = parse_presence(msg.get("presence"))
         self.client_asr = msg.get("asr") == "client"
         self.client_tts = msg.get("tts") == "client"
-        if "lang" in msg:
-            self.lang = normalize_lang(msg.get("lang"))
-            self.lang_declared = True
         self.app = parse_client_app(msg.get("app"))
         # 放在 token 校验之后：没过鉴权的人不该知道这个网关认哪一版协议。
         if client_too_old(self.app):
@@ -713,10 +732,16 @@ class WsConnection:
         if self._closed:
             return
         message = fields.get("message")
-        if isinstance(message, str) and is_en(self.lang):
+        if isinstance(message, str):
             # 横幅 / 会话操作 / 图片回执里网关自己的中文固定句按连接的语言换（2026-11-28）。
-            # 中文连接不碰，帧和以前逐字节一样。
+            # 中文连接在 macOS 上不碰，帧和以前逐字节一样（Windows 上把「Mac」换成「电脑」）。
             fields["message"] = localize(message, self.lang)
+        if is_en(self.lang):
+            # 会话那一行里给人看的字（接口名、强度名）存的是中文，英文连接在这里换（2026-12-12）。
+            if "session" in fields:
+                fields["session"] = localize_session(fields["session"], self.lang)
+            if isinstance(fields.get("sessions"), list):
+                fields["sessions"] = [localize_session(row, self.lang) for row in fields["sessions"]]
         try:
             await self._ws.send(_text_frame(type_, **fields))
         except websockets.ConnectionClosed:
@@ -1470,7 +1495,9 @@ class AppClient:
         用户点开 App 就是为了听它。
         """
         if not task_id:
-            await self._conn.send_text("error", message="report_accept 帧缺 task_id")
+            await self._conn.send_text(
+                "error", message=t("frame_incomplete", self.lang, frame="report_accept", fields="task_id")
+            )
             return
         # **这一行是 A 路的第一个锚点**：真机上「接听了却没声音」，第一件要
         # 分清的事就是 report_accept 到底有没有到服务端。到了就有这行，没有
@@ -1574,7 +1601,10 @@ class AppClient:
                 # task-server 给了带 code 的可读错误（选项目，2026-11-28）：显示它那句人话。
                 await self._conn.send_text("error", message=body["detail"], code=str(body["code"]))
             else:
-                await self._conn.send_text("error", message=str(exc))
+                # 英文连接不看「POST /x 返回 500：…」这种给开发者的原文（它在上面那行日志里）。
+                await self._conn.send_text(
+                    "error", message=t("request_failed", self.lang) if is_en(self.lang) else str(exc)
+                )
 
     @property
     def lang(self) -> str:
@@ -1924,7 +1954,10 @@ class AppClient:
         except (TypeError, ValueError):
             upto_seq = 0
         if not session_id or upto_seq <= 0:
-            await self._conn.send_text("error", message="reports_seen 帧缺 session_id 或 upto_seq")
+            await self._conn.send_text(
+                "error",
+                message=t("frame_incomplete", self.lang, frame="reports_seen", fields="session_id 或 upto_seq"),
+            )
             return
         clients = self._hub.clients if self._hub is not None else {self}
         if in_call_now(clients):
@@ -2176,7 +2209,10 @@ class AppClient:
         request_id = str(msg.get("request_id") or "")
         decision = str(msg.get("decision") or "")
         if not request_id or decision not in ("allow", "deny", "allow_always"):
-            await self._conn.send_text("error", message="permission 帧缺 request_id 或 decision")
+            await self._conn.send_text(
+                "error",
+                message=t("frame_incomplete", self.lang, frame="permission", fields="request_id 或 decision"),
+            )
             return
         log.info("App 权限按钮", request=request_id, decision=decision)
         reply = await self._tasks.decide_permission(request_id, decision)
@@ -2188,7 +2224,10 @@ class AppClient:
         request_id = str(msg.get("request_id") or "")
         choice = msg.get("choice")
         if not request_id or choice in (None, ""):
-            await self._conn.send_text("error", message="answer 帧缺 request_id 或 choice")
+            await self._conn.send_text(
+                "error",
+                message=t("frame_incomplete", self.lang, frame="answer", fields="request_id 或 choice"),
+            )
             return
         log.info("App 回答提问", request=request_id, choice=choice)
         reply = await self._tasks.answer_permission(request_id, choice)
@@ -3283,14 +3322,16 @@ async def _handle(ws: ServerConnection) -> None:
         log.warning("WS 鉴权失败", peer=conn.peer, error=str(exc))
         with contextlib.suppress(Exception):
             await conn.send_text(
-                "error", message=str(exc), code=ERROR_CODE_UNAUTHORIZED
+                "error", message=conn.handshake_error_text(exc), code=ERROR_CODE_UNAUTHORIZED
             )
             await ws.close(code=CLOSE_UNAUTHORIZED, reason="unauthorized")
         return
     except WsProtocolError as exc:
         log.warning("WS 握手失败", peer=conn.peer, error=str(exc))
         with contextlib.suppress(Exception):
-            await conn.send_text("error", message=str(exc), code=ERROR_CODE_HANDSHAKE)
+            await conn.send_text(
+                "error", message=conn.handshake_error_text(exc), code=ERROR_CODE_HANDSHAKE
+            )
             await ws.close(code=CLOSE_HANDSHAKE_FAILED, reason="handshake failed")
         return
 
@@ -3312,7 +3353,7 @@ async def _handle(ws: ServerConnection) -> None:
         # 火山凭据不对（ASR 握手 401），不说出来只能去翻网关日志。
         log.exception("WS 会话异常终止", peer=conn.peer)
         with contextlib.suppress(Exception):
-            await conn.send_text("error", message=f"会话异常：{exc}")
+            await conn.send_text("error", message=t("session_crashed", conn.lang, error=exc))
     finally:
         with contextlib.suppress(Exception):
             await ws.close()
@@ -3351,7 +3392,14 @@ def _insecure_bind_reason(host: str, token: str) -> str | None:
     """
     if _is_loopback(host) or token:
         return None
+    # 英文在前（2026-12-12）：这段会出现在 Windows 窗口的「启动失败」卡片里。
     return (
+        f"The gateway will not start: it would listen on {host or 'every network adapter'} "
+        "without a connection token (WS_AUTH_TOKEN is empty).\n"
+        "Anyone on the same network could then send tasks to the coding agent on this computer.\n"
+        "Set WS_AUTH_TOKEN in .env (the Ahoy app on the computer creates one for you), "
+        "or set WS_HOST=127.0.0.1 to use it from this computer only.\n"
+        "\n"
         f"WS 网关拒绝启动：绑定地址 {host or '(所有网卡)'} 不是回环地址，"
         "而 WS_AUTH_TOKEN 是空的。\n"
         "这个端口后面接的是 Claude Code —— 连上来就能派活、能改文件。\n"
@@ -3376,13 +3424,17 @@ def log_cloud_speech_status() -> bool:
         return True
     if len(missing) == 1:
         log.warning(
-            f"火山凭据只填了一半，缺 {missing[0]}：按没配处理，云端语音关着——"
+            f"Cloud speech is off: only half of the Volcano credentials are set ({missing[0]} is missing). "
+            "Speech works on an iPhone that uses on-device recognition and speech. "
+            f"/ 火山凭据只填了一半，缺 {missing[0]}：按没配处理，云端语音关着——"
             "只有开了手机本机识别和本机播报的 iPhone 有声音，其余连接只有文字",
             缺=missing,
         )
     else:
         log.warning(
-            "未配置火山凭据（VOLC_APP_ID / VOLC_ACCESS_TOKEN）：云端语音关着——"
+            "Cloud speech is off (no Volcano credentials). This is normal: "
+            "speech works on an iPhone that uses on-device recognition and speech. "
+            "/ 未配置火山凭据（VOLC_APP_ID / VOLC_ACCESS_TOKEN）：云端语音关着——"
             "只有开了手机本机识别和本机播报的 iPhone 有声音，其余连接只有文字",
             缺=missing,
         )
@@ -3492,7 +3544,11 @@ def main() -> None:
         # 多行指引走 stderr，托管时原样进 launchd 日志；再补一条结构化日志，
         # 免得只盯着 log 的人不知道发生了什么。
         print(reason, file=sys.stderr, flush=True)
-        log.error("WS 网关拒绝启动：对外监听但未设 WS_AUTH_TOKEN", host=args.host)
+        log.error(
+            "The gateway will not start: no connection token (WS_AUTH_TOKEN) is set "
+            "/ WS 网关拒绝启动：对外监听但未设 WS_AUTH_TOKEN",
+            host=args.host,
+        )
         raise SystemExit(1)
 
     try:

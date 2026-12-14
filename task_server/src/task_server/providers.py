@@ -43,7 +43,8 @@ from urllib.parse import urlparse
 
 import structlog
 
-from .i18n import LANG_ZH, is_en, t
+from . import i18n as _i18n
+from .i18n import LANG_ZH, for_this_computer, is_en, localize_name, t
 
 if TYPE_CHECKING:
     from .local_cli import LocalAgents
@@ -165,13 +166,13 @@ PRESETS: tuple[Preset, ...] = (
     Preset(id=CUSTOM, name="自定义", hint="任何 Anthropic 兼容的地址"),
     # Codex（2026-11-14）。默认模型对过 codex 0.160.0 app-server 的 model/list（isDefault，
     # 收图）；不同账号能用的不一样，控制台可改。Key 可选：不填就用本机 codex login。
-    # 2026-12-12 重查：官方现在日常推荐 gpt-6.2-sol、最新是 gpt-6.3-astra，但它们分别要 codex
-    # 0.166.0 / 0.177.0 以上；gpt-6.1-sol 0.153.0 起都能用、也还在目录里。默认换成新的会让 CLI 没升级
-    # 的人直接跑不起来，所以**先没换**（新模型装了新 CLI 就会出现在列表里，可以选）。
+    # 2026-12-13：默认换成官方日常推荐的 gpt-6.2-sol（要 codex 0.166.0 以上）。装着的 CLI 太老跑不了它的，
+    # 默认按内置表的版本要求退到它跑得了的最新那个同档模型（0.160.0 → gpt-6.1-sol），见
+    # ``ProviderRegistry.default_model_of`` / ``models.codex_default_for``。用户存过的模型不动。
     Preset(
         id=CODEX,
         name="Codex (GPT)",
-        model="gpt-6.1-sol",
+        model="gpt-6.2-sol",
         vision=True,
         kind=KIND_CODEX,
         hint="platform.openai.com 申请（可选；不填就用本机 codex login 的 ChatGPT 账号）",
@@ -483,7 +484,12 @@ if os.name == "nt":
     # 两种情况同一个办法：装 / 升级到最新的 npm 包，它带原生的 codex.exe。
     CODEX_MISSING = (
         "这台电脑上找不到能用的 codex 命令行：在 PowerShell 里运行 npm install -g @openai/codex"
-        "（已经装过也再运行一次，升级到最新），然后在 Ahoy 窗口的 Agent 一栏点 Re-check"
+        "（已经装过也再运行一次，升级到最新），然后在 Ahoy 窗口的 Agent 一栏点「重新检查」"
+    )
+    # Windows 上没有「AI 接口」那一页，登录就是在 PowerShell 里敲 codex login。
+    CODEX_NOT_LOGGED_IN = (
+        "Codex 还没登录：在这台电脑的 PowerShell 里运行 codex login（用 ChatGPT 账号），"
+        "然后在 Ahoy 窗口的 Agent 一栏点「重新检查」"
     )
 
 
@@ -513,6 +519,8 @@ class ProviderRegistry:
         # 2026-11-15：Claude / Codex 本机命令行在哪、登没登、「连接」（local_cli.LocalAgents）。
         # 不给 = 控制台那两行不带 local（测试、老的接线）。
         self.local = local
+        # 装着的 codex 是哪一版（测试换成假的）。None = 去问本机命令行（没接 local 就当不知道）。
+        self.codex_version: Callable[[], str] | None = None
         self._keys = keys or system_key_store()
         # 不给 = 当 Codex 没登录（测试、老的接线）。线上 __main__ 给一个真的。
         self._codex_login = codex_login
@@ -556,7 +564,29 @@ class ProviderRegistry:
         p = _PRESETS.get(pid)
         if p is None or pid == CLAUDE:
             return ""
-        return self._overrides.get(pid, {}).get("model") or p.model
+        return self._overrides.get(pid, {}).get("model") or self.default_model_of(pid)
+
+    def _codex_cli_version(self) -> str:
+        if self.codex_version is not None:
+            return self.codex_version()
+        if self.local is None:
+            return ""  # 没接本机命令行（测试、老接线）：不去找、不起进程，当不知道
+        try:
+            from .local_cli import LOCATOR
+
+            found = LOCATOR.find("codex", self.codex_bin)  # 有缓存：每次推会话事件都会问到这里
+        except Exception:
+            return ""
+        return found.version if found else ""
+
+    def default_model_of(self, provider_id: str) -> str:
+        """这家**没存过模型**时用哪个。Codex：出厂默认要是装着的 CLI 跑不了，退到它跑得了的那个。"""
+        p = _PRESETS[provider_id]
+        if p.kind != KIND_CODEX:
+            return p.model
+        from .models import codex_default_for  # 晚导入：models 要用这个模块
+
+        return codex_default_for(self._codex_cli_version(), p.model)
 
     def get(self, provider_id: str | None) -> Provider:
         pid = provider_id or CLAUDE
@@ -565,8 +595,9 @@ class ProviderRegistry:
             raise ProviderError(f"没有叫 {pid} 的 AI 接口")
         o = self._overrides.get(pid, {})
         base_url = o.get("base_url") or p.base_url
-        model = o.get("model") or p.model
-        small = p.small_model if model == p.model else ""
+        default_model = self.default_model_of(pid)
+        model = o.get("model") or default_model
+        small = p.small_model if model == default_model else ""
         login = ""
         if pid == CLAUDE:
             configured = True
@@ -588,7 +619,7 @@ class ProviderRegistry:
             small_model=small or model,
             vision=self.vision_of(pid),
             configured=configured,
-            preset_model=p.model,
+            preset_model=default_model,
             hint=p.hint,
             login=login,
         )
@@ -847,21 +878,28 @@ def explain_failure(raw: str) -> str | None:
 # 原因时这里漏了，``test_every_failure_reason_has_english`` 就红。
 _REASON_EN: dict[str, str] = {
     "Key 不对或者已经失效": "the key is wrong or has expired",
-    "余额不足或额度用完了": "the balance or quota has run out",
+    "余额不足或额度用完了": "the account is out of credit or quota",
     "这把 Key 没有权限用这个模型": "this key isn't allowed to use that model",
-    "它不认这个模型名": "it doesn't recognise that model name",
-    "请求太多被限流了，过一会儿再试": "it's rate-limiting us; try again in a bit",
+    "它不认这个模型名": "it doesn't recognize that model name",
+    "请求太多被限流了，过一会儿再试": "too many requests were sent; try again in a moment",
     "请求超时了": "the request timed out",
-    "连不上它的服务器": "can't reach its servers",
+    "连不上它的服务器": "its servers can't be reached",
     "它的服务器出错了": "its servers returned an error",
     "登录失效了：在 Mac 控制台「…」›「AI 接口」里点 Codex 的「连接」重新登录（或在终端运行 codex login）":
-        "the login has expired: click Connect for Codex under … › AI providers in the Mac console (or run codex login in a terminal)",
+        "the sign-in has expired; open AI Providers in the Mac console and click Connect for Codex, "
+        "or run codex login in a terminal",
     "用量到上限了（ChatGPT 套餐的 Codex 额度用完了），等额度重置再试":
-        "the usage limit is reached (the ChatGPT plan's Codex quota is used up); try again after it resets",
-    "这段对话太长，超出上下文了：开个新会话再说": "this conversation is too long for the context window; start a new session",
-    "OpenAI 的服务器忙或出错了，过一会儿再试": "OpenAI's servers are busy or failing; try again in a bit",
-    "连不上 OpenAI 的服务器": "can't reach OpenAI's servers",
+        "the Codex usage limit of the ChatGPT plan is reached; try again after it resets",
+    "这段对话太长，超出上下文了：开个新会话再说": "this conversation has become too long for the model; start a new session",
+    "OpenAI 的服务器忙或出错了，过一会儿再试": "OpenAI's servers are busy or returned an error; try again in a moment",
+    "连不上 OpenAI 的服务器": "OpenAI's servers can't be reached",
     "Codex 的沙箱出错了": "Codex's sandbox failed",
+}
+
+# 在 Windows 上换个说法的那一条（没有「AI 接口」那一页）。
+_REASON_EN_WINDOWS: dict[str, str] = {
+    "登录失效了：在 Mac 控制台「…」›「AI 接口」里点 Codex 的「连接」重新登录（或在终端运行 codex login）":
+        "the sign-in has expired; run codex login in PowerShell on the computer",
 }
 
 
@@ -869,17 +907,18 @@ _REASON_EN: dict[str, str] = {
 # （「任务没能完成。DeepSeek 的 Key 没填……」），所以英文任务得换。Mac 控制台上「AI 接口」
 # 那一页的配置报错不在这里：那一页只在 Mac App 里，照旧中文。
 _LAUNCH_EN: tuple[tuple[re.Pattern[str], str], ...] = (
-    (re.compile(r"^没有叫 (?P<x>.+) 的 AI 接口$"), "There's no AI provider called {x}"),
-    (re.compile(r"^(?P<x>.+) 这种接口还不支持$"), "{x} isn't supported yet"),
-    (re.compile(r"^(?P<x>.+) 还没填地址："), "{x} has no address yet: fill it in under … › AI providers in the Mac console"),
-    (re.compile(r"^(?P<x>.+) 的 Key 没填："), "{x} has no key yet: fill it in under … › AI providers in the Mac console"),
-    (re.compile(r"^Codex 还没登录"), "Codex isn't signed in: click Connect on the Codex row under … › AI providers in the Mac console "
-     "(same as running codex login with a ChatGPT account), or give Codex an OpenAI API key"),
-    (re.compile(r"^这台 Mac 上找不到 codex 命令行"), "Can't find the codex command line on this Mac. Install the Codex CLI "
-     "(npm install -g @openai/codex), then click Re-detect under … › AI providers in the Mac console"),
-    (re.compile(r"^这台电脑上找不到能用的 codex 命令行"), "Can't find a codex command line that can be used on this computer. "
-     "In PowerShell, run npm install -g @openai/codex (run it again if Codex is already installed, to update it), "
-     "then press Re-check under Agent in the Ahoy window"),
+    (re.compile(r"^没有叫 (?P<x>.+) 的 AI 接口$"), "There's no AI provider called {x}."),
+    (re.compile(r"^(?P<x>.+) 这种接口还不支持$"), "{x} isn't supported yet."),
+    (re.compile(r"^(?P<x>.+) 还没填地址："), "{x} has no address yet. Enter one under AI Providers in the Mac console."),
+    (re.compile(r"^(?P<x>.+) 的 Key 没填："), "{x} has no key yet. Enter one under AI Providers in the Mac console."),
+    (re.compile(r"^Codex 还没登录：在这台电脑的 PowerShell"), "Codex isn't signed in. On the computer, run codex login in PowerShell "
+     "and sign in with a ChatGPT account, then press Check Again under Agent in the Ahoy window."),
+    (re.compile(r"^Codex 还没登录"), "Codex isn't signed in. Open AI Providers in the Mac console and click Connect "
+     "on the Codex row, or enter an OpenAI API key for Codex."),
+    (re.compile(r"^这台 Mac 上找不到 codex 命令行"), "Codex isn't installed on this Mac. Install the Codex CLI, "
+     "then open AI Providers in the Mac console and click Check Again."),
+    (re.compile(r"^这台电脑上找不到能用的 codex 命令行"), "Ahoy can't find Codex on this computer. Open the Ahoy window "
+     "on the computer: the Agent section shows how to install or update it. Then press Check Again."),
 )
 
 
@@ -890,13 +929,16 @@ def localize_provider_error(message: str, lang: str = LANG_ZH) -> str:
     for pattern, english in _LAUNCH_EN:
         match = pattern.search(message)
         if match:
-            return english.format(**match.groupdict())
+            fields = {k: localize_name(v, lang) for k, v in match.groupdict().items()}
+            return for_this_computer(english, lang).format(**fields)
     return message
 
 
 def failure_reason_en(reason: str) -> str:
     """中文原因 → 英文。没收录的（不该有）原样给。"""
-    return _REASON_EN.get(reason, reason)
+    if _i18n.WINDOWS and reason in _REASON_EN_WINDOWS:
+        return _REASON_EN_WINDOWS[reason]
+    return for_this_computer(_REASON_EN.get(reason, reason), "en")
 
 
 def describe_failure(provider: Provider, raw: str, lang: str = LANG_ZH) -> str:
@@ -912,12 +954,12 @@ def describe_failure(provider: Provider, raw: str, lang: str = LANG_ZH) -> str:
         reason = explain_failure(raw)
         shown = (raw or t("no_more_info", lang)).strip()[:200]
     if reason is None:
-        return t("provider_failed", lang, name=provider.name, reason=shown)
+        return t("provider_failed", lang, name=localize_name(provider.name, lang), reason=shown)
     if reason == "它不认这个模型名":
         reason = t("provider_bad_model", lang, model=provider.model)
     elif is_en(lang):
         reason = failure_reason_en(reason)
-    return t("provider_failed", lang, name=provider.name, reason=reason)
+    return t("provider_failed", lang, name=localize_name(provider.name, lang), reason=reason)
 
 
 # ── 测试一下 ─────────────────────────────────────────

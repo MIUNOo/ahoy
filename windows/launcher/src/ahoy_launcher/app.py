@@ -34,7 +34,7 @@ from dataclasses import dataclass, field
 from types import SimpleNamespace
 
 from . import agents, envfile, folders, pairpage, procs
-from .paths import BuildInfo, Paths, build_info, default_paths
+from .paths import BuildInfo, Paths, announce_install_dir, build_info, default_paths, install_dir
 
 START_TIMEOUT_SECONDS = 150.0
 POLL_SECONDS = 0.25
@@ -382,7 +382,7 @@ def start_all(ctx: Context) -> bool:
     task_port, ws_port, ws_host = _ports(ctx)
     busy = []
     if procs.port_open("127.0.0.1", task_port):
-        busy.append((task_port, "task server", envfile.KEY_TASK_PORT))
+        busy.append((task_port, "task service", envfile.KEY_TASK_PORT))
     if procs.port_open(procs.probe_host(ws_host), ws_port):
         busy.append((ws_port, "gateway", envfile.KEY_WS_PORT))
     if busy:
@@ -432,7 +432,7 @@ def start_all(ctx: Context) -> bool:
 
     say("")
     say("Ahoy is running.")
-    say(f"  task server   127.0.0.1:{task_port}   (this computer only)   pid {ctx.services[0].pid}")
+    say(f"  task service  127.0.0.1:{task_port}   (this computer only)   pid {ctx.services[0].pid}")
     say(f"  gateway       port {ws_port}   (the phone connects here)   pid {ctx.services[1].pid}")
     if health is not None and "allowed_dirs" in health:
         say(f"  folders the agent may work in: {health['allowed_dirs']}")
@@ -464,7 +464,7 @@ def show_pairing(ctx: Context, *, host: str | None = None, open_page: bool | Non
         return False
     page = pairpage.write(ctx.paths.pairing_page, link)
     say(f"Pairing code for {link.host}:{link.port}")
-    say(f"  link (secret hidden): {pair.redacted(link.url)}")
+    say(f"  link (token hidden): {pair.redacted(link.url)}")
     say(f"  page: {page}")
     should_open = ctx.open_browser if open_page is None else open_page
     if should_open:
@@ -473,7 +473,7 @@ def show_pairing(ctx: Context, *, host: str | None = None, open_page: bool | Non
             say("  It is a password: do not share it, and close the page when the phone is paired.")
         else:
             say("  Could not open the browser. Open the page above yourself, or draw the code in this")
-            say("  window instead (T in the Ahoy window, or: Ahoy pairing code --terminal).")
+            say("  window instead (press T).")
     elif ctx.console.interactive:
         say("  Press P to open the code in your browser.")
     return True
@@ -609,8 +609,8 @@ def cmd_run(args: argparse.Namespace, ctx: Context) -> int:
     lock = procs.SingleInstance(ctx.paths.lock)
     if not lock.acquire():
         say("Ahoy is already running (look for the other Ahoy window).")
-        say('To see the pairing code again, use "Ahoy pairing code" in the Start Menu.')
-        say('To stop it, use "Stop Ahoy" in the Start Menu, or press Q in its window.')
+        say("To see the pairing code again, open the Ahoy window and press Show Code.")
+        say("To stop it, choose Quit Ahoy in the Ahoy window, or press Q in its console window.")
         ctx.console.pause()
         return EXIT_ALREADY_RUNNING
     code = EXIT_ERROR
@@ -665,17 +665,19 @@ def _run_locked(args: argparse.Namespace, ctx: Context) -> int:
     say = ctx.console.say
     say(f"Ahoy {ctx.build.label}")
     say(f"  settings and data: {ctx.paths.root}")
+    if install_dir() is not None:
+        say(f"  program: {install_dir()}")
     procs.clear_state(ctx.paths)
     pairpage.remove(ctx.paths.pairing_page)
     procs.write_state(ctx.paths, [])
 
     added = envfile.ensure_defaults(ctx.paths.env_file)
     if envfile.KEY_TOKEN in added:
-        say("  First start: created the settings file and a new connection secret.")
+        say("  First start: created the settings file and a new connection token.")
     values = ctx.settings()
     task_host = envfile.effective(values, envfile.KEY_TASK_HOST, envfile.LOOPBACK)
     if task_host not in (envfile.LOOPBACK, "localhost", "::1"):
-        say(f"  !! {envfile.KEY_TASK_HOST} is {task_host}: the task server will be reachable from the network.")
+        say(f"  !! {envfile.KEY_TASK_HOST} is {task_host}: the task service will be reachable from the network.")
         say(f"  !! Set it back to {envfile.LOOPBACK} in {ctx.paths.env_file} unless you know why it is there.")
 
     for raw in args.folder or []:
@@ -760,7 +762,7 @@ def cmd_status(args: argparse.Namespace, ctx: Context) -> int:
     gateway = procs.port_open(procs.probe_host(ws_host), ws_port)
     state = procs.read_state(ctx.paths)
     say(f"Ahoy is running (launcher pid {state.get('launcher_pid', '?')}).")
-    say(f"  task server on 127.0.0.1:{task_port}: {'answers' if health else 'does NOT answer'}")
+    say(f"  task service on 127.0.0.1:{task_port}: {'answers' if health else 'does NOT answer'}")
     say(f"  gateway on port {ws_port}: {'listening' if gateway else 'NOT listening'}")
     return EXIT_OK if (health and gateway) else 1
 
@@ -937,6 +939,7 @@ def main(argv: list[str] | None = None, *, ctx: Context | None = None) -> int:
     if not argv or argv[0].startswith("-") and argv[0] not in ("-h", "--help"):
         argv = ["run", *argv]
     args = build_parser().parse_args(argv)
+    announce_install_dir()
     _prepare_output()
     _quiet_library_logging()
     command = args.command or "run"

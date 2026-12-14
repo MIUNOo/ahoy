@@ -58,7 +58,8 @@ import structlog
 
 from . import osproc
 from .agent_images import (
-    IMAGE_TOOL_PROMPT,
+    IMAGE_TOOL_PROMPT,  # noqa: F401  （老调用方、测试从这里取）
+    image_tool_prompt,
     TOOL_FULL_NAME,
     TOOL_SERVER_NAME,
     AgentImageSender,
@@ -67,7 +68,8 @@ from .agent_images import (
 )
 from .diffs import (
     BASH_TOOLS,
-    HIDDEN_TEXT,
+    HIDDEN_TEXT,  # noqa: F401
+    hidden_text,
     DiffTracker,
     FileDiff,
     SensitiveRules,
@@ -75,7 +77,7 @@ from .diffs import (
     target_path,
 )
 from .images import StoredImage, content_blocks
-from .i18n import LANG_ZH, is_en, t
+from .i18n import LANG_ZH, RED_LINES_EN, is_en, t
 from .logredact import said
 from .policy import (
     PATH_TOOLS,
@@ -287,10 +289,15 @@ def describe_request(
     return t("req_tool", lang, tool=tool_name)
 
 
-def _truncate(text: str) -> tuple[str, bool]:
+def _truncate(text: str, lang: str = LANG_ZH) -> tuple[str, bool]:
     if len(text) <= TOOL_RESULT_MAX_CHARS:
         return text, False
-    return text[:TOOL_RESULT_MAX_CHARS] + "…（已截断）", True
+    return text[:TOOL_RESULT_MAX_CHARS] + t("truncated_mark", lang), True
+
+
+def timeout_text(timeout: float, lang: str = LANG_ZH) -> str:
+    """「任务执行超过 N 秒」。英文说分钟：这句会被念出来，「3600 seconds」不像人话。"""
+    return t("task_timeout", lang, seconds=int(timeout), minutes=max(1, round(timeout / 60)))
 
 
 def _as_text(content: Any) -> str:
@@ -393,14 +400,14 @@ class _PermissionBridge:
                 tool_name, input_data, getattr(context, "description", None) or "", lang=self.lang
             ),
             # 只给人看的那一份；放行时回给 SDK 的仍是原始 input_data。
-            input=redact_input(input_data, self._rules),
+            input=redact_input(input_data, self._rules, self.lang),
             plan_text=plan_text if isinstance(plan_text, str) else None,
         )
         decision = await self._ask(request)
 
         if not decision.allow:
             return PermissionResultDeny(
-                message=decision.message or "用户拒绝了这个操作",
+                message=decision.message or t("user_denied", self.lang),
                 interrupt=decision.interrupt,
             )
 
@@ -464,7 +471,7 @@ class _PermissionBridge:
             decision = await self._ask(request)
             if not decision.allow:
                 return PermissionResultDeny(
-                    message=decision.message or "用户没有回答这个问题",
+                    message=decision.message or t("user_no_answer", self.lang),
                     interrupt=decision.interrupt,
                 )
             if decision.answer:
@@ -497,7 +504,7 @@ def _session_scoped(suggestions: Any) -> list[Any] | None:
     return scoped or None
 
 
-def build_path_guard(policy: ExecutionPolicy):
+def build_path_guard(policy: ExecutionPolicy, lang: str = LANG_ZH):
     """造一个 ``PreToolUse`` hook：目录白名单 + 红线命令，两样都硬拒。
 
     为什么是 hook 而不是 ``disallowed_tools``：SDK 的权限求值顺序里 hook 跑在
@@ -515,24 +522,31 @@ def build_path_guard(policy: ExecutionPolicy):
         if tool_name in PATH_TOOLS:
             target = tool_input.get("file_path")
             if isinstance(target, str) and target and not path_allowed(target, whitelist):
-                return _deny_hook(f"{target} 不在允许的目录白名单内")
+                return _deny_hook(t("outside_allowed", lang, path=target))
 
         if tool_name in SHELL_TOOLS:
             command = tool_input.get("command")
             if isinstance(command, str):
                 hits = find_red_lines(command)
                 if hits:
-                    return _deny_hook(f"这是不允许自动执行的操作（{'、'.join(hits)}）")
+                    return _deny_hook(red_line_text(hits, lang))
                 # Bash 的越界靠 cwd 判：命令里的相对路径都相对它解析。
                 cwd = tool_input.get("cwd")
                 if isinstance(cwd, str) and cwd and not path_allowed(cwd, whitelist):
-                    return _deny_hook(f"{cwd} 不在允许的目录白名单内")
+                    return _deny_hook(t("outside_allowed", lang, path=cwd))
 
         # 返回空 dict = 放行（不是 allow 决定，只是"我没意见"）。
         # 返回 allow 会把整个 can_use_tool 回调跳过掉，那就等于关掉了权限按钮。
         return {}
 
     return guard
+
+
+def red_line_text(hits: list[str], lang: str = LANG_ZH) -> str:
+    """「这是不允许自动执行的操作（…）」：模型会照着它跟用户解释，所以跟任务的语言走。"""
+    if is_en(lang):
+        return t("red_line", lang, what=", ".join(RED_LINES_EN.get(hit, hit) for hit in hits))
+    return t("red_line", lang, what="、".join(hits))
 
 
 def _deny_hook(reason: str) -> dict[str, Any]:
@@ -642,7 +656,7 @@ async def run_task(
 
     rules = sensitive or SensitiveRules()
     bridge = _PermissionBridge(decide, on_event, rules, lang)
-    tracker = DiffTracker(policy.workdir, rules)
+    tracker = DiffTracker(policy.workdir, rules, lang=lang)
 
     async def refresh_bash_snapshot(tool_name: str, tool_use_id: str | None) -> None:
         if tool_name in BASH_TOOLS:
@@ -668,10 +682,11 @@ async def run_task(
             allowed_roots=tuple(roots),
             workdir=policy.workdir,
             is_sensitive=rules.matches,
+            lang=lang,
         )
         mcp_servers[TOOL_SERVER_NAME] = build_image_tool(sender)
         allowed_tools.append(TOOL_FULL_NAME)
-        append_prompt = system_prompt_for(lang) + IMAGE_TOOL_PROMPT
+        append_prompt = system_prompt_for(lang) + image_tool_prompt(lang)
 
     # 只在第三方接口时才带 env：Claude 那条路的 options 和以前逐字段相同。
     provider_options: dict[str, Any] = {"env": dict(env)} if env else {}
@@ -688,7 +703,7 @@ async def run_task(
         can_use_tool=bridge,
         hooks={
             "PreToolUse": [
-                HookMatcher(matcher=None, hooks=[build_path_guard(policy), tracker.pre_hook])
+                HookMatcher(matcher=None, hooks=[build_path_guard(policy, lang), tracker.pre_hook])
             ],
             # 只在工具成功时来：被拒绝 / 执行失败 / 被打断的改动自然没有 diff。
             "PostToolUse": [HookMatcher(matcher=None, hooks=[tracker.post_hook])],
@@ -783,7 +798,7 @@ async def run_task(
                         path = target_path(block.input)
                         if path is not None and rules.matches(path):
                             hidden_results.add(block.id)
-                            shown = redact_input(block.input, rules)
+                            shown = redact_input(block.input, rules, lang)
                         if on_event is not None:
                             on_event(
                                 "tool_use",
@@ -802,9 +817,9 @@ async def run_task(
                         if diff is not None:
                             emit_diff(diff)
                         raw = _as_text(block.content)
-                        text, truncated = _truncate(raw)
+                        text, truncated = _truncate(raw, lang)
                         if block.tool_use_id in hidden_results:
-                            text, truncated = HIDDEN_TEXT, False
+                            text, truncated = hidden_text(lang), False
                         on_event(
                             "tool_result",
                             {
@@ -850,7 +865,7 @@ async def run_task(
                 state.cost_usd = message.total_cost_usd
                 state.ok = not message.is_error
                 if message.is_error:
-                    state.error = message.result or "claude 返回错误"
+                    state.error = message.result or t("claude_error", lang)
                 if on_event is not None:
                     on_event(
                         "result",
@@ -955,7 +970,7 @@ async def run_task(
 
     if state.timed_out:
         state.ok = False
-        state.error = f"任务执行超过 {int(timeout)} 秒，已中止"
+        state.error = timeout_text(timeout, lang)
         return state
 
     log.info("执行结束", ok=state.ok, changed=len(state.changed_files))

@@ -43,7 +43,7 @@ def is_en(lang: object) -> bool:
 
 MESSAGES: dict[str, dict[str, str]] = {
     # ── 播报稿（summarize.py）──────────────────────────
-    "reply_continues": {"zh": "后面还有，看屏幕吧。", "en": "There's more — check the screen."},
+    "reply_continues": {"zh": "后面还有，看屏幕吧。", "en": "There's more. See the screen."},
     "code_placeholder": {"zh": "（代码略，看屏幕）", "en": "(code omitted, see the screen)"},
     "table_placeholder": {"zh": "（表格略，看屏幕）", "en": "(table omitted, see the screen)"},
     "a_link": {"zh": "一个链接", "en": "a link"},
@@ -52,13 +52,15 @@ MESSAGES: dict[str, dict[str, str]] = {
     "changed_many": {
         "zh": "改了 {names} 等 {count} 个文件",
         "en": "changed {names} and {more} more files",
+        "en_one": "changed {names} and one more file",
+        "one_if": "more",
     },
     "needs_confirm": {
         "zh": "任务需要你确认才能继续。{action}。要我继续吗？",
-        "en": "The task needs your OK to continue. {action}. Shall I go ahead?",
+        "en": "The task needs your approval. The agent wants to {action}. Shall I go ahead?",
     },
     "task_failed": {"zh": "任务没能完成。{reason}", "en": "The task couldn't be finished. {reason}"},
-    "no_more_info": {"zh": "没有更多信息", "en": "no further details"},
+    "no_more_info": {"zh": "没有更多信息", "en": "There are no further details."},
     "task_done_changes": {"zh": "任务完成，{changes}。", "en": "Task done, {changes}."},
     "task_done_instruction": {"zh": "任务完成：{instruction}", "en": "Task done: {instruction}"},
     # ── 权限请求怎么描述（runner.describe_request / codex_runner）──
@@ -68,7 +70,7 @@ MESSAGES: dict[str, dict[str, str]] = {
     },
     "req_bash": {"zh": "执行命令 {command}", "en": "run the command {command}"},
     "req_web": {"zh": "访问网页 {host}", "en": "open the web page {host}"},
-    "req_write": {"zh": "修改文件 {path}", "en": "modify the file {path}"},
+    "req_write": {"zh": "修改文件 {path}", "en": "change the file {path}"},
     "req_plan": {"zh": "执行刚才那份计划", "en": "carry out the plan"},
     "req_tool_fallback": {"zh": "使用 {tool}：{fallback}", "en": "use {tool}: {fallback}"},
     "req_tool": {"zh": "使用 {tool}", "en": "use {tool}"},
@@ -81,36 +83,37 @@ MESSAGES: dict[str, dict[str, str]] = {
         "en": "type input into the running command: {command}",
     },
     # ── 执行器收场（executor.py）────────────────────────
-    "deny_announcement": {"zh": "好，不做了，等你的新指令。", "en": "OK, dropped. Waiting for your next instruction."},
+    "deny_announcement": {"zh": "好，不做了，等你的新指令。", "en": "OK, I won't do that. Waiting for your next instruction."},
     "timeout_announcement": {
         "zh": "等你批准等了半小时没人应，那件事停下了，等你的新指令。",
-        "en": "Nobody answered the approval request for half an hour, so that task was stopped. Waiting for your next instruction.",
+        "en": "Nobody answered the request for approval for half an hour, so I stopped that task. Waiting for your next instruction.",
     },
     "cancel_announcement": {"zh": "好的，停下了。", "en": "OK, stopped."},
     "interrupted_announcement": {"zh": "好的，那件事就不做了。", "en": "OK, I won't do that then."},
     "plan_ready": {"zh": "计划出好了，要我执行吗？", "en": "The plan is ready. Shall I carry it out?"},
     "choice_dropped": {
         "zh": "{prompt}另外还有 {count} 个选项超过了按键上限，没能报出来。",
-        "en": "{prompt} There are {count} more options beyond the keypad limit that I couldn't read out.",
+        "en": "{prompt} There are {count} more options than the keypad has keys for, so I couldn't read them out.",
+        "en_one": "{prompt} There is one more option than the keypad has keys for, so I couldn't read it out.",
     },
-    "unknown_error": {"zh": "未知错误", "en": "unknown error"},
-    "workdir_rejected": {"zh": "工作目录不被允许：{reason}", "en": "The working directory isn't allowed: {reason}"},
+    "unknown_error": {"zh": "未知错误", "en": "Something went wrong, and the agent gave no details."},
+    "workdir_rejected": {"zh": "工作目录不被允许：{reason}", "en": "This folder can't be used. {reason}"},
     "claude_bad_model": {
         "zh": "Claude 出错了：它不认模型名 {model}，换一个试试",
-        "en": "Claude failed: it doesn't recognise the model name {model}. Try another one.",
+        "en": "Claude doesn't recognize the model name {model}. Choose another model.",
     },
     "claude_missing": {
         "zh": "这台 Mac 上找不到 claude 命令行：先装 Claude Code（curl -fsSL https://claude.ai/install.sh | bash），"
         "装好后在 Mac 控制台「…」›「AI 接口」里点「重新检测」",
-        "en": "Can't find the claude command line on this Mac. Install Claude Code first, "
-        "then click Re-detect under … › AI providers in the Mac console.",
+        "en": "Claude Code isn't installed on this Mac. Install it, then open AI Providers "
+        "in the Mac console and click Check Again.",
     },
     # Windows（2026-12-12）：正常情况下到不了这句——用户没装也有随 Ahoy 带的那份兜底。
     "claude_missing_windows": {
         "zh": "这台电脑上找不到能用的 Claude Code：在 PowerShell 里运行 irm https://claude.ai/install.ps1 | iex 安装，"
-        "然后在 Ahoy 窗口的 Agent 一栏点 Re-check",
-        "en": "Can't find a Claude Code program that can be used on this computer. In PowerShell, run "
-        "irm https://claude.ai/install.ps1 | iex to install it, then press Re-check under Agent in the Ahoy window.",
+        "然后在 Ahoy 窗口的 Agent 一栏点「重新检查」",
+        "en": "Ahoy can't find Claude Code on this computer. Open the Ahoy window on the computer: "
+        "the Agent section shows how to install it. Then press Check Again.",
     },
     # ── 给模型看的（影响它用什么语言回话）─────────────────
     "auto_choice": {
@@ -176,7 +179,7 @@ MESSAGES: dict[str, dict[str, str]] = {
     "no_running": {"zh": "现在没有在跑的任务。", "en": "No tasks are running right now."},
     "status_running": {"zh": "正在做：{instruction}", "en": "Working on: {instruction}"},
     "status_queued": {"zh": "还有 {count} 个排队", "en": "{count} more queued"},
-    "status_waiting": {"zh": "{count} 个等你确认", "en": "{count} waiting for your OK"},
+    "status_waiting": {"zh": "{count} 个等你确认", "en": "{count} waiting for your approval"},
     "project_switched": {"zh": "好的，现在在 {name} 上工作。", "en": "OK, now working on {name}."},
     "dispatched": {
         "zh": "收到，我这就去办，完成之后回拨给你。",
@@ -194,7 +197,8 @@ MESSAGES: dict[str, dict[str, str]] = {
     "auto_on_plan_off": {"zh": "plan 模式已关。", "en": "Plan mode is now off. "},
     "auto_on_released": {
         "zh": "自动批准已打开，{note}顺便把等着的 {count} 个任务都放行了，完成之后回拨给你。",
-        "en": "Auto-approve is on. {note}I also let the {count} waiting tasks go ahead; I'll call you back when they're done.",
+        "en": "Auto-approve is on. {note}I also let the {count} waiting tasks go ahead. I'll call you back when they're done.",
+        "en_one": "Auto-approve is on. {note}I also let the waiting task go ahead. I'll call you back when it's done.",
     },
     "auto_on": {
         "zh": "自动批准已打开，{note}之后需要授权我就直接执行，不再问你。",
@@ -207,24 +211,25 @@ MESSAGES: dict[str, dict[str, str]] = {
     "plan_on_auto_off": {"zh": "自动批准已关。", "en": "Auto-approve is now off. "},
     "plan_on": {
         "zh": "plan 模式已开，{note}之后派活会先出计划念给你听，按 1 批准才会执行。",
-        "en": "Plan mode is on. {note}New tasks will first get a plan read out to you; press 1 to approve it before anything runs.",
+        "en": "Plan mode is on. {note}For each new task I'll read you a plan first. Nothing runs until you press 1 to approve it.",
     },
-    "waiting_confirm": {"zh": "有个任务在等你确认。", "en": "A task is waiting for your OK."},
+    "waiting_confirm": {"zh": "有个任务在等你确认。", "en": "A task is waiting for your approval."},
     "waiting_decision": {"zh": "有个任务在等你决定。", "en": "A task is waiting for your decision."},
-    "task_not_found": {"zh": "没有编号为 {task_id} 的任务", "en": "There's no task with id {task_id}"},
-    "session_not_found": {"zh": "没有编号为 {session_id} 的会话", "en": "There's no session with id {session_id}"},
+    "task_not_found": {"zh": "没有编号为 {task_id} 的任务", "en": "That task no longer exists."},
+    "session_not_found": {"zh": "没有编号为 {session_id} 的会话", "en": "That session no longer exists."},
     "no_vision_upload": {
         "zh": "这个会话用的是 {name}，它看不了图片。要发图请新开一个用 Claude（或 Kimi / DeepSeek）的会话。",
         "en": "This session uses {name}, which can't read images. To send pictures, start a new session with Claude (or Kimi / DeepSeek).",
     },
-    "image_sent_already": {"zh": "这张图已经跟着话发出去了", "en": "That image has already been sent with a message"},
-    "image_gone": {"zh": "这张图已经不在了", "en": "That image no longer exists"},
-    "diff_gone": {"zh": "没有这份 diff", "en": "That diff doesn't exist"},
+    "image_sent_already": {"zh": "这张图已经跟着话发出去了", "en": "That image was already sent with a message."},
+    "image_gone": {"zh": "这张图已经不在了", "en": "That image no longer exists."},
+    "diff_gone": {"zh": "没有这份 diff", "en": "The details of that change are no longer available."},
     # ── 按 3 听进度（progress.py）────────────────────────
     "progress_idle": {"zh": "现在没有在做的事。", "en": "Nothing is in progress right now."},
     "progress_others": {
         "zh": "另外还有 {count} 个别的会话在等你。",
-        "en": "{count} other session(s) are also waiting for you.",
+        "en": "{count} other sessions are also waiting for you.",
+        "en_one": "One other session is also waiting for you.",
     },
     "progress_plan": {"zh": "计划写好了，在等你批准。", "en": "The plan is written and waiting for your approval."},
     "progress_choice": {"zh": "有个问题在等你选：{what}。", "en": "A question is waiting for your choice: {what}."},
@@ -233,7 +238,7 @@ MESSAGES: dict[str, dict[str, str]] = {
     "progress_confirm_bare": {"zh": "有个操作在等你批准。", "en": "An action is waiting for your approval."},
     "progress_waiting_many": {
         "zh": "这个会话一共有 {count} 个在等你。",
-        "en": " {count} things in this session are waiting for you.",
+        "en": " {count} requests in this session are waiting for you.",
     },
     "progress_running": {"zh": "正在做：{what}。", "en": "Working on: {what}."},
     "progress_for": {"zh": "做了{duration}。", "en": " Running for {duration}."},
@@ -253,9 +258,10 @@ MESSAGES: dict[str, dict[str, str]] = {
         "en": "Just finished: {what}. You haven't heard the report yet.",
     },
     "duration_lt_minute": {"zh": "不到一分钟", "en": "less than a minute"},
-    "duration_minutes": {"zh": "{minutes} 分钟", "en": "{minutes} min"},
-    "duration_hours": {"zh": "{hours} 小时", "en": "{hours} h"},
-    "duration_hours_minutes": {"zh": "{hours} 小时 {minutes} 分钟", "en": "{hours} h {minutes} min"},
+    "duration_minutes": {"zh": "{minutes} 分钟", "en": "{minutes} minutes", "en_one": "one minute", "one_if": "minutes"},
+    "duration_hours": {"zh": "{hours} 小时", "en": "{hours} hours", "en_one": "one hour", "one_if": "hours"},
+    "duration_hours_minutes": {"zh": "{hours} 小时 {minutes} 分钟", "en": "{hours} hours {minutes} minutes",
+                               "en_one": "one hour {minutes} minutes", "one_if": "hours"},
     "step_bash": {"zh": "在执行命令 {detail}", "en": "running the command {detail}"},
     "step_bash_bare": {"zh": "在执行命令", "en": "running a command"},
     "step_read": {"zh": "在读文件 {name}", "en": "reading the file {name}"},
@@ -270,25 +276,25 @@ MESSAGES: dict[str, dict[str, str]] = {
     "step_todo": {"zh": "在排计划", "en": "planning the steps"},
     "step_tool": {"zh": "在用工具 {name}", "en": "using the tool {name}"},
     # ── 第三方接口出错（providers.py）──────────────────────
-    "provider_failed": {"zh": "{name} 出错了：{reason}", "en": "{name} failed: {reason}"},
-    "provider_bad_model": {"zh": "它不认模型名 {model}", "en": "it doesn't recognise the model name {model}"},
+    "provider_failed": {"zh": "{name} 出错了：{reason}", "en": "{name} reported a problem: {reason}"},
+    "provider_bad_model": {"zh": "它不认模型名 {model}", "en": "it doesn't recognize the model name {model}"},
     # ── 选项目（2026-11-28，docs/2026-11-28-选项目.md）──────
     "proj_not_allowed": {
         "zh": "{name} 不在允许的文件夹里。可以点「申请」，让 Mac 上的你决定要不要放行。",
-        "en": "{name} isn't in the allowed folders. Tap \"Request access\" and the Mac will ask you to approve it.",
+        "en": "{name} isn't in the allowed folders. Tap Request Access, then approve it on the Mac.",
     },
     "proj_missing": {
         "zh": "找不到这个项目：{name}（可能已经移走或删掉了）",
-        "en": "Can't find this project: {name} (it may have been moved or deleted).",
+        "en": "The project {name} can't be found. It may have been moved or deleted.",
     },
-    "proj_not_dir": {"zh": "{name} 不是一个文件夹", "en": "{name} isn't a folder"},
+    "proj_not_dir": {"zh": "{name} 不是一个文件夹", "en": "{name} isn't a folder."},
     "proj_unknown_id": {
         "zh": "这个项目不在列表里了，请刷新项目列表再选",
         "en": "That project isn't in the list any more. Refresh the project list and pick again.",
     },
     "proj_no_allowed_dirs": {
         "zh": "这台 Mac 上还没有任何允许的文件夹。请在 Mac 控制台的「允许的文件夹」里添加一个。",
-        "en": "No folders are allowed on this Mac yet. Add one in the Mac console under \"Allowed folders\".",
+        "en": "No folders are allowed on this Mac yet. Add one under Allowed Folders in the Mac console.",
     },
     "proj_not_absolute": {
         "zh": "工作目录要写完整路径（以 / 或 ~ 开头）：{name}",
@@ -296,20 +302,20 @@ MESSAGES: dict[str, dict[str, str]] = {
     },
     "access_forbidden": {
         "zh": "这个位置太敏感（系统目录、主目录本身、密钥目录等），不能申请",
-        "en": "That location is too sensitive (system folders, the home folder itself, key folders…) and can't be requested.",
+        "en": "Access to that location can't be requested. System folders, the home folder itself and folders that hold keys are never allowed.",
     },
     "access_too_many": {
         "zh": "已经有好几个申请在等 Mac 上的你处理了，先别再申请",
-        "en": "Several requests are already waiting for you on the Mac. Please wait.",
+        "en": "Several requests are already waiting for you on the Mac. Answer those first.",
     },
     "access_cooldown": {
         "zh": "刚被拒绝过，过一会儿再申请 {name}",
         "en": "That was just denied. Try requesting {name} again in a moment.",
     },
-    "access_rate": {"zh": "申请太频繁了，稍后再试", "en": "Too many requests — try again shortly."},
+    "access_rate": {"zh": "申请太频繁了，稍后再试", "en": "Too many requests. Try again in a moment."},
     "access_pending": {
         "zh": "已经通知 Mac，等你在 Mac 上点「允许」",
-        "en": "The Mac has been notified. Waiting for you to approve it there.",
+        "en": "The request is on the Mac. Approve it there.",
     },
     "access_already": {"zh": "{name} 已经在允许的文件夹里", "en": "{name} is already in the allowed folders."},
     "access_allowed_once": {
@@ -327,7 +333,7 @@ MESSAGES: dict[str, dict[str, str]] = {
     "allow_path_no_access": {
         "zh": "任务服务没有权限读这个文件夹：{name}。它要是在「桌面」「文稿」「下载」里，"
         "到「系统设置 › 隐私与安全性 › 文件与文件夹」里允许 Ahoy 访问，再加一次。",
-        "en": "The task service isn't allowed to read this folder: {name}. If it's in Desktop, Documents "
+        "en": "Ahoy isn't allowed to read this folder: {name}. If it's in Desktop, Documents "
         "or Downloads, allow Ahoy under System Settings › Privacy & Security › Files and Folders, then add it again.",
     },
     "allow_path_root": {"zh": "不能把根目录 / 加进来", "en": "The root folder / can't be added."},
@@ -340,51 +346,465 @@ MESSAGES: dict[str, dict[str, str]] = {
         "zh": "这里放着密钥或系统数据，不能加：{name}",
         "en": "This holds keys or system data and can't be added: {name}",
     },
+    "allow_path_ahoy": {
+        "zh": "这是 Ahoy 自己的安装文件夹，不能加：{name}",
+        "en": "This is the folder Ahoy is installed in and can't be added: {name}",
+    },
     "allow_path_broad": {
         "zh": "{name} 范围很大，里面什么都有。确认要整个放开吗？",
-        "en": "{name} is very broad and contains everything. Are you sure you want to allow all of it?",
+        "en": "{name} is a wide folder. The agent could read and change everything in it. Allow the whole folder?",
     },
     "allow_from_env": {
         "zh": "{name} 是在 .env 里配的，只能改 .env 再重启",
-        "en": "{name} comes from .env and can only be changed there (then restart).",
+        "en": "{name} is set in the .env settings file. Change it there, then restart Ahoy.",
     },
     "allow_not_listed": {"zh": "{name} 不在名单里", "en": "{name} isn't in the list."},
     "console_forbidden": {
         "zh": "这个操作只能在这台 Mac 的控制台上做",
         "en": "This can only be done from the console on this Mac.",
     },
+
+    # ── Windows 上换一种说法的（2026-12-12）：``t`` 在 Windows 上先找 ``<键>_windows``。
+    # Windows 上没有「Mac 控制台」，电脑上批不了文件夹申请，登录靠在 PowerShell 里敲命令。
+    "proj_not_allowed_windows": {
+        "zh": "{name} 不在允许的文件夹里。到电脑上的 Ahoy 窗口，在「允许的文件夹」里添加它。",
+        "en": "{name} isn't in the allowed folders. Add it under Allowed Folders in the Ahoy window on the computer.",
+    },
+    "proj_no_allowed_dirs_windows": {
+        "zh": "这台电脑上还没有任何允许的文件夹。请在 Ahoy 窗口的「允许的文件夹」里添加一个。",
+        "en": "No folders are allowed on this computer yet. Add one under Allowed Folders in the Ahoy window.",
+    },
+    "access_pending_windows": {
+        "zh": "申请已经记下了，但 Windows 上还不能在电脑上批准：请到 Ahoy 窗口的「允许的文件夹」里添加这个文件夹。",
+        "en": "The request was recorded, but it can't be approved on Windows yet. Add the folder under Allowed Folders in the Ahoy window.",
+    },
+    # ── 任务出错的原因（runner / codex_runner / store，会进播报稿）────────
+    "claude_error": {"zh": "claude 返回错误", "en": "Claude Code reported an error."},
+    "task_timeout": {
+        "zh": "任务执行超过 {seconds} 秒，已中止",
+        "en": "The task ran for more than {minutes} minutes, so I stopped it.",
+    },
+    "codex_exited": {
+        "zh": "codex app-server 意外退出了 {tail}",
+        "en": "Codex stopped unexpectedly. {tail}",
+    },
+    "codex_turn_failed": {"zh": "Codex 这一回合失败了", "en": "Codex couldn't finish this turn."},
+    "codex_start_failed": {"zh": "codex app-server 起不来：{error}", "en": "Codex couldn't be started. {error}"},
+    "codex_no_thread": {"zh": "Codex 没给出对话 id", "en": "Codex didn't start a conversation."},
+    "restart_error": {"zh": "服务重启，任务被中断", "en": "Ahoy restarted, so the task was interrupted."},
+    "restart_announcement": {
+        "zh": "有个任务因为服务重启中断了，可能只做了一半，需要的话再派一次。",
+        "en": "A task was interrupted because Ahoy restarted. It may be half done. Give it again if you still need it.",
+    },
+    # ── 写给模型看的工具结果、拒绝理由（也会出现在会话记录里）──────────
+    "user_denied": {"zh": "用户拒绝了这个操作", "en": "The user denied this action."},
+    "user_denied_change": {"zh": "用户拒绝了这个改动", "en": "The user denied this change."},
+    "user_no_answer": {"zh": "用户没有回答这个问题", "en": "The user didn't answer this question."},
+    "truncated_mark": {"zh": "…（已截断）", "en": "… (truncated)"},
+    "outside_allowed": {"zh": "{path} 不在允许的目录白名单内", "en": "{path} is outside the allowed folders."},
+    "red_line": {
+        "zh": "这是不允许自动执行的操作（{what}）",
+        "en": "This kind of action is never run from Ahoy ({what}).",
+    },
+    "command_unfinished": {"zh": "命令没有跑完", "en": "The command didn't finish."},
+    "file_updated": {"zh": "文件已更新", "en": "File updated."},
+    "patch_failed": {"zh": "补丁没打上", "en": "The change couldn't be applied."},
+    "patch_unknown": {"zh": "不知道这个补丁要改哪些文件", "en": "Ahoy can't tell which files this change touches."},
+    "plan_mode_readonly": {
+        "zh": "现在是计划模式，只出计划、不改文件",
+        "en": "Plan mode is on: write the plan, don't change files.",
+    },
+    "plan_approved_result": {"zh": "用户批准了计划", "en": "The user approved the plan."},
+    "plan_denied_result": {"zh": "用户没批准这份计划", "en": "The user didn't approve this plan."},
+    "service_closing": {"zh": "服务正在关闭", "en": "Ahoy is shutting down."},
+    # 红线的几类（policy.RED_LINE_PATTERNS / winshell）。键是中文原文：加一类漏了英文，测试就红。
+    # ── Codex 的权限请求怎么描述（codex_runner）────────────────
+    "req_delete": {"zh": "删除文件 {names}", "en": "delete the file {names}"},
+    "req_delete_few": {"zh": "删除文件 {names}", "en": "delete the files {names}"},
+    "req_delete_many": {
+        "zh": "删除文件 {names}等 {count} 个文件",
+        "en": "delete {count} files, including {names}",
+    },
+    "req_codex_network": {"zh": "让 Codex 联网：{reason}", "en": "let Codex use the network: {reason}"},
+    "req_codex_network_bare": {"zh": "让 Codex 联网", "en": "let Codex use the network"},
+    # ── 图片（images.py / api.py / agent_images.py）────────────
+    "image_store_missing": {
+        "zh": "这个任务服务没有存图片的地方",
+        "en": "Images can't be saved on this computer.",
+    },
+    "image_store_failed": {
+        "zh": "图片存不下来（磁盘写不进去）",
+        "en": "The image couldn't be saved. The disk on the computer may be full.",
+    },
+    "no_local_login": {
+        "zh": "这一家不是本机登录的，没有「连接」",
+        "en": "This provider doesn't sign in on this computer, so there is nothing to connect.",
+    },
+    # ── 改动（diffs.py）───────────────────────────────
+    "diff_hidden": {"zh": "（敏感文件，内容已隐藏）", "en": "(sensitive file, contents hidden)"},
+    "diff_bulk_count": {"zh": "{count} 个文件", "en": "{count} files", "en_one": "one file"},
+    "diff_bulk_many": {"zh": "很多文件", "en": "many files"},
 }
 
 
+import os as _os
 import re as _re
 
-_WHAT_EN = {"图片": "The image", "缩略图": "The thumbnail"}
+# ── 在 Windows 上换个说法（2026-12-12）────────────────────────
+# 目录里的句子是照 macOS 写的（「Mac」「Mac 控制台」）。在 Windows 上：有 ``<键>_windows`` 的用那一条；
+# 没有的把这几个词换掉。只换**模板**，不碰填进去的值（一个叫 Mac 的项目照旧叫 Mac）。
+# 测试改这个变量来看两边的说法。
+WINDOWS = _os.name == "nt"
 
-# task-server 自己拼的 4xx ``detail``（网关原样转给 App）里图片那几句（images.py / store.py）。
-_DETAIL_EN: tuple[tuple[_re.Pattern[str], str], ...] = (
-    (_re.compile(r"^一次最多带 (?P<n>\d+) 张图$"), "You can attach at most {n} images at a time"),
-    (_re.compile(r"^(?P<what>图片|缩略图)是空的$"), "{what} is empty"),
-    (_re.compile(r"^(?P<what>图片|缩略图)太大了$"), "{what} is too large"),
-    (_re.compile(r"^(?P<what>图片|缩略图)不是合法的 base64$"), "{what} isn't valid base64"),
-    (_re.compile(r"^(?P<what>图片|缩略图)不是 JPEG 格式$"), "{what} isn't a JPEG"),
-    (_re.compile(r"^图片尺寸不对$"), "The image dimensions are wrong"),
-)
+_WINDOWS_WORDS: dict[str, tuple[tuple[_re.Pattern[str], str], ...]] = {
+    LANG_EN: (
+        (_re.compile(r"\bthe Mac console\b"), "the Ahoy window"),
+        (_re.compile(r"\bMac console\b"), "Ahoy window"),
+        (_re.compile(r"\bSystem Settings › Privacy & Security › Files and Folders\b"), "Windows settings"),
+        (_re.compile(r"\bMac\b"), "computer"),
+    ),
+    LANG_ZH: (
+        (_re.compile(r"Mac 控制台"), "Ahoy 窗口"),
+        (_re.compile(r" ?Mac ?"), "电脑"),
+    ),
+}
 
 
-def localize_detail(message: str, lang: object = DEFAULT_LANG) -> str:
-    """几句已知的中文报错 → 英文。中文、认不出来的原样给。"""
-    if not is_en(lang):
-        return message
-    for pattern, english in _DETAIL_EN:
-        match = pattern.match(message)
-        if match:
-            fields = {k: _WHAT_EN.get(v, v) for k, v in match.groupdict().items()}
-            return english.format(**fields)
-    return message
+def for_this_computer(text: str, lang: object = DEFAULT_LANG) -> str:
+    """一句照 macOS 写的话 → 这台电脑上该说的。macOS 上原样返回。"""
+    if not WINDOWS:
+        return text
+    for pattern, word in _WINDOWS_WORDS[normalize_lang(lang)]:
+        text = pattern.sub(word, text)
+    return text
 
 
 def t(key: str, lang: object = DEFAULT_LANG, **fmt: object) -> str:
-    """取一句话。``lang`` 不是 en 就是中文；英文缺了退回中文。"""
+    """取一句话。``lang`` 不是 en 就是中文；英文缺了退回中文。
+
+    英文的单数：条目里有 ``en_one`` 时，``one_if`` 指的那个参数（默认 ``count``）等于 1 就用它
+    （「one more file」而不是「1 more files」）。
+    """
     entry = MESSAGES[key]
-    text = entry.get(normalize_lang(lang)) or entry[LANG_ZH]
+    which = normalize_lang(lang)
+    if WINDOWS:
+        entry = MESSAGES.get(f"{key}_windows", entry)
+    text = None
+    if which == LANG_EN and "en_one" in entry and fmt.get(entry.get("one_if", "count")) == 1:
+        text = entry["en_one"]
+    text = text or entry.get(which) or entry[LANG_ZH]
+    if WINDOWS:
+        text = for_this_computer(text, which)
     return text.format(**fmt) if fmt else text
+
+
+# ── 名字和标签（模型、强度、AI 接口）──────────────────────────
+# 这些是**数据**：内置表里写的是中文（``Opus（最新）``、「高」、「智谱 GLM」），存进会话、
+# 推给所有设备。英文在出口那一刻换：HTTP 回话看请求头（``api.py``），事件流上的会话视图
+# 由网关按每条连接的语言换（``voice_gateway.i18n.localize_session``，两边的表是同一份）。
+
+EFFORT_EN: dict[str, str] = {
+    # 和 iPhone App 那一侧定下的叫法一致：No thinking / Minimal / Low / Medium / High / Extra high / Max / Ultra / Persistent。
+    "none": "No thinking",
+    "minimal": "Minimal",
+    "low": "Low",
+    "medium": "Medium",
+    "high": "High",
+    "xhigh": "Extra high",
+    "max": "Max",
+    "ultra": "Ultra",
+    "persistent": "Persistent",
+}
+EFFORT_ZH: dict[str, str] = {
+    "none": "不思考", "minimal": "最低", "low": "低", "medium": "中", "high": "高",
+    "xhigh": "极高", "max": "最高", "ultra": "超高", "persistent": "持续",
+}
+_EFFORT_ZH_TO_EN = {zh: EFFORT_EN[key] for key, zh in EFFORT_ZH.items()}
+
+# 接口的名字、控制台上那一行的说明。键是中文原文。
+NAMES_EN: dict[str, str] = {
+    "智谱 GLM": "Zhipu GLM",
+    "通义千问": "Qwen",
+    "自定义": "Custom",
+    "用这台 Mac 上 claude 登录的账号": "Uses the account Claude Code is signed in with on this Mac",
+    "百炼控制台申请（北京地域）": "Get a key in the Bailian console (Beijing region)",
+    "任何 Anthropic 兼容的地址": "Any Anthropic-compatible address",
+    "platform.openai.com 申请（可选；不填就用本机 codex login 的 ChatGPT 账号）":
+        "Get a key at platform.openai.com (optional: without one, Codex uses the ChatGPT account it is signed in with here)",
+    # local_cli：命令行是哪来的、登的是什么账号。
+    "Ahoy 自带": "comes with Ahoy",
+    "Claude 桌面版自带": "comes with the Claude desktop app",
+    "Codex 桌面版自带": "comes with the Codex desktop app",
+    "npm 全局": "npm global install",
+    "配置": "settings",
+    "Console 账号": "Console account",
+    "ChatGPT 账号": "ChatGPT account",
+    "已登录": "Signed in",
+    "跟随 Codex 默认": "Codex default",
+}
+_NAME_PATTERNS_EN: tuple[tuple[_re.Pattern[str], str], ...] = (
+    (_re.compile(r"^(?P<x>\S+) 申请$"), "Get a key at {x}"),
+    (_re.compile(r"^(?P<x>.+) 账号$"), "{x} account"),
+)
+
+# 模型名后面那几种括号说明。
+_MODEL_SUFFIX_EN: tuple[tuple[str, str], ...] = (
+    ("（最新，经 OpenRouter）", " (latest, via OpenRouter)"),
+    ("（最新）", " (latest)"),
+    ("（1M 上下文）", " (1M context)"),
+)
+_FULLWIDTH_PARENS = _re.compile(r"（([^（）]*)）")
+
+
+def effort_name(effort: object, lang: object = DEFAULT_LANG) -> str:
+    """强度的名字。没收录的档位原样给（那家新加的档，名字就是它的 id）。"""
+    if not isinstance(effort, str) or not effort:
+        return ""
+    return (EFFORT_EN if is_en(lang) else EFFORT_ZH).get(effort, effort)
+
+
+def localize_effort_label(label: object, lang: object = DEFAULT_LANG) -> str:
+    """一个已经写成中文的强度名（「高」）→ 这门语言的。"""
+    text = label if isinstance(label, str) else ""
+    return _EFFORT_ZH_TO_EN.get(text, text) if is_en(lang) else text
+
+
+def localize_name(name: object, lang: object = DEFAULT_LANG) -> str:
+    """接口名、说明、账号这类短标签。中文、没收录的（用户自己起的名字）原样给。"""
+    text = name if isinstance(name, str) else ""
+    if not is_en(lang) or not text:
+        return text
+    if text in NAMES_EN:
+        return for_this_computer(NAMES_EN[text], lang)
+    for pattern, english in _NAME_PATTERNS_EN:
+        match = pattern.match(text)
+        if match:
+            return english.format(**{k: NAMES_EN.get(v, v) for k, v in match.groupdict().items()})
+    return text
+
+
+def localize_model_name(name: object, lang: object = DEFAULT_LANG) -> str:
+    """``Opus（最新）`` → ``Opus (latest)``。在线拿到的名字本来就不是中文，原样过。"""
+    text = name if isinstance(name, str) else ""
+    if not is_en(lang) or "（" not in text:
+        return text
+    for zh, en in _MODEL_SUFFIX_EN:
+        text = text.replace(zh, en)
+    return _FULLWIDTH_PARENS.sub(lambda m: f" ({m.group(1)})", text)
+
+
+def localize_models(view: dict, lang: object = DEFAULT_LANG) -> dict:
+    """``GET /providers/{id}/models`` 的回答，名字和强度换成这门语言的。中文原样返回同一个对象。"""
+    if not is_en(lang):
+        return view
+    models = []
+    for row in view.get("models") or []:
+        row = dict(row)
+        row["name"] = localize_model_name(row.get("name"), lang)
+        row["efforts"] = [
+            {**e, "label": effort_name(e.get("id"), lang)} for e in row.get("efforts") or []
+        ]
+        models.append(row)
+    return {**view, "models": models}
+
+
+def localize_session(view: dict, lang: object = DEFAULT_LANG) -> dict:
+    """会话视图里给人看的那两个字段：接口名、强度名。"""
+    if not is_en(lang):
+        return view
+    out = dict(view)
+    if "provider_name" in out:
+        out["provider_name"] = localize_name(out["provider_name"], lang)
+    if "effort_label" in out:
+        out["effort_label"] = (
+            effort_name(out.get("effort"), lang) or localize_effort_label(out["effort_label"], lang)
+        )
+    return out
+
+
+# ── 已经拼成中文的整句 → 英文 ────────────────────────────────
+# 抛异常的地方（allowlist、providers、models、images、local_cli……）不知道请求的语言，写的是中文；
+# 英文在出口换：``localize_detail(str(exc), lang)``。**认不出的原样给**（宁可漏一句中文，也不把
+# 一句话换错）。``tests/test_i18n_catalogue.py`` 逐条查：每张表的每个中文原文都有英文、英文里没有中文。
+
+_WHAT_EN = {"图片": "The image", "缩略图": "The thumbnail"}
+
+# 红线的几类（policy.RED_LINE_PATTERNS、winshell）。
+RED_LINES_EN: dict[str, str] = {
+    "磁盘级操作": "a disk-level operation",
+    "关机或重启": "shutting down or restarting the computer",
+    "发布软件包": "publishing a package",
+    "直接写块设备": "writing straight to a disk device",
+    "删除注册表": "deleting from the registry",
+    "编码过的命令（看不出要做什么）": "an encoded command that hides what it does",
+    "下载内容并直接执行": "downloading something and running it",
+    "关闭系统防护": "turning off system protection",
+    "递归删除大范围目录": "deleting a wide folder and everything in it",
+    "不加确认地删除整棵目录树": "deleting a whole folder tree without asking",
+    "改系统目录或整盘的权限": "changing permissions on a system folder or a whole drive",
+}
+
+# 测试接口、登录那几句里的「原因」（providers._FAILURE_RULES 那套中文原因的英文在 providers._REASON_EN）。
+_SENTENCES_EN: dict[str, str] = {
+    # providers.check_model / check_base_url / update
+    "模型名只能是字母、数字和 . - _ / : ~ [ ]，不超过 128 个字":
+        "A model name can only contain letters, digits and . - _ / : ~ [ ], up to 128 characters.",
+    "地址要以 https:// 开头，比如 https://example.com/anthropic":
+        "The address must start with https://, for example https://example.com/anthropic",
+    "只有本机地址（127.0.0.1）可以用 http://，别的要 https://":
+        "Only an address on this computer (127.0.0.1) can use http://. Any other address needs https://",
+    "地址里不要带用户名密码，Key 单独填":
+        "Leave the user name and password out of the address, and enter the key separately.",
+    "Claude 走本机登录，模型跟着任务服务的 TASK_MODEL":
+        "Claude uses the account signed in on this Mac. Its model is the TASK_MODEL setting of the task service.",
+    "只有「自定义」能改地址": "Only the Custom provider's address can be changed.",
+    "只有「自定义」能改名字": "Only the Custom provider's name can be changed.",
+    "只有「自定义」能改看不看图": "Only the Custom provider's image setting can be changed.",
+    # providers.probe
+    "这台 Mac 上找不到 claude 命令行": "Claude Code isn't installed on this Mac.",
+    "Claude 还没登录：点「连接」": "Claude isn't signed in. Click Connect.",
+    "通：本机登录": "Working: signed in on this Mac",
+    "Claude 走本机登录，不用测": "Claude uses the account signed in on this Mac. There is nothing to test.",
+    # local_cli
+    "登录要用的本机端口被占着（可能另一个登录还开着）：关掉它再点一次「连接」":
+        "The port that sign-in needs is in use, perhaps by another sign-in that is still open. Close it, then click Connect again.",
+    "登录被取消了": "Sign-in was canceled.",
+    "登录超时了，再点一次「连接」": "Sign-in timed out. Click Connect again.",
+    "连不上登录服务器，检查一下网络": "Can't reach the sign-in server. Check the network connection.",
+    "登录没成功": "Sign-in didn't succeed.",
+    "浏览器里登录中…": "Signing in in the browser…",
+    "已取消": "Canceled",
+    "已连接": "Connected",
+    "登录窗口结束了，但还是没登上：再点一次「连接」": "The sign-in window closed, but you aren't signed in. Click Connect again.",
+    # policy.resolve_workdir
+    "未配置任何允许的文件夹（ALLOWED_DIRS 和 Mac 上的「允许的文件夹」都是空的），出于安全考虑拒绝执行任何任务":
+        "No folders are allowed on this Mac yet, so no task can run. Add one under Allowed Folders in the Mac console.",
+    # agent_images（写给模型的工具结果，也出现在会话记录里）
+    "这台机器上没有 sips，转不了图片": "This computer can't convert images.",
+    "图片转换超时": "Converting the image took too long.",
+    "图片转换失败（sips 认不出这张图）": "The image couldn't be converted: its format wasn't recognized.",
+    "图片转换失败": "The image couldn't be converted.",
+    "图片压缩之后还是太大": "The image is still too large after compressing.",
+    "图片转换失败（读不出尺寸）": "The image couldn't be converted: its size couldn't be read.",
+    "文件不存在": "The file doesn't exist.",
+    "这个文件不在允许的目录里": "This file is outside the allowed folders.",
+    "这是敏感文件，不发": "This is a sensitive file, so it won't be sent.",
+    "文件读不了": "The file can't be read.",
+    "这不是一个普通文件": "This isn't a regular file.",
+    "文件是空的": "The file is empty.",
+    "不是这一轮产生的文件": "This file wasn't made in this turn.",
+    "这不是图片（PNG / JPEG / GIF / WebP / HEIC）": "This isn't an image (PNG, JPEG, GIF, WebP or HEIC).",
+    "这张图这一轮已经发给用户了，不用再发": "This image was already sent to the user in this turn. Don't send it again.",
+    "没给图片路径（path）": "No image path was given.",
+    "图片尺寸不对": "The image dimensions are wrong.",
+    "编号不合法": "The image id isn't valid.",
+}
+
+# task-server 自己拼的句子里带值的那些。``{x}`` 这类值原样带过去（文件名、模型名、接口名）；
+# 名字叫 ``name`` 的再过一遍 :func:`localize_name`，``reason`` / ``what`` 过一遍下面的原因表。
+_DETAIL_EN: tuple[tuple[_re.Pattern[str], str], ...] = (
+    # images.py / store.py
+    (_re.compile(r"^一次最多带 (?P<n>\d+) 张图$"), "You can attach at most {n} images at a time."),
+    (_re.compile(r"^(?P<what>图片|缩略图)是空的$"), "{what} is empty."),
+    (_re.compile(r"^(?P<what>图片|缩略图)太大了$"), "{what} is too large."),
+    (_re.compile(r"^(?P<what>图片|缩略图)不是合法的 base64$"), "{what} couldn't be read. Try sending it again."),
+    (_re.compile(r"^(?P<what>图片|缩略图)不是 JPEG 格式$"), "{what} isn't a JPEG."),
+    # models.check_choice
+    (_re.compile(r"^(?P<name>.+) 不支持调强度$"), "{name} has no effort setting."),
+    (_re.compile(r"^不认识的强度：(?P<x>.+)$"), "{x} isn't an effort level Ahoy knows."),
+    (_re.compile(r"^(?P<name>.+) 没有「(?P<effort>.+)」这一档$"), "{name} has no {effort} effort level."),
+    # providers
+    (_re.compile(r"^(?P<name>.+) 还没填好，不能设成默认$"), "{name} isn't set up yet, so it can't be the default."),
+    (_re.compile(r"^(?P<name>.+) 还没填好 Key，"), "{name} has no key yet. Enter one under AI Providers in the Mac console."),
+    (_re.compile(r"^通：本机登录（(?P<name>.+)）$"), "Working: signed in on this Mac ({name})"),
+    (_re.compile(r"^通（(?P<ms>\d+) 毫秒，模型 (?P<x>.+)）$"), "Working ({ms} ms, model {x})"),
+    (_re.compile(r"^通（(?P<name>[^，]+)，(?P<ms>\d+) 毫秒，模型 (?P<model>.+)）$"), "Working ({name}, {ms} ms, model {model})"),
+    (_re.compile(r"^不通：(?P<n>\d+) 秒没回应$"), "Not working: no reply within {n} seconds."),
+    (_re.compile(r"^不通：连不上 (?P<x>.+)$"), "Not working: can't reach {x}."),
+    (_re.compile(r"^不通：这个账号用不了模型 (?P<x>[^，]+)，可以改成 (?P<y>.+)$"),
+     "Not working: this account can't use the model {x}. Try {y} instead."),
+    (_re.compile(r"^不通：这个账号用不了模型 (?P<x>.+)$"), "Not working: this account can't use the model {x}."),
+    (_re.compile(r"^不通：它不认模型名 (?P<x>.+)$"), "Not working: it doesn't recognize the model name {x}."),
+    (_re.compile(r"^不通：(?P<reason>.+)$", _re.S), "Not working: {reason}"),
+    # local_cli
+    (_re.compile(r"^这台 Mac 上找不到 (?P<x>\S+) 命令行，先装上再连接$"),
+     "{x} isn't installed on this Mac. Install it, then connect."),
+    (_re.compile(r"^(?P<x>\S+) 的登录命令起不来$"), "The sign-in command of {x} couldn't be started."),
+    (_re.compile(r"^等了 (?P<n>\d+) 分钟还没登完，已经停了：再点一次「连接」$"),
+     "Sign-in wasn't finished after {n} minutes, so it was stopped. Click Connect again."),
+    (_re.compile(r"^已连接：(?P<name>.+)$"), "Connected: {name}"),
+    (_re.compile(r"^登录没成功：(?P<x>.+)$", _re.S), "Sign-in didn't succeed. The sign-in command said: {x}"),
+    (_re.compile(r"^(?P<key>[A-Z_]+|配置) 指的 (?P<x>.+) 是批处理文件，不能直接执行，也找不到它背后的程序："),
+     "{key} points to {x}, a batch file that Ahoy doesn't run, and the program behind it wasn't found. "
+     "Point it to the .exe file, or remove the line so that Ahoy looks for the program itself."),
+    (_re.compile(r"^(?P<key>[A-Za-z_]+) 指的 (?P<x>.+) 不存在："),
+     "{key} points to {x}, which doesn't exist. Correct it in .env, or remove the line so that Ahoy looks for the program itself."),
+    (_re.compile(r"^不执行批处理文件：(?P<x>.+)$"), "Ahoy doesn't run batch files: {x}"),
+    # policy.resolve_workdir（PolicyViolation）
+    (_re.compile(r"^工作目录不存在或无法解析：(?P<x>.+)$"), "The folder {x} doesn't exist or can't be opened."),
+    (_re.compile(r"^工作目录不是一个目录：(?P<x>.+)$"), "{x} isn't a folder."),
+    (_re.compile(r"^(?P<x>.+) 不在允许的工作目录白名单内$"), "{x} isn't in the allowed folders."),
+    (_re.compile(r"^(?P<x>.+) 是 Ahoy 自己的安装文件夹，不能在里面工作$"),
+     "{x} is the folder Ahoy is installed in. The agent can't work there."),
+    (_re.compile(r"^(?P<x>.+) 不在允许的目录白名单内$"), "{x} is outside the allowed folders."),
+    (_re.compile(r"^这是不允许自动执行的操作（(?P<what>.+)）$"), "This kind of action is never run from Ahoy ({what})."),
+    # agent_images
+    (_re.compile(r"^图片太大了（超过 (?P<n>\d+) MB）$"), "The image is too large (over {n} MB)."),
+    (_re.compile(r"^这一轮已经发了 (?P<n>\d+) 张图，不能再发了$"), "{n} images were already sent in this turn. No more can be sent."),
+    (_re.compile(r"^已发给用户（(?P<x>.+)）$"), "Sent to the user ({x})."),
+    (_re.compile(r"^发不了：(?P<reason>.+)$", _re.S), "The image can't be sent. {reason}"),
+    # executor：晚到的答复、对不上的状态（409 的 detail）
+    (_re.compile(r"^任务 (?P<x>\S+) 现在没在做（.+）$"), "That task isn't running any more."),
+    (_re.compile(r"^任务 (?P<x>\S+) 现在没有在等决定$"), "That task isn't waiting for an answer any more."),
+    (_re.compile(r"^权限请求 (?P<x>\S+) 已经不在等了$"), "That request was already answered."),
+    (_re.compile(r"^任务 (?P<x>\S+) 当前不在等待确认（.+）$"), "That task isn't waiting for approval any more."),
+    (_re.compile(r"^不认识的决定：(?P<x>.+)$"), "{x} isn't an answer Ahoy knows."),
+    (_re.compile(r"^没有这个选项：(?P<x>.+)$", _re.S), "That isn't one of the options: {x}"),
+    (_re.compile(r"^(?P<x>\S+) 不在等选择$"), "That task isn't waiting for a choice any more."),
+    (_re.compile(r"^只有 (?P<n>\d+) 个选项$"), "There are only {n} options."),
+    (_re.compile(r"^会话不存在：(?P<x>.+)$"), "That session no longer exists."),
+)
+
+_CJK = _re.compile(r"[㐀-鿿]")
+
+
+def _reason_en(reason: str) -> str:
+    """「不通：…」「发不了：…」冒号后面那半句。"""
+    from . import providers  # 晚导入：providers 要用这个模块
+
+    if reason in _SENTENCES_EN:
+        return _SENTENCES_EN[reason]
+    known = providers.failure_reason_en(reason)
+    if known != reason:
+        return known[:1].upper() + known[1:] + "."
+    return localize_detail(reason, LANG_EN)
+
+
+def localize_detail(message: str, lang: object = DEFAULT_LANG) -> str:
+    """一句已经拼好的中文 → 英文。中文请求、认不出来的原样给。"""
+    if not is_en(lang) or not isinstance(message, str) or not _CJK.search(message):
+        return message
+    text = message.strip()
+    if text in _SENTENCES_EN:
+        return for_this_computer(_SENTENCES_EN[text], lang)
+    for pattern, english in _DETAIL_EN:
+        match = pattern.match(text)
+        if not match:
+            continue
+        fields: dict[str, str] = {}
+        for key, value in match.groupdict().items():
+            if key == "what":
+                value = _WHAT_EN.get(value) or ", ".join(
+                    RED_LINES_EN.get(part, part) for part in value.split("、")
+                )
+            elif key in ("name", "model"):
+                value = localize_name(value, lang)
+            elif key == "effort":
+                value = localize_effort_label(value, lang)
+            elif key == "reason":
+                value = _reason_en(value)
+            fields[key] = value
+        return for_this_computer(english, lang).format(**fields)
+    from . import providers  # 晚导入
+
+    return providers.localize_provider_error(message, lang)

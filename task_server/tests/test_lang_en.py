@@ -66,7 +66,15 @@ class TestCatalog:
             if key == "changed_many":
                 # 中文说总数（「等 5 个文件」），英文说「还有几个」。
                 zh, en = zh - {"count"}, en - {"more"}
-            assert zh == en, key
+            if key == "task_timeout":
+                # 中文说秒，英文说分钟（这句会被念出来）。
+                zh, en = zh - {"seconds"}, en - {"minutes"}
+            # 英文可以少说一个值（任务、会话的编号是给程序看的，不念给人听），不能多出一个。
+            assert en <= zh, key
+            if key not in ("task_not_found", "session_not_found"):
+                assert zh == en, key
+            one = {n for _, n, _, _ in fmt.parse(entry.get("en_one", "")) if n}
+            assert one <= en, key
 
     @pytest.mark.parametrize("raw,lang", [("en", "en"), ("en-US", "en"), (None, "zh"), ("zh", "zh"), ("de", "zh")])
     def test_normalize(self, raw, lang):
@@ -117,7 +125,7 @@ class TestSummarizeEn:
     def test_reply_says_there_is_more(self):
         text = "Step one is done. " * 300
         spoken = reply_to_speech(text, lang="en")
-        assert spoken.endswith("There's more — check the screen.")
+        assert spoken.endswith("There's more. See the screen.")
 
     def test_describe_changes(self):
         assert describe_changes(["/a/b/api.py"], lang="en") == "changed api.py"
@@ -128,7 +136,7 @@ class TestSummarizeEn:
     def test_announcements(self):
         assert build_announcement(
             instruction="x", ok=False, pending_action="run the command rm -rf build", lang="en"
-        ) == "The task needs your OK to continue. Run the command rm -rf build. Shall I go ahead?"
+        ) == "The task needs your approval. The agent wants to run the command rm -rf build. Shall I go ahead?"
         assert build_announcement(instruction="x", ok=False, error="boom", lang="en") == (
             "The task couldn't be finished. boom"
         )
@@ -153,7 +161,7 @@ class TestDescribeRequestEn:
         assert describe_request("WebFetch", {"url": "https://docs.python.org/3/"}, lang="en") == (
             "open the web page docs.python.org"
         )
-        assert describe_request("Write", {"file_path": "/p/a.py"}, lang="en") == "modify the file /p/a.py"
+        assert describe_request("Write", {"file_path": "/p/a.py"}, lang="en") == "change the file /p/a.py"
         assert describe_request("ExitPlanMode", {}, lang="en") == "carry out the plan"
         assert describe_request("Mystery", {}, "does a thing", lang="en") == "use Mystery: does a thing"
 
@@ -191,9 +199,12 @@ class TestProgressEn:
         progress = describe_session_progress(
             [running], now=started + timedelta(minutes=3), lang="en"
         )
-        assert progress.spoken == "Working on: Fix the flaky test. Running for 3 min."
+        assert progress.spoken == "Working on: Fix the flaky test. Running for 3 minutes."
         assert spoken_duration(30, "en") == "less than a minute"
-        assert spoken_duration(3720, "en") == "1 h 2 min"
+        assert spoken_duration(60, "en") == "one minute"
+        assert spoken_duration(3600, "en") == "one hour"
+        assert spoken_duration(3720, "en") == "one hour 2 minutes"
+        assert spoken_duration(7500, "en") == "2 hours 5 minutes"
 
 
 class TestProvidersEn:
@@ -205,30 +216,34 @@ class TestProvidersEn:
 
     def test_known_reason(self):
         assert describe_failure(self._provider(), "401 Unauthorized", "en") == (
-            "DeepSeek failed: the key is wrong or has expired"
+            "DeepSeek reported a problem: the key is wrong or has expired"
         )
         assert describe_failure(self._provider(), "401 Unauthorized") == "DeepSeek 出错了：Key 不对或者已经失效"
 
     def test_bad_model_and_unknown(self):
         assert describe_failure(self._provider(), "model not found", "en") == (
-            "DeepSeek failed: it doesn't recognise the model name m1"
+            "DeepSeek reported a problem: it doesn't recognize the model name m1"
         )
-        assert describe_failure(self._provider(), "", "en") == "DeepSeek failed: no further details"
+        assert describe_failure(self._provider(), "", "en") == (
+            "DeepSeek reported a problem: There are no further details."
+        )
+        # 认不出来的原文照样给，前面有一句人话领着。
+        assert describe_failure(self._provider(), "E_WEIRD 12", "en") == "DeepSeek reported a problem: E_WEIRD 12"
 
     def test_codex(self):
         assert describe_failure(self._provider(KIND_CODEX), "usageLimitExceeded", "en").startswith(
-            "DeepSeek failed: the usage limit is reached"
+            "DeepSeek reported a problem: the Codex usage limit of the ChatGPT plan is reached"
         )
 
     def test_launch_errors(self):
         assert localize_provider_error("DeepSeek 的 Key 没填：在 Mac 控制台「…」›「AI 接口」里填", "en") == (
-            "DeepSeek has no key yet: fill it in under … › AI providers in the Mac console"
+            "DeepSeek has no key yet. Enter one under AI Providers in the Mac console."
         )
         assert localize_provider_error("DeepSeek 的 Key 没填：x", "zh") == "DeepSeek 的 Key 没填：x"
 
     def test_image_details(self):
-        assert localize_detail("一次最多带 4 张图", "en") == "You can attach at most 4 images at a time"
-        assert localize_detail("缩略图太大了", "en") == "The thumbnail is too large"
+        assert localize_detail("一次最多带 4 张图", "en") == "You can attach at most 4 images at a time."
+        assert localize_detail("缩略图太大了", "en") == "The thumbnail is too large."
         assert localize_detail("缩略图太大了", "zh") == "缩略图太大了"
 
 
@@ -283,7 +298,7 @@ class TestExecutorEn:
         task = store.create("Fetch it", workdir, "1000", lang="en")
         runner = asyncio.create_task(executor.run_once())
         paused = await wait_status(store, task.id, TaskStatus.NEEDS_CONFIRM)
-        assert paused.announcement.startswith("The task needs your OK to continue. Run the command curl")
+        assert paused.announcement.startswith("The task needs your approval. The agent wants to run the command curl")
         denied = await executor.deny(task.id)
         assert denied.announcement == t("deny_announcement", "en")
         await runner
@@ -368,7 +383,7 @@ class TestApiEn:
             "Nothing is in progress right now."
         )
         assert client.get("/sessions/nope/progress", headers=EN).json()["detail"] == (
-            "There's no session with id nope"
+            "That session no longer exists."
         )
         assert client.get("/sessions/nope/progress").json()["detail"] == "没有编号为 nope 的会话"
 

@@ -12,7 +12,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 
 from ahoy_launcher import control, sessions
-from conftest import FAKES, wait_until
+from conftest import FAKES, free_port, wait_until
 
 sys.path.insert(0, str(FAKES))
 from fake_tasks import FakeTasks  # noqa: E402
@@ -381,6 +381,7 @@ def test_the_token_is_not_sent_to_a_redirect_and_no_proxy_is_used(tmp_path, monk
     class Elsewhere(BaseHTTPRequestHandler):
         def do_POST(self):  # noqa: N802
             got.append({"path": self.path, "token": self.headers.get("X-Console-Token")})
+            self.rfile.read(int(self.headers.get("Content-Length") or 0))
             self.send_response(200)
             self.send_header("Content-Length", "2")
             self.end_headers()
@@ -393,6 +394,9 @@ def test_the_token_is_not_sent_to_a_redirect_and_no_proxy_is_used(tmp_path, monk
 
     class Redirecting(BaseHTTPRequestHandler):
         def do_POST(self):  # noqa: N802
+            # Read the body first: answering while it is still unread makes Windows reset
+            # the connection now and then, and the client then sees "unreachable", not 307.
+            self.rfile.read(int(self.headers.get("Content-Length") or 0))
             self.send_response(307)
             self.send_header("Location", f"http://127.0.0.1:{other.server_address[1]}/stolen")
             self.send_header("Content-Length", "0")
@@ -471,6 +475,96 @@ def test_the_controller_answers_only_while_running_and_forgets_on_stop(paths, fa
         assert found.session_detail("s1", 0)["ok"] is True
         assert found.session_decide("s1", "reqA", "allow") == {"result": "allowed"}
         assert fake.decisions() == [{"request": "reqA", "decision": "allow", "door": "console", "status": 200}]
+        assert fake.token_file.read_text(encoding="utf-8").strip() not in found.ctx.console.text
+    finally:
+        found.shutdown()
+
+
+def test_the_task_service_is_asked_in_the_language_of_the_window(tasks):
+    """English window: every request carries ``X-Speech-Lang: en`` (names of AI providers, error texts)."""
+    def seen():
+        return [json.loads(line) for line in tasks.seen.read_text(encoding="utf-8").splitlines()]
+
+    sessions.Sessions(lambda: sessions.TaskApi(tasks.port, tasks.token_file, lang="en")).list()
+    assert seen() and all(entry["lang"] == "en" for entry in seen())
+    tasks.seen.unlink()
+    sessions.Sessions(lambda: sessions.TaskApi(tasks.port, tasks.token_file, lang="zh")).list()
+    assert seen() and all(entry["lang"] == "" for entry in seen())
+
+
+# ── Stop ──────────────────────────────────────────────
+
+
+def _stops(tasks):
+    return [entry for entry in tasks.decisions() if entry.get("stop")]
+
+
+def test_stop_a_session_that_waits_and_then_there_is_nothing_left_to_stop(window, tasks):
+    window.list()
+    assert window.stop("s1") == {"result": "stopped"}
+    assert _stops(tasks) == [{"session": "s1", "stop": True, "door": "console", "status": 200, "stopped": 1}]
+    scenario = tasks.load()
+    assert scenario["sessions"][0]["status"] == "idle" and scenario["requests"] == []
+    assert window.list()["waiting"] == 0                                  # the list is asked again, not remembered
+    # A second click, or a session that finished or was stopped on the phone meanwhile: a plain "stale".
+    assert window.stop("s1") == {"result": "stale"}
+    assert [entry["stopped"] for entry in _stops(tasks)] == [1, 0]
+    assert tasks.token not in json.dumps(window.said) and "Session stopped on this computer." in window.said
+
+
+def test_stop_forgets_the_request_that_was_on_screen(window, tasks):
+    window.detail("s1", 0)
+    assert window.stop("s1") == {"result": "stopped"}
+    assert window.decide("s1", "reqA", "allow") == {"result": "refused"}
+    assert [entry for entry in tasks.decisions() if not entry.get("stop")] == []
+
+
+def test_stop_only_for_a_session_the_task_service_listed_here(window, tasks):
+    assert window.stop("s1") == {"result": "refused"}                     # nothing was listed yet
+    window.list()
+    for bad in ("s2", "", "s1/../s2", "s 1", None, 7, "x" * 65):
+        assert window.stop(bad) == {"result": "refused"}, bad
+    assert _stops(tasks) == []
+    scenario = tasks.load()
+    scenario["sessions"] = []                                             # it was archived on the phone meanwhile
+    tasks.save(scenario)
+    assert window.stop("s1") == {"result": "stale"}
+    assert tasks.load()["requests"] != []                                 # the stand-in changed nothing
+
+
+def test_stop_needs_the_console_token(window, tasks):
+    window.list()
+    tasks.token_file.write_text("another-installs-token-" + "0" * 30, encoding="utf-8")
+    tasks.ensure_token = lambda: tasks.token
+    assert window.stop("s1") == {"result": "failed"}
+    assert [entry["status"] for entry in _stops(tasks)] == [403]
+    assert tasks.load()["sessions"][0]["status"] == "waiting"
+    tasks.token_file.unlink()                                             # no token at all: nothing is even sent
+    assert window.stop("s1") == {"result": "failed"}
+    assert len(_stops(tasks)) == 1
+
+
+def test_stop_when_the_task_service_does_not_answer(tmp_path, tasks):
+    found = sessions.Sessions(lambda: sessions.TaskApi(tasks.port, tasks.token_file))
+    found.list()
+    found._api = lambda: sessions.TaskApi(free_port(), tasks.token_file, timeout=1.0)
+    assert found.stop("s1") == {"result": "failed"}
+
+
+def test_the_controller_stops_a_session_only_while_running(paths, fake_services, make_ctx):
+    found = control.Controller(make_ctx())
+    found.start_worker()
+    try:
+        assert found.session_stop("s1") == {"result": "failed"}
+        fake = FakeTasks(paths.root)
+        fake.save({"sessions": [_session(status="running")], "tasks": [], "events": {"s1": []}, "requests": []})
+        found.request("start")
+        assert wait_until(lambda: found.phase == "running", 40)
+        assert found.session_stop("s1") == {"result": "refused"}           # not listed in this window yet
+        assert found.session_list()["sessions"][0]["state"] == "running"
+        assert found.session_stop("s1") == {"result": "stopped"}
+        assert found.session_list()["sessions"][0]["state"] == "idle"
+        assert found.session_stop("s1") == {"result": "stale"}
         assert fake.token_file.read_text(encoding="utf-8").strip() not in found.ctx.console.text
     finally:
         found.shutdown()

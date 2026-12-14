@@ -70,6 +70,8 @@ from .runner import (
     ToolRequest,
     _PermissionBridge,
     _truncate,
+    red_line_text,
+    timeout_text,
     describe_request,
 )
 
@@ -209,7 +211,7 @@ def safe_by_rules(command: str, allowed_tools: tuple[str, ...], *, windows: bool
     return False
 
 
-def error_text(error: Any) -> str:
+def error_text(error: Any, lang: str = LANG_ZH) -> str:
     """turn.error / error 通知里的那个对象 → 一句话（英文原文 + codexErrorInfo）。
 
     ``message`` 常常是一整段 JSON（``{"type":"error","error":{"message":…,"code":…}}``），
@@ -236,7 +238,9 @@ def error_text(error: Any) -> str:
     details = error.get("additionalDetails")
     if isinstance(details, str) and details.strip() and details.strip() not in message:
         message = f"{message} {details.strip()}"
-    return f"{message}（{'，'.join(tags)}）" if tags else message
+    if not tags:
+        return message
+    return f"{message} ({', '.join(tags)})" if is_en(lang) else f"{message}（{'，'.join(tags)}）"
 
 
 def _content_text(content: Any) -> str:
@@ -617,7 +621,7 @@ class _CodexTurnRunner:
             if message is None:
                 outcome.status = "failed"
                 tail = self.client.stderr_tail.strip().splitlines()[-1:] or [""]
-                outcome.error = f"codex app-server 意外退出了 {tail[0][:200]}".strip()
+                outcome.error = t("codex_exited", self.bridge.lang, tail=tail[0][:200]).strip()
                 return outcome
             method = message.get("method") or ""
             if "id" in message:
@@ -630,9 +634,9 @@ class _CodexTurnRunner:
                     continue
                 outcome.status = str(done.get("status") or "completed")
                 if done.get("error"):
-                    outcome.error = error_text(done.get("error"))
+                    outcome.error = error_text(done.get("error"), self.bridge.lang)
                 elif outcome.status == "failed":
-                    outcome.error = self.last_error or "Codex 这一回合失败了"
+                    outcome.error = self.last_error or t("codex_turn_failed", self.bridge.lang)
                 return outcome
             await self._on_notification(method, params_in, outcome)
 
@@ -660,7 +664,7 @@ class _CodexTurnRunner:
             if isinstance(usage, dict):
                 self.usage = usage
         elif method == "error":
-            text = error_text(params.get("error"))
+            text = error_text(params.get("error"), self.bridge.lang)
             if not params.get("willRetry"):
                 self.last_error = text
             log.info("Codex 报错", will_retry=bool(params.get("willRetry")), error=text[:200])
@@ -757,7 +761,7 @@ class _CodexTurnRunner:
             else:
                 raw = _content_text(item.get("contentItems"))
                 is_error = item.get("success") is False
-            text, truncated = _truncate(str(raw))
+            text, truncated = _truncate(str(raw), self.bridge.lang)
             self.emit("tool_result", {"tool_use_id": item_id, "is_error": is_error, "content": text, "truncated": truncated})
         elif kind == "collabAgentToolCall" and entry is not None:
             self.emit("tool_result", {
@@ -774,11 +778,11 @@ class _CodexTurnRunner:
         exit_code = item.get("exitCode")
         ran = status in ("completed", "failed") and exit_code is not None
         if status == "declined":
-            raw = (entry.denied if entry and entry.denied else "") or "用户拒绝了这个操作"
+            raw = (entry.denied if entry and entry.denied else "") or t("user_denied", self.bridge.lang)
         elif status == "completed":
             raw = output
         else:
-            raw = f"Exit code {exit_code}\n{output}" if exit_code is not None else (output or "命令没有跑完")
+            raw = f"Exit code {exit_code}\n{output}" if exit_code is not None else (output or t("command_unfinished", self.bridge.lang))
         ok = status == "completed"
         # 命令跑过（成功或退出码非 0）就比一次目录：改了一半也是改了。没跑的不比。
         try:
@@ -788,7 +792,7 @@ class _CodexTurnRunner:
                 self.tracker.bash_discard(item_id)
         except Exception:
             log.warning("算 Bash 改动失败", exc_info=True)
-        text, truncated = _truncate(raw)
+        text, truncated = _truncate(raw, self.bridge.lang)
         self.emit("tool_result", {"tool_use_id": item_id, "is_error": not ok, "content": text, "truncated": truncated})
         try:
             diffs = self.tracker.settle_bash(item_id, ok=True, content="") if ran else []
@@ -812,11 +816,11 @@ class _CodexTurnRunner:
             if diff is not None:
                 self.emit_diff(diff)
             if ok:
-                content = "文件已更新"
+                content = t("file_updated", self.bridge.lang)
             elif status == "declined":
-                content = entry.denied or "用户拒绝了这个改动"
+                content = entry.denied or t("user_denied_change", self.bridge.lang)
             else:
-                content = "补丁没打上"
+                content = t("patch_failed", self.bridge.lang)
             self.emit("tool_result", {
                 "tool_use_id": use_id, "is_error": not ok, "content": content, "truncated": False,
             })
@@ -879,9 +883,9 @@ class _CodexTurnRunner:
             # 外壳本身的开关也要看（``powershell -EncodedCommand …`` 的红线在外壳那一层）。
             hits += [h for h in find_red_lines(raw_command, windows=True) if h not in hits]
         if hits:
-            return self._deny(item_id, f"这是不允许自动执行的操作（{'、'.join(hits)}）")
+            return self._deny(item_id, red_line_text(hits, self.bridge.lang))
         if cwd and not path_allowed(cwd, whitelist):
-            return self._deny(item_id, f"{cwd} 不在允许的目录白名单内")
+            return self._deny(item_id, t("outside_allowed", self.bridge.lang, path=cwd))
 
         kind = params.get("kind") or "command"
         network = params.get("networkApprovalContext") if isinstance(params.get("networkApprovalContext"), dict) else None
@@ -929,7 +933,7 @@ class _CodexTurnRunner:
         decision = await self.bridge._ask(request)
         if not decision.allow:
             if entry is not None:
-                entry.denied = decision.message or "用户拒绝了这个操作"
+                entry.denied = decision.message or t("user_denied", self.bridge.lang)
             # interrupt=True（用户拒绝 / 打断 / 等人超时）= 这一回合到此为止。
             return "cancel" if decision.interrupt else "decline"
         await self._before_command(item_id, command)
@@ -951,32 +955,36 @@ class _CodexTurnRunner:
         entry = self.items.get(item_id)
         if entry is None:
             # 没见过 item/started（不该发生）：不知道它要改什么，不放。
-            return self._deny(item_id, "不知道这个补丁要改哪些文件")
+            return self._deny(item_id, t("patch_unknown", self.bridge.lang))
         if self.read_only:
-            entry.denied = "现在是计划模式，只出计划、不改文件"
+            entry.denied = t("plan_mode_readonly", self.bridge.lang)
             return "decline"
         whitelist = self.policy.dir_whitelist
         grant = params.get("grantRoot")
         if isinstance(grant, str) and grant and not path_allowed(grant, whitelist):
-            return self._deny(item_id, f"{grant} 不在允许的目录白名单内")
+            return self._deny(item_id, t("outside_allowed", self.bridge.lang, path=grant))
         for _use_id, _name, path in entry.changes:
             if not path_allowed(path, whitelist):
-                return self._deny(item_id, f"{path} 不在允许的目录白名单内")
+                return self._deny(item_id, t("outside_allowed", self.bridge.lang, path=path))
         deletes = [path for use_id, _name, path in entry.changes if use_id in entry.deletes]
         if not deletes:
             return "accept"
-        names = "、".join(Path(p).name for p in deletes[:3])
-        more = f"等 {len(deletes)} 个文件" if len(deletes) > 3 else ""
+        lang = self.bridge.lang
+        names = (", " if is_en(lang) else "、").join(Path(p).name for p in deletes[:3])
+        if len(deletes) > 3:
+            description = t("req_delete_many", lang, names=names, count=len(deletes))
+        else:
+            description = t("req_delete" if len(deletes) == 1 else "req_delete_few", lang, names=names)
         request = ToolRequest(
             kind=KIND_CONFIRM,
             tool_name="Bash",
             tool_use_id=entry.changes[0][0],
-            description=f"删除文件 {names}{more}",
+            description=description,
             input={"command": "rm " + " ".join(shlex.quote(p) for p in deletes)},
         )
         decision = await self.bridge._ask(request)
         if not decision.allow:
-            entry.denied = decision.message or "用户拒绝了这个改动"
+            entry.denied = decision.message or t("user_denied_change", lang)
             return "cancel" if decision.interrupt else "decline"
         return "acceptForSession" if decision.remember else "accept"
 
@@ -1026,7 +1034,10 @@ class _CodexTurnRunner:
             kind=KIND_CONFIRM,
             tool_name="Network",
             tool_use_id=str(params.get("itemId") or "") or None,
-            description=f"让 Codex 联网{('：' + reason) if reason else ''}",
+            description=(
+                t("req_codex_network", self.bridge.lang, reason=reason) if reason
+                else t("req_codex_network_bare", self.bridge.lang)
+            ),
             input={"reason": reason},
         )
         decision = await self.bridge._ask(request)
@@ -1048,7 +1059,10 @@ class _CodexTurnRunner:
             kind=KIND_CONFIRM,
             tool_name=f"mcp__{server}",
             tool_use_id=None,
-            description=f"使用 {server}：{message}" if message else f"使用 {server}",
+            description=(
+                t("req_tool_fallback", self.bridge.lang, tool=server, fallback=message) if message
+                else t("req_tool", self.bridge.lang, tool=server)
+            ),
             input={"message": message},
         )
         decision = await self.bridge._ask(request)
@@ -1097,7 +1111,7 @@ async def run_task(
     """
     rules = sensitive or SensitiveRules()
     bridge = _PermissionBridge(decide, on_event, rules, lang)
-    tracker = DiffTracker(policy.workdir, rules)
+    tracker = DiffTracker(policy.workdir, rules, lang=lang)
     state = RunResult(ok=False)
     started = time.monotonic()
 
@@ -1113,6 +1127,7 @@ async def run_task(
             allowed_roots=tuple(roots),
             workdir=policy.workdir,
             is_sensitive=rules.matches,
+            lang=lang,
         )
 
     log.info(
@@ -1153,7 +1168,7 @@ async def run_task(
     except CodexNotFound:
         raise
     except OSError as exc:
-        return fail(f"codex app-server 起不来：{exc}")
+        return fail(t("codex_start_failed", lang, error=exc))
     runner = _CodexTurnRunner(
         client, policy, bridge=bridge, tracker=tracker, rules=rules, on_event=on_event,
         save_diff=save_diff, sender=sender, state=state, plan_mode=plan_mode,
@@ -1198,7 +1213,7 @@ async def run_task(
             thread = (started_thread or {}).get("thread")
         runner.thread_id = str((thread or {}).get("id") or "") or None
         if not runner.thread_id:
-            return fail("Codex 没给出对话 id")
+            return fail(t("codex_no_thread", lang))
         state.session_id = runner.thread_id
 
         prompt = instruction
@@ -1243,7 +1258,10 @@ async def run_task(
             if on_event is not None:
                 on_event("tool_result", {
                     "tool_use_id": plan_id, "is_error": not decision.allow,
-                    "content": "用户批准了计划" if decision.allow else (decision.message or "用户没批准这份计划"),
+                    "content": (
+                        t("plan_approved_result", lang) if decision.allow
+                        else (decision.message or t("plan_denied_result", lang))
+                    ),
                     "truncated": False,
                 })
             if decision.allow and not (cancel is not None and cancel.is_set()):
@@ -1269,7 +1287,7 @@ async def run_task(
         message = str(exc) or exc.__class__.__name__
         if isinstance(exc, CodexClosed):
             tail = client.stderr_tail.strip().splitlines()[-1:] or [""]
-            message = f"codex app-server 意外退出了 {tail[0][:200]}".strip()
+            message = t("codex_exited", lang, tail=tail[0][:200]).strip()
         return fail(message)
 
     await runner.drain_handlers()
@@ -1283,7 +1301,7 @@ async def run_task(
         state.interrupted = True
     state.ok = outcome.status == "completed" and not state.timed_out
     if outcome.status == "failed":
-        state.error = outcome.error or runner.last_error or "Codex 这一回合失败了"
+        state.error = outcome.error or runner.last_error or t("codex_turn_failed", lang)
     if on_event is not None:
         payload: dict[str, Any] = {
             "is_error": outcome.status == "failed",
@@ -1304,7 +1322,7 @@ async def run_task(
 
     if state.timed_out:
         state.ok = False
-        state.error = f"任务执行超过 {int(timeout)} 秒，已中止"
+        state.error = timeout_text(timeout, lang)
         return state
     log.info("Codex 执行结束", ok=state.ok, status=outcome.status, changed=len(state.changed_files))
     return state

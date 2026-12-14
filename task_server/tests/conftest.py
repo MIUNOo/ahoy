@@ -21,12 +21,25 @@ from typing import Any
 
 import pytest
 
-from task_server import executor as executor_module
+from task_server import i18n as i18n_module
+
+# 先于别的模块：有些模块在导入时就把目录里的句子取成常量（progress.PROGRESS_IDLE、
+# providers.CODEX_MISSING 旁边那几句……）。测试按 macOS 的说法断言，在 Windows 上跑也一样。
+i18n_module.WINDOWS = False
+
+from task_server import executor as executor_module  # noqa: E402
 from task_server.executor import TaskExecutor
 from task_server.policy import ExecutionPolicy
 from task_server.runner import Decision, RunResult, ToolRequest
 from task_server.runtime_state import AutoMode, PlanMode
 from task_server.store import TaskStatus, TaskStore
+
+
+@pytest.fixture(autouse=True)
+def _macos_wording(monkeypatch):
+    """目录里的句子按 macOS 的说法断言（「Mac」「Mac 控制台」）；在 Windows 上跑测试也一样。
+    Windows 上换成「电脑」「Ahoy 窗口」的那一层由 test_i18n_catalogue.TestWindowsWording 单独开着测。"""
+    monkeypatch.setattr(i18n_module, "WINDOWS", False)
 
 
 @pytest.fixture

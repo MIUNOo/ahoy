@@ -165,3 +165,41 @@ def test_the_real_task_server_refuses_the_console_door_without_the_token(real):
     assert not future.done()
     real.token_file.write_text(TOKEN, encoding="utf-8")
     assert real.window.decide(session_id, "reqreal00006", "allow") == {"result": "allowed"}
+
+
+# ── Stop, against the real service ────────────────────
+
+
+def test_stop_reaches_the_real_task_server_and_the_phone_sees_it(real):
+    """A session that waits for approval: Stop ends the waiting request (denied, with interrupt, the
+    way "hold to interrupt" does on the phone) and every device gets the event."""
+    session_id, future = real.waiting("reqreal00010")
+    real.window.list()
+    assert real.window.stop(session_id) == {"result": "stopped"}
+    assert future.result().allow is False and future.result().interrupt is True
+    assert any(kind == "task" and data.get("decision") == "cancel" for kind, data in real.events)
+    assert real.executor.pending_requests == []
+    assert TOKEN not in json.dumps(real.said)
+
+
+def test_stop_of_a_queued_task_and_of_a_session_with_nothing_to_stop(real):
+    session = real.store.create_session(str(real.workspace), "Queued work")
+    task = real.store.create("Run the tests", str(real.workspace), "1000", session_id=session.id)
+    quiet = real.store.create_session(str(real.workspace), "Nothing going on")
+    real.window.list()
+    assert real.window.stop(session.id) == {"result": "stopped"}
+    assert real.store.get(task.id).status is TaskStatus.CANCELLED
+    assert any(kind == "session" and data["id"] == session.id for kind, data in real.events)
+    assert real.window.stop(session.id) == {"result": "stale"}            # already stopped
+    assert real.window.stop(quiet.id) == {"result": "stale"}              # never ran
+
+
+def test_the_real_task_server_refuses_a_stop_without_the_token(real):
+    session = real.store.create_session(str(real.workspace), "Queued work")
+    task = real.store.create("Run the tests", str(real.workspace), "1000", session_id=session.id)
+    real.window.list()
+    real.token_file.write_text("another-installs-token-" + "0" * 30, encoding="utf-8")
+    assert real.window.stop(session.id) == {"result": "failed"}
+    assert real.store.get(task.id).status is TaskStatus.QUEUED
+    real.token_file.write_text(TOKEN, encoding="utf-8")
+    assert real.window.stop(session.id) == {"result": "stopped"}

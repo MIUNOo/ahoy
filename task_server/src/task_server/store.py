@@ -40,6 +40,7 @@ from pathlib import Path
 
 import structlog
 
+from .i18n import t
 from .images import MAX_PENDING_IMAGES, ImageRejected, StoredImage
 from .logredact import said
 
@@ -1343,8 +1344,8 @@ class TaskStore:
                 self.transition(
                     task.id,
                     TaskStatus.FAILED,
-                    error="服务重启，任务被中断",
-                    announcement="有个任务因为服务重启中断了，可能只做了一半，需要的话再派一次。",
+                    error=t("restart_error", task.lang),
+                    announcement=t("restart_announcement", task.lang),
                 )
             )
         if recovered:

@@ -99,7 +99,7 @@ def fake_services(monkeypatch, paths):
     monkeypatch.setenv("PYTHONPATH", str(FAKES))
     monkeypatch.setattr(procs, "interpreter_args", lambda: [sys.executable])
     monkeypatch.setattr(procs, "SERVICE_SPECS", (
-        procs.ServiceSpec("task-server", "task server", "ahoy_fake_service task"),
+        procs.ServiceSpec("task-server", "task service", "ahoy_fake_service task"),
         procs.ServiceSpec("ws-gateway", "gateway", "ahoy_fake_service gateway"),
     ))
     real_start = procs.start_service

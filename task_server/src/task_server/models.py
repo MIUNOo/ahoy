@@ -307,6 +307,23 @@ def usable_with_cli(options, cli_version: str) -> list[ModelOption]:
     return [o for o in options if not o.min_cli or _version_tuple(o.min_cli) <= have]
 
 
+def codex_default_for(cli_version: str, preferred: str) -> str:
+    """Codex 没存过模型时用哪个（2026-12-13）：``preferred``（出厂默认）装着的 CLI 跑得了就用它；
+
+    跑不了（CLI 太老）就退到内置表里它跑得了的最新那个——先在同一档里找（``-sol`` 找 ``-sol``，
+    表是从新到旧排的），同档一个都没有再拿表里第一个能用的。版本不知道、或者 ``preferred`` 不在表里：
+    照旧用 ``preferred``（宁可跑起来报「不认这个模型」，也不替人换一个）。
+    """
+    table = BUILTIN[CODEX]
+    wanted = next((o for o in table if o.id == preferred), None)
+    usable = usable_with_cli(table, cli_version)
+    if wanted is None or wanted in usable or not usable:
+        return preferred
+    family = preferred.rsplit("-", 1)[-1]
+    same = [o for o in usable if o.id.rsplit("-", 1)[-1] == family]
+    return (same or usable)[0].id
+
+
 def codex_too_old_for(cli_version: str) -> ModelOption | None:
     """装着的 codex 跑不了的最新那个内置模型（要给人看「升级到多少」）。够新 / 版本不知道 = None。"""
     have = _version_tuple(cli_version)
@@ -534,6 +551,11 @@ class ModelCatalog:
     _refreshing: dict[str, asyncio.Task] = field(default_factory=dict)
     _warned: set[str] = field(default_factory=set)
 
+    def __post_init__(self) -> None:
+        # 「装着的 codex 是哪一版」只有一个答案：列表和默认模型都问接口表（测试给的假版本也交给它）。
+        if self.codex_version is not None:
+            self.registry.codex_version = self.codex_version
+
     def forget(self, provider_id: str | None = None) -> None:
         if provider_id is None:
             self._cache.clear()
@@ -549,7 +571,7 @@ class ModelCatalog:
     async def list_models(self, provider_id: str | None, *, fresh: bool = False) -> dict[str, Any]:
         """``GET /providers/{id}/models`` 的回答::
 
-            {"provider": "codex", "default_model": "gpt-6.1-sol", "source": "online" | "builtin",
+            {"provider": "codex", "default_model": "gpt-6.2-sol", "source": "online" | "builtin",
              "effort": true, "models": [{id, name, efforts: [{id, label}], default_effort, vision?}]}
 
         ``default_model`` 永远在 ``models`` 里（配的那个不在线上列表里也补进去，放第一个）。
@@ -631,15 +653,7 @@ class ModelCatalog:
     def _codex_cli_version(self) -> str:
         if self.codex_version is not None:
             return self.codex_version()
-        if getattr(self.registry, "local", None) is None:
-            return ""  # 没接本机命令行（测试、老接线）：不去找、不起进程，当不知道
-        try:
-            from .local_cli import LOCATOR
-
-            found = LOCATOR.find("codex", self.registry.codex_bin)
-        except Exception:
-            return ""
-        return found.version if found else ""
+        return self.registry._codex_cli_version()
 
     def _codex_builtin(self) -> list[ModelOption]:
         """内置表里装着的 codex 用得了的那些（太新的模型它跑不了，给出来只会报错）。"""

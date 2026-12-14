@@ -229,7 +229,7 @@ class TestRouterEn:
 
     async def test_backend_failure_is_spoken_in_english(self):
         reply = await _router(FakeClient(fail=True))("Fix the tests")
-        assert reply == "Sorry, I can't reach the task server. Try again later."
+        assert reply == "Sorry, I can't reach the task service on your Mac. Try again in a moment."
 
     async def test_app_path_voice_never_decides_or_switches(self):
         """App 路径的老规矩英文照旧：说出口的「yes」不批准，「turn on auto approve」不碰开关。"""
@@ -328,7 +328,7 @@ class TestAnnouncementsEn:
 
     def test_decision_confirmations(self):
         assert decision_confirmation("allow", "en") == "OK, approved. Carrying on."
-        assert decision_confirmation("deny", "en") == "OK, dropped. Waiting for your next instruction."
+        assert decision_confirmation("deny", "en") == "OK, I won't do that. Waiting for your next instruction."
         assert decision_confirmation(None, "en") == "OK, that request has been handled."
         assert decision_confirmation("cancel", "en") is None
 

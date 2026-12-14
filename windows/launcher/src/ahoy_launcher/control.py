@@ -41,11 +41,19 @@ PHASES = ("starting", "running", "restarting", "stopping", "stopped", "failed")
 PENDING_SECONDS = 180.0
 POLL_SECONDS = 0.3
 LOG_LINES = 12
+LOG_LOOKBACK = 120          # lines read from the end of a log before the excerpt is chosen
 FOLDER_REVIEW_SECONDS = 5.0
+FOCUS_SECONDS = 30.0        # how long a clicked notice makes the window open on its session
 
 _ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 _PEER = re.compile(r"(?:^|\s)peer=(\S+)")
 _PLATFORM = re.compile(r"(?:^|\s)platform=(\S+)")
+# The services write their logs for the developer, in Chinese. In the failure card of an English
+# window the routine lines (level info or debug) that are written in Chinese are left out; warnings,
+# errors and Python's own messages stay. The lines a failed start is likely to end with are written
+# in English first by the services themselves (see WINDOWS.md, "Language").
+_ROUTINE_LINE = re.compile(r"\[(?:info|debug)\s*\]")
+_CHINESE = re.compile(r"[\u3400-\u9fff]")
 # The gateway's log lines for a device that authenticated and for a connection that ended
 # (voice_gateway.ws_server._handle). A test checks that the gateway still writes these words.
 LOG_HANDSHAKE = "WS 握手通过"
@@ -57,9 +65,10 @@ PHONE_PLATFORM = "ios"
 
 
 class Prefs:
-    """A small JSON file in the settings folder. No secrets: two yes/no facts."""
+    """A small JSON file in the settings folder. No secrets: three yes/no facts."""
 
-    DEFAULTS = {"paired_once": False, "close_notice_shown": False}
+    # ``notify_approval``: a notice at the tray icon when a session needs approval. On unless switched off.
+    DEFAULTS = {"paired_once": False, "close_notice_shown": False, "notify_approval": True}
 
     def __init__(self, path: Path) -> None:
         self.path = path
@@ -74,7 +83,7 @@ class Prefs:
             pass
 
     def get(self, key: str) -> bool:
-        return bool(self._values.get(key, False))
+        return bool(self._values.get(key, self.DEFAULTS.get(key, False)))
 
     def set(self, key: str, value: bool) -> None:
         if key not in self.DEFAULTS or self._values.get(key) == value:
@@ -88,6 +97,13 @@ class Prefs:
 
 
 # ── is a phone connected? ─────────────────────────────
+
+
+def log_excerpt(lines: list[str], lang: str, limit: int = LOG_LINES) -> list[str]:
+    """The last lines of a service log as the failure card shows them, for a window in ``lang``."""
+    if lang != "zh":
+        lines = [line for line in lines if not (_ROUTINE_LINE.search(line) and _CHINESE.search(line))]
+    return lines[-limit:]
 
 
 def parse_gateway_line(line: str) -> tuple[str, str, str] | None:
@@ -222,8 +238,10 @@ class Controller:
         state_extra: dict | None = None,
         open_folder: Callable[[Path], bool] = _open_folder,
         clock: Callable[[], float] = time.monotonic,
+        lang: str = "en",
     ) -> None:
         self.ctx = ctx
+        self.lang = lang  # the language of the window: for log excerpts and what the task service is asked for
         self.paths: Paths = ctx.paths
         self.prefs = prefs or Prefs(self.paths.ui_prefs)
         self.autostart = autostart or NoAutostart()
@@ -250,6 +268,8 @@ class Controller:
         self._review: tuple[tuple[str, ...], float, list[dict]] | None = None
         self._revision = 0
         self.sessions = sessions.Sessions(self._task_api, log=self.log)
+        self.notify_supported = False      # set by the window launcher when there is a tray icon to notify at
+        self._focus: tuple[str, int, float] | None = None   # session to open in the window, counter, when
 
     # ── small helpers ─────────────────────────────────
 
@@ -379,7 +399,7 @@ class Controller:
         hide = self._secrets()
         found = []
         for path in (self.paths.log_file(service), self.paths.start_log_file(service)):
-            lines = procs.tail(path, LOG_LINES, hide=hide)
+            lines = log_excerpt(procs.tail(path, LOG_LOOKBACK, hide=hide), self.lang)
             if lines:
                 found.append({"file": path.name, "lines": lines})
         return found
@@ -458,7 +478,7 @@ class Controller:
                 for ready, service in zip((task_ready, gateway_ready), list(ctx.services)) if not ready
             ])
             return
-        self.log(f"Ahoy is running: task server on 127.0.0.1:{task_port}, gateway on port {ws_port}.")
+        self.log(f"Ahoy is running: task service on 127.0.0.1:{task_port}, gateway on port {ws_port}.")
         self._set_phase("running")
 
     def _write_state(self, task_port: int | None = None, ws_port: int | None = None) -> None:
@@ -704,7 +724,7 @@ class Controller:
             self.log("!! Cannot make a pairing code: no private LAN address on this computer.")
             return {"ok": False, "error": "address"}
         code = qr.encode(link.url, level="M")
-        self.log(f"Pairing code shown for {link.host}:{link.port} (secret not logged).")
+        self.log(f"Pairing code shown for {link.host}:{link.port} (token not logged).")
         return {
             "ok": True,
             "host": link.host,
@@ -717,7 +737,7 @@ class Controller:
     # ── sessions (see ahoy_launcher.sessions) ─────────
 
     def _task_api(self) -> sessions.TaskApi:
-        return sessions.TaskApi(app._ports(self.ctx)[0], self.paths.data / "console_token")
+        return sessions.TaskApi(app._ports(self.ctx)[0], self.paths.data / "console_token", lang=self.lang)
 
     def session_list(self) -> dict:
         """The sessions of the task server that this launcher started. Nothing while it is not running."""
@@ -735,6 +755,28 @@ class Controller:
         if self._phase != "running":
             return {"result": "stopped"}
         return self.sessions.decide(session_id, request_id, decision)
+
+    def session_stop(self, session_id: str) -> dict:
+        """Stop clicked (and confirmed) in the window, for the session that was on screen."""
+        if self._phase != "running":
+            return {"result": "failed"}
+        return self.sessions.stop(session_id)
+
+    # ── notices at the tray icon (see ahoy_launcher.notify) ──
+
+    def set_notify(self, enabled: bool) -> dict:
+        self.prefs.set("notify_approval", bool(enabled))
+        self.log(f"Notices for sessions that need approval: {'on' if enabled else 'off'}")
+        return {"result": "ok", "enabled": self.prefs.get("notify_approval")}
+
+    def waiting_requests(self) -> list[dict] | None:
+        return self.sessions.waiting_requests() if self._phase == "running" else None
+
+    def focus_session(self, session_id: str) -> None:
+        """A notice was clicked: the window should open on this session (for the next half minute)."""
+        if isinstance(session_id, str) and sessions.ID.match(session_id):
+            with self._lock:
+                self._focus = (session_id, (self._focus[1] if self._focus else 0) + 1, self.clock())
 
     # ── the rest ──────────────────────────────────────
 
@@ -758,6 +800,7 @@ class Controller:
                 self._pending, self._notice, notice = None, {"kind": "expired"}, {"kind": "expired"}
             reports = list(self._agents) if self._agents is not None else None
             checking = self._agents_checking
+            focus = self._focus if self._focus and self.clock() - self._focus[2] < FOCUS_SECONDS else None
         task_port, ws_port, _ = app._ports(self.ctx)
         listed = self._reviewed()
         ready = [report for report in (reports or []) if report.usable and report.path]
@@ -787,6 +830,9 @@ class Controller:
                 "paired": self.prefs.get("paired_once"),
             },
             "autostart": {"supported": bool(self.autostart.supported), "enabled": self.autostart.enabled()},
+            "notify": {"supported": bool(self.notify_supported), "enabled": self.prefs.get("notify_approval")},
+            # A clicked notice: the page opens this session once (it remembers the counter).
+            "focus": {"session": focus[0], "seq": focus[1]} if focus else None,
             "network_public": self._network_public,
             "build": {"version": build.version, "build": build.build, "commit": build.commit},
         }

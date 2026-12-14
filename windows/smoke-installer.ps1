@@ -7,8 +7,16 @@
 # services, the pairing page, a clean stop, the window launcher (no console window, its page server
 # and its safety rules, a second start, Quit, start at sign-in), a reinstall that keeps the
 # settings, and the uninstaller.
-# It uses the real install and settings folders (%LOCALAPPDATA%\Programs\Ahoy, %LOCALAPPDATA%\Ahoy)
-# and refuses to start if either exists: do not run it on a computer where Ahoy is installed.
+#
+# The install folder is one the user could have chosen on the "Select Destination Location" page:
+# a folder with a space and Chinese characters in its name, outside the user profile (/DIR=).
+# Everything above runs from there. Afterwards: folders Setup must refuse (not writable, other
+# files in it, the settings folder), an install to the default folder, and an install over it that
+# asks for another folder and must stay where it is.
+#
+# It uses the real default install and settings folders (%LOCALAPPDATA%\Programs\Ahoy,
+# %LOCALAPPDATA%\Ahoy) and refuses to start if either exists: do not run it on a computer where
+# Ahoy is installed.
 #
 # The connection secret the launcher generates is never printed: it is read from the settings file
 # into an environment variable for scripts/ws-ping.py, masked in the CI log, and blanked in every
@@ -21,14 +29,18 @@ param(
 $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"
 $repo = Split-Path -Parent $PSScriptRoot
-$app = Join-Path $env:LOCALAPPDATA "Programs\Ahoy"
+$defaultApp = Join-Path $env:LOCALAPPDATA "Programs\Ahoy"
 $data = Join-Path $env:LOCALAPPDATA "Ahoy"
-$py = Join-Path $app "python\python.exe"
-$pyw = Join-Path $app "python\pythonw.exe"
 $runKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
 $menu = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\Ahoy"
 $uninstallKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{6B0C2A5E-3F0B-4E61-9C55-2D7A1E0F9A31}_is1"
 $tempBase = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { [System.IO.Path]::GetTempPath() }
+# The chosen install folder: "My Apps 安装\Ahoy" (the two Chinese characters are written as code
+# points so that this file stays plain ASCII).
+$chosenParent = Join-Path $tempBase ("My Apps " + [char]0x5B89 + [char]0x88C5)
+$app = Join-Path $chosenParent "Ahoy"
+$py = Join-Path $app "python\python.exe"
+$pyw = Join-Path $app "python\pythonw.exe"
 $project = Join-Path $tempBase "ahoy-smoke-project"
 # Where the stand-in for the browser writes the addresses the window launcher opens.
 $record = Join-Path $tempBase "ahoy-smoke-window.txt"
@@ -133,8 +145,14 @@ function Wait-Healthy([System.Diagnostics.Process]$process) {
     return $true
 }
 
-if ((Test-Path $app) -or (Test-Path $data)) {
-    Write-Host "Ahoy is already installed or has settings on this computer ($app / $data). This test is for a throwaway machine."
+function Installed-At {
+    # Where the uninstall entry says Ahoy is installed ('' when it is not).
+    $found = (Get-ItemProperty -Path $uninstallKey -Name "Inno Setup: App Path" -ErrorAction SilentlyContinue)."Inno Setup: App Path"
+    if ($found) { return $found.TrimEnd("\") } else { return "" }
+}
+
+if ((Test-Path $app) -or (Test-Path $defaultApp) -or (Test-Path $data) -or (Test-Path $uninstallKey)) {
+    Write-Host "Ahoy is already installed or has settings on this computer ($defaultApp / $data). This test is for a throwaway machine."
     exit 2
 }
 if (-not (Test-Path $Installer)) { Write-Host "No installer at $Installer"; exit 2 }
@@ -143,9 +161,9 @@ $launcherProcess = $null
 
 try {
     # ── 1. install ────────────────────────────────────
-    Section "Install silently for the current user"
+    Section "Install silently for the current user, into a chosen folder (a space and Chinese characters in its name)"
     $setupLog = Join-Path $tempBase "ahoy-setup.log"
-    $code = Run-Setup $Installer @("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CURRENTUSER", "/LOG=`"$setupLog`"")
+    $code = Run-Setup $Installer @("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CURRENTUSER", "/DIR=`"$app`"", "/LOG=`"$setupLog`"")
     if ($code -ne 0) {
         Fail "Setup exited with code $code"
         if (Test-Path $setupLog) { Get-Content $setupLog -Tail 40 | Write-Host }
@@ -153,13 +171,21 @@ try {
     }
     if (-not (Test-Path $py)) { throw "python.exe is not in $app after installing" }
     Ok "installed to $app"
+    if (Test-Path $defaultApp) { Fail "Setup also wrote to the default folder $defaultApp" }
+    if ((Installed-At) -ne $app) { Fail "the uninstall entry says Ahoy is in '$(Installed-At)', not in the chosen folder" }
+    else { Ok "the uninstall entry points at the chosen folder" }
+    if ($app -notmatch "\s" -or $app -notmatch "[^\x00-\x7F]" -or $app.StartsWith($env:USERPROFILE, [System.StringComparison]::OrdinalIgnoreCase)) {
+        Fail "the chosen folder is not what this test means to cover (space, non-ASCII, outside the profile): $app"
+    }
     foreach ($file in @("unins000.exe", "manifest.txt", "LICENSE", "ahoy.ico", "WINDOWS.md")) {
         if (-not (Test-Path (Join-Path $app $file))) { Fail "missing in the install folder: $file" }
     }
     if (-not (Test-Path $uninstallKey)) { Fail "no per-user uninstall entry in the registry" } else { Ok "per-user uninstall entry (HKCU)" }
     if (Test-Path $data) { Fail "Setup created the settings folder; only the launcher should" }
     if (-not (Test-Path $pyw)) { Fail "pythonw.exe is not in the install folder" }
-    $shell = New-Object -ComObject WScript.Shell
+    # Shell.Application reads a shortcut as Unicode. (WScript.Shell reads it through the ANSI code page
+    # and returns "??" for the Chinese characters of the chosen folder.)
+    $shellFolder = (New-Object -ComObject Shell.Application).Namespace($menu)
     # "Ahoy" opens the window without a console; "Ahoy (console)" is the troubleshooting entry.
     $expected = @{
         "Ahoy" = @($pyw, "-I -m ahoy_launcher gui"); "Ahoy (console)" = @($py, "-I -m ahoy_launcher")
@@ -167,9 +193,14 @@ try {
     foreach ($entry in $expected.GetEnumerator()) {
         $link = Join-Path $menu "$($entry.Key).lnk"
         if (-not (Test-Path $link)) { Fail "Start Menu entry missing: $($entry.Key)"; continue }
-        $shortcut = $shell.CreateShortcut($link)
-        if ($shortcut.TargetPath -ne $entry.Value[0] -or $shortcut.Arguments -ne $entry.Value[1]) {
-            Fail "Start Menu entry '$($entry.Key)' runs: $($shortcut.TargetPath) $($shortcut.Arguments)"
+        $item = $shellFolder.ParseName("$($entry.Key).lnk")
+        if (-not $item) { $item = @($shellFolder.Items() | Where-Object { $_.Name -eq $entry.Key -or $_.Name -eq "$($entry.Key).lnk" })[0] }
+        if (-not $item -or -not $item.IsLink) { Fail "Start Menu entry '$($entry.Key)' cannot be read as a shortcut"; continue }
+        $shortcut = $item.GetLink
+        if ($shortcut.Path -ne $entry.Value[0] -or $shortcut.Arguments -ne $entry.Value[1]) {
+            Fail "Start Menu entry '$($entry.Key)' runs: $($shortcut.Path) $($shortcut.Arguments)"
+        } elseif ($shortcut.WorkingDirectory -ne $app) {
+            Fail "Start Menu entry '$($entry.Key)' starts in $($shortcut.WorkingDirectory), not in the install folder"
         }
     }
     $entries = @(Get-ChildItem $menu -Filter *.lnk | ForEach-Object { $_.BaseName } | Sort-Object)
@@ -187,12 +218,16 @@ try {
     Section "Self-check with the installed Python (no system Python involved)"
     Write-Host (Launcher @("selfcheck"))
     if ($LASTEXITCODE -ne 0) { Fail "self-check failed" }
-    $where = (& $py -I -c "import sys, task_server, voice_gateway, ahoy_launcher; print(sys.prefix); print(task_server.__file__)") -join " | "
-    if ($where -notlike "*$app*") { Fail "the bundled Python is not self-contained: $where" } else { Ok "runs from $app" }
+    # Python compares the paths itself: printing a path with Chinese characters to a pipe would need the console's code page.
+    & $py -I -c "import os, sys, task_server, voice_gateway, ahoy_launcher; root = os.path.normcase(sys.argv[1]) + os.sep; sys.exit(0 if all(os.path.normcase(p).startswith(root) for p in (sys.prefix, task_server.__file__, voice_gateway.__file__, ahoy_launcher.__file__)) else 1)" $app
+    if ($LASTEXITCODE -ne 0) { Fail "the bundled Python is not self-contained (something was loaded from outside $app)" } else { Ok "runs from $app" }
+    # The launcher knows where it is installed and hands it to the services (the agent must not work in there).
+    & $py -I -c "import os, sys; from ahoy_launcher import paths; found = paths.install_dir(); sys.exit(0 if found is not None and os.path.normcase(str(found)) == os.path.normcase(sys.argv[1]) else 1)" $app
+    if ($LASTEXITCODE -ne 0) { Fail "the launcher does not recognise its install folder" } else { Ok "the launcher recognises its install folder" }
 
     # ── 3. folders the allowlist refuses ──────────────
-    Section "Refused folders (drive root, user folder, AppData, Windows): nothing starts"
-    foreach ($refused in @("C:\", $env:USERPROFILE, $env:LOCALAPPDATA, $env:SystemRoot, (Join-Path $project "does-not-exist"))) {
+    Section "Refused folders (drive root, user folder, AppData, Windows, Ahoy's own install folder): nothing starts"
+    foreach ($refused in @("C:\", $env:USERPROFILE, $env:LOCALAPPDATA, $env:SystemRoot, (Join-Path $project "does-not-exist"), $app, (Join-Path $app "python"))) {
         $output = Launcher @("run", "--no-ui", "--folder", $refused)
         if ($LASTEXITCODE -ne 2) { Fail "folder '$refused' was not refused (exit code $LASTEXITCODE)`n$output" }
         else { Write-Host (($output -split "`r?`n" | Where-Object { $_ -match "Refused:" -or $_ -match "^\s{2}\S" } | Select-Object -Last 2) -join "`n") }
@@ -282,7 +317,7 @@ try {
     $launcherLog = Get-Content (Join-Path $logs "launcher.log") -Raw -Encoding utf8
     if ($taskLog -notmatch "Application shutdown complete") { Fail "the task server log has no clean-shutdown line" }
     if ($gatewayLog -notmatch "WS 网关已停止") { Fail "the gateway log has no clean-stop line" }
-    if ($launcherLog -notmatch "The task server stopped\." -or $launcherLog -notmatch "The gateway stopped\.") { Fail "the launcher had to end a service by force" }
+    if ($launcherLog -notmatch "The task service stopped\." -or $launcherLog -notmatch "The gateway stopped\.") { Fail "the launcher had to end a service by force" }
     else { Ok "both services shut down by themselves when asked" }
     foreach ($log in Get-ChildItem $logs -File) {
         if ((Get-Content $log.FullName -Raw -Encoding utf8) -match [regex]::Escape($token)) { Fail "the connection secret appears in $($log.Name)" }
@@ -339,7 +374,7 @@ try {
     foreach ($port in @($TaskPort, $GatewayPort)) { if (Listening $port) { Fail "port $port is still listening after Quit" } }
     if (Test-Path (Join-Path $data "run\state.json")) { Fail "the state file is still there after Quit" }
     $launcherLog = Get-Content (Join-Path $logs "launcher.log") -Raw -Encoding utf8
-    if ($launcherLog -notmatch "The task server stopped\." -or $launcherLog -notmatch "The gateway stopped\." -or $launcherLog -match "did not stop in time") {
+    if ($launcherLog -notmatch "The task service stopped\." -or $launcherLog -notmatch "The gateway stopped\." -or $launcherLog -match "did not stop in time") {
         Fail "the window launcher had to end a service by force (the services did not get the request to stop)"
     } else { Ok "both services shut down by themselves when the window launcher asked them" }
     if ($launcherLog -notmatch "Ahoy has quit\.") { Fail "the launcher did not finish in order" }
@@ -350,12 +385,17 @@ try {
     Write-Host "----- launcher.log of the window launcher -----"
     Get-Content (Join-Path $logs "launcher.log") -Encoding utf8 | ForEach-Object { Write-Host (Hide $_) }
     if (-not (Autostart-Value)) { Fail "the start-at-sign-in value was lost when Ahoy quit" }
+    elseif ((Autostart-Value) -ne "`"$pyw`" -I -m ahoy_launcher gui --background") { Fail "start at sign-in does not run pythonw.exe from the chosen folder: $(Autostart-Value)" }
+    else { Ok "start at sign-in runs pythonw.exe from the chosen folder" }
 
     # ── 9. reinstall keeps the settings ───────────────
-    Section "Install again over the old copy: settings are kept"
+    Section "Install again over the old copy (no folder given): same folder, settings are kept"
     $envHash = (Get-FileHash $envFile).Hash
     $code = Run-Setup $Installer @("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CURRENTUSER")
     if ($code -ne 0) { Fail "the second install exited with code $code" }
+    if ((Installed-At) -ne $app -or -not (Test-Path $py)) { Fail "installing again moved Ahoy to '$(Installed-At)'" }
+    elseif (Test-Path $defaultApp) { Fail "installing again made a second copy in the default folder" }
+    else { Ok "installing again went to the folder of the copy that was there, not to the default folder" }
     if ((Get-FileHash $envFile).Hash -ne $envHash) { Fail "installing again changed the settings file" } else { Ok "same settings file (token and folders) after installing again" }
     if (Autostart-Value) { Ok "start at sign-in is still on after installing again" } else { Fail "installing again switched start at sign-in off" }
 
@@ -383,12 +423,74 @@ try {
     if ((Test-Path $envFile) -and (Get-FileHash $envFile).Hash -eq $envHash -and (Test-Path (Join-Path $data "data"))) {
         Ok "the settings folder was kept, as documented ($data)"
     } else { Fail "the settings folder was changed or removed by the uninstaller" }
+    if (Test-Path $chosenParent) {
+        $leftInParent = @(Get-ChildItem $chosenParent -Force)
+        if ($leftInParent) { Fail "the uninstaller left something in the folder above the install folder: $($leftInParent.Name -join ', ')" }
+    }
+
+    # ── 11. folders Setup must refuse ─────────────────
+    Section "Setup refuses: a folder the account cannot write to, a folder with other files, the settings folder"
+    $refusedBase = Join-Path $tempBase "ahoy-smoke-refused"
+    Remove-Item -Recurse -Force $refusedBase -ErrorAction SilentlyContinue
+    $locked = Join-Path $refusedBase "locked"
+    $busy = Join-Path $refusedBase "other files"
+    New-Item -ItemType Directory -Force -Path $locked, $busy | Out-Null
+    Set-Content -Path (Join-Path $busy "keep-me.txt") -Value "not Ahoy's" -Encoding ascii
+    New-Item -ItemType Directory -Force -Path (Join-Path $busy "python") | Out-Null
+    Set-Content -Path (Join-Path $busy "python\mine.txt") -Value "not Ahoy's either" -Encoding ascii
+    # Nobody may add files or folders here, administrators included (a deny entry wins).
+    & icacls $locked /deny "*S-1-1-0:(OI)(CI)(W)" | Out-Null
+    $cases = @(
+        @{ Name = "a folder the account cannot write to"; Dir = (Join-Path $locked "Ahoy") },
+        @{ Name = "a folder with other files in it"; Dir = $busy },
+        @{ Name = "the settings folder"; Dir = $data },
+        @{ Name = "a folder inside the settings folder"; Dir = (Join-Path $data "program") }
+    )
+    foreach ($case in $cases) {
+        $caseLog = Join-Path $tempBase "ahoy-setup-refused.log"
+        Remove-Item $caseLog -ErrorAction SilentlyContinue
+        $code = Run-Setup $Installer @("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CURRENTUSER", "/DIR=`"$($case.Dir)`"", "/LOG=`"$caseLog`"") 3
+        $installed = (Test-Path (Join-Path $case.Dir "python\python.exe")) -or (Test-Path $uninstallKey) -or (Test-Path $menu)
+        if ($code -eq 0 -or $installed) {
+            Fail "Setup did not refuse $($case.Name) (exit code $code)"
+            if (Test-Path $caseLog) { Get-Content $caseLog -Tail 25 | Write-Host }
+        } else { Ok "refused $($case.Name) (exit code $code), nothing installed" }
+    }
+    if (-not (Test-Path (Join-Path $busy "keep-me.txt")) -or -not (Test-Path (Join-Path $busy "python\mine.txt"))) { Fail "Setup deleted files in a folder it refused" }
+    else { Ok "the files in the refused folder are untouched" }
+    if (-not (Test-Path $envFile) -or (Get-FileHash $envFile).Hash -ne $envHash) { Fail "a refused install changed the settings" }
+    & icacls $locked /remove:d "*S-1-1-0" | Out-Null
+    Remove-Item -Recurse -Force $refusedBase -ErrorAction SilentlyContinue
+
+    # ── 12. the default folder, and an install over it that asks for another one ──
+    Section "Default folder; then installing again with another folder given stays where Ahoy is"
+    $code = Run-Setup $Installer @("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CURRENTUSER")
+    if ($code -ne 0) { Fail "the install to the default folder exited with code $code" }
+    $defaultPy = Join-Path $defaultApp "python\python.exe"
+    if (-not (Test-Path $defaultPy) -or (Installed-At) -ne $defaultApp) { Fail "without a folder given, Ahoy was not installed to $defaultApp (uninstall entry: '$(Installed-At)')" }
+    else { Ok "without a folder given, Ahoy is installed to the default folder" }
+    if (Test-Path $defaultPy) {
+        & $defaultPy -I -m ahoy_launcher selfcheck | Select-Object -Last 1 | Write-Host
+        if ($LASTEXITCODE -ne 0) { Fail "self-check failed in the default folder" }
+    }
+    $elsewhere = Join-Path $tempBase "ahoy-smoke-elsewhere\Ahoy"
+    $code = Run-Setup $Installer @("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CURRENTUSER", "/DIR=`"$elsewhere`"")
+    if ($code -ne 0) { Fail "installing again with another folder given exited with code $code" }
+    if ((Test-Path $elsewhere) -or (Installed-At) -ne $defaultApp -or -not (Test-Path $defaultPy)) { Fail "installing again with another folder given made a second copy or moved Ahoy (uninstall entry: '$(Installed-At)')" }
+    else { Ok "installing again ignored the other folder: one copy, still in $defaultApp" }
+    if ((Get-FileHash $envFile).Hash -ne $envHash) { Fail "the settings changed" }
+    $code = Run-Setup (Join-Path $defaultApp "unins000.exe") @("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART") 5
+    if ($code -ne 0) { Fail "the uninstaller in the default folder exited with code $code" }
+    if (-not (Wait-Until { -not (Test-Path $defaultApp) } 90)) { Fail "the default program folder still exists after uninstalling" }
+    else { Ok "uninstalled from the default folder" }
+    if (Test-Path $uninstallKey) { Fail "the uninstall entry is still in the registry" }
 } catch {
     Fail "stopped early: $($_.Exception.Message)"
 } finally {
     if ($script:failed) { Show-Logs }
     # Leave nothing running on the machine, whatever happened.
     foreach ($process in Installed-Processes) { & taskkill /PID $process.ProcessId /T /F 2>$null | Out-Null }
+    if (Test-Path (Join-Path $tempBase "ahoy-smoke-refused\locked")) { & icacls (Join-Path $tempBase "ahoy-smoke-refused\locked") /remove:d "*S-1-1-0" 2>$null | Out-Null }
     if ($launcherProcess -and -not $launcherProcess.HasExited) { & taskkill /PID $launcherProcess.Id /T /F 2>$null | Out-Null }
     Remove-Item Env:WS_AUTH_TOKEN -ErrorAction SilentlyContinue
     Remove-Item Env:AHOY_UI_BROWSER_CMD -ErrorAction SilentlyContinue

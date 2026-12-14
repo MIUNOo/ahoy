@@ -42,6 +42,7 @@ from .allowlist import (
     CODE_NOT_FOUND,
     CODE_NOT_LISTED,
     CODE_ROOT,
+    CODE_AHOY,
     CODE_SENSITIVE,
     CODE_SYSTEM,
     AllowList,
@@ -50,11 +51,21 @@ from .allowlist import (
     check_addable,
 )
 from .buildinfo import service_info
-from .config import settings
+from .config import settings  # noqa: F401  （测试按 task_server.api.settings 打补丁）
 from .events import EVENT_IMAGES, EVENT_MODE, EVENT_SESSION, sse_frame
 from .executor import TaskExecutor
 from .fsperm import restrict_to_user
-from .i18n import LANG_HEADER, LANG_ZH, is_en, localize_detail, normalize_lang, t
+from .i18n import (
+    LANG_HEADER,
+    LANG_ZH,
+    is_en,
+    localize_detail,
+    localize_models,
+    localize_name,
+    localize_session,
+    normalize_lang,
+    t,
+)
 from .policy import (
     CODE_NO_ALLOWED_DIRS,
     CODE_WORKDIR_MISSING,
@@ -147,6 +158,9 @@ CAPABILITIES: tuple[str, ...] = (
     # 本机窗口答权限请求（2026-12-12）：POST /console/permissions/{request_id}（要 X-Console-Token，
     # 只收 allow / deny）。Windows 启动器的会话页用它；和 /permissions/{id} 答的是同一个 Future。
     "console_permissions",
+    # 本机窗口停一个会话（2026-12-12）：POST /console/sessions/{session_id}/cancel（要 X-Console-Token）。
+    # 和手机按住打断走的是同一个 executor.cancel_session；``stopped`` 说停了几个，0 = 本来就没在做。
+    "console_session_cancel",
 )
 
 # 进程启动时刻（墙钟）。和 CAPABILITIES 一起回答「这个进程是什么时候的代码」。
@@ -768,10 +782,12 @@ def create_app(
     # ── 会话 ────────────────────────────────────────────
 
     @app.get("/sessions", response_model=list[SessionView])
-    async def list_sessions(include_archived: bool = False) -> list[SessionView]:
+    async def list_sessions(
+        include_archived: bool = False, lang: str = Depends(request_lang)
+    ) -> list[SessionView]:
         """会话列表，最近活跃的排前面 —— App 首页那一屏。"""
         return [
-            SessionView(**payload)
+            SessionView(**localize_session(payload, lang))
             for payload in executor.session_payloads(
                 store.list_sessions(include_archived=include_archived)
             )
@@ -792,7 +808,7 @@ def create_app(
             return ApiError(404, t("proj_missing", lang, name=shown), exc.code)
         if exc.code == CODE_WORKDIR_NOT_DIR:
             return ApiError(400, t("proj_not_dir", lang, name=name), exc.code)
-        return ApiError(403, str(exc), exc.code)
+        return ApiError(403, localize_detail(str(exc), lang), exc.code)
 
     def _check_absolute(requested: str, lang: str) -> None:
         # ``~`` 在**这里**展开成这台 Mac 的主目录（手机上的 ~ 没有意义）；其余必须是绝对路径。
@@ -840,7 +856,7 @@ def create_app(
                 provider, executor.providers.name_of(provider), payload.model, payload.effort
             )
         except ProviderError as exc:
-            raise HTTPException(status_code=422, detail=str(exc))
+            raise HTTPException(status_code=422, detail=localize_detail(str(exc), lang))
         if once_path is not None and not allowlist.consume_once(once_path):
             # 检查和消耗之间票过期了（或被另一次建会话抢先用掉了）。
             raise ApiError(
@@ -857,8 +873,10 @@ def create_app(
         return SessionView(**executor.session_payload(session))
 
     @app.get("/sessions/{session_id}", response_model=SessionView)
-    async def get_session(session_id: str) -> SessionView:
-        return SessionView(**executor.session_payload(_get_session(session_id)))
+    async def get_session(session_id: str, lang: str = Depends(request_lang)) -> SessionView:
+        return SessionView(
+            **localize_session(executor.session_payload(_get_session(session_id, lang)), lang)
+        )
 
     @app.patch("/sessions/{session_id}", response_model=SessionView)
     async def rename_session(session_id: str, payload: RenameSession) -> SessionView:
@@ -869,12 +887,14 @@ def create_app(
         return SessionView(**executor.session_payload(session))
 
     @app.put("/sessions/{session_id}/model", response_model=SessionView)
-    async def set_session_model(session_id: str, payload: SessionModel) -> SessionView:
+    async def set_session_model(
+        session_id: str, payload: SessionModel, lang: str = Depends(request_lang)
+    ) -> SessionView:
         """会话里换模型 / 强度（2026-11-14）。**接口不能换**（钉死的），模型和强度能。
 
         正在跑的那一轮不受影响：执行器每轮开跑时现读库，所以从下一句起生效。
         """
-        session = _get_session(session_id)
+        session = _get_session(session_id, lang)
         try:
             model, effort = check_choice(
                 session.provider,
@@ -883,7 +903,7 @@ def create_app(
                 payload.effort,
             )
         except ProviderError as exc:
-            raise HTTPException(status_code=422, detail=str(exc))
+            raise HTTPException(status_code=422, detail=localize_detail(str(exc), lang))
         updated = store.update_session(session_id, model=model, effort=effort)
         log.info("会话换模型 / 强度", session=session_id, model=model, effort=effort)
         return _publish_session_view(updated)
@@ -986,10 +1006,10 @@ def create_app(
 
     # ── 图片（2026-11-01，见 images.py）─────────────────
 
-    def _images_root() -> Path:
+    def _images_root(lang: str = LANG_ZH) -> Path:
         root = store.images_dir
         if root is None:
-            raise HTTPException(status_code=503, detail="这个任务服务没有存图片的地方")
+            raise HTTPException(status_code=503, detail=t("image_store_missing", lang))
         return root
 
     def _pending_view(session_id: str) -> list[dict[str, Any]]:
@@ -1017,7 +1037,7 @@ def create_app(
                 status_code=422,
                 detail=t("no_vision_upload", lang, name=name),
             )
-        root = _images_root()
+        root = _images_root(lang)
         try:
             width, height = check_dimensions(payload.width, payload.height)
             full = decode_jpeg(payload.data, limit=MAX_IMAGE_BYTES, what="图片")
@@ -1035,7 +1055,7 @@ def create_app(
         except OSError as exc:
             store.discard_pending_image(session_id, image_id)
             log.warning("图片落盘失败", session=session_id, image=image_id, error=str(exc))
-            raise HTTPException(status_code=500, detail="图片存不下来（磁盘写不进去）")
+            raise HTTPException(status_code=500, detail=t("image_store_failed", lang))
         log.info("收到一张待发图片", session=session_id, image=image_id,
                  width=width, height=height, bytes=len(full))
         return {
@@ -1055,7 +1075,7 @@ def create_app(
     ) -> dict[str, Any]:
         """托盘上点 ✕：删掉一张待发的（文件一起删）。已经发出去的不让删（409）。"""
         _get_session(session_id)
-        root = _images_root()
+        root = _images_root(lang)
         if not store.discard_pending_image(session_id, image_id):
             if store.get_image(session_id, image_id) is not None:
                 raise HTTPException(status_code=409, detail=t("image_sent_already", lang))
@@ -1075,7 +1095,7 @@ def create_app(
         不用再编码一次，和 diff 那对帧一个样子。
         """
         _get_session(session_id)
-        root = _images_root()
+        root = _images_root(lang)
         image = store.get_image(session_id, image_id)
         thumb = variant != "full"
         raw = (
@@ -1099,7 +1119,7 @@ def create_app(
     # 这几个接口**一个字节的 Key 都不收、不回**：Key 由 Mac App 直接写进登录钥匙串，
     # 这里只读。task-server 只听 127.0.0.1（.env.example 的 TASK_SERVER_HOST）。
 
-    def _providers_view() -> dict[str, Any]:
+    def _providers_view(lang: str = LANG_ZH) -> dict[str, Any]:
         registry = executor.providers
         local = getattr(registry, "local", None)
         rows = []
@@ -1108,17 +1128,37 @@ def create_app(
             # 2026-11-15：Claude / Codex 这两行多带一个 local（命令行在哪、登没登、连接进度）。
             if local is not None and p.id in LOCAL_IDS:
                 row["local"] = local.view(p.id)
-            rows.append(row)
+            rows.append(_provider_row_for(row, lang))
         return {"default": registry.default_id, "providers": rows}
 
-    def _local_or_404(provider_id: str):
+    def _provider_row_for(row: dict[str, Any], lang: str) -> dict[str, Any]:
+        """控制台那一行里给人看的字（名字、说明、账号、登录进度）换成请求的语言。中文原样。"""
+        if not is_en(lang):
+            return row
+        row = dict(row, name=localize_name(row.get("name"), lang), hint=localize_name(row.get("hint"), lang))
+        local = row.get("local")
+        if isinstance(local, dict):
+            local = dict(local)
+            local["account"] = localize_name(local.get("account"), lang)
+            local["source"] = localize_name(local.get("source"), lang)
+            local["problem"] = localize_detail(local.get("problem") or "", lang)
+            if isinstance(local.get("login"), dict):
+                local["login"] = dict(
+                    local["login"], message=localize_detail(local["login"].get("message") or "", lang)
+                )
+            row["local"] = local
+        return row
+
+    def _local_or_404(provider_id: str, lang: str = LANG_ZH):
         local = getattr(executor.providers, "local", None)
         if local is None or provider_id not in LOCAL_IDS:
-            raise HTTPException(status_code=404, detail="这一家不是本机登录的，没有「连接」")
+            raise HTTPException(status_code=404, detail=t("no_local_login", lang))
         return local
 
     @app.get("/providers")
-    async def list_providers(available: bool = False) -> dict[str, Any]:
+    async def list_providers(
+        available: bool = False, lang: str = Depends(request_lang)
+    ) -> dict[str, Any]:
         """所有接口（Mac 控制台那一页），或 ``available=true`` 只要填好了的（新建会话页）。
 
         后者网关转给手机：只有 id / 名字 / 看不看图，别的都不给。
@@ -1128,12 +1168,16 @@ def create_app(
             rows = await asyncio.to_thread(registry.available)
             return {
                 "default": registry.default_id,
-                "providers": [{"id": p.id, "name": p.name, "vision": p.vision} for p in rows],
+                "providers": [
+                    {"id": p.id, "name": localize_name(p.name, lang), "vision": p.vision} for p in rows
+                ],
             }
-        return await asyncio.to_thread(_providers_view)
+        return await asyncio.to_thread(_providers_view, lang)
 
     @app.get("/providers/{provider_id}/models")
-    async def list_provider_models(provider_id: str, refresh: bool = False) -> dict[str, Any]:
+    async def list_provider_models(
+        provider_id: str, refresh: bool = False, lang: str = Depends(request_lang)
+    ) -> dict[str, Any]:
         """这家有哪些模型、每个模型有哪几档强度（2026-11-14，见 models.ModelCatalog）。
 
         能在线拿就在线拿（缓存 10 分钟，``refresh=true`` 现拿），拿不到给内置的——
@@ -1141,12 +1185,16 @@ def create_app(
         if refresh:
             executor.models.forget(provider_id)
         try:
-            return await executor.models.list_models(provider_id, fresh=refresh)
+            return localize_models(
+                await executor.models.list_models(provider_id, fresh=refresh), lang
+            )
         except ProviderError as exc:
-            raise HTTPException(status_code=404, detail=str(exc))
+            raise HTTPException(status_code=404, detail=localize_detail(str(exc), lang))
 
     @app.put("/providers/{provider_id}")
-    async def update_provider(provider_id: str, payload: UpdateProvider) -> dict[str, Any]:
+    async def update_provider(
+        provider_id: str, payload: UpdateProvider, lang: str = Depends(request_lang)
+    ) -> dict[str, Any]:
         """改模型名 / 自定义的地址和名字。Mac App 存完 Key 也会空调一次，让「填没填」立刻刷新。"""
         try:
             executor.providers.update(
@@ -1157,50 +1205,56 @@ def create_app(
                 vision=payload.vision,
             )
         except ProviderError as exc:
-            raise HTTPException(status_code=422, detail=str(exc))
-        return await asyncio.to_thread(_providers_view)
+            raise HTTPException(status_code=422, detail=localize_detail(str(exc), lang))
+        return await asyncio.to_thread(_providers_view, lang)
 
     @app.post("/providers/redetect")
-    async def redetect_providers() -> dict[str, Any]:
+    async def redetect_providers(lang: str = Depends(request_lang)) -> dict[str, Any]:
         """「重新检测」：claude / codex 在哪、什么版本、登没登，全部现查（2026-11-15）。"""
         local = getattr(executor.providers, "local", None)
         if local is not None:
             local.redetect()
         executor.providers.forget_key_cache()
-        return await asyncio.to_thread(_providers_view)
+        return await asyncio.to_thread(_providers_view, lang)
 
     @app.post("/providers/{provider_id}/login")
-    async def start_provider_login(provider_id: str) -> dict[str, Any]:
+    async def start_provider_login(
+        provider_id: str, lang: str = Depends(request_lang)
+    ) -> dict[str, Any]:
         """「连接」：起官方登录命令（它自己开浏览器）。马上返回，进度靠 ``GET /providers`` 轮询。"""
-        local = _local_or_404(provider_id)
+        local = _local_or_404(provider_id, lang)
         await local.start_login(provider_id)
-        return await asyncio.to_thread(_providers_view)
+        return await asyncio.to_thread(_providers_view, lang)
 
     @app.delete("/providers/{provider_id}/login")
-    async def cancel_provider_login(provider_id: str) -> dict[str, Any]:
-        local = _local_or_404(provider_id)
+    async def cancel_provider_login(
+        provider_id: str, lang: str = Depends(request_lang)
+    ) -> dict[str, Any]:
+        local = _local_or_404(provider_id, lang)
         await local.cancel_login(provider_id)
-        return await asyncio.to_thread(_providers_view)
+        return await asyncio.to_thread(_providers_view, lang)
 
     @app.post("/providers/default")
-    async def set_default_provider(payload: SetDefaultProvider) -> dict[str, Any]:
+    async def set_default_provider(
+        payload: SetDefaultProvider, lang: str = Depends(request_lang)
+    ) -> dict[str, Any]:
         try:
             await asyncio.to_thread(executor.providers.set_default, payload.provider)
         except ProviderError as exc:
-            raise HTTPException(status_code=422, detail=str(exc))
-        return await asyncio.to_thread(_providers_view)
+            raise HTTPException(status_code=422, detail=localize_detail(str(exc), lang))
+        return await asyncio.to_thread(_providers_view, lang)
 
     @app.post("/providers/{provider_id}/test")
-    async def test_provider(provider_id: str) -> dict[str, Any]:
-        """[测试]：真发一个 max_tokens=1 的请求，回 ``{ok, message}``（message 是中文）。"""
+    async def test_provider(provider_id: str, lang: str = Depends(request_lang)) -> dict[str, Any]:
+        """[测试]：真发一个 max_tokens=1 的请求，回 ``{ok, message}``（message 按请求的语言）。"""
         if provider_id != CLAUDE:
             executor.providers.forget_key_cache(provider_id)
         try:
             executor.providers.get(provider_id)
         except ProviderError as exc:
-            raise HTTPException(status_code=404, detail=str(exc))
+            raise HTTPException(status_code=404, detail=localize_detail(str(exc), lang))
         ok, message = await probe(executor.providers, provider_id)
-        return {"provider": provider_id, "ok": ok, "message": message}
+        return {"provider": provider_id, "ok": ok, "message": localize_detail(message, lang)}
 
     @app.get("/project")
     async def get_project() -> dict[str, Any]:
@@ -1219,7 +1273,7 @@ def create_app(
         try:
             path = active.set(payload.path)
         except PolicyViolation as exc:
-            raise HTTPException(status_code=403, detail=str(exc))
+            raise HTTPException(status_code=403, detail=localize_detail(str(exc), lang))
         return SpokenReply(spoken=t("project_switched", lang, name=path.name))
 
     # ── 选项目（2026-11-28，docs/2026-11-28-选项目.md）─────────────────────
@@ -1333,6 +1387,7 @@ def create_app(
             CODE_HOME: (403, "allow_path_home"),
             CODE_SYSTEM: (403, "allow_path_system"),
             CODE_SENSITIVE: (403, "allow_path_sensitive"),
+            CODE_AHOY: (403, "allow_path_ahoy"),
             CODE_BROAD: (409, "allow_path_broad"),
             CODE_FROM_ENV: (409, "allow_from_env"),
             CODE_NOT_LISTED: (404, "allow_not_listed"),
@@ -1415,7 +1470,7 @@ def create_app(
         try:
             task = await executor.decide_request(request_id, payload.decision)
         except ValueError as exc:
-            raise HTTPException(status_code=409, detail=str(exc))
+            raise HTTPException(status_code=409, detail=localize_detail(str(exc), lang))
         log.info("本机控制台答复了权限请求", request=request_id, task=task.id, decision=payload.decision)
         return SpokenReply(
             spoken=(
@@ -1427,6 +1482,31 @@ def create_app(
             status=str(task.status),
             session_id=task.session_id,
         )
+
+    @app.post("/console/sessions/{session_id}/cancel", dependencies=[Depends(require_console)])
+    async def cancel_session_at_console(
+        session_id: str, lang: str = Depends(request_lang)
+    ) -> dict[str, Any]:
+        """坐在电脑前的人在本机窗口里点了 [停止]（Windows 启动器的会话页，2026-12-12）。
+
+        和 ``POST /sessions/{session_id}/cancel``（手机按住打断）停的是同一批任务、走同一个
+        ``executor.cancel_session``，事件照样推给所有设备——手机上那个会话当场停下。区别只在入口：
+        这里要本机口令，日志里记的是「本机控制台」。
+
+        回 ``{stopped, spoken, session_id, task_id, status}``。``stopped`` = 停了几个任务；0 不是错误
+        （点下去的那一刻任务恰好做完、或者已经在手机上停了），窗口据此说「已经停了」。
+        """
+        _get_session(session_id, lang)
+        stopped = await executor.cancel_session(session_id)
+        log.info("本机控制台停了会话", session=session_id, stopped=len(stopped))
+        first = stopped[0] if stopped else None
+        return {
+            "stopped": len(stopped),
+            "spoken": t("cancel_announcement" if stopped else "nothing_to_stop", lang),
+            "session_id": session_id,
+            "task_id": first.id if first else None,
+            "status": str(first.status) if first else None,
+        }
 
     @app.post("/tasks", response_model=SpokenReply)
     async def create_task(payload: CreateTask, lang: str = Depends(request_lang)) -> SpokenReply:
@@ -1646,7 +1726,7 @@ def create_app(
                 task_id, remember=(payload is not None and payload.scope == "session")
             )
         except ValueError as exc:
-            raise HTTPException(status_code=409, detail=str(exc))
+            raise HTTPException(status_code=409, detail=localize_detail(str(exc), lang))
         # 续跑是后台进行的，这里不能报"完成"，只能报"已经开始"
         return SpokenReply(
             spoken=t("continuing", lang),
@@ -1660,7 +1740,7 @@ def create_app(
         try:
             task = await executor.deny(task_id)
         except ValueError as exc:
-            raise HTTPException(status_code=409, detail=str(exc))
+            raise HTTPException(status_code=409, detail=localize_detail(str(exc), lang))
         return SpokenReply(
             spoken=task.announcement or t("deny_announcement", lang),
             task_id=task.id,
@@ -1682,7 +1762,7 @@ def create_app(
         try:
             task = await executor.cancel(task_id)
         except ValueError as exc:
-            raise HTTPException(status_code=409, detail=str(exc))
+            raise HTTPException(status_code=409, detail=localize_detail(str(exc), lang))
         return SpokenReply(
             spoken=t("cancel_announcement", lang), task_id=task.id, status=str(task.status)
         )
@@ -1720,7 +1800,7 @@ def create_app(
         try:
             task = await executor.choose(task_id, payload.index)
         except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc))
+            raise HTTPException(status_code=400, detail=localize_detail(str(exc), lang))
         # 和 approve 一样，续跑是后台进行的，这里只能报"已经开始"
         return SpokenReply(
             spoken=t("continuing", lang),
@@ -1749,7 +1829,7 @@ def create_app(
         try:
             task = await executor.decide_request(request_id, payload.decision)
         except ValueError as exc:
-            raise HTTPException(status_code=409, detail=str(exc))
+            raise HTTPException(status_code=409, detail=localize_detail(str(exc), lang))
         return SpokenReply(
             # 拒绝 = 任务终止（2026-09-29），不能再说「我继续做」。
             spoken=(
@@ -1774,11 +1854,11 @@ def create_app(
         try:
             executor.request(request_id)
         except ValueError as exc:
-            raise HTTPException(status_code=409, detail=str(exc))
+            raise HTTPException(status_code=409, detail=localize_detail(str(exc), lang))
         try:
             task = await executor.answer_request(request_id, payload.choice)
         except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc))
+            raise HTTPException(status_code=400, detail=localize_detail(str(exc), lang))
         return SpokenReply(
             spoken=t("continuing", lang),
             task_id=task.id,
@@ -1853,7 +1933,9 @@ def create_app(
         return TaskView.of(store.mark_announced(task_id, expect_status=status))
 
     @app.post("/sessions/{session_id}/reports/seen", response_model=ReportsSeenResult)
-    async def reports_seen(session_id: str, payload: ReportsSeen) -> ReportsSeenResult:
+    async def reports_seen(
+        session_id: str, payload: ReportsSeen, lang: str = Depends(request_lang)
+    ) -> ReportsSeenResult:
         """App 说「这个会话我已经显示到 ``upto_seq`` 了」（2026-10-05）。
 
         文字已经全在屏幕上的汇报（做完了 / 出错了）记成已读：``unread_reports``
@@ -1866,7 +1948,9 @@ def create_app(
         try:
             store.get_session(session_id)
         except SessionNotFound as exc:
-            raise HTTPException(status_code=404, detail=f"会话不存在：{session_id}") from exc
+            raise HTTPException(
+                status_code=404, detail=t("session_not_found", lang, session_id=session_id)
+            ) from exc
         marked = executor.mark_reports_seen(session_id, payload.upto_seq)
         return ReportsSeenResult(marked=[t.id for t in marked])
 

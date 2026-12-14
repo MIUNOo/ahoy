@@ -45,6 +45,8 @@
 
   async function api(path, body) {
     const options = { method: body === undefined ? "GET" : "POST", headers: { "X-Ahoy-Key": KEY }, cache: "no-store" };
+    // The launcher shows no tray notice for what can be seen here: say when this window is in front.
+    if (path === "/api/status" && document.visibilityState === "visible" && document.hasFocus()) options.headers["X-Ahoy-Front"] = "1";
     if (body !== undefined) {
       options.headers["Content-Type"] = "application/json";
       options.body = JSON.stringify(body);
@@ -65,6 +67,8 @@
     menu: false, about: false, removing: null, checklist: false, pairing: null, pairingBase: 0,
     trouble: false, copied: null, lost: false, busy: {},
     tab: null, open: null, expanded: {}, armed: {}, deciding: null, answer: null,
+    stopping: false, stopBusy: false, stopped: null,   // Stop: confirm shown, request on its way, how it ended
+    focusSeq: null,                                    // the last clicked notice this page acted on
   };
 
   async function refresh() {
@@ -79,6 +83,13 @@
         ui.tab = list.folder && list.agent && list.paired ? "sessions" : "settings";
       }
       await refreshSessions();
+      // A notice at the tray icon was clicked: open the session it was about, once.
+      if (state.focus && state.focus.seq !== ui.focusSeq) {
+        ui.focusSeq = state.focus.seq;
+        ui.tab = "sessions";
+        ui.menu = false; ui.about = false; ui.pairing = null;
+        if (state.phase === "running" && ui.open !== state.focus.session) await openSession(state.focus.session);
+      }
     } catch (error) {
       failures += 1;
       if (failures >= 3) ui.lost = true;
@@ -143,6 +154,8 @@
     ui.expanded = {};
     ui.armed = {};
     ui.answer = null;
+    ui.stopping = false;
+    ui.stopped = null;
     detail = null;
     toBottom = true;
     await refreshDetail();
@@ -154,9 +167,30 @@
     ui.open = null;
     ui.answer = null;
     ui.deciding = null;
+    ui.stopping = false;
+    ui.stopped = null;
     detail = null;
     render();
     window.scrollTo(0, 0);
+  }
+
+  // Stop is for the session on screen. The launcher passes it on only for a session it listed, and
+  // says "stale" when there was nothing left to stop (finished, or stopped on the phone).
+  async function stopSession() {
+    if (ui.stopBusy || !detail) return;
+    const session = detail.id;
+    ui.stopBusy = true;
+    render();
+    let result;
+    try {
+      result = (await api("/api/sessions/stop", { session })).result;
+    } catch (error) {
+      result = "failed";
+    }
+    ui.stopBusy = false;
+    ui.stopping = false;
+    if (ui.open === session) ui.stopped = result === "stopped" ? "done" : result === "stale" || result === "refused" ? "stale" : "failed";
+    await refresh();
   }
 
   // The answer is for one request: the one this button was drawn for. The launcher checks that
@@ -258,6 +292,8 @@
     return h("div", { class: "menu", role: "menu", onclick: (event) => event.stopPropagation() },
       auto.supported ? item("m-auto", t("menu_autostart"),
         () => act("auto", "/api/autostart", { enabled: !auto.enabled }), auto.enabled) : null,
+      state.notify && state.notify.supported ? item("m-notify", t("menu_notify"),
+        () => act("notify", "/api/notify", { enabled: !state.notify.enabled }), state.notify.enabled) : null,
       item("m-logs", t("menu_logs"), openLogs),
       item("m-gs", t("menu_getting_started"), () => { ui.menu = false; ui.checklist = true; ui.tab = "settings"; ui.open = null; detail = null; render(); window.scrollTo(0, 0); }),
       item("m-about", t("menu_about"), () => { ui.menu = false; ui.about = true; render(); }),
@@ -535,15 +571,42 @@
       h("div", { class: "row-actions" }, button("answer-ok", t("btn_ok"), () => { ui.answer = null; render(); })));
   }
 
+  function stopNotice(active) {
+    if (ui.stopping) {
+      return h("div", { class: "bar warn", role: "alertdialog", "aria-label": t("btn_stop_session") },
+        h("p", {}, t("stop_confirm")),
+        h("div", { class: "row-actions" },
+          button("stop-yes", ui.stopBusy ? t("stop_sending") : t("stop_yes"), stopSession, { disabled: ui.stopBusy }),
+          button("stop-no", t("stop_no"), () => { ui.stopping = false; render(); }, { class: "primary", disabled: ui.stopBusy })));
+    }
+    // "Stopping" stays until the session is seen to have stopped; the other two until OK.
+    if (ui.stopped === "done" && !active) return null;
+    if (!ui.stopped) return null;
+    const tone = ui.stopped === "done" ? "" : ui.stopped === "stale" ? " warn" : " bad";
+    return h("div", { class: "bar" + tone, role: ui.stopped === "done" ? "status" : "alert" },
+      h("div", { class: "bar-title" }, t("stop_" + ui.stopped + "_title")),
+      h("p", {}, t("stop_" + ui.stopped + "_body")),
+      ui.stopped === "done" ? null
+        : h("div", { class: "row-actions" }, button("stop-ok", t("btn_ok"), () => { ui.stopped = null; render(); })));
+  }
+
   function sessionDetail() {
     const row = detail && detail.session;
+    // A session that runs or waits can be stopped from here; the question is asked in the page.
+    const active = !!row && !detail.error && (row.state === "running" || row.state === "waiting");
+    const gone = detail && (detail.error === "unknown" || detail.error === "stopped" || detail.error);
+    // The question and its outcome sit in the head, which stays in view however far the conversation is scrolled.
     const head = h("div", { class: "detail-head" },
-      button("back", "‹ " + t("btn_back"), closeSession),
-      h("div", { class: "detail-title" },
-        h("div", { class: "detail-name" }, row ? (row.title || t("session_untitled")) : ""),
-        row ? h("div", { class: "detail-sub" },
-          h("span", { class: "state " + row.state }, t("state_" + row.state)),
-          h("span", { class: "path" }, row.folder), row.agent ? h("span", {}, row.agent) : null) : null));
+      h("div", { class: "detail-row" },
+        button("back", "‹ " + t("btn_back"), closeSession),
+        h("div", { class: "detail-title" },
+          h("div", { class: "detail-name" }, row ? (row.title || t("session_untitled")) : ""),
+          row ? h("div", { class: "detail-sub" },
+            h("span", { class: "state " + row.state }, t("state_" + row.state)),
+            h("span", { class: "path" }, row.folder), row.agent ? h("span", {}, row.agent) : null) : null),
+        active && !ui.stopping && ui.stopped !== "done"
+          ? button("stop-session", t("btn_stop_session"), () => { ui.stopping = true; ui.stopped = null; render(); }) : null),
+      gone ? null : stopNotice(active));
     if (!detail || (!row && !detail.error)) return [head, h("p", { class: "muted pad" }, t("sessions_loading"))];
     const problem = detail.error === "unknown" ? "detail_gone" : detail.error === "stopped" ? "detail_stopped"
       : detail.error ? "sessions_unreachable" : null;
@@ -678,6 +741,7 @@
       else if (ui.pairing) ui.pairing = null;
       else if (ui.about) ui.about = false;
       else if (ui.removing) ui.removing = null;
+      else if (ui.stopping && !ui.stopBusy) ui.stopping = false;
       else if (ui.open) return closeSession();
       render();
     }

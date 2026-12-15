@@ -140,8 +140,8 @@ with that provider. Several of these providers operate in mainland China.
 Before the iPhone app connects to your computer for the first time it asks you
 to agree to this; you can read it again in the app's settings under Privacy.
 The command-line tools are separate products and may send their own usage data
-to their makers. That includes the copy of Claude Code inside the Windows
-installer, which Ahoy starts when it finds none of your own that it can use.
+to their makers. Ahoy does not include them: it starts the copies you installed
+yourself.
 
 **Apple.** Apple delivers push notifications (and so receives what the relay
 sends, as described above). On-device speech recognition downloads its language

@@ -99,8 +99,8 @@ of this repository.
 
 - A computer that is plugged in and set not to sleep: an Apple Silicon Mac
   with macOS 14.5 or later, or a PC with Windows 10 or 11 (x64, experimental).
-- Claude Code (`claude`) or the Codex CLI (`codex`) on that computer, signed
-  in.
+- Claude Code (`claude`) or the Codex CLI (`codex`) installed on that computer
+  and signed in. Ahoy does not include either.
 - An iPhone with iOS 17.5 or later; iOS 26 or later for on-device speech
   recognition.
 
@@ -114,7 +114,8 @@ of this repository.
    after you close the window so callbacks still arrive. Leave them allowed,
    and allow the microphone and local network when asked.
 
-   **Or Windows (experimental).** From the same
+   **Or Windows (experimental).** Install Claude Code or Codex and sign in
+   first; the installer does not include them. Then, from the same
    [latest release](https://github.com/MIUNOo/ahoy/releases/latest), download
    the file named `Ahoy-Setup-…exe` and run it. It is not code-signed, so
    Windows SmartScreen says "Windows protected your PC": choose **More info**,
@@ -918,9 +919,9 @@ version, or let others use a modified version over a network, you must make the
 complete corresponding source available under the same license. The maintainer
 also offers the project under commercial licenses. Third-party software that
 ships inside the apps is listed in
-[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). The Windows installer also
-contains a copy of Claude Code, which is proprietary software of Anthropic and
-is not covered by Ahoy's license.
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Claude Code and Codex are
+not included in the Mac app or the Windows installer: you install them
+yourself, under their makers' terms.
 
 Claude is a trademark of Anthropic PBC, and Codex is a trademark of OpenAI.
 Ahoy is an independent project and is not affiliated with or endorsed by them.

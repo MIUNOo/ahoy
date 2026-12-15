@@ -80,7 +80,7 @@ Ahoy 就是让这件事成立的一套东西：一个 iPhone App、一个装在�
 **需要**
 
 - 一台插着电、不睡眠的电脑：Apple 芯片的 Mac（macOS 14.5 及以上），或者 Windows 10 / 11 的电脑（x64，实验性）。
-- 这台电脑上装好并登录 Claude Code（`claude`）或者 Codex 命令行（`codex`）。
+- 这台电脑上装好并登录 Claude Code（`claude`）或者 Codex 命令行（`codex`）。Ahoy 不带这两个工具。
 - iPhone，iOS 17.5 及以上；要用本机语音识别得是 iOS 26 及以上。
 
 **步骤**
@@ -90,7 +90,8 @@ Ahoy 就是让这件事成立的一套东西：一个 iPhone App、一个装在�
    那是它的三个服务（网关、任务服务、远程服务），关掉窗口后照常运行，回拨才到得了。保持允许；
    问麦克风和本地网络权限时也选允许。
 
-   **或者 Windows（实验性）。** 同样从[最新发布](https://github.com/MIUNOo/ahoy/releases/latest)下载名字是
+   **或者 Windows（实验性）。** 先装好并登录 Claude Code 或 Codex，安装包里不带它们。
+   然后同样从[最新发布](https://github.com/MIUNOo/ahoy/releases/latest)下载名字是
    `Ahoy-Setup-…exe` 的那个文件，运行它。安装包没有代码签名，Windows SmartScreen 会提示「Windows 已保护你的电脑」：
    点**更多信息**，再点**仍要运行**。安装不需要管理员权限。装好后从开始菜单打开 **Ahoy**，会出现一个窗口，
    时钟旁边多一个图标。Windows 防火墙问是否允许 Python 接受连接时，对专用网络选允许。
@@ -688,7 +689,7 @@ Copyright © 2026 MIUNOo
 Ahoy 以 [GNU Affero General Public License v3.0 only](LICENSE)（AGPL-3.0-only）发布。你可以自由使用、修改、分发；
 但分发修改版，或者把修改版作为网络服务提供给别人用时，必须以同样的许可证公开对应的完整源码。维护者另外提供商业许可。
 App 里带的第三方软件见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
-Windows 安装包里还带了一份 Claude Code，它是 Anthropic 的专有软件，不在 Ahoy 的许可证范围内。
+Mac App 和 Windows 安装包里都不带 Claude Code 和 Codex：它们由你自己安装，适用各自厂商的条款。
 
 Claude 是 Anthropic PBC 的商标，Codex 是 OpenAI 的商标。Ahoy 是独立项目，与它们没有隶属或背书关系。详见 [NOTICE](NOTICE)。
 

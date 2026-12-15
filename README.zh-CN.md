@@ -15,15 +15,16 @@
 <p align="center"><a href="README.md">English</a> · 简体中文</p>
 
 你在楼下遛弯，掏出 iPhone 按住按钮说一句：「登录那个测试时好时坏，查查原因，修掉。」
-家里 Mac 上的 Claude Code 就在那个仓库里干起来了。十分钟后手机响了，是你的 agent 打来的：
+家里电脑上的 Claude Code 就在那个仓库里干起来了。十分钟后手机响了，是你的 agent 打来的：
 两句话讲完查到了什么、改了什么，然后问能不能把分支推上去。你按 1 批准，接着遛弯。
 
-Ahoy 就是让这件事成立的一套东西：一个 Mac App、一个 iPhone App，加两个跑在本机的小服务。
+Ahoy 就是让这件事成立的一套东西：一个 iPhone App、一个装在电脑上的 App（Mac；Windows 版还在实验阶段），
+加两个跑在本机的小服务。
 它是给已经在用 Claude Code 或 Codex 命令行、想在离开键盘时也让 agent 接着干活的开发者准备的。
 
 - **agent 会给你打电话。** 任务干完、或者有操作要你批准时，iPhone 像来了一通普通电话那样响，
   接起来就听汇报，不用盯着屏幕。
-- **全在你自己的 Mac 上跑。** 代码和对话都不离开你的 Mac，不用注册账号。agent 只在你允许的项目文件夹里干活。
+- **全在你自己的电脑上跑。** 代码和对话都不离开你的 Mac 或 PC，不用注册账号。agent 只在你允许的项目文件夹里干活。
 - **用你手上已有的 agent。** Ahoy 驱动的是本机的 `claude` 或 `codex` 命令行，用的是你现有的登录。
   iOS 26 上语音识别和播报都在手机本机完成，语音这一块也不花钱。
 
@@ -43,7 +44,11 @@ Ahoy 就是让这件事成立的一套东西：一个 Mac App、一个 iPhone Ap
 >
 > - **iPhone App 目前是 TestFlight 测试版**，还没上 App Store：[加入测试](https://testflight.apple.com/join/JJNJaRwb)。
 >   中国大陆区的 Apple 账号装不了。
-> - **只支持 Apple 芯片的 Mac**，macOS 14.5 及以上。
+> - **Mac 版只支持 Apple 芯片**，macOS 14.5 及以上。
+> - **Windows 版是实验性的。** 目前只在一台电脑上测过；安装包没有代码签名，运行前 SmartScreen 会拦一下。
+>   和 Mac 版比，还没有远程服务（iPhone 得和电脑在同一个网络里，或者走 Tailscale）、自动更新、电脑上的语音，
+>   也没有配第三方 AI 接口的地方。窗口里能看会话，能允许、拒绝和停止；开会话、下指令都在 iPhone 上。
+>   详见 [WINDOWS.md](WINDOWS.md)。
 > - **免费语音要 iOS 26。** 更老的 iPhone，以及 Mac App 里的语音，要靠可选的云端语音（火山引擎，只支持中文），
 >   不配就只有文字。
 > - App Store 账号在中国大陆区时不能用系统通话界面（CallKit），通话和回拨改在 App 里进行，或以通知送到。
@@ -70,12 +75,12 @@ Ahoy 就是让这件事成立的一套东西：一个 Mac App、一个 iPhone Ap
 
 ## 安装
 
-下载、配对、开口。Mac 这边不用装 Xcode、Python，也不用 clone 这个仓库。
+下载、配对、开口。电脑这边不用装 Xcode、Python，也不用 clone 这个仓库。
 
 **需要**
 
-- 一台 Apple 芯片的 Mac，macOS 14.5 及以上，插着电、不睡眠。
-- Mac 上装好 Claude Code（`claude`）或者 Codex 命令行（`codex`）。
+- 一台插着电、不睡眠的电脑：Apple 芯片的 Mac（macOS 14.5 及以上），或者 Windows 10 / 11 的电脑（x64，实验性）。
+- 这台电脑上装好并登录 Claude Code（`claude`）或者 Codex 命令行（`codex`）。
 - iPhone，iOS 17.5 及以上；要用本机语音识别得是 iOS 26 及以上。
 
 **步骤**
@@ -84,16 +89,23 @@ Ahoy 就是让这件事成立的一套东西：一个 Mac App、一个 iPhone Ap
    把 **Ahoy** 拖进「应用程序」。App 已签名并经过 Apple 公证。打开它，macOS 会提示 Ahoy 添加了后台项目：
    那是它的三个服务（网关、任务服务、远程服务），关掉窗口后照常运行，回拨才到得了。保持允许；
    问麦克风和本地网络权限时也选允许。
+
+   **或者 Windows（实验性）。** 同样从[最新发布](https://github.com/MIUNOo/ahoy/releases/latest)下载名字是
+   `Ahoy-Setup-…exe` 的那个文件，运行它。安装包没有代码签名，Windows SmartScreen 会提示「Windows 已保护你的电脑」：
+   点**更多信息**，再点**仍要运行**。安装不需要管理员权限。装好后从开始菜单打开 **Ahoy**，会出现一个窗口，
+   时钟旁边多一个图标。Windows 防火墙问是否允许 Python 接受连接时，对专用网络选允许。
+   每一步的细节见 [WINDOWS.md](WINDOWS.md#install)。
 2. **iPhone。** 用 TestFlight 装测试版：[testflight.apple.com/join/JJNJaRwb](https://testflight.apple.com/join/JJNJaRwb)。
    在 iPhone 上打开这个链接；没装过 Apple 的 TestFlight App 的话它会先让你装。
    也可以用 Xcode 26 自己编：[编译 iPhone App](#6-编译-iphone-app)。
 3. **配对。** 照着 Mac 控制台上的**开始使用**卡片做：连接 Claude 或 Codex，加上允许 agent 干活的文件夹，
-   再点**显示配对码**，用 iPhone 的相机扫。
+   再点**显示配对码**，用 iPhone 的相机扫。Windows 上，Ahoy 窗口里的**开始使用**清单要的是同样三件事：
+   选一个项目文件夹，确认 Claude Code 或 Codex 已经登录，再点**显示配对码**扫一下。
 4. **开口。** iPhone 上点**新会话**，选一个项目，按住**按住说话**，说一句比如「跟我讲讲这个项目是干什么的」，
    松手发出。agent 每一步在干什么都看得到，干完会听到一段简短的汇报。第一次用时，手机可能要花一两分钟下载识别模型。
 
 在同一个 Wi-Fi 下这样就能用了。要在外面用，在控制台「…」菜单里点**启动远程服务**，再扫一次配对码，
-不需要 VPN。详见[远程连接](#远程连接)。
+不需要 VPN。Windows 版还没有远程服务，在外面要靠 Tailscale。详见[远程连接](#远程连接)。
 
 <details>
 <summary>更新、数据存在哪、怎么卸载</summary>
@@ -111,6 +123,10 @@ Ahoy 就是让这件事成立的一套东西：一个 Mac App、一个 iPhone Ap
 **卸载。** 在「系统设置」›「通用」›「登录项」里把 Ahoy 关掉，退出 App，把它拖进废纸篓。
 连数据一起清掉的话，再删上面两个文件夹和钥匙串里的条目。
 
+**Windows 上。** 没有自动更新：下载新的安装包再装一次，程序会被替换，设置保留，iPhone 不用重新配对。
+设置、会话数据库和日志在 `%LOCALAPPDATA%\Ahoy`（没有加密）；存过的接口 Key 在 Windows 凭据管理器里。
+开始菜单里的 **Uninstall Ahoy** 会卸掉程序，并问你要不要连这个文件夹一起删。更多见 [WINDOWS.md](WINDOWS.md#install)。
+
 包里带的第三方软件的许可证见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 
 </details>
@@ -119,17 +135,17 @@ Ahoy 就是让这件事成立的一套东西：一个 Mac App、一个 iPhone Ap
 
 **跟 agent 说话**
 
-- **按住说话**：按下、说、松手。iPhone 和 Mac 上都有。
-- **持续通话**：给 Mac 打一通系统电话（CallKit），之后一句接一句直接说。锁屏、贴耳、戴耳机都不断。
+- **按住说话**：按下、说、松手。iPhone 和 Mac App 上都有。
+- **持续通话**：给电脑打一通系统电话（CallKit），之后一句接一句直接说。锁屏、贴耳、戴耳机都不断。
 - **打断**：agent 干活时，说话按钮会变成**按住打断**，按下就停掉任务和正在念的话，同一个会话里接着说新指令。
-- **发图片**：iPhone 上从相册选或者拍照，Mac 上拖进来或粘贴，跟下一句话一起发出去。agent 也能把图片发回给你。
+- **发图片**：iPhone 上从相册选或者拍照，Mac 上拖进来或粘贴，跟下一句话一起发出去。agent 也能把图片发回给你（Windows 电脑上还不行）。
 
 **自己说了算**
 
 - **批准**：凡是不在安全名单里的操作，agent 都会停下来问。屏幕上点按钮，或者通话里按 1（批准）、2（拒绝）。
   说出口的话永远不算批准。
 - **自动批准**：信得过它这一回在干的事，可以对这个会话打开。少数几类红线操作照样拒绝。
-- **允许的文件夹**：agent 只能在你在 Mac 上加过的文件夹里干活。手机可以申请新的文件夹，但只有在 Mac 上点了才算数。
+- **允许的文件夹**：agent 只能在你在电脑上加过的文件夹里干活。手机可以申请新的文件夹，但只有在电脑上点了才算数。
 
 **结果自己找上门**
 
@@ -144,10 +160,11 @@ Ahoy 就是让这件事成立的一套东西：一个 Mac App、一个 iPhone Ap
 - 每个会话可以选模型和推理强度，会话中途也能换，下一句起生效。
 - 新建会话时选项目：列表来自你最近用过的 Claude Code / Codex 项目、允许的文件夹里的 git 仓库，以及你收藏的项目。
   还没允许的文件夹，点**申请在 Mac 上允许**，Mac 上会弹出提示，可以选**拒绝**、**允许一次**或**加入名单**。
+  Windows 上还没有这个提示，请在 Ahoy 窗口里把文件夹加上。
 
 ## 日常使用
 
-- **两种说法。** 会话页上点**通话派活**会给 Mac 打一通电话，之后直接说就行。agent 说话和干活的时候麦克风关着，
+- **两种说法。** 会话页上点**通话派活**会给电脑打一通电话，之后直接说就行。agent 说话和干活的时候麦克风关着，
   不会把它自己的声音当成指令；一段时间没动静会自动挂断（分钟数在设置里调）。
   嘈杂的地方用**按住说话**更稳，Mac 上也只有这一种。
 - **通话里的拨号键。** 系统拨号盘和屏幕上那排按钮是一回事：
@@ -162,12 +179,12 @@ Ahoy 就是让这件事成立的一套东西：一个 Mac App、一个 iPhone Ap
   | 1 到 4 | agent 出了选择题时，选第几个 |
 
   有请求等你批准时，说出口的话不算回答。
-- **回拨。** Ahoy 在后台时 Mac 怎么叫到你，看是哪种版本：
+- **回拨。** Ahoy 在后台时电脑怎么叫到你，看 iPhone App 是哪种版本：
   - **带 Apple 推送的版本**（TestFlight 版，或者用付费开发者账号配上
     [自己的中继](relay/README.md#self-hosting-if-you-build-the-app-yourself)编出来的）。
-    任务干完或需要你时，Mac 请一个无状态的推送中继叫醒 iPhone，在系统来电界面响铃；中继看不到你的任何内容。
+    任务干完或需要你时，电脑请一个无状态的推送中继叫醒 iPhone，在系统来电界面响铃；中继看不到你的任何内容。
     iPhone 设置里的**回拨**一节显示现在能不能叫到你，可以选响铃、通知或关，还能发一个测试通知。
-    推送要 Mac 上的服务够新，太老的话设置里会说 Mac 上的 Ahoy 需要更新。
+    推送要电脑上的服务够新，太老的话设置里会提示需要更新。
   - **用免费 Apple 账号自己编的版本**没有推送。App 退到后台会被系统暂停，汇报在你打开 App 时送到。
     iPhone 设置里的**值班**能让 App 在后台也保持连接、回拨能响铃（会多耗一些电）；
     还可以配 [Bark](https://github.com/Finb/Bark)，收一条点开就能听汇报的通知。
@@ -210,11 +227,16 @@ flowchart LR
 一个会话就是一条 agent 对话，固定在一个项目目录里。每句新的话都接着这条对话往下说，所以「刚才改的那个文件」它是知道的。
 服务都是用户级 LaunchAgent，关掉 Mac App 也照常跑，回拨照样能来。
 
+Windows 上是同一张图，只是没有 IrohBridge。Ahoy 窗口和托盘图标顶替了 Mac App 的位置：两个服务由它们启动，
+关掉窗口也照常跑，直到你点**退出 Ahoy**。
+
 <details>
 <summary>各个组件</summary>
 
 - **App**（`apps/Speech2Agent`）是 iOS 和 macOS 共用的一份 SwiftUI 代码。iPhone 版是遥控器：会话、实时记录、
   批准、通话。Mac 版能看同样的会话，同时也是控制台：启停网关、出配对码、管理 AI 接口、允许的文件夹和远程连接。
+- **Windows 启动器**（`windows/launcher`）是一个带窗口和托盘图标的小 Python 程序：启停两个服务、管理允许的文件夹、
+  出配对码，还把会话列出来，让你在电脑上就能允许、拒绝或停止。它没有语音。
 - **语音网关**（`voice_gateway`）是手机唯一会连的东西。它校验 token、把每条连接绑到一个会话上、
   把说的话变成指令、把按键变成决定、管谁什么时候能说话，还负责回拨。
 - **任务服务**（`task_server`）只监听本机。它把会话、记录和 diff 存进 SQLite，经 Claude Agent SDK 或
@@ -228,8 +250,8 @@ flowchart LR
 
 | | 识别 | 合成 |
 |---|---|---|
-| iPhone，iOS 26 及以上 | 手机本机（Apple SpeechAnalyzer），只把字送到 Mac | 手机本机（系统语音，免费、离线）；也可以填自己的 key，由手机直连火山 |
-| iPhone，iOS 17.5 到 25 | 火山，经 Mac 上的网关，手机送音频 | 手机本机，同上 |
+| iPhone，iOS 26 及以上 | 手机本机（Apple SpeechAnalyzer），只把字送到电脑 | 手机本机（系统语音，免费、离线）；也可以填自己的 key，由手机直连火山 |
+| iPhone，iOS 17.5 到 25 | 火山，经电脑上的网关，手机送音频 | 手机本机，同上 |
 | Mac App | 火山，经网关 | 火山，经网关 |
 
 火山引擎（豆包）是可选的付费云端语音。不填它的凭据，上表里写着「经网关」的那几格就只有文字：
@@ -238,7 +260,7 @@ App 自动退回火山，并在设置页写明原因。下载版在「…」›�
 
 ## 远程连接
 
-手机要能连到 Mac 上的网关（8092 端口）。有三条路，配对码里带着每条路需要的信息。
+手机要能连到电脑上的网关（8092 端口）。Mac 上有三条路，配对码里带着每条路需要的信息。
 
 | 路 | 需要什么 | 说明 |
 |---|---|---|
@@ -248,6 +270,10 @@ App 自动退回火山，并在设置页写明原因。下载版在「…」›�
 
 关于 iroh 中继：默认用 n0（iroh 背后的公司）的公共中继，服务器在海外，国内连大约多 400 到 600 毫秒。
 也可以自建中继，在控制台「…」›「远程连接」›「中转地址…」里填，或者写进 `IROH_RELAY_URL`。改完要重扫配对码。
+
+**Windows 上**有两条路。同一个 Wi-Fi：Windows 防火墙对专用网络放行 8092 端口之后就能用。iroh 远程服务还没有，
+在外面得靠 Tailscale；而 Ahoy 窗口里的配对码带的总是电脑的局域网地址，所以要用命令行出一个带 MagicDNS 名字的码，
+做法见 [WINDOWS.md](WINDOWS.md#away-from-home-tailscale)。这条路还没在真机上试过。
 
 ## AI 接口
 
@@ -260,7 +286,8 @@ App 自动退回火山，并在设置页写明原因。下载版在「…」›�
 | 自定义 | Claude Code，指向你填的任意 Anthropic 兼容地址 | 那个接口的 Key |
 | Codex | `codex app-server` | 本机的 `codex login`（**连接**跑的就是它），或者另填一把 OpenAI API Key（可选） |
 
-Key 在 Mac 控制台（「…」›「AI 接口…」）里填，存在登录钥匙串里，永远不发到手机上。不管哪家，批准、diff、发图都一样；
+Key 在 Mac 控制台（「…」›「AI 接口…」）里填，存在登录钥匙串里，永远不发到手机上。Windows 的窗口里还没有这一页，
+Key 要用命令行存进 Windows 凭据管理器（[WINDOWS.md](WINDOWS.md#run-from-source) 第 3 步）。不管哪家，批准、diff、发图都一样；
 只是默认模型看不了图的那几家，会话里不收图片。
 
 每家的模型列表：那家有列模型的接口就在线拿，拿不到用内置的，也随时可以自己敲模型名。推理强度只在那家文档写明支持的时候才给选。
@@ -279,6 +306,7 @@ Key 在 Mac 控制台（「…」›「AI 接口…」）里填，存在登录�
 
 默认跟着系统语言走：中文系统是中文，其他系统一律英文。设置里的**语言**可以另选；语音马上换，界面文字下次启动换。
 切到英文后，网关说英文、听得懂英文指令，agent 也会被要求用英文汇报。
+Windows 上的 Ahoy 窗口跟着 Windows 的显示语言走。
 
 英文语音要用 iPhone 本机识别和本机播报，因为火山那条路只按中文配好了。英文连接没开本机语音时，网关照常干活，但会弹提示。
 Mac App 的语音一律走火山，所以说英文请用 iPhone。
@@ -287,11 +315,11 @@ Mac App 的语音一律走火山，所以说英文请用 iPhone。
 
 ## 安全模型
 
-Ahoy 让一台手机能指挥 agent 在你的 Mac 上跑命令、改文件。它是为「你自己的设备、你信得过的网络」设计的。
+Ahoy 让一台手机能指挥 agent 在你的电脑上跑命令、改文件。它是为「你自己的设备、你信得过的网络」设计的。
 要让它接触别的东西之前，先把这一节看完。
 
-下面提到的路径（`.env`、`data/`）在从源代码跑时是相对仓库的；下载版里，同样的文件在
-`~/Library/Application Support/Ahoy/`。
+下面提到的路径（`.env`、`data/`）在从源代码跑时是相对仓库的；下载版里，同样的文件在 Mac 的
+`~/Library/Application Support/Ahoy/`、Windows 的 `%LOCALAPPDATA%\Ahoy`。
 
 **谁能连。** 每条连到网关的连接都要带上 `WS_AUTH_TOKEN`；绑非回环地址却没设 token 时网关拒绝启动。
 token 就在配对码里，拿到配对码的人就能指挥你的 agent。要让某台已配对的设备失效：改 `.env` 里的 token，重启网关，重新配对。
@@ -311,7 +339,7 @@ iroh（QUIC + TLS）和 Tailscale（WireGuard）会给连接加密。不完全�
 
 - shell 命令的参数不检查。有几条只读命令会自动放行（`cat`、`ls`、`git status`、`git diff`、`git log` 这类），
   搜索工具（Glob、Grep）也不问，所以 agent 用绝对路径的话，能读到允许的文件夹之外的文件。
-  请当作 agent 能读到你这个 macOS 用户能读的任何东西。
+  请当作 agent 能读到你这个系统用户能读的任何东西。
 - Ahoy 仓库本身要是在某个允许的文件夹里，agent 不用问就能读到你的 `.env` 和 `data/`。把仓库放在别处。
 
 **批准。** 工具分三档。读文件、搜索、改允许的文件夹里的文件、只读的 git、跑测试，自动放行。其余的
@@ -321,7 +349,7 @@ iroh（QUIC + TLS）和 Tailscale（WireGuard）会给连接加密。不完全�
 
 **Key 和密钥。**
 
-- 第三方接口的 Key 只在你的登录钥匙串里，由 `/usr/bin/security` 读取。任务服务经环境变量把它交给 agent 进程；
+- 第三方接口的 Key 只在你的登录钥匙串里，由 `/usr/bin/security` 读取（Windows 上是凭据管理器）。任务服务经环境变量把它交给 agent 进程；
   不写进 `.env`、数据库、日志和命令行参数，也永远不到手机上。用第三方接口时会把 `ANTHROPIC_API_KEY` 置空，
   免得你环境里一把真的 Anthropic Key 被发到别人家去。
 - `.env` 里明文放着网关 token 和火山的凭据，保持 600 权限。
@@ -329,19 +357,26 @@ iroh（QUIC + TLS）和 Tailscale（WireGuard）会给连接加密。不完全�
 - 敏感文件（`.env`、私钥、名字里带 `secret` 的、`Local.xcconfig` 等）的改动只显示改了几行，内容不存。
   但挡不住 agent 在回复里复述这类文件，也挡不住某条 shell 命令把它打印出来。
 
-**哪些东西会离开你的 Mac。** 你的指令和 agent 读到的文件，会发给这个会话用的那家模型服务。用火山时，你的音频或文字会发给火山。
+**哪些东西会离开你的电脑。** 你的指令和 agent 读到的文件，会发给这个会话用的那家模型服务。用火山时，你的音频或文字会发给火山。
 用 Bark 时，每条汇报的开头一段会经过你配的那个 Bark 服务器。用推送时，网关发给推送中继的只有不透明的 handle、
 推送的种类（来电、任务完成、等你、未接、测试）和一个不透明的引用，从不带任务文字、汇报或会话名；中继再把一条固定的通知交给 Apple。
 iPhone 会把它的 Apple 推送令牌发给中继，中继什么都不存。详见中继的[隐私声明](relay/README.md#privacy-statement)，你也可以自己架一个。
 
-**对本机软件的信任。** 任何以你的 macOS 用户身份运行的程序，都能读到 `.env` 和 `data/console_token`，
+**对本机软件的信任。** 任何以你的用户身份运行的程序，都能读到 `.env` 和 `data/console_token`，
 也就能指挥 agent、批准文件夹申请。Ahoy 不防已经在以你的身份运行的软件。
+
+**Windows 上。** 两条边界是一样的，只是换成了 Windows 的那套表。文件夹名单拒绝盘符根目录、你的用户文件夹、`AppData`、
+Windows、Program Files 等系统位置，以及 Ahoy 自己的安装文件夹；「文档」这类范围很大的文件夹要在电脑上再确认一次。
+命令审查也认得 PowerShell 和 cmd：磁盘工具、关机重启、删注册表、递归删除大范围位置，一律拒绝；看不明白的命令先问你，
+不会直接跑。等你批准的请求也可以在 Ahoy 窗口里允许、拒绝或停止；窗口走的是控制台口令那条路，网页和别的设备碰不到它。
+这套审查是兜底，不是沙箱：Windows 上请先别开自动批准。完整规则见 [WINDOWS.md](WINDOWS.md#safety-rules-on-windows)。
 
 报告漏洞请看 [SECURITY.md](SECURITY.md)。
 
 ## 从源代码编译
 
 要编 iPhone App（在有公开版本之前），或者想不用下载版、直接从仓库跑和改 Mac 这一侧，看这一节。
+Windows 上从源代码跑，见 WINDOWS.md 的 [Run from source](WINDOWS.md#run-from-source)。
 
 ### 需要什么
 
@@ -492,7 +527,8 @@ iOS 问本地网络权限时选允许。之后手机记住这台 Mac，每次自
 
 ## 运维
 
-主要是给从源代码跑的人看的。下载版在控制台里启停、重启服务；端口被占时，「…」菜单的**高级设置…**里可以换端口。
+主要是给在 Mac 上从源代码跑的人看的。下载版在控制台里启停、重启服务；端口被占时，「…」菜单的**高级设置…**里可以换端口。
+Windows 上这些都在 Ahoy 窗口里，见 [WINDOWS.md](WINDOWS.md)。
 
 <details>
 <summary><code>scripts/gatewayctl.sh</code>：启停和重启服务</summary>
@@ -518,7 +554,7 @@ scripts/gatewayctl.sh --dry-run stop ws  # 只打印会执行什么，不真动
 
 ### 日志
 
-都在 `~/Library/Logs/speech2agent/`。默认不记对话内容：听到的话、念的稿子、派给 agent 的指令、会话标题只记长度
+都在 `~/Library/Logs/speech2agent/`（Windows 上是 `%LOCALAPPDATA%\Ahoy\logs`）。默认不记对话内容：听到的话、念的稿子、派给 agent 的指令、会话标题只记长度
 （`<hidden, 42 chars>`），项目文件夹和网关地址在 App 日志里也只记个大概。排查时要看原文：
 在 `.env` 里设 `LOG_CONVERSATION=true`，重启网关和任务服务；App 那份用 Debug 构建跑才带原文。查完改回来。
 
@@ -557,8 +593,10 @@ scripts/gatewayctl.sh --dry-run stop ws  # 只打印会执行什么，不真动
 | 症状 | 先查 |
 |---|---|
 | 手机连不上 | 手机上的卡片会写原因。「网关关着」→ 控制台拨开关；「配对已失效」→ token 变了，重扫。用 Tailscale 时地址必须是 MagicDNS 名字（`*.ts.net`），裸 Tailscale IP 会被 iOS 拦掉，网关日志里一点痕迹都没有 |
-| 建不了会话 | 还没有允许的文件夹。在控制台「允许的文件夹…」里加一个 |
-| agent 说没登录 | 打开「…」›「AI 接口…」，在 Claude 或 Codex 那一行点**连接** |
+| 建不了会话 | 还没有允许的文件夹。在控制台「允许的文件夹…」里加一个（Windows：Ahoy 窗口的**设置** › **允许的文件夹** › **添加**） |
+| agent 说没登录 | 打开「…」›「AI 接口…」，在 Claude 或 Codex 那一行点**连接**。Windows 上，Ahoy 窗口的 **Agent** 一栏会给出登录命令，运行之后点**重新检查** |
+| 手机连不上 Windows 电脑 | Windows 防火墙要对专用网络放行 8092 端口，而且 Windows 得把你的 Wi-Fi 当成专用网络。配对码旁边的**手机连不上？**里有命令，另见 [WINDOWS.md](WINDOWS.md#install) 第 4 步 |
+| Windows 提示「Windows 已保护你的电脑」 | 安装包没有代码签名。点**更多信息**，再点**仍要运行** |
 | 没声音，只出文字 | 看 App 上的横幅。多半是云端语音没配置、这条连接又没用本机语音：在 iPhone 上把「识别」和「播报」都选「手机本机」（识别要 iOS 26），或者把火山配上 |
 | iPhone App 一周后打不开了 | 免费账号的签名过期了，从 Xcode 再 Run 一次 |
 | Xcode 注册不了 bundle id | 在 `Local.xcconfig` 里把 `AHOY_IOS_BUNDLE_ID` 设成你自己的（[第 6 步](#6-编译-iphone-app)） |
@@ -605,6 +643,8 @@ xcodebuild build -project apps/Speech2Agent/Speech2Agent.xcodeproj \
 [`apps/Speech2Agent/README.md`](apps/Speech2Agent/README.md) 里列了不用麦克风也能把 App 跑通的 DEBUG 启动参数。
 
 每次 push 和 PR，CI 都会跑 Python 测试、推送中继的测试和 Swift 测试（[`.github/workflows/tests.yml`](.github/workflows/tests.yml)）。
+Python 测试和 Windows 启动器的测试还会在 Windows 机器上再跑一遍（[`.github/workflows/windows.yml`](.github/workflows/windows.yml)）；
+想自己在 Windows 上跑，见 [WINDOWS.md](WINDOWS.md#run-the-tests)。
 
 ## 仓库结构
 
@@ -616,6 +656,7 @@ xcodebuild build -project apps/Speech2Agent/Speech2Agent.xcodeproj \
 | `voice_gateway/` | WebSocket 网关（Python 包 `voice_gateway`） |
 | `task_server/` | 任务服务（Python 包 `task_server`） |
 | `relay/` | 无状态的推送中继 |
+| `windows/` | Windows 版（实验性）：带窗口和托盘图标的启动器（`windows/launcher`）、Inno Setup 脚本，以及构建和冒烟测试安装包的脚本。见 [WINDOWS.md](WINDOWS.md) |
 | `scripts/` | 安装、发布和运维脚本 |
 | `assets/icon/` | App 图标源文件和渲染脚本 |
 | `asterisk/`、`skill/` 和 SIP 相关的脚本 | 已停用的 SIP 电话入口 |
@@ -647,6 +688,7 @@ Copyright © 2026 MIUNOo
 Ahoy 以 [GNU Affero General Public License v3.0 only](LICENSE)（AGPL-3.0-only）发布。你可以自由使用、修改、分发；
 但分发修改版，或者把修改版作为网络服务提供给别人用时，必须以同样的许可证公开对应的完整源码。维护者另外提供商业许可。
 App 里带的第三方软件见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+Windows 安装包里还带了一份 Claude Code，它是 Anthropic 的专有软件，不在 Ahoy 的许可证范围内。
 
 Claude 是 Anthropic PBC 的商标，Codex 是 OpenAI 的商标。Ahoy 是独立项目，与它们没有隶属或背书关系。详见 [NOTICE](NOTICE)。
 
@@ -661,5 +703,6 @@ Claude 是 Anthropic PBC 的商标，Codex 是 OpenAI 的商标。Ahoy 是独立
 - [pipecat-ai/pipecat](https://github.com/pipecat-ai/pipecat)：打断（barge-in）用的优先级帧。
 
 远程连接用的是 [iroh](https://github.com/n0-computer/iroh)，语音活动检测用的是 [Silero VAD](https://github.com/snakers4/silero-vad)，
-自动更新用的是 [Sparkle](https://sparkle-project.org)，另外还用到了 [Claude Agent SDK](https://github.com/anthropics/claude-agent-sdk-python)
-和 [XcodeGen](https://github.com/yonaskolb/XcodeGen)。
+自动更新用的是 [Sparkle](https://sparkle-project.org)，另外还用到了 [Claude Agent SDK](https://github.com/anthropics/claude-agent-sdk-python)、
+[XcodeGen](https://github.com/yonaskolb/XcodeGen)、打包 Python 用的 [python-build-standalone](https://github.com/astral-sh/python-build-standalone)，
+以及做 Windows 安装包用的 [Inno Setup](https://jrsoftware.org/isinfo.php)。

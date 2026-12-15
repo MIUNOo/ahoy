@@ -24,13 +24,14 @@ credited in the advisory unless you ask not to be.
 
 ## What Ahoy is, and what that means for scope
 
-Ahoy is self-hosted. Everything runs on your own Mac under your own macOS user:
-a WebSocket gateway, a task server bound to localhost, and the coding agent
+Ahoy is self-hosted. Everything runs on your own computer under your own user
+account (a Mac, or a Windows PC with the experimental Windows version): a
+WebSocket gateway, a task server bound to localhost, and the coding agent
 (Claude Code or Codex) it starts. Your phone connects to the gateway over your
-LAN, Tailscale, or an iroh tunnel. There is no hosted service.
+LAN, Tailscale, or, on a Mac, an iroh tunnel. There is no hosted service.
 
 Because the gateway can make an agent run commands and change files on your
-Mac, the interesting attacks are the ones that let someone other than you drive
+computer, the interesting attacks are the ones that let someone other than you drive
 it, or let a paired device do more than it should.
 
 ### In scope
@@ -39,8 +40,11 @@ it, or let a paired device do more than it should.
   `WS_AUTH_TOKEN`, or starting the gateway on a non-loopback address without a
   token.
 - Anything that lets the phone, or anything else that talks to the gateway,
-  reach the Mac-only console endpoints of the task server: adding or removing
+  reach the local-only console endpoints of the task server: adding or removing
   allowed folders, or approving its own folder access request.
+- On Windows, a web page, another device or a request without the window's key
+  reading sessions from the Ahoy window's local page server, or allowing,
+  denying or stopping something through it.
 - Escaping the allowed-folders boundary with the file tools that it is meant to
   cover (Read, Write, Edit, NotebookEdit, MultiEdit) or with the working
   directory of a shell command, for example through `..`, symlinks or path
@@ -58,8 +62,9 @@ it, or let a paired device do more than it should.
 
 ### Out of scope
 
-- Attacks that already require running code as your macOS user. Such code can
-  read `.env`, the `data/` directory and your agent CLI logins anyway.
+- Attacks that already require running code as your own user on that computer.
+  Such code can read `.env`, the `data/` directory and your agent CLI logins
+  anyway.
 - Known limits that are documented in the README, in particular:
   - The connection between the app and the gateway is plain `ws://`. On a LAN
     the token travels unencrypted; Tailscale and iroh encrypt the transport.
@@ -70,6 +75,9 @@ it, or let a paired device do more than it should.
     absolute paths.
   - Actions that you approved, including ones an agent was talked into by
     content it read (prompt injection).
+  - On Windows: the installer is not code-signed, and the command review does
+    not fully parse PowerShell or cmd. [WINDOWS.md](WINDOWS.md#command-review)
+    lists what it does not cover.
 - Bugs in Claude Code, Codex, Tailscale, iroh, Volcengine or a third-party
   model provider. Please report those upstream.
 - The retired SIP and Asterisk entry point (`asterisk/`, `scripts/phone.sh` and

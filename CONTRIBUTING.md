@@ -38,8 +38,9 @@ App 部分要 Xcode 26 或更新。改了 `apps/Speech2Agent/project.yml`、或�
 
 ### Windows（实验性）
 
-电脑端的两个 Python 服务可以在 Windows 上从源码运行，测试在 Windows 上也跑（`.github/workflows/windows.yml`）。
-现状、怎么跑、还缺什么、两条安全边界在 Windows 上的规则，见 [WINDOWS.md](WINDOWS.md)。
+电脑端的两个 Python 服务也能在 Windows 上跑，另有一个带窗口和托盘图标的启动器（`windows/launcher`）和一个安装包
+（`windows/build-installer.ps1`）。服务和启动器的测试都在 Windows 上跑（`.github/workflows/windows.yml`）。
+现状、怎么从源码跑、还缺什么、两条安全边界在 Windows 上的规则，见 [WINDOWS.md](WINDOWS.md)。
 改动涉及路径、子进程、文件权限、命令审查时，请保持 macOS 的行为不变，并让 Windows 那一套测试也是绿的。
 
 ### 提交前
@@ -138,10 +139,12 @@ change.
 
 ### Windows (experimental)
 
-The two Python services also run from source on Windows, and their tests run
-there (`.github/workflows/windows.yml`). [WINDOWS.md](WINDOWS.md) describes the
-status, how to run them, what is missing, and the Windows rules for the two
-safety boundaries. If a change touches paths, child processes, file
+The two Python services also run on Windows, together with a launcher that has
+a window and a tray icon (`windows/launcher`) and an installer
+(`windows/build-installer.ps1`). The tests of the services and the launcher run
+on a Windows runner (`.github/workflows/windows.yml`). [WINDOWS.md](WINDOWS.md) describes the
+status, how to run them from source, what is missing, and the Windows rules for
+the two safety boundaries. If a change touches paths, child processes, file
 permissions or command review, keep the macOS behaviour as it is and keep the
 Windows suite green.
 

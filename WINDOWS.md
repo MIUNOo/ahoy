@@ -14,7 +14,9 @@ You need Windows 10 or 11 (x64) and Claude Code or the Codex CLI, installed and
 signed in. You do not need Python, Git or administrator rights. The installer
 is a test build and is **not code-signed**.
 
-1. Run `Ahoy-Setup-<version>-<build>-<commit>.exe`. Windows SmartScreen shows
+1. Download the installer, the file named `Ahoy-Setup-<version>-<build>-<commit>.exe`,
+   from the [latest release](https://github.com/MIUNOo/ahoy/releases/latest)
+   and run it. Windows SmartScreen shows
    "Windows protected your PC" because the file is unsigned: choose **More
    info**, then **Run anyway**. (If your browser held the download back, choose
    Keep.) Setup installs for your account only and adds an **Ahoy** folder to
@@ -195,6 +197,23 @@ allowed folders, the task history, the logs) are always in
 - A silent install: `Ahoy-Setup-....exe /VERYSILENT /CURRENTUSER /DIR="D:\Apps\Ahoy"`.
   A folder that Setup refuses ends a silent install with exit code 7 and
   nothing installed; the reason is in the Setup log (`/LOG=file`).
+
+### Away from home: Tailscale
+
+There is no remote service on Windows yet (see "Not there yet"). With Tailscale
+on the computer and on the iPhone, the iPhone can reach the computer from
+anywhere, but it needs a pairing code with the computer's MagicDNS name. The
+code in the window always carries the computer's LAN address, and the iPhone
+does not accept a raw Tailscale address (`100.x`). While Ahoy runs, in
+PowerShell:
+
+```powershell
+& "$env:LOCALAPPDATA\Programs\Ahoy\python\python.exe" -I -m ahoy_launcher pair --host your-pc.tailnet-name.ts.net
+```
+
+Use your own install folder if you changed it. The code opens in your browser
+as a local page, readable by your account only; the file is removed when Ahoy
+stops. This path has not been tried on a real machine.
 
 ### Language
 
@@ -383,7 +402,7 @@ Not there yet:
 - The name of the paired phone (the iPhone does not send one), and a list of
   paired iPhones.
 - The remote bridge (iroh). The iPhone must be on the same network as the
-  computer, or reach it through Tailscale.
+  computer, or reach it through Tailscale (see "Away from home: Tailscale").
 - A firewall rule. You allow the port by hand (see step 4 of "Install").
 - Sending images from the agent to the iPhone (it uses `sips`, a macOS tool).
 - Log rotation while the service runs (logs rotate only at start).

@@ -15,21 +15,22 @@
 <p align="center">English · <a href="README.zh-CN.md">简体中文</a></p>
 
 You are out walking. You hold a button on your iPhone and say: "The login test
-is flaky. Find out why and fix it." Claude Code, on your Mac at home, starts
-working in that repository. Ten minutes later your phone rings. It is your
-agent: two sentences on what it found and changed, and it wants to push the
-branch. You press 1 to approve and keep walking.
+is flaky. Find out why and fix it." Claude Code, on your computer at home,
+starts working in that repository. Ten minutes later your phone rings. It is
+your agent: two sentences on what it found and changed, and it wants to push
+the branch. You press 1 to approve and keep walking.
 
-Ahoy is a Mac app, an iPhone app and two small local services that make this
-work. It is for developers who already use Claude Code or the Codex CLI and
+Ahoy is an iPhone app, an app for your computer (a Mac, or a Windows PC, where
+it is still experimental) and two small local services that make this work. It
+is for developers who already use Claude Code or the Codex CLI and
 want to keep the agent busy while they are away from the keyboard.
 
 - **The agent phones you.** When a task finishes or needs an approval, your
   iPhone rings like a normal call and the report is read to you. You do not
   have to watch a screen.
-- **It runs on your own Mac.** Your code and conversations stay on your Mac,
-  and there is no account to create. The agent works in project folders you
-  allowed, on your machine.
+- **It runs on your own computer.** Your code and conversations stay on your
+  Mac or PC, and there is no account to create. The agent works in project
+  folders you allowed, on your machine.
 - **It uses the agent you already have.** Ahoy drives the `claude` or `codex`
   command line with your existing login. On iOS 26, speech recognition and
   synthesis run on the phone, so voice costs nothing either.
@@ -52,7 +53,14 @@ want to keep the agent busy while they are away from the keyboard.
 >
 > - **The iPhone app is a TestFlight beta**, not yet on the App Store:
 >   [join the beta](https://testflight.apple.com/join/JJNJaRwb). It is not offered in mainland China.
-> - **Apple Silicon only**, macOS 14.5 or later.
+> - **The Mac app needs Apple Silicon** and macOS 14.5 or later.
+> - **Windows is experimental.** The Windows version has been tested on one PC,
+>   and its installer is not code-signed, so SmartScreen warns before it runs.
+>   Next to the Mac app it lacks the remote service (the iPhone has to be on
+>   the same network, or use Tailscale), automatic updates, voice at the
+>   computer and settings for third-party AI providers. Its window lists your
+>   sessions and lets you allow, deny or stop them; you start and steer
+>   sessions on the iPhone. See [WINDOWS.md](WINDOWS.md).
 > - **Free voice needs iOS 26.** Older iPhones, and voice in the Mac app, need
 >   an optional cloud speech service (Volcengine, Chinese only); without it
 >   they are text only.
@@ -84,14 +92,15 @@ want to keep the agent busy while they are away from the keyboard.
 
 ## Install
 
-Download, pair, talk. The Mac side needs no Xcode, no Python and no clone of
-this repository.
+Download, pair, talk. The computer side needs no Xcode, no Python and no clone
+of this repository.
 
 **You need**
 
-- An Apple Silicon Mac with macOS 14.5 or later, plugged in and set not to
-  sleep.
-- Claude Code (`claude`) or the Codex CLI (`codex`) on that Mac.
+- A computer that is plugged in and set not to sleep: an Apple Silicon Mac
+  with macOS 14.5 or later, or a PC with Windows 10 or 11 (x64, experimental).
+- Claude Code (`claude`) or the Codex CLI (`codex`) on that computer, signed
+  in.
 - An iPhone with iOS 17.5 or later; iOS 26 or later for on-device speech
   recognition.
 
@@ -104,6 +113,15 @@ this repository.
    three services (gateway, task service, remote service), which keep running
    after you close the window so callbacks still arrive. Leave them allowed,
    and allow the microphone and local network when asked.
+
+   **Or Windows (experimental).** From the same
+   [latest release](https://github.com/MIUNOo/ahoy/releases/latest), download
+   the file named `Ahoy-Setup-…exe` and run it. It is not code-signed, so
+   Windows SmartScreen says "Windows protected your PC": choose **More info**,
+   then **Run anyway**. Setup needs no administrator rights. Start **Ahoy**
+   from the Start Menu; a window opens and an icon appears near the clock.
+   When Windows Firewall asks whether Python may accept connections, allow
+   it for private networks. [WINDOWS.md](WINDOWS.md#install) has every step.
 2. **iPhone.** Install the beta through TestFlight:
    [testflight.apple.com/join/JJNJaRwb](https://testflight.apple.com/join/JJNJaRwb). Open the link on
    the iPhone; it installs Apple's TestFlight app first if you do not have it.
@@ -111,7 +129,10 @@ this repository.
    [Build the iPhone app](#6-build-the-iphone-app).
 3. **Pair.** Follow the **Get Started** card on the Mac console: connect Claude
    or Codex, add the folders the agent may work in, then choose **Show Pairing
-   Code** and scan it with the iPhone's Camera app.
+   Code** and scan it with the iPhone's Camera app. On Windows, the **Getting
+   Started** list in the Ahoy window asks for the same three things: choose a
+   project folder, check that Claude Code or Codex is signed in, then press
+   **Show Code** and scan it.
 4. **Talk.** On the iPhone, tap **New Session**, pick a project, hold **Hold to
    Talk** and say something like "Tell me what this project does." Release to
    send. You see the agent's steps as it works and hear a short summary when
@@ -120,7 +141,8 @@ this repository.
 
 On the same Wi-Fi this works right away. Away from home, choose **Start Remote
 Service** in the console's **…** menu and scan the pairing code again; no VPN is
-needed. See [Remote access](#remote-access).
+needed. The Windows version has no remote service yet; away from home it needs
+Tailscale. See [Remote access](#remote-access).
 
 <details>
 <summary>Updates, where your data is kept, uninstalling</summary>
@@ -140,6 +162,14 @@ Updates…** in the Ahoy menu. Nothing is installed without asking.
 the app, and move it to the Trash. To remove your data as well, delete the two
 folders above and the Keychain items.
 
+**On Windows.** There are no automatic updates: download a newer installer and
+run it. It replaces the program and keeps your settings, so the iPhone stays
+paired. Settings, the session database and logs are in `%LOCALAPPDATA%\Ahoy`
+(not encrypted); provider keys, if you stored any, are in the Windows
+Credential Manager. **Uninstall Ahoy** in the Start Menu removes the program
+and asks whether to delete that folder too. More in
+[WINDOWS.md](WINDOWS.md#install).
+
 The licences of the bundled third-party software are in
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
@@ -149,16 +179,16 @@ The licences of the bundled third-party software are in
 
 **Talk to the agent**
 
-- **Hold to talk**: press, speak, release. On the iPhone and the Mac.
-- **Stay on a call**: start a system phone call (CallKit) with your Mac and
-  give one instruction after another. It works on the lock screen, at your ear
-  and with headphones.
+- **Hold to talk**: press, speak, release. On the iPhone and in the Mac app.
+- **Stay on a call**: start a system phone call (CallKit) with your computer
+  and give one instruction after another. It works on the lock screen, at your
+  ear and with headphones.
 - **Interrupt**: while the agent works, the talk button becomes **Hold to
   Interrupt**. It stops the task and any speech, and you say something new in
   the same session.
 - **Send images** with your next sentence, from the photo library or camera on
   the iPhone, by drag and drop or paste on the Mac. The agent can send images
-  back.
+  back (not yet from a Windows PC).
 
 **Stay in control**
 
@@ -167,8 +197,9 @@ The licences of the bundled third-party software are in
   2 (deny) during a call. Spoken words never count as approval.
 - **Auto-approve** per session when you trust what it is doing. A short list
   of red-line operations is still refused.
-- **Allowed folders**: the agent works only in folders you added on the Mac.
-  The phone can ask for a new folder, but only a click on the Mac grants it.
+- **Allowed folders**: the agent works only in folders you added at the
+  computer. The phone can ask for a new folder, but only a click at the
+  computer grants it.
 
 **Get results back**
 
@@ -189,14 +220,15 @@ The licences of the bundled third-party software are in
 - A project picker built from your recent Claude Code and Codex projects, git
   repositories in your allowed folders, and favorites. For a folder that is
   not allowed yet, **Request Access on the Mac** shows a prompt on the Mac with
-  **Deny**, **Allow Once** and **Add to List**.
+  **Deny**, **Allow Once** and **Add to List**. On Windows that prompt does
+  not exist yet: add the folder in the Ahoy window.
 
 ## Using it day to day
 
 - **Two ways to talk.** On a session page, **Dispatch by Call** starts a call
-  with your Mac; after that you just talk. The microphone is gated while the
-  agent speaks or works, so its own voice is not taken as a command, and the
-  call hangs up by itself after some idle minutes (adjustable in settings).
+  with your computer; after that you just talk. The microphone is gated while
+  the agent speaks or works, so its own voice is not taken as a command, and
+  the call hangs up by itself after some idle minutes (adjustable in settings).
   **Hold to Talk** is better in noisy places, and it is the only mode on the
   Mac.
 - **Keypad during a call.** The system keypad and the on-screen buttons do the
@@ -212,17 +244,17 @@ The licences of the bundled third-party software are in
   | 1 to 4 | When the agent asks a multiple-choice question, pick an option |
 
   While a request is waiting, spoken words are not taken as an answer.
-- **Callbacks.** How your Mac reaches you while Ahoy is in the background
-  depends on the build.
-  - **Builds with Apple push** (the TestFlight build, or one you build
-    with a paid developer account and
-    [your own relay](relay/README.md#self-hosting-if-you-build-the-app-yourself)).
-    When a task finishes or needs you, your Mac asks a stateless push relay to
+- **Callbacks.** How your computer reaches you while Ahoy is in the background
+  depends on the build of the iPhone app.
+  - **Builds with Apple push** (the TestFlight build, or one you build with a
+    paid developer account and [your own
+    relay](relay/README.md#self-hosting-if-you-build-the-app-yourself)). When a
+    task finishes or needs you, your computer asks a stateless push relay to
     wake the iPhone, and it rings on the system call screen. The relay never
     sees your content. **Callbacks** in the iPhone settings says whether this
     works, lets you choose Ring, Notify or Off, and sends a test notification.
-    Push needs current Mac services; if they are too old, the settings say the
-    Mac needs an update.
+    Push needs current services on the computer; if they are too old, the
+    settings say it needs an update.
   - **Self-built apps on a free Apple account** have no push. iOS pauses the
     app in the background, so reports arrive when you open it. **On duty** in
     the iPhone settings keeps the app connected in the background so callbacks
@@ -271,6 +303,10 @@ sentence continues it, so "that file you just changed" means what you expect.
 The services run as user LaunchAgents and keep running after you close the Mac
 app, so callbacks still arrive.
 
+On Windows the picture is the same without IrohBridge. The Ahoy window and its
+tray icon take the place of the Mac app: they start the two services and keep
+them running after you close the window, until you choose **Quit Ahoy**.
+
 <details>
 <summary>The components</summary>
 
@@ -279,6 +315,10 @@ app, so callbacks still arrive.
   app shows the same sessions and is also the control console: it starts and
   stops the gateway, shows the pairing code, and manages AI providers, allowed
   folders and remote access.
+- **The Windows launcher** (`windows/launcher`) is a small Python program with
+  a window and a tray icon. It starts and stops the two services, manages the
+  allowed folders, shows the pairing code, and lists sessions so that you can
+  allow, deny or stop them at the PC. It has no voice.
 - **The voice gateway** (`voice_gateway`) is the only thing the phone talks to.
   It checks the token, binds each connection to a session, turns speech into
   instructions and keypad presses into decisions, decides who may speak when,
@@ -298,8 +338,8 @@ Where speech runs:
 
 | | Recognition | Synthesis |
 |---|---|---|
-| iPhone, iOS 26 or later | On the phone (Apple SpeechAnalyzer). Only text goes to the Mac. | On the phone (system voices, free and offline). Optionally Volcengine, called directly from the phone with your own key. |
-| iPhone, iOS 17.5 to 25 | Volcengine, through the gateway on the Mac. The phone streams audio. | On the phone, as above. |
+| iPhone, iOS 26 or later | On the phone (Apple SpeechAnalyzer). Only text goes to the computer. | On the phone (system voices, free and offline). Optionally Volcengine, called directly from the phone with your own key. |
+| iPhone, iOS 17.5 to 25 | Volcengine, through the gateway on the computer. The phone streams audio. | On the phone, as above. |
 | Mac app | Volcengine, through the gateway. | Volcengine, through the gateway. |
 
 Volcengine (Doubao) is an optional, paid cloud speech service. Without its
@@ -311,8 +351,8 @@ is set up under **…** > **Cloud Voice…**.
 
 ## Remote access
 
-The phone needs a network path to the gateway on the Mac (port 8092). There
-are three, and the pairing code carries what each one needs.
+The phone needs a network path to the gateway on the computer (port 8092). On
+a Mac there are three, and the pairing code carries what each one needs.
 
 | Path | What you need | Notes |
 |---|---|---|
@@ -326,6 +366,13 @@ roughly 400 to 600 ms of added latency. You can run your own relay and set it
 in the console (**…** > **Remote Connection** > **Relay address…**) or in
 `IROH_RELAY_URL`. Rescan the pairing code after changing it.
 
+**On Windows** there are two paths. The same Wi-Fi works once Windows Firewall
+allows port 8092 on private networks. There is no iroh service yet, so away
+from home you need Tailscale, and because the code in the Ahoy window always
+carries the PC's LAN address, you make a code with the PC's MagicDNS name from
+the command line. [WINDOWS.md](WINDOWS.md#away-from-home-tailscale) shows how;
+this path has not been tested on a real machine.
+
 ## AI providers
 
 A session runs on one provider, chosen when you create it.
@@ -338,9 +385,11 @@ A session runs on one provider, chosen when you create it.
 | Codex | `codex app-server` | Your local `codex login` (**Connect** runs it), or an optional OpenAI API key |
 
 Keys are entered in the Mac console (**…** > **AI Providers…**), stored in your
-login Keychain, and never sent to the phone. Approvals, diffs and images work
-the same on every provider, except that sessions on providers whose default
-model cannot see images do not accept images.
+login Keychain, and never sent to the phone. The Windows window has no page for
+this yet; there, keys go into the Windows Credential Manager from the command
+line ([WINDOWS.md](WINDOWS.md#run-from-source), step 3). Approvals, diffs and
+images work the same on every provider, except that sessions on providers whose
+default model cannot see images do not accept images.
 
 The model list per provider comes from the provider's API where one exists,
 with a built-in list as fallback, and you can always type a model name.
@@ -366,7 +415,7 @@ The app follows the system language: Chinese on Chinese systems, English on
 everything else. The **Language** setting can override it; the voice switches
 right away, the interface text on the next launch. In English, the gateway
 speaks English, understands English commands, and the agent is asked to report
-in English.
+in English. The Ahoy window on Windows follows the Windows display language.
 
 English voice needs on-device recognition and synthesis on the iPhone, because
 the Volcengine path is set up for Chinese only. If an English connection is not
@@ -380,12 +429,13 @@ agent sees internally.
 ## Security model
 
 Ahoy gives a phone the ability to make an agent run commands and change files
-on your Mac. It is designed for your own devices on networks you trust. Read
-this section before you expose it to anything else.
+on your computer. It is designed for your own devices on networks you trust.
+Read this section before you expose it to anything else.
 
 The paths below (`.env`, `data/`) are relative to the repository when you run
 from source. With the downloaded app the same files are in
-`~/Library/Application Support/Ahoy/`.
+`~/Library/Application Support/Ahoy/` on a Mac and in `%LOCALAPPDATA%\Ahoy` on
+Windows.
 
 **Who can connect.** Every connection to the gateway must present
 `WS_AUTH_TOKEN`. The gateway refuses to start on a non-loopback address without
@@ -404,8 +454,8 @@ diffs and images, change the model, and ask for access to a folder.
 
 **What the phone cannot do:** add or remove allowed folders, approve its own
 access requests, see or change provider keys, or change provider settings.
-Those endpoints on the task server only answer requests from the Mac itself
-that carry a console token stored in `data/console_token`, and no gateway
+Those endpoints on the task server only answer requests from the computer
+itself that carry a console token stored in `data/console_token`, and no gateway
 message is forwarded to them.
 
 **Allowed folders.** A session's folder must be inside an allowed folder,
@@ -421,7 +471,7 @@ allowed folders. Known limits:
   approved automatically (`cat`, `ls`, `git status`, `git diff`, `git log` and
   similar), and the search tools (Glob, Grep) also run without asking, so the
   agent can read files outside the allowed folders if it uses absolute paths.
-  Treat the agent as able to read anything your macOS user can read.
+  Treat the agent as able to read anything your user account can read.
 - If the Ahoy repository itself is inside an allowed folder, the agent can read
   your `.env` and `data/` without asking. Keep the clone elsewhere.
 
@@ -437,11 +487,11 @@ the specific command shown, not a category. Denying stops the task.
 **Keys and secrets.**
 
 - Third-party provider keys live only in your login Keychain, readable by
-  `/usr/bin/security`. The task server passes them to the agent process through
-  environment variables. They are not written to `.env`, the database, logs or
-  command lines, and never reach the phone. When a third-party provider is
-  used, `ANTHROPIC_API_KEY` is cleared so a real Anthropic key in your
-  environment is not sent to that provider.
+  `/usr/bin/security` (on Windows, in the Credential Manager). The task server
+  passes them to the agent process through environment variables. They are not
+  written to `.env`, the database, logs or command lines, and never reach the
+  phone. When a third-party provider is used, `ANTHROPIC_API_KEY` is cleared so
+  a real Anthropic key in your environment is not sent to that provider.
 - `.env` holds the gateway token and your Volcengine credentials in plain text.
   Keep it at mode 600.
 - `data/` holds the SQLite database with all transcripts, the console token,
@@ -451,27 +501,40 @@ the specific command shown, not a category. Denying stops the task.
   is not stored. This does not stop the agent from quoting such a file in its
   reply, or a shell command from printing it.
 
-**What leaves your Mac.** Your instructions and the files the agent reads go to
-the model provider of the session. With Volcengine, your audio or text goes to
-Volcengine. With Bark, the first part of each report goes through the Bark
-server you configured. With push, the gateway sends the push relay only an
+**What leaves your computer.** Your instructions and the files the agent reads
+go to the model provider of the session. With Volcengine, your audio or text
+goes to Volcengine. With Bark, the first part of each report goes through the
+Bark server you configured. With push, the gateway sends the push relay only an
 opaque handle, the kind of notice (call, task done, waiting, missed, test) and
 an opaque reference, never task text, reports or session names; the relay
 passes a fixed notification to Apple. Your iPhone sends its Apple push token to
-the relay, which keeps nothing. The relay's
-[privacy statement](relay/README.md#privacy-statement) has the details, and you
-can run your own.
+the relay, which keeps nothing. The relay's [privacy
+statement](relay/README.md#privacy-statement) has the details, and you can run
+your own.
 
-**Trust in local software.** Any program running as your macOS user can read
+**Trust in local software.** Any program running as your user can read
 `.env` and `data/console_token` and could drive the agent or approve folder
 requests. Ahoy does not defend against software already running as you.
+
+**On Windows.** The two boundaries are the same; their tables are Windows
+ones. The folder list refuses drive roots, your profile folder, `AppData`,
+Windows, Program Files and other system locations, and the folder Ahoy is
+installed in; wide folders such as Documents need a second confirmation.
+Command review also knows PowerShell and cmd: disk tools, shutdown, registry
+deletion and recursive deletion of broad locations are refused, and a command
+it does not clearly understand asks you instead of running. You can also
+allow, deny or stop a request in the Ahoy window, which answers through the
+console token and is closed to web pages and to other devices. The review is
+a backstop, not a sandbox: keep auto-approve off on Windows for now.
+[WINDOWS.md](WINDOWS.md#safety-rules-on-windows) has the full rules.
 
 To report a vulnerability, see [SECURITY.md](SECURITY.md).
 
 ## Build from source
 
 You need this section to build the iPhone app (until there is a public build),
-or to run and change the Mac side from a clone instead of the download.
+or to run and change the Mac side from a clone instead of the download. For
+Windows, see [Run from source](WINDOWS.md#run-from-source) in WINDOWS.md.
 
 ### Requirements
 
@@ -657,9 +720,10 @@ As in step 4 of [Install](#install): tap **New Session**, pick a project, hold
 
 ## Operations
 
-Mostly for source installs. The downloaded app starts, stops and restarts its
-services from the console, and offers **Advanced Settings…** in the **…** menu
-if a port is taken.
+Mostly for source installs on a Mac. The downloaded app starts, stops and
+restarts its services from the console, and offers **Advanced Settings…** in
+the **…** menu if a port is taken. On Windows the Ahoy window does this; see
+[WINDOWS.md](WINDOWS.md).
 
 <details>
 <summary><code>scripts/gatewayctl.sh</code>: start, stop and restart the services</summary>
@@ -692,7 +756,8 @@ scripts/gatewayctl.sh --dry-run stop ws  # print what would run, change nothing
 
 ### Logs
 
-All in `~/Library/Logs/speech2agent/`. Conversation content is not logged by
+All in `~/Library/Logs/speech2agent/` (on Windows, `%LOCALAPPDATA%\Ahoy\logs`).
+Conversation content is not logged by
 default: what you said, what is read aloud, instructions sent to the agent and
 session titles appear only as a length (`<hidden, 42 chars>`), and the app log
 reduces project folders and the gateway address to a rough form. To see the
@@ -741,8 +806,10 @@ activity detector hears speech. A silent call costs nothing.
 | Symptom | What to check |
 |---|---|
 | The phone cannot connect | The card on the phone says why. "Gateway is off": turn on the switch in the console. Pairing no longer valid: the token changed, scan again. With Tailscale, the address must be the MagicDNS name (`*.ts.net`); a raw Tailscale IP is blocked by iOS without any trace in the gateway log. |
-| No session can start | There is no allowed folder yet. Add one in the console under **Allowed Folders…**. |
-| The agent says it is not signed in | Open **…** > **AI Providers…** and click **Connect** on the Claude or Codex row. |
+| No session can start | There is no allowed folder yet. Add one in the console under **Allowed Folders…** (on Windows: **Settings** > **Allowed Folders** > **Add** in the Ahoy window). |
+| The agent says it is not signed in | Open **…** > **AI Providers…** and click **Connect** on the Claude or Codex row. On Windows, the **Agent** section of the Ahoy window shows the sign-in command; run it, then press **Check Again**. |
+| The phone cannot reach a Windows PC | Windows Firewall has to allow port 8092 on private networks, and Windows must treat your Wi-Fi as a private network. **iPhone cannot connect?** next to the pairing code has the command; see [WINDOWS.md](WINDOWS.md#install), step 4. |
+| Windows says "Windows protected your PC" | The installer is not code-signed. Choose **More info**, then **Run anyway**. |
 | No sound, text only | The banner says why. Usually cloud speech is not set up and the connection is not using on-device speech: on the iPhone, set Recognition and Speech to On This Phone (recognition needs iOS 26), or set up Volcengine. |
 | The iPhone app no longer opens after a week | A free-account signature expired. Run it from Xcode again. |
 | Xcode cannot register the bundle identifier | Set `AHOY_IOS_BUNDLE_ID` to your own value in `Local.xcconfig` ([step 6](#6-build-the-iphone-app)). |
@@ -792,7 +859,10 @@ describes the debug launch arguments that drive the app without a microphone.
 
 CI runs the Python suites, the push relay's tests and the Swift tests on every
 push and pull request
-([`.github/workflows/tests.yml`](.github/workflows/tests.yml)).
+([`.github/workflows/tests.yml`](.github/workflows/tests.yml)). The Python
+suites and the Windows launcher's tests also run on a Windows runner
+([`.github/workflows/windows.yml`](.github/workflows/windows.yml)); to run them
+yourself on Windows, see [WINDOWS.md](WINDOWS.md#run-the-tests).
 
 ## Repository layout
 
@@ -804,6 +874,7 @@ push and pull request
 | `voice_gateway/` | The WebSocket gateway (Python package `voice_gateway`). |
 | `task_server/` | The task server (Python package `task_server`). |
 | `relay/` | The stateless push relay. |
+| `windows/` | The Windows version (experimental): the launcher with its window and tray icon (`windows/launcher`), the Inno Setup script, and the scripts that build and smoke-test the installer. See [WINDOWS.md](WINDOWS.md). |
 | `scripts/` | Install, release and operations scripts. |
 | `assets/icon/` | The app icon sources and the script that renders them. |
 | `asterisk/`, `skill/`, and the SIP-related scripts | The retired SIP phone entry point. |
@@ -847,7 +918,9 @@ version, or let others use a modified version over a network, you must make the
 complete corresponding source available under the same license. The maintainer
 also offers the project under commercial licenses. Third-party software that
 ships inside the apps is listed in
-[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). The Windows installer also
+contains a copy of Claude Code, which is proprietary software of Anthropic and
+is not covered by Ahoy's license.
 
 Claude is a trademark of Anthropic PBC, and Codex is a trademark of OpenAI.
 Ahoy is an independent project and is not affiliated with or endorsed by them.
@@ -866,5 +939,8 @@ These projects informed the design:
 Ahoy is built on [iroh](https://github.com/n0-computer/iroh) for remote
 connections, [Silero VAD](https://github.com/snakers4/silero-vad) for voice
 activity detection, the [Claude Agent SDK](https://github.com/anthropics/claude-agent-sdk-python),
-[Sparkle](https://sparkle-project.org) for updates, and
-[XcodeGen](https://github.com/yonaskolb/XcodeGen).
+[Sparkle](https://sparkle-project.org) for updates,
+[XcodeGen](https://github.com/yonaskolb/XcodeGen),
+[python-build-standalone](https://github.com/astral-sh/python-build-standalone)
+for the bundled Python, and [Inno Setup](https://jrsoftware.org/isinfo.php) for
+the Windows installer.

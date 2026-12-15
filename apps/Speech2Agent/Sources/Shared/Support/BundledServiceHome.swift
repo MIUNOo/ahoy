@@ -140,7 +140,7 @@ final class BundledServiceHome: ServiceHome {
         case .refuse(let outcome):
             return outcome
         case .alreadyRunning:
-            return ServiceOutcome(exitCode: 0, output: "\(label) 已在运行")
+            return ServiceOutcome(exitCode: 0, output: String(localized: "\(label) 已在运行"))
         case .kickstart:
             _ = env.launchctl.run(LaunchctlCommand.kickstart(label, uid: env.uid, kill: false))
         case .register:

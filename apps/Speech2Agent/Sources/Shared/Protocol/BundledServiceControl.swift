@@ -15,6 +15,10 @@ import Foundation
 // | status | 注册状态不是 enabled → 1；launchd 说 `state = running` → 0；否则 1 | 0 / 1 |
 //
 // 判断全在这里（纯函数），有副作用的 SMAppService / launchctl 调用在 `Support/BundledServiceHome.swift`，单测换成假的。
+//
+// `output` 那句会上屏（2026-12-15）：没成的时候，「诊断信息」打开着，控制台把它接在红字下面那行明细里
+// （`ConsoleProblem.scriptFailed`），所以每一句都查字符串表。写法：先一句人话（想做什么、结果怎样、下一步），
+// label / 退出码 / launchd 的原话放后面。
 
 /// 一次 `SMAppService.register()` 的结果（Support 里按错误码 + 调用之后的 `status` 归类）。
 enum RegisterResult: Equatable, Sendable {
@@ -112,26 +116,26 @@ enum BundledControl {
         case .notInApplications: detail = .notInApplications
         case .otherCopy(let path): detail = .wrongCopy(path)
         }
-        return ServiceOutcome(exitCode: 1, output: "App 的位置不对（\(location)），不注册后台服务", detail: detail)
+        return ServiceOutcome(exitCode: 1, output: String(localized: "App 的位置不对（\(String(describing: location))），不注册后台服务"), detail: detail)
     }
 
     /// 另一种模式的同一个服务已经加载着（§1.2）：不去抢。`foreignLabel` = 加载着的那个 label。
     static func foreignOwnerRefusal(_ foreignLabel: String?) -> ServiceOutcome? {
         guard let foreignLabel else { return nil }
-        return ServiceOutcome(exitCode: 1, output: "\(foreignLabel) 已经加载着（另一种模式在管这个服务），不去抢",
+        return ServiceOutcome(exitCode: 1, output: String(localized: "\(foreignLabel) 已经加载着（另一种模式在管这个服务），不去抢"),
                               detail: .foreignOwner(foreignLabel))
     }
 
     /// 配置文件还没生成（首启没走完）：服务起来也读不到口令和端口，先不启动。
     static func notConfiguredRefusal(configExists: Bool) -> ServiceOutcome? {
-        configExists ? nil : ServiceOutcome(exitCode: 1, output: "配置文件还没生成，先不启动", detail: .notConfigured)
+        configExists ? nil : ServiceOutcome(exitCode: 1, output: String(localized: "配置文件还没生成，先不启动"), detail: .notConfigured)
     }
 
     /// 包里没有这个 plist（文件真的不在，见 `resolveRegistration`）：和「控制脚本没能运行」一样是 -1
     /// （控制台说「后台服务没法控制」，打开日志文件夹）。
     static func notFoundOutcome(_ label: String) -> ServiceOutcome {
         ServiceOutcome(exitCode: ConsoleProblem.scriptNotRunExitCode,
-                       output: "App 包里没有 \(label).plist（\(launchAgentsSubpath) 下找不到这个文件）")
+                       output: String(localized: "App 包里没有 \(label).plist（\(launchAgentsSubpath) 下找不到这个文件）"))
     }
 
     // ── start ─────────────────────────────────────────────
@@ -152,7 +156,7 @@ enum BundledControl {
         switch registration {
         case .notFound: return .refuse(notFoundOutcome(label))
         case .requiresApproval:
-            return .refuse(ServiceOutcome(exitCode: 1, output: "\(label)：要在「登录项」里允许", detail: .requiresApproval))
+            return .refuse(ServiceOutcome(exitCode: 1, output: String(localized: "\(label)：要在「登录项」里允许"), detail: .requiresApproval))
         case .notRegistered: return .register
         case .enabled:
             switch lookup {
@@ -168,20 +172,20 @@ enum BundledControl {
         switch result {
         case .registered: return nil
         case .requiresApproval:
-            return ServiceOutcome(exitCode: 1, output: "\(label)：要在「登录项」里允许", detail: .requiresApproval)
+            return ServiceOutcome(exitCode: 1, output: String(localized: "\(label)：要在「登录项」里允许"), detail: .requiresApproval)
         case .notFound: return notFoundOutcome(label)
         case .failed(let why):
-            return ServiceOutcome(exitCode: 1, output: "\(label) 注册失败：\(why)")
+            return ServiceOutcome(exitCode: 1, output: String(localized: "\(label) 注册失败：\(why)"))
         }
     }
 
     /// 等完之后：在跑 = 0，没起来 = 1（带 launchd 最后那点信息，进诊断明细）。
     static func startResult(_ lookup: LaunchdLookup, label: String) -> ServiceOutcome {
         if lookup.isRunning {
-            return ServiceOutcome(exitCode: 0, output: "\(label) 已启动（SMAppService，登录自启）")
+            return ServiceOutcome(exitCode: 0, output: String(localized: "\(label) 已启动（SMAppService，登录自启）"))
         }
-        let why = lookup.job?.summary ?? "launchd 手上没有它"
-        return ServiceOutcome(exitCode: 1, output: "\(label) 没起来：\(why)")
+        let why = lookup.job?.summary ?? String(localized: "launchd 手上没有它")
+        return ServiceOutcome(exitCode: 1, output: String(localized: "\(label) 没起来：\(why)"))
     }
 
     // ── stop ──────────────────────────────────────────────
@@ -203,15 +207,15 @@ enum BundledControl {
 
     static func unregisterFailure(_ result: UnregisterResult, label: String) -> ServiceOutcome? {
         guard case .failed(let why) = result else { return nil }
-        return ServiceOutcome(exitCode: 1, output: "\(label) 注销失败：\(why)")
+        return ServiceOutcome(exitCode: 1, output: String(localized: "\(label) 注销失败：\(why)"))
     }
 
     /// 等完之后：没了 = 0（之后登录也不会再起），还在 = 1。
     static func stopResult(_ lookup: LaunchdLookup, label: String, waited: Double) -> ServiceOutcome {
         if lookup.isAlive {
-            return ServiceOutcome(exitCode: 1, output: "\(label) 没关掉：注销之后 \(Int(waited)) 秒进程还在（\(lookup.job?.summary ?? "")）")
+            return ServiceOutcome(exitCode: 1, output: String(localized: "\(label) 没关掉：注销之后 \(Int(waited)) 秒进程还在（\(lookup.job?.summary ?? "")）"))
         }
-        return ServiceOutcome(exitCode: 0, output: "\(label) 已关闭（已注销；之后登录也不会自启，打开用 start）")
+        return ServiceOutcome(exitCode: 0, output: String(localized: "\(label) 已关闭（已注销；之后登录也不会自启，打开用 start）"))
     }
 
     // ── restart ───────────────────────────────────────────
@@ -222,16 +226,16 @@ enum BundledControl {
         case .enabled: return nil
         case .notFound: return notFoundOutcome(label)
         case .requiresApproval:
-            return ServiceOutcome(exitCode: 1, output: "\(label)：要在「登录项」里允许", detail: .requiresApproval)
+            return ServiceOutcome(exitCode: 1, output: String(localized: "\(label)：要在「登录项」里允许"), detail: .requiresApproval)
         case .notRegistered:
-            return ServiceOutcome(exitCode: 1, output: "\(label) 是关着的，要打开用 start", detail: .notRegistered)
+            return ServiceOutcome(exitCode: 1, output: String(localized: "\(label) 是关着的，要打开用 start"), detail: .notRegistered)
         }
     }
 
     static func restartResult(exitCode: Int32, output: String, label: String) -> ServiceOutcome {
-        if exitCode == 0 { return ServiceOutcome(exitCode: 0, output: "\(label) 已重启（launchd）") }
+        if exitCode == 0 { return ServiceOutcome(exitCode: 0, output: String(localized: "\(label) 已重启（launchd）")) }
         let detail: ServiceDetail? = exitCode == LaunchdLookup.notFoundExitCode ? .notRegistered : nil
-        return ServiceOutcome(exitCode: exitCode, output: "\(label) 重启失败：\(output)", detail: detail)
+        return ServiceOutcome(exitCode: exitCode, output: String(localized: "\(label) 重启失败：\(output)"), detail: detail)
     }
 
     // ── status ────────────────────────────────────────────
@@ -240,19 +244,19 @@ enum BundledControl {
         switch registration {
         case .notFound: return notFoundOutcome(label)
         case .requiresApproval:
-            return ServiceOutcome(exitCode: 1, output: "要在「登录项」里允许", detail: .requiresApproval)
+            return ServiceOutcome(exitCode: 1, output: String(localized: "要在「登录项」里允许"), detail: .requiresApproval)
         case .notRegistered:
-            return ServiceOutcome(exitCode: 1, output: "已关闭（没注册；之后登录也不会自启，打开用 start）", detail: .notRegistered)
+            return ServiceOutcome(exitCode: 1, output: String(localized: "已关闭（没注册；之后登录也不会自启，打开用 start）"), detail: .notRegistered)
         case .enabled:
             switch lookup {
             case .loaded(let job) where job.isRunning:
-                return ServiceOutcome(exitCode: 0, output: "运行中（SMAppService，登录自启）pid \(job.pid.map(String.init) ?? "?")")
+                return ServiceOutcome(exitCode: 0, output: String(localized: "运行中（SMAppService，登录自启）pid \(job.pid.map(String.init) ?? "?")"))
             case .loaded(let job):
-                return ServiceOutcome(exitCode: 1, output: "未运行（已注册但没起来）：\(job.summary)")
+                return ServiceOutcome(exitCode: 1, output: String(localized: "未运行（已注册但没起来）：\(job.summary)"))
             case .notLoaded:
-                return ServiceOutcome(exitCode: 1, output: "未运行（已注册，launchd 手上没有它）")
+                return ServiceOutcome(exitCode: 1, output: String(localized: "未运行（已注册，launchd 手上没有它）"))
             case .failed(let code):
-                return ServiceOutcome(exitCode: 1, output: "查不到状态（launchctl 退出码 \(code)）")
+                return ServiceOutcome(exitCode: 1, output: String(localized: "查不到状态（launchctl 退出码 \(code)）"))
             }
         }
     }

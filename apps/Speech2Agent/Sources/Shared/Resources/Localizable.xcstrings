@@ -10863,6 +10863,226 @@
           }
         }
       }
+    },
+    "App 的位置不对（%@），不注册后台服务" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The background services weren’t registered because Ahoy isn’t in a location it can run them from (%@)."
+          }
+        }
+      }
+    },
+    "%@ 已经加载着（另一种模式在管这个服务），不去抢" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This service wasn’t started because another install is already running it (%@). Stop that one first."
+          }
+        }
+      }
+    },
+    "配置文件还没生成，先不启动" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This service wasn’t started because Ahoy’s settings file hasn’t been created yet."
+          }
+        }
+      }
+    },
+    "App 包里没有 %@.plist（%@ 下找不到这个文件）" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A background service file is missing from the app: %1$@.plist isn’t in %2$@. Download and install Ahoy again."
+          }
+        }
+      }
+    },
+    "%@：要在「登录项」里允许" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This service needs to be allowed in System Settings › General › Login Items & Extensions (%@)."
+          }
+        }
+      }
+    },
+    "%@ 注册失败：%@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "macOS couldn’t register this background service (%1$@): %2$@"
+          }
+        }
+      }
+    },
+    "%@ 已启动（SMAppService，登录自启）" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The service started and will start again at login (%@, SMAppService)."
+          }
+        }
+      }
+    },
+    "launchd 手上没有它" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "launchd has no record of it"
+          }
+        }
+      }
+    },
+    "%@ 没起来：%@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The service didn’t start in time (%1$@): %2$@"
+          }
+        }
+      }
+    },
+    "%@ 注销失败：%@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "macOS couldn’t unregister this background service (%1$@): %2$@"
+          }
+        }
+      }
+    },
+    "%@ 没关掉：注销之后 %lld 秒进程还在（%@）" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The service didn’t stop: its process was still running %2$lld seconds after it was unregistered (%1$@, %3$@)."
+          }
+        }
+      }
+    },
+    "%@ 已关闭（已注销；之后登录也不会自启，打开用 start）" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The service stopped and won’t start at login until you turn it on again (%@, unregistered)."
+          }
+        }
+      }
+    },
+    "%@ 是关着的，要打开用 start" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This service is off, so there’s nothing to restart. Turn it on instead (%@)."
+          }
+        }
+      }
+    },
+    "%@ 已重启（launchd）" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The service restarted (%@, launchd)."
+          }
+        }
+      }
+    },
+    "%@ 重启失败：%@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "launchd couldn’t restart this service (%1$@): %2$@"
+          }
+        }
+      }
+    },
+    "要在「登录项」里允许" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Needs to be allowed in System Settings › General › Login Items & Extensions."
+          }
+        }
+      }
+    },
+    "已关闭（没注册；之后登录也不会自启，打开用 start）" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Off (not registered). It won’t start at login until you turn it on."
+          }
+        }
+      }
+    },
+    "运行中（SMAppService，登录自启）pid %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Running; starts at login (SMAppService, pid %@)"
+          }
+        }
+      }
+    },
+    "未运行（已注册但没起来）：%@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Not running. It’s registered but didn’t start: %@"
+          }
+        }
+      }
+    },
+    "未运行（已注册，launchd 手上没有它）" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Not running. It’s registered, but launchd has no record of it."
+          }
+        }
+      }
+    },
+    "查不到状态（launchctl 退出码 %d）" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Couldn’t read the service’s status (launchctl exit code %d)."
+          }
+        }
+      }
+    },
+    "%@ 已在运行" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The service is already running (%@)."
+          }
+        }
+      }
     }
   },
   "version" : "1.0"

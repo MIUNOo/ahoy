@@ -34,8 +34,9 @@ final class LocalizationTests: XCTestCase {
     // ── 英文走查的护栏（2026-12-12）────────────────────
     //
     // 字符串表这一页由 `CatalogLint` 查：缺英文、英文没译完、英文里混进汉字 / 全角标点、英文还是那句中文、
-    // 首尾多出空格、占位符两边对不上。代码那一页由 `SourceScan` 查：界面上会查表的中文原文，表里得有。
-    // 两个检查器各有一条「故意弄坏」的自测，护栏自己坏了也会红。
+    // 首尾多出空格、占位符两边对不上。代码那一页由 `SourceScan` 查两样：界面上会查表的中文原文，表里得有；
+    // 不查表的中文字面量（普通 `String`，2026-12-15 加），每一处都得在 `SourceScan.plainAllowed` 里说得出为什么不上屏。
+    // 检查器各有一条「故意弄坏」的自测，护栏自己坏了也会红。
 
     func testCatalogPassesTheLint() throws {
         XCTAssertEqual(CatalogLint.problems(try catalog("Localizable")), [])
@@ -121,6 +122,77 @@ final class LocalizationTests: XCTestCase {
         XCTAssertEqual(SourceScan.normalize("第 %lld 步：%@"), SourceScan.normalize("第 %@ 步：%@"))
         XCTAssertEqual(SourceScan.normalize("未连接 %1$@：%2$@"), SourceScan.normalize("未连接 %@：%@"))
         XCTAssertNotEqual(SourceScan.normalize("已保存"), SourceScan.normalize("已保存。"))
+    }
+
+    /// 不查表的中文字面量（普通 `String`）每一处都得在白名单里有着落：要么是日志 / 协议 / 调试用的，要么就该去查表。
+    /// 漏网的那一类（2026-12-15）：`ServiceOutcome(output: "…")`、`throw VolcFailure.unexpected("…")`——先是个普通
+    /// `String`，存起来、拼起来，最后才上屏，`String(localized:)` / `Text` 那条检查看不见它们。
+    func testNoPlainChineseLiteralIsLeftUnaccountedFor() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources")
+        let files = (FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil)?.allObjects as? [URL] ?? [])
+            .filter { $0.pathExtension == "swift" }
+            .sorted { $0.path < $1.path }
+        var found = 0
+        var used = Set<Int>()
+        var stray: [String] = []
+        for file in files {
+            let source = try String(contentsOf: file, encoding: .utf8)
+            let name = file.lastPathComponent
+            for literal in SourceScan.plainLiterals(in: source) {
+                found += 1
+                let matches = SourceScan.plainAllowed.indices.filter { SourceScan.plainAllowed[$0].matches(file: name, literal) }
+                used.formUnion(matches)
+                if matches.isEmpty {
+                    stray.append("\(name):\(literal.line) 「\(literal.key)」（函数 \(literal.function ?? "-")，调用 \(literal.callees.last ?? "-")，标签 \(literal.label ?? "-")）")
+                }
+            }
+        }
+        XCTAssertGreaterThan(found, 400, "扫描器没扫到东西，多半是它自己坏了")
+        XCTAssertEqual(stray, [], "不查表的中文字面量：会上屏的改成 String(localized:) 并在表里补英文；确实不上屏的（日志、协议、调试）在 SourceScan.plainAllowed 里加一条并写明原因")
+        let unused = SourceScan.plainAllowed.indices.filter { !used.contains($0) }.map { SourceScan.plainAllowed[$0].why }
+        XCTAssertEqual(unused, [], "白名单里这几条已经没有字面量用得上了，删掉（留着只会放过以后的新字面量）")
+    }
+
+    func testPlainLiteralScanSeesWhatTheLocalizedScanCannot() {
+        let source = """
+        enum Control {
+            static func stop(_ label: String) -> Outcome {
+                AppLog.info("日志不算 \\(label)")
+                return Outcome(exitCode: 1, output: "\\(label) 没关掉：\\(ok ? "还在跑" : "不知道")")
+            }
+
+            var logText: String {
+                "协议版本对得上"
+            }
+        }
+        func hangUp() {
+            model.hangUpCall(why: "用户按了挂断")
+            let shown = String(localized: "已挂断：\\(busy ? "占线" : String(localized: "没人接"))")
+            throw Failure.unexpected("收到不认识的帧")
+        }
+        let raw = #"原始字符串"#
+        """
+        let plain = SourceScan.plainLiterals(in: source)
+        XCTAssertEqual(plain.map(\.key), ["日志不算 %@", "%@ 没关掉：%@", "还在跑", "不知道", "协议版本对得上", "用户按了挂断", "占线", "收到不认识的帧", "原始字符串"])
+        XCTAssertEqual(plain.map(\.function), ["stop", "stop", "stop", "stop", "logText", "hangUp", "hangUp", "hangUp", nil])
+        XCTAssertEqual(plain[0].callees, ["AppLog.info"])
+        XCTAssertEqual(plain[1].label, "output")
+        XCTAssertEqual(plain[2].callees, ["Outcome"], "插值里的字面量带着外面那个字面量所在的调用")
+        XCTAssertEqual(plain[5].label, "why")
+        XCTAssertEqual(plain[5].callees, ["model.hangUpCall"])
+        XCTAssertEqual(plain[7].callees, ["Failure.unexpected"])
+        XCTAssertEqual(SourceScan.localizedLiterals(in: source).map(\.key), ["已挂断：%@", "没人接"])
+
+        // 白名单按「在哪个调用里 / 哪个标签 / 哪个文件的哪个函数 / 哪一句」认；认不上的就是要报的。
+        let rules = [
+            SourceScan.Allowed(callee: "AppLog", why: "日志"),
+            SourceScan.Allowed(label: "why", why: "挂断原因只进日志"),
+            SourceScan.Allowed(file: "Version.swift", functions: ["logText"], why: "给日志看的一句"),
+        ]
+        let stray = plain.filter { literal in !rules.contains { $0.matches(file: "Version.swift", literal) } }
+        XCTAssertEqual(stray.map(\.key), ["%@ 没关掉：%@", "还在跑", "不知道", "占线", "收到不认识的帧", "原始字符串"])
+        XCTAssertFalse(rules[2].matches(file: "Other.swift", plain[4]), "别的文件里同名的函数不算")
     }
 
     // ── 拼句子、时间、服务端给的名字 ─────────────────────
@@ -397,13 +469,32 @@ enum CatalogLint {
     static let allowedTrailingSpace: Set<String> = ["、"]
 }
 
-/// 在 Swift 源码里找「会去查字符串表的中文字面量」（2026-12-12）。不是 Swift 语法分析，只认这几种写法：
-/// `String(localized: "…")`、`Text("…")` / `Button("…")` 这类直接收 `LocalizedStringKey` 的调用、
-/// 以及它们参数里的 `条件 ? "甲" : "乙"`。注释和别的字符串（日志、协议字面量）不算。
+/// 在 Swift 源码里找中文字面量（2026-12-12；2026-12-15 扩成「所有中文字面量」）。不是 Swift 语法分析，只认这几种写法：
+///
+/// - **会查表的**（`localized == true`）：`String(localized: "…")`、`Text("…")` / `Button("…")` 这类直接收
+///   `LocalizedStringKey` 的调用、以及它们参数里的 `条件 ? "甲" : "乙"`。这些的键表里得有。
+/// - **不查表的**（`localized == false`）：别的所有带汉字的字面量——普通 `String`、`"\(a ? "甲" : "乙")"` 插值里的、
+///   `#"…"#` 和多行字符串。它们只要流到界面上，英文界面就会露出中文（`ServiceOutcome(output: "…")`、
+///   `throw Failure.unexpected("…")`、`return "…"` 都是这么漏过去的）。每一处都得落在 `plainAllowed` 的某一条里。
+///
+/// 注释不算。每个字面量带着它周围的情况（在哪些调用里、紧跟的参数标签、在哪个函数里），白名单按这些来认。
 enum SourceScan {
     struct Literal: Equatable {
         var key: String
         var line: Int
+    }
+
+    struct Found: Equatable {
+        var key: String
+        var line: Int
+        /// 会去查字符串表（见上）。
+        var localized: Bool
+        /// 套着它的调用，从外到里（`AppLog.info`、`self.audio.release`）；插值里的字面量把外面那个字面量的也带上。
+        var callees: [String]
+        /// 紧跟在 `标签:` 后面时的那个标签（`reason`、`why`、`defaultValue`）。
+        var label: String?
+        /// 所在的函数 / 计算属性的名字（按缩进认，够用）。
+        var function: String?
     }
 
     /// 直接收本地化键的调用（字面量紧跟在它的左括号后面）。
@@ -423,13 +514,61 @@ enum SourceScan {
     }
 
     static func localizedLiterals(in source: String) -> [Literal] {
-        let chars = Array(source)
-        var out: [Literal] = []
+        literals(in: source).filter(\.localized).map { Literal(key: $0.key, line: $0.line) }
+    }
+
+    /// 不查表的中文字面量（白名单还没筛）。
+    static func plainLiterals(in source: String) -> [Found] {
+        literals(in: source).filter { !$0.localized }
+    }
+
+    /// 所有带汉字的字面量。
+    static func literals(in source: String) -> [Found] {
+        var out: [Found] = []
+        scan(Array(source), firstLine: 1, outerCallees: [], functions: functionByLine(source), into: &out)
+        return out
+    }
+
+    /// 每一行在哪个函数 / 计算属性里（下标 = 行号）。按缩进认：`func 名字` 或 `var 名字: 类型 {` 开头，
+    /// 到缩进不比它深的那个 `}` 为止。仓库里的代码缩进是齐的，这样够用；认错了只会让白名单对不上、测试变红。
+    static func functionByLine(_ source: String) -> [String?] {
+        let funcRE = try! NSRegularExpression(pattern: "\\bfunc\\s+([A-Za-z_][A-Za-z0-9_]*)")
+        let propRE = try! NSRegularExpression(pattern: "\\bvar\\s+([A-Za-z_][A-Za-z0-9_]*)\\s*:[^=]*\\{")
+        var out: [String?] = [nil]
+        var stack: [(name: String, indent: Int)] = []
+        for raw in source.split(separator: "\n", omittingEmptySubsequences: false) {
+            let line = String(raw)
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            guard !trimmed.isEmpty, !trimmed.hasPrefix("//") else { out.append(stack.last?.name); continue }
+            let indent = line.prefix { $0 == " " }.count
+            // 缩进退回到它的开头那一列、而且是个 `}`（多行签名收尾的 `) -> X {` 不算），或者退得更浅：这个函数完了。
+            while let top = stack.last, indent < top.indent || (indent == top.indent && trimmed.hasPrefix("}")) {
+                stack.removeLast()
+            }
+            let range = NSRange(line.startIndex..., in: line)
+            if let match = funcRE.firstMatch(in: line, range: range) ?? propRE.firstMatch(in: line, range: range),
+               let name = Range(match.range(at: 1), in: line) {
+                out.append(String(line[name]))
+                // 一行写完的（`var x: String { "…" }`）：只有这一行算它的。
+                let opens = line.filter { $0 == "{" }.count
+                if !(opens > 0 && opens == line.filter({ $0 == "}" }).count) {
+                    stack.append((String(line[name]), indent))
+                }
+                continue
+            }
+            out.append(stack.last?.name)
+        }
+        return out
+    }
+
+    private static func scan(_ chars: [Character], firstLine: Int, outerCallees: [String], functions: [String?], into out: inout [Found]) {
         var i = 0
-        var line = 1
+        var line = firstLine
         // 最近一次「直接收键的调用」的左括号到现在，括号还没合上：里面的 `? "甲" : "乙"` 也算。
         var localizingDepth: [Int] = []
         var depth = 0
+        // 还没合上的调用（`foo.bar(` 记成 `foo.bar`，单纯的括号记成空串）。
+        var callees: [String] = []
         func word(before index: Int) -> String {
             var j = index
             while j >= 0, chars[j].isWhitespace { j -= 1 }
@@ -451,6 +590,21 @@ enum SourceScan {
             guard start < end else { return "(" }
             return String(chars[(start + 1)...end])
         }
+        /// 左括号前面的整条名字：`self?.client.reconnectNow` → `self.client.reconnectNow`。
+        func callee(before index: Int) -> String {
+            var start = index
+            while start >= 0, chars[start].isLetter || chars[start].isNumber || "_.?!".contains(chars[start]) { start -= 1 }
+            guard start < index else { return "" }
+            return String(chars[(start + 1)...index].filter { $0 != "?" && $0 != "!" })
+        }
+        func emit(_ key: String, at startLine: Int, localized: Bool, label: String?) {
+            guard CatalogLint.containsHan(key) else { return }
+            out.append(Found(
+                key: key, line: startLine, localized: localized,
+                callees: outerCallees + callees.filter { !$0.isEmpty }, label: label,
+                function: startLine < functions.count ? functions[startLine] : nil
+            ))
+        }
         while i < chars.count {
             let c = chars[i]
             if c == "\n" { line += 1; i += 1; continue }
@@ -460,6 +614,7 @@ enum SourceScan {
             }
             if c == "(" {
                 depth += 1
+                callees.append(callee(before: i - 1))
                 if calls.contains(word(before: i)) { localizingDepth.append(depth) }
                 i += 1
                 continue
@@ -467,6 +622,7 @@ enum SourceScan {
             if c == ")" {
                 if localizingDepth.last == depth { localizingDepth.removeLast() }
                 depth -= 1
+                if !callees.isEmpty { callees.removeLast() }
                 i += 1
                 continue
             }
@@ -479,40 +635,64 @@ enum SourceScan {
                 i += 2
                 continue
             }
-            // 原始字符串 #"…"# 和多行字符串 \"\"\"…\"\"\"：里面可以有落单的引号，整段跳过（界面字不用这两种写法）。
+            // 原始字符串 #"…"# 和多行字符串 \"\"\"…\"\"\"：里面可以有落单的引号，整段读过去（界面字不用这两种写法，
+            // 所以带汉字的一律算「不查表的」）。
             if c == "#", i + 1 < chars.count, chars[i + 1] == "\"" {
+                let startLine = line
+                var body = ""
                 i += 2
                 while i + 1 < chars.count, !(chars[i] == "\"" && chars[i + 1] == "#") {
                     if chars[i] == "\n" { line += 1 }
+                    body.append(chars[i])
                     i += 1
                 }
                 i += 2
+                emit(body, at: startLine, localized: false, label: nil)
                 continue
             }
             if c == "\"", i + 2 < chars.count, chars[i + 1] == "\"", chars[i + 2] == "\"" {
+                let startLine = line
+                var body = ""
                 i += 3
                 while i + 2 < chars.count, !(chars[i] == "\"" && chars[i + 1] == "\"" && chars[i + 2] == "\"") {
                     if chars[i] == "\n" { line += 1 }
+                    body.append(chars[i])
                     i += 1
                 }
                 i += 3
+                emit(body, at: startLine, localized: false, label: nil)
                 continue
             }
             guard c == "\"" else { i += 1; continue }
-            // 字面量：读到配对的引号，插值 `\( … )` 整段换成 %@。
+            // 字面量：读到配对的引号，插值 `\( … )` 整段换成 %@（插值里面的字面量另外再扫一遍）。
             let before = word(before: i - 1)
             let startLine = line
             var key = ""
+            var interpolations: [(body: [Character], line: Int)] = []
             var j = i + 1
             while j < chars.count, chars[j] != "\"" {
                 if chars[j] == "\\", j + 1 < chars.count {
                     if chars[j + 1] == "(" {
                         var nest = 1
                         j += 2
+                        let bodyStart = j
+                        let bodyLine = line
                         while j < chars.count, nest > 0 {
-                            if chars[j] == "(" { nest += 1 } else if chars[j] == ")" { nest -= 1 }
+                            if chars[j] == "\"" {
+                                // 插值里的字面量：整个跳过去（它里面的括号不算数）。
+                                j += 1
+                                while j < chars.count, chars[j] != "\"" {
+                                    if chars[j] == "\\" { j += 1 }
+                                    j += 1
+                                }
+                            } else if chars[j] == "(" {
+                                nest += 1
+                            } else if chars[j] == ")" {
+                                nest -= 1
+                            }
                             j += 1
                         }
+                        interpolations.append((Array(chars[bodyStart..<max(bodyStart, j - 1)]), bodyLine))
                         key += "%@"
                         continue
                     }
@@ -529,12 +709,135 @@ enum SourceScan {
                 j += 1
             }
             i = j + 1
-            guard CatalogLint.containsHan(key) else { continue }
             let direct = before == "localized:" || calls.contains(before)
             // 三目里的两支：前面是 `?` 或 `:`，而且人在一个收键的调用里面。
             let ternary = (before == "?" || before == ":") && localizingDepth.last == depth
-            if direct || ternary { out.append(Literal(key: key, line: startLine)) }
+            let label = before.count > 1 && before.hasSuffix(":") ? String(before.dropLast()) : nil
+            emit(key, at: startLine, localized: direct || ternary, label: label)
+            let here = outerCallees + callees.filter { !$0.isEmpty }
+            for interpolation in interpolations {
+                scan(interpolation.body, firstLine: interpolation.line, outerCallees: here, functions: functions, into: &out)
+            }
         }
-        return out
     }
+}
+
+extension SourceScan {
+    /// 白名单里的一条：给出的条件全都对上才算（没给的不看）。
+    struct Allowed {
+        /// 文件名（不带目录）。
+        var file: String?
+        /// 套着它的任何一层调用：整条名字、或者它的头 / 尾一段（`AppLog` 认 `AppLog.info`，`release` 认 `self.audio.release`）。
+        var callee: String?
+        /// 紧跟的参数标签。
+        var label: String?
+        /// 所在的函数 / 计算属性（给了就得是其中一个）。
+        var functions: Set<String> = []
+        /// 字面量本身（给了就得是其中一句；插值写成 %@）。
+        var literals: Set<String> = []
+        /// 为什么它不上屏。
+        var why: String
+
+        init(file: String? = nil, callee: String? = nil, label: String? = nil, functions: Set<String> = [],
+             literals: Set<String> = [], why: String) {
+            self.file = file
+            self.callee = callee
+            self.label = label
+            self.functions = functions
+            self.literals = literals
+            self.why = why
+        }
+
+        func matches(file name: String, _ literal: Found) -> Bool {
+            if let file, file != name { return false }
+            if let callee, !literal.callees.contains(where: { $0 == callee || $0.hasSuffix("." + callee) || $0.hasPrefix(callee + ".") }) {
+                return false
+            }
+            if let label, label != literal.label { return false }
+            if !functions.isEmpty, !functions.contains(literal.function ?? "") { return false }
+            if !literals.isEmpty, !literals.contains(literal.key) { return false }
+            return true
+        }
+    }
+
+    /// 不查表、也确实不上屏的中文字面量（2026-12-15 逐条核过去向）。每一条都说为什么；没有字面量用得上的条目测试会报。
+    ///
+    /// 加新条目之前先想：这句话真的到不了界面吗？到得了就改成 `String(localized:)`，别往这里加。
+    static let plainAllowed: [Allowed] = [
+        // ── 日志 ──
+        Allowed(callee: "AppLog", why: "AppLog.info / warn / error：写进 app.log，不上屏"),
+        Allowed(file: "AppLog.swift", callee: "write", why: "app.log 里每次启动的分隔行"),
+        Allowed(callee: "assertionFailure", why: "断言的文字：只在 DEBUG 包里崩给开发者看"),
+        Allowed(callee: "MainThreadWatchdog.shared.mark", why: "主线程看门狗的记号：卡住时写进日志"),
+        Allowed(file: "MainThreadWatchdog.swift", callee: "log", why: "看门狗的日志回调（接的是 AppLog.warn）"),
+        Allowed(file: "MainThreadWatchdog.swift", literals: ["（还没有记号）"], why: "看门狗记号的初值，只出现在卡顿日志里"),
+        Allowed(functions: ["logText", "logLine"], why: "名字就叫 logText / logLine 的函数：约定只拼日志行，调用处都是 AppLog"),
+        // ── 「为什么」类的参数：一路传到 AppLog，或者写进发给网关的帧（say_ack.reason、utterance dropped） ──
+        Allowed(label: "reason", why: "reason: 参数是动作的原因，只进日志 / 发给网关的帧（上屏的原因走 String(localized:)）"),
+        Allowed(label: "why", why: "why: 参数同上（挂断、收铃、推送策略变化的原因），只进日志"),
+        Allowed(label: "trigger", why: "trigger: 参数是「谁触发的这次检查」，只进日志"),
+        Allowed(label: "when", why: "when: 参数是延迟汇总那行日志的时机"),
+        Allowed(file: "AppModel.swift", label: "source", why: "applyCallMute(source:)：谁按的静音，只进日志"),
+        Allowed(file: "AudioIO.swift", label: "path", why: "noteDownlinkUnderrun(path:)：断供日志里说是哪台引擎"),
+        Allowed(file: "AudioIO.swift", label: "context", why: "inputNodeIfAllowed(context:)：断言和日志里说是谁碰了 inputNode"),
+        Allowed(file: "AudioIO.swift", label: "deviceName", why: "联调后门的假采集源名字，只进日志"),
+        Allowed(file: "AudioIO.swift", callee: "onCallKitPlaybackFailed", why: "回调的参数传给 hangUpCall(why:)，只进日志；界面上那句另有 String(localized:)"),
+        Allowed(file: "AudioIO.swift", callee: "mutateSession", why: "日志里说这一步对 AVAudioSession 做了什么"),
+        Allowed(file: "AudioIO.swift", callee: ".engineDead", why: "通话专用引擎起不来的原因，调用处只写日志"),
+        Allowed(file: "SpeechRecognizerProvider.swift", callee: "Self.reason", why: "第二个参数是「哪一步出的错」，只进日志；上屏的是系统给的那句说明"),
+        Allowed(file: "SpeechSynthesizerProvider.swift", callee: "job.fail", why: "系统语音合成不出来的原因：进日志和 say_ack.reason（发给网关），界面不显示"),
+        Allowed(file: "BundledServiceHome.swift", callee: "report.notes.append", why: "BundledSetupReport.notes 只进日志（AppModel.noteBundledSetup）"),
+        Allowed(file: "VolcTTSWire.swift", callee: "WireError.truncated", why: "帧解析错误带的说明：界面上只显示系统给的错误描述，这句只在调试时看得到"),
+        Allowed(label: "debugDescription", why: "EncodingError / DecodingError 的 debugDescription，不上屏"),
+        // ── 拼日志行的函数（返回值的去向都是 AppLog） ──
+        Allowed(file: "AppModel.swift", functions: ["confirmPairing", "pairingOffer", "refreshSystemVoices", "armPushRingTimeout",
+                                                    "noteServerVersion", "checkServiceVersions", "noteBundledSetup"],
+                why: "这几个函数里的普通字面量都是在拼一行日志（配对、系统语音、推送来电超时、版本检查、打包模式首启）"),
+        Allowed(file: "AudioIO.swift", functions: ["playbackDiagnostics", "outputDiagnostics", "inputDiagnostics", "captureDiagnostics",
+                                                   "diagnostics", "names", "ports", "describe", "installCaptureObservers", "reviveIfStopped"],
+                why: "音频现场的诊断串（引擎在不在跑、路由、采样率）：只拼进 AppLog 的行里"),
+        Allowed(file: "AudioPolicy.swift", functions: ["ensureRunning", "releaseReason", "meterText", "decide", "drainSummary", "underrunNote"],
+                why: "音频策略给日志的原因 / 汇总（界面上的读数另有 liveMeterText 和 String(localized:) 的横幅）"),
+        Allowed(file: "IrohTunnel.swift", functions: ["describe"], why: "「已拨通」那行日志里说走的是中继还是直连"),
+        Allowed(file: "AllowedDirs.swift", functions: ["line"], why: "ConsoleAPILog.line：本机管理接口的日志行"),
+        Allowed(file: "ClientUtterance.swift", functions: ["summary", "line"], why: "本机识别延迟汇总，进日志"),
+        Allowed(file: "OnDeviceTTS.swift", functions: ["summary"], why: "本机播报延迟汇总，进日志"),
+        Allowed(file: "MainThreadWatchdog.swift", functions: ["line"], why: "LaunchRecord.line：启动时记「这是哪一份 App」的日志行"),
+        Allowed(file: "ReportHandoff.swift", functions: ["reason"], why: "播报收线的原因：进日志和 hangUp / clearRing 的 why:"),
+        Allowed(file: "PairingLink.swift", functions: ["redacted"], why: "日志里遮掉 token 的 URL"),
+        Allowed(file: "SayAbort.swift", functions: ["apply"], why: "返回的是一行日志"),
+        Allowed(file: "ClientSpeechState.swift", functions: ["label", "deadlinePassed"], why: "合成器的名字 / 播完的原因：进日志和 say_ack.reason"),
+        Allowed(file: "ClientSpeechState.swift", literals: ["空块后没动静"], why: "系统语音收尾信号的 rawValue，只进日志"),
+        Allowed(file: "SpeechSynthesizerProvider.swift", functions: ["arm"], why: "系统语音一段合成完的日志行"),
+        Allowed(file: "CallProvider.swift", literals: ["用户或系统挂断（CXEndCallAction）"], why: "挂断原因的缺省值，进日志"),
+        // ── 通话内发声自检：入口只在 DEBUG 包的设置页里 ──
+        Allowed(callee: "CallSelfTestRunner", why: "自检的日志（搜「[通话自检]」）"),
+        Allowed(file: "AudioIO.swift", callee: "Self.log", why: "CallSelfTestRunner 自己的日志"),
+        Allowed(file: "AudioIO.swift", callee: "Self.warn", why: "CallSelfTestRunner 自己的日志"),
+        Allowed(file: "AudioIO.swift", callee: "CallSelfTestPlayback", why: "自检一条探针的结果，进日志"),
+        Allowed(file: "AudioIO.swift", callee: "CallSelfTestEngineIdentity", why: "自检记下的引擎身份，进日志"),
+        Allowed(file: "AudioIO.swift", functions: ["sessionSnapshot"], why: "自检时记下的音频会话现场，进日志"),
+        Allowed(file: "AudioPolicy.swift", functions: ["what", "summary", "read", "readAOnly"], why: "自检的结论和读法，进日志"),
+        Allowed(file: "AudioPolicy.swift", literals: ["[通话自检]", "收尾标记音", "探针 %@"], why: "自检日志的前缀和探针名"),
+        Allowed(file: "AppModel.swift", functions: ["ringSelfTestCall"], why: "DEBUG 包里手动报的自检来电：稿子和来电标题只给开发者看"),
+        // ── 不是给人看的话：协议、匹配用的原文、数据 ──
+        Allowed(file: "ServerFrame.swift", functions: ["isHandshakeFailure"], why: "老网关不带 code，按服务端消息的中文前缀「握手」认握手失败"),
+        Allowed(file: "ServerFrame.swift", functions: ["decode"], why: "认不出的帧的 type 标记，只进日志"),
+        Allowed(functions: ["label", "shownName", "symbol"], literals: ["扬声器", "听筒", "没有输出"],
+                why: "AudioRoutePolicy.label 给的内部记号；SessionView 拿它比较，显示时才换成 String(localized:)"),
+        Allowed(file: "AIProviders.swift", literals: ["不思考", "最低", "低", "中", "高", "极高", "最高", "超高", "持续"],
+                why: "服务端给的强度中文名 → 档位 id 的对照表（认出来之后显示 App 自己的译名）"),
+        Allowed(file: "AIProviders.swift", literals: ["最新", "上下文", "经 ", "经", "推荐", "默认"],
+                why: "服务端给的模型名里的中文词 → 英文的替换表"),
+        Allowed(file: "AIProviders.swift", literals: ["自定义 …"], why: "选择器里「自定义…」那一项的 tag，不显示"),
+        Allowed(file: "AIProvidersSheet.swift", literals: ["自定义"], why: "和服务端给的缺省名字比较，不显示"),
+        Allowed(file: "OnDeviceASR.swift", literals: ["测试", "提交", "回滚", "重构", "部署"], why: "中文识别的热词表（英文识别时不用）"),
+        Allowed(file: "ConsoleModel.swift", literals: ["M月d日 HH:mm"], why: "中文界面的日期格式（英文界面走另一支）"),
+        Allowed(file: "AppModel.swift", literals: ["你好，我是你的编程助手。任务做完了，测试全部通过。"], why: "试听稿的中文那一支（按语音语言挑，英文另有一句）"),
+        Allowed(file: "SpeechSynthesizerProvider.swift", literals: ["嗯。"], why: "预热系统语音时念的那个字，中文那一支"),
+        Allowed(label: "verbatim", literals: ["中文"], why: "语言选择器里「中文」这门语言自己的名字，哪种界面语言下都这么写"),
+        // ── 其实是查表的 ──
+        Allowed(label: "defaultValue", why: "String(localized: \"KEY\", defaultValue: \"…\")：手动维护的键，中文原文写在 defaultValue 里"),
+        Allowed(file: "DemoBackend.swift", callee: "t", why: "演示模式的 t(\"中文\", \"English\")：两种语言成对写在一起，按界面语言挑"),
+    ]
 }

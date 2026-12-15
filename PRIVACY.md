@@ -2,26 +2,27 @@
 
 English · [简体中文](PRIVACY.zh-CN.md)
 
-Effective date: December 11, 2026
+Effective date: December 15, 2026
 
-This policy covers the Ahoy! iPhone app, the Ahoy! Mac app with its local
-services, and the push relay that the developer runs. Ahoy is an open-source
-project maintained by one individual (GitHub: MIUNOo), not by a company. The
-source code is public, so you can check what is written here against what the
-software does.
+This policy covers the Ahoy! iPhone app, the Ahoy! apps for the Mac and for
+Windows with their local services (the Windows app is experimental), and the
+push relay that the developer runs. "Your computer" below means the Mac or the
+Windows PC on which you run Ahoy. Ahoy is an open-source project maintained by
+one individual (GitHub: MIUNOo), not by a company. The source code is public,
+so you can check what is written here against what the software does.
 
 ## Summary
 
 - **No account, no analytics, no ads, no tracking.** The apps contain no
   analytics or crash-reporting SDK, and the developer runs no server that
   receives your instructions, your voice, your code or your agent's reports.
-- **Your content goes between your iPhone and your own Mac.** From your Mac,
-  the coding agent you chose (Claude Code or Codex) sends it to the AI provider
-  you chose, under your own account with that provider.
+- **Your content goes between your iPhone and your own computer.** From your
+  computer, the coding agent you chose (Claude Code or Codex) sends it to the
+  AI provider you chose, under your own account with that provider.
 - **The one thing the developer's server touches** is the push relay. So that
-  your Mac can ring your iPhone, the relay receives your iPhone's Apple push
-  token, and later a request to wake that iPhone. It does not store the token
-  and never receives the content of your tasks. Because the token passes
+  your computer can ring your iPhone, the relay receives your iPhone's Apple
+  push token, and later a request to wake that iPhone. It does not store the
+  token and never receives the content of your tasks. Because the token passes
   through the developer's server, the app's App Store privacy label declares
   it: Device ID, used for app functionality, not linked to your identity and
   not used for tracking. Details are [below](#the-push-relay).
@@ -34,15 +35,15 @@ software does.
 
 **On your iPhone**
 
-- The pairing information for your Mac (its address and the gateway token),
-  your settings, and a log file, all inside the app's own storage.
+- The pairing information for your computer (its address and the gateway
+  token), your settings, and a log file, all inside the app's own storage.
 - In the Keychain: the push handle described below and, if you entered them,
   your Volcengine credentials for speech synthesis.
 - Speech recognition and speech synthesis run on the phone when the phone
   supports it (iOS 26 or later for recognition). In that case your audio does
-  not leave the iPhone; only the recognised text is sent to your Mac.
-- Photos you choose to send go to your Mac. Images your agent sends you are
-  saved to your photo library only when you ask for it.
+  not leave the iPhone; only the recognised text is sent to your computer.
+- Photos you choose to send go to your computer. Images your agent sends you
+  are saved to your photo library only when you ask for it.
 
 **On your Mac**
 
@@ -55,32 +56,45 @@ software does.
 If you run Ahoy from a clone of the repository instead of the downloaded app,
 the same files are in the repository's `.env` and `data/`.
 
-**Between the iPhone and the Mac.** The apps talk directly to each other: over
-your local network, over Tailscale if you use it, or over an iroh tunnel. On a
-local network the connection is not encrypted (`ws://`), so other people on
-that network could read it. iroh and Tailscale encrypt it. The developer is not
-in this path.
+**On your Windows PC**
+
+| Location | Content |
+|---|---|
+| `%LOCALAPPDATA%\Ahoy\` | Settings (the gateway token, the list of folders the agent may work in and, if you set them, Volcengine credentials), the session database with all transcripts and diffs, cached images, usage records, the list of phones registered for push, three yes/no facts the Ahoy window remembers, and the window's own browser profile. Not encrypted. |
+| `%LOCALAPPDATA%\Ahoy\logs\` | Logs of the app and its services, with the same default and the same debugging setting as on the Mac. |
+| Windows Credential Manager, entries beginning `speech2agent.` | API keys of third-party AI providers, and the Volcengine and Bark secrets, if you stored any there. |
+
+The Ahoy window on Windows is a page that the app serves to the PC itself
+(on `127.0.0.1`) and shows in Microsoft Edge, which is part of Windows. The
+page loads nothing from the network.
+
+**Between the iPhone and your computer.** The apps talk directly to each other:
+over your local network, over Tailscale if you use it, or, with a Mac, over an
+iroh tunnel. On a local network the connection is not encrypted (`ws://`), so
+other people on that network could read it. iroh and Tailscale encrypt it. The
+developer is not in this path.
 
 ## The push relay
 
 Apple only delivers push notifications sent with the app developer's key, so
-your Mac cannot wake your iPhone by itself. The push relay is a small service,
-run by the developer and hosted on Cloudflare, that does this one job. It is
-used only by builds that include push (for example the TestFlight build), and
-only while **Callbacks** in the iPhone settings is not set to Off.
+your computer cannot wake your iPhone by itself. The push relay is a small
+service, run by the developer and hosted on Cloudflare, that does this one job.
+It is used only by builds that include push (for example the TestFlight build),
+and only while **Callbacks** in the iPhone settings is not set to Off. The
+Windows app uses it in the same way as the Mac app.
 
 **What it receives from your iPhone:** the device token Apple issued to the app
 for push notifications (and, where calls are available, the PushKit token for
 incoming calls), the kind of token, the Apple push environment and the app's
 bundle identifier. The relay encrypts the token into a *handle* that only the
 relay can open and returns it to your iPhone. The relay does not keep the token
-or the handle. Your iPhone gives the handle to your own Mac.
+or the handle. Your iPhone gives the handle to your own computer.
 
-**What it receives from your Mac** when the agent needs you: the handle; whether
-this is a call or a notice; for a notice, its kind (task done, waiting for you,
-missed call, test); a time limit; and three opaque references (a task id, a
-ring id and a short fingerprint of the pairing). It does **not** receive task
-text, reports, session names, file names, audio or code.
+**What it receives from your computer** when the agent needs you: the handle;
+whether this is a call or a notice; for a notice, its kind (task done, waiting
+for you, missed call, test); a time limit; and three opaque references (a task
+id, a ring id and a short fingerprint of the pairing). It does **not** receive
+task text, reports, session names, file names, audio or code.
 
 **What it sends to Apple:** the device token and a notification built from a
 fixed template, together with the opaque references. The words you see in the
@@ -115,18 +129,19 @@ None of these parties receive data from the developer. They receive it from
 your devices, because of a choice you made or because the feature cannot work
 otherwise. Their own terms and privacy policies apply.
 
-**The AI provider you chose (from your Mac).** Ahoy starts the `claude` or
-`codex` command-line tool on your Mac. Your instructions (as text), images you
-attach, and the project files and command output the agent reads are sent by
-that tool to the provider of the session: Anthropic (Claude Code), OpenAI
+**The AI provider you chose (from your computer).** Ahoy starts the `claude` or
+`codex` command-line tool on your computer. Your instructions (as text), images
+you attach, and the project files and command output the agent reads are sent
+by that tool to the provider of the session: Anthropic (Claude Code), OpenAI
 (Codex), or a third-party provider you set up with your own API key (DeepSeek,
 Moonshot AI/Kimi, Zhipu, Alibaba Cloud Model Studio/Qwen, MiniMax, OpenRouter,
 or a custom endpoint you entered). This happens under your own account or key
 with that provider. Several of these providers operate in mainland China.
-Before the iPhone app connects to your Mac for the first time it asks you to
-agree to this; you can read it again in the app's settings under Privacy.
+Before the iPhone app connects to your computer for the first time it asks you
+to agree to this; you can read it again in the app's settings under Privacy.
 The command-line tools are separate products and may send their own usage data
-to their makers.
+to their makers. That includes the copy of Claude Code inside the Windows
+installer, which Ahoy starts when it finds none of your own that it can use.
 
 **Apple.** Apple delivers push notifications (and so receives what the relay
 sends, as described above). On-device speech recognition downloads its language
@@ -136,27 +151,32 @@ you install the app through TestFlight or the App Store, Apple may share crash
 reports, usage statistics and any feedback you submit with the developer, under
 Apple's terms and your device's sharing settings.
 
-**iroh relays, run by n0 (remote connections only).** If you turn on the remote
-service and your iPhone cannot reach your Mac directly, the connection is set
-up through the public iroh relay and address-lookup servers operated by n0, the
-company behind iroh. The connection is encrypted end to end between your iPhone
-and your Mac, so these servers cannot read it. They can see the IP addresses of
-your devices, the public identifiers (endpoint IDs) of the two ends, and when
-and how much data flows. The developer does not operate these servers and does
-not know what they log. You can set your own iroh relay in the Mac console;
-address lookup may still use n0's service.
+**iroh relays, run by n0 (remote connections only).** The remote service exists
+in the Mac app only. If you turn it on and your iPhone cannot reach your Mac
+directly, the connection is set up through the public iroh relay and
+address-lookup servers operated by n0, the company behind iroh. The connection
+is encrypted end to end between your iPhone and your Mac, so these servers
+cannot read it. They can see the IP addresses of your devices, the public
+identifiers (endpoint IDs) of the two ends, and when and how much data flows.
+The developer does not operate these servers and does not know what they log.
+You can set your own iroh relay in the Mac console; address lookup may still
+use n0's service.
 
 **Volcengine (only if you enable cloud speech).** Volcengine is a cloud speech
 service of ByteDance, used with your own account and credentials. If you set it
-up on the Mac, audio of your speech (when it is not recognised on the phone)
-and the text to be spoken are sent to Volcengine from your Mac. If you choose
-Volcengine synthesis on the iPhone, the text to be spoken is sent to Volcengine
-directly from the phone. It is off unless you configure it.
+up on your computer, audio of your speech (when it is not recognised on the
+phone) and the text to be spoken are sent to Volcengine from your computer. If
+you choose Volcengine synthesis on the iPhone, the text to be spoken is sent to
+Volcengine directly from the phone. It is off unless you configure it.
 
 **Others you may set up yourself.** Bark, if you configured it, receives the
 first part of each report through the Bark server you chose. Tailscale, if you
 use it, carries the connection under Tailscale's terms. The Mac app checks for
-updates once a day by downloading a feed from GitHub.
+updates once a day by downloading a feed from GitHub. The Windows app does not
+check for updates. Its window is displayed by Microsoft Edge, which Ahoy starts
+with a separate profile and with sync, background networking and component
+updates switched off; Edge is Microsoft's software, and Microsoft's terms apply
+to it. If Edge is not found, the page opens in your default browser instead.
 
 ## Permissions
 
@@ -170,6 +190,12 @@ updates once a day by downloading a feed from GitHub.
 
 Every permission can be refused or withdrawn in the system settings. Without
 the microphone you can still use Ahoy by typing and reading.
+
+The Windows app uses no microphone or camera. Windows Firewall may ask whether
+to allow incoming connections on private networks; the iPhone needs this to
+reach the PC. When a session needs your approval the app shows a Windows
+notification with the session's title and the name of the tool, never the
+command or the file; you can switch it off in the app's menu.
 
 ## Children
 
@@ -185,6 +211,11 @@ developer does not knowingly collect information from children.
   app and move it to the Trash. Then delete `~/Library/Application Support/Ahoy/`
   and `~/Library/Logs/speech2agent/`, and the `speech2agent.provider` items in
   Keychain Access.
+- **Windows:** choose **Uninstall Ahoy** in the Start Menu and answer Yes when
+  it asks whether to delete your settings and data, or delete
+  `%LOCALAPPDATA%\Ahoy` yourself afterwards. Then delete the entries beginning
+  `speech2agent.` in Credential Manager (Control Panel › Credential Manager ›
+  Windows Credentials).
 - **The push relay:** there is nothing to delete. It keeps no token, no handle
   and no account; its counters expire by themselves within 24 hours.
 - **Other parties:** data that went to your AI provider, Volcengine or other
@@ -195,7 +226,8 @@ developer does not knowingly collect information from children.
 This file lives in the project's public repository, and its history shows every
 change. If the way Ahoy handles data changes in a way that matters, this file
 is updated before or together with the release that makes the change, and the
-effective date above changes with it.
+effective date above changes with it. The change of December 15, 2026 added
+the Windows app.
 
 ## Contact
 

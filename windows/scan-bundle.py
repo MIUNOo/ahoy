@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Make sure a bundle (the staged files, or an installed copy) carries no settings or secrets.
+"""Make sure a bundle (the staged files, or an installed copy) carries no settings or secrets,
+and no copy of Claude Code.
 
     python windows/scan-bundle.py <folder>
 
@@ -9,6 +10,9 @@ Fails (exit code 1) when the folder contains
   private-key files (``*.key``, ``*.p8``, ``*.p12``, ``*.pfx``, ``id_rsa`` ...), ``auth.json``,
   ``credentials.json``, a ``data`` folder of the services, a database;
 - a ``.pem`` file that is not a public certificate bundle;
+- Claude Code: a file named ``claude.exe`` or ``claude`` anywhere, or the folder
+  ``claude_agent_sdk/_bundled`` with anything in it (the ``claude-agent-sdk`` wheel carries
+  Anthropic's proprietary program there; Ahoy does not redistribute it, and the build removes it);
 - inside Ahoy's own packages: any file that is not source code, package metadata or one of the
   three files of the launcher's page (named one by one below), or any private key block.
 
@@ -34,6 +38,9 @@ OWN_SUFFIXES = (".py", ".pyc", ".typed")
 OWN_FILES = ("build.json",)
 # The page of the Ahoy window (ahoy_launcher.uiserver): exactly these, by path.
 OWN_PAGE_FILES = ("ahoy_launcher/ui/page.html", "ahoy_launcher/ui/app.css", "ahoy_launcher/ui/app.js")
+# Anthropic's Claude Code: the program by name, and the folder the claude-agent-sdk wheel keeps it in.
+CLAUDE_CODE_NAMES = ("claude.exe", "claude", "claude.version")
+CLAUDE_CODE_FOLDER = ("claude_agent_sdk", "_bundled")
 PRIVATE_KEY = b"PRIVATE KEY-----"
 MAX_CONTENT_BYTES = 4 * 1024 * 1024
 
@@ -43,6 +50,12 @@ def forbidden_name(name: str) -> bool:
     if lowered in ALLOWED_NAMES:
         return False
     return any(fnmatch.fnmatchcase(lowered, pattern) for pattern in FORBIDDEN_NAMES)
+
+
+def in_claude_code_folder(parts: tuple[str, ...]) -> bool:
+    """Is this folder ``claude_agent_sdk/_bundled`` or inside it? (Python's own ``ensurepip/_bundled`` is not.)"""
+    lowered = [part.lower() for part in parts]
+    return any(tuple(lowered[index:index + 2]) == CLAUDE_CODE_FOLDER for index in range(len(lowered) - 1))
 
 
 def own_package(path: Path, root: Path) -> str | None:
@@ -64,8 +77,13 @@ def scan(root: Path) -> tuple[list[str], list[str], int]:
         if path.is_dir():
             if path.name == "data" and (path / "console_token").exists():
                 problems.append(f"service data folder: {relative}")
+            if in_claude_code_folder(path.parts):
+                problems.append(f"Claude Code must not be included: folder {relative}")
             continue
         count += 1
+        if path.name.lower() in CLAUDE_CODE_NAMES or in_claude_code_folder(path.parts[:-1]):
+            problems.append(f"Claude Code must not be included: {relative}")
+            continue
         if forbidden_name(path.name):
             problems.append(f"forbidden file name: {relative}")
             continue
@@ -109,9 +127,10 @@ def main(argv: list[str]) -> int:
     for problem in problems:
         print(f"PROBLEM: {problem}")
     if problems:
-        print(f"Secret scan FAILED: {len(problems)} problem(s) in {count} files under {root}")
+        print(f"Bundle scan FAILED: {len(problems)} problem(s) in {count} files under {root}")
         return 1
-    print(f"Secret scan passed: {count} files under {root}; no .env, token, key or credential file.")
+    print(f"Bundle scan passed: {count} files under {root}; no .env, token, key or credential file.")
+    print("No Claude Code inside: no claude.exe and no claude_agent_sdk/_bundled folder.")
     return 0
 
 

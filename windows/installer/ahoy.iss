@@ -70,8 +70,8 @@ ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0
 OutputDir={#OutputDir}
 OutputBaseFilename={#OutputName}
-; "normal" with four threads: the bundle is about 600 MB, most of it one already compressed program
-; (the Claude CLI inside claude-agent-sdk); "max" would take minutes longer for a few MB.
+; "normal" with four threads keeps the build short; "max" would take longer for a few MB.
+; (Claude Code is not in the bundle: build-installer.ps1 removes the copy inside claude-agent-sdk.)
 Compression=lzma2/normal
 LZMANumBlockThreads=4
 SolidCompression=yes

@@ -183,8 +183,9 @@ class RunResult:
 def resolve_cli_path(claude_bin: str | None) -> str | None:
     """解析 ``CLAUDE_BIN`` 成一个能交给 ``ClaudeAgentOptions.cli_path`` 的路径。
 
-    SDK 自带一份 CLI（``claude_agent_sdk/_bundled/claude``），但它**没登录**；要用的是用户
-    自己装、自己登录过的那个 ``claude``。传空 = 用 bundled（只有测试这么干）。
+    SDK 的包里可能带一份 CLI（``claude_agent_sdk/_bundled/``），Ahoy 不用它、发行包里也没有它：
+    要用的是用户自己装、自己登录过的那个 ``claude``。传空 = 不解析、交给 SDK 自己找（只有测试
+    这么干；执行器传进来的从不为空，见 ``TaskExecutor.__init__``）。
 
     2026-11-15：``.env`` 里不用再写 ``CLAUDE_BIN`` 了——默认的 ``claude`` 交给
     :func:`task_server.local_cli.discover` 自动找（PATH、Homebrew、~/.local/bin、npm 全局、

@@ -111,8 +111,6 @@ EN: dict[str, str] = {
     "agent_login": "To sign in, run in PowerShell:",
     "agent_login_maybe": "If tasks fail, sign in. Run in PowerShell:",
     "agent_bad_path": "{key} in the settings file points to a file that does not exist or cannot be run.",
-    "agent_bundled": "Using the copy of Claude Code that comes with Ahoy; none of your own was found. "
-                     "It shares the sign-in of any Claude Code on this computer.",
     "agent_unusable": "Found {path}, but Ahoy cannot use it: it is a batch file (.cmd) and the program "
                       "behind it was not found.",
     "agent_update": "To repair it, run in PowerShell, then press Check Again:",
@@ -341,7 +339,6 @@ ZH: dict[str, str] = {
     "agent_login": "登录方法：在 PowerShell 里运行",
     "agent_login_maybe": "如果任务执行失败，请先登录。在 PowerShell 里运行",
     "agent_bad_path": "设置文件里的 {key} 指向了一个不存在或无法运行的文件。",
-    "agent_bundled": "正在使用 Ahoy 自带的 Claude Code，没有找到你自己安装的。它和这台电脑上其他 Claude Code 共用登录状态。",
     "agent_unusable": "找到了 {path}，但 Ahoy 用不了它：这是一个批处理文件（.cmd），找不到它背后真正的程序。",
     "agent_update": "修复方法：在 PowerShell 里运行下面的命令，然后点「重新检查」",
     "agent_outdated": "这个版本太旧，用不了最新的模型：{model} 需要 {title} {needs} 或更高版本。"

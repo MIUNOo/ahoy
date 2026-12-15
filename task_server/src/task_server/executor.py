@@ -48,7 +48,7 @@ from .events import (
     EventBus,
 )
 from .images import delete_image, is_safe_id, new_image_id, write_image
-from . import codex_runner
+from . import codex_runner, osproc
 from .providers import (
     CLAUDE,
     KIND_CODEX,
@@ -314,7 +314,9 @@ class TaskExecutor:
         self._allow = (
             allowed_dirs if isinstance(allowed_dirs, AllowList) else AllowList.static(allowed_dirs)
         )
-        self._claude_bin = claude_bin
+        # Windows：``.env`` 里写了空的 ``CLAUDE_BIN=`` 也照默认名自己找——空着交下去，就成了 SDK 自己去找
+        # 命令行，找不到时报的是它那一大段英文。macOS 上照旧。
+        self._claude_bin = claude_bin or ("claude" if osproc.WINDOWS else claude_bin)
         # Codex（2026-11-14）：会话钉在 kind=codex 的接口上时，这一轮走 codex_runner。
         self._codex_bin = codex_bin
         self._task_model = task_model

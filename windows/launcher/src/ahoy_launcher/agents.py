@@ -8,8 +8,9 @@ Only the verdict is read. No credential file is opened and the account's e-mail 
 
 The path reported is the program that will really be started. npm installs ``claude.cmd`` /
 ``codex.cmd``; a batch file is never run (its arguments would pass through ``cmd.exe``), so the task
-server reads the file and uses the native program behind it. When the user has no Claude Code of
-their own, the copy inside the ``claude-agent-sdk`` package is used and the report says so.
+server reads the file and uses the native program behind it. Ahoy does not include Claude Code or
+Codex: when the user has installed neither, or an npm install is incomplete, the report says "not
+installed" and gives the command to install or repair it.
 """
 
 from __future__ import annotations
@@ -36,8 +37,6 @@ class AgentReport:
     install: tuple[str, ...] = field(default=())
     # The .cmd file this program was found through (npm), if any.
     shim: str = ""
-    # True: the user has no usable Claude Code of their own; the copy that comes with Ahoy is used.
-    bundled: bool = False
     # Batch files that were found but cannot be used (the program behind them was not found).
     unusable: tuple[str, ...] = field(default=())
     # Codex only: the installed version is too old for the newest models. ("GPT-6.3-Astra", "0.177.0")
@@ -54,11 +53,7 @@ class AgentReport:
 
     @property
     def login_command(self) -> str:
-        """What to type in PowerShell to sign in. The copy that comes with Ahoy is not on ``PATH``,
-        so it is called by its full path."""
-        args = LOGIN_COMMANDS.get(self.name, "").split(" ", 1)[-1]
-        if self.bundled and self.path:
-            return f'& "{self.path}" {args}'
+        """What to type in PowerShell to sign in."""
         return LOGIN_COMMANDS.get(self.name, "")
 
 
@@ -103,7 +98,6 @@ def detect(claude_bin: str | None = None, codex_bin: str | None = None) -> list[
             problem="configured path does not exist" if view.get("problem") else "",
             install=tuple(view.get("install") or ()),
             shim=str(view.get("shim") or ""),
-            bundled=bool(view.get("bundled")),
             unusable=tuple(str(item) for item in view.get("unusable") or ()),
             outdated=outdated,
         ))
@@ -114,12 +108,10 @@ def describe(report: AgentReport) -> list[str]:
     """One agent in plain words (one or more lines)."""
     where = report.path + (f", version {report.version}" if report.version else "")
     notes = []
-    if report.bundled:
-        notes.append("    This is the copy of Claude Code that comes with Ahoy; none of your own was found.")
     for path in report.unusable:
         notes.append(f"    Found {path}, but it cannot be used: it is a batch file and the program behind it was not found.")
         if report.install:
-            notes.append(f"    To update it, open PowerShell and run:  {report.install[-1]}")
+            notes.append(f"    To repair it, open PowerShell and run:  {report.install[-1]}")
         break
     if report.outdated:
         model, needed = report.outdated
@@ -141,7 +133,7 @@ def describe(report: AgentReport) -> list[str]:
         ]
     if report.state == UNKNOWN:
         return [f"{report.title}: {report.problem or 'could not check'}."]
-    lines = [f"{report.title}: not found on this computer."]
+    lines = [f"{report.title}: not installed on this computer."]
     if report.problem:
         key = "CLAUDE_BIN" if report.name == "claude" else "CODEX_BIN"
         lines.append(f"    {key} in the settings file points to a file that does not exist or cannot be run.")

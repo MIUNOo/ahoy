@@ -11123,6 +11123,23 @@
           }
         }
       }
+    },
+    "SCRIPT_OUTPUT_DETAIL" : {
+      "comment" : "Appended to a diagnostic line such as “Start failed (exit code 1)” when the detail is the last line printed by scripts/gatewayctl.sh (repository mode only). The script's messages are in Chinese and are shown as is.",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : ". Output from gatewayctl.sh, shown as is: %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "：%@"
+          }
+        }
+      }
     }
   },
   "version" : "1.0"

@@ -583,6 +583,19 @@ final class ServiceTextsTests: XCTestCase {
         }
     }
 
+    /// 明细那一行什么时候是 `gatewayctl.sh` 的原话（英文界面上要标出来）：只有仓库模式、脚本真跑了、App 没给具体原因。
+    func testOnlyRepositoryScriptOutputIsLabelledAsRaw() {
+        XCTAssertTrue(ConsoleProblem.detailIsScriptOutput(exitCode: 1, mode: .repository, serviceDetail: nil))
+        XCTAssertFalse(ConsoleProblem.detailIsScriptOutput(exitCode: 1, mode: .bundled, serviceDetail: nil), "打包模式那句是 App 自己写的")
+        XCTAssertFalse(ConsoleProblem.detailIsScriptOutput(exitCode: 1, mode: .repository, serviceDetail: .foreignOwner("l")),
+                       "「另一种模式占着」也是 App 自己写的")
+        XCTAssertFalse(ConsoleProblem.detailIsScriptOutput(exitCode: ConsoleProblem.scriptNotRunExitCode, mode: .repository, serviceDetail: nil),
+                       "脚本没起来：那句是 App 说的")
+        // 中文界面（单测 bundle）一字不差。
+        let problem = ConsoleProblem.scriptFailed(plain: "p", exitText: "e", exitCode: 1, detail: " 网关没起来\n", log: .gateway)
+        XCTAssertEqual(problem.diagnostic, "e：网关没起来")
+    }
+
     func testServiceDetailWinsOverActionText() {
         let problem = ConsoleProblem.scriptFailed(plain: "p", exitText: "e", exitCode: 1, detail: "d", log: .gateway,
                                                   mode: .bundled, serviceDetail: .requiresApproval)

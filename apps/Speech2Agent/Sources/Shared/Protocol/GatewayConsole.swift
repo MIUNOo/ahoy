@@ -303,6 +303,13 @@ struct ConsoleProblem: Equatable, Sendable {
     /// `gatewayctl.sh` 根本没跑起来（`GatewayCtl.run` 起进程失败时给的退出码）：多半是仓库路径不对。
     static let scriptNotRunExitCode: Int32 = -1
 
+    /// `detail` 是不是 `scripts/gatewayctl.sh` 自己打印的那一行（2026-12-15）。脚本在仓库里、只说中文，App 这边
+    /// 翻不了它；别的情况下那一行都是 App 自己写的（打包模式的 `BundledControl`、「另一种模式占着」、脚本没起来），
+    /// 已经跟着界面语言走。只有仓库模式（从源码跑、或选了「继续用仓库模式」的人）会走到这里。
+    static func detailIsScriptOutput(exitCode: Int32, mode: ServiceMode, serviceDetail: ServiceDetail?) -> Bool {
+        mode == .repository && serviceDetail == nil && exitCode != scriptNotRunExitCode
+    }
+
     /// 一次 `gatewayctl.sh` 退了非 0。`exitText` 是带退出码的那句（进诊断明细），`detail` 是脚本输出最后一行。
     ///
     /// 2026-12-06（WP7）：`mode` 决定「控制命令没跑起来」那句怎么说（仓库模式和以前一字不差）；`serviceDetail`
@@ -311,7 +318,12 @@ struct ConsoleProblem: Equatable, Sendable {
                              mode: ServiceMode = .repository, serviceDetail: ServiceDetail? = nil) -> ConsoleProblem {
         var diagnostic = exitText
         if let detail = detail?.trimmingCharacters(in: .whitespacesAndNewlines), !detail.isEmpty {
-            diagnostic += String(localized: "：\(detail)")
+            if detailIsScriptOutput(exitCode: exitCode, mode: mode, serviceDetail: serviceDetail) {
+                // `gatewayctl.sh` 的原话（中文，App 管不着）：中文界面照旧「：<那一行>」，英文界面标明这是脚本的原样输出。
+                diagnostic += String(localized: "SCRIPT_OUTPUT_DETAIL", defaultValue: "：\(detail)")
+            } else {
+                diagnostic += String(localized: "：\(detail)")
+            }
         }
         if let serviceDetail {
             return ConsoleProblem(text: serviceDetail.userText, diagnostic: diagnostic, log: serviceDetail.log ?? log)

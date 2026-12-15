@@ -473,7 +473,7 @@ final class VolcanoSpeechProvider: SpeechSynthesizerProvider, @unchecked Sendabl
                     socket.cancel(with: .normalClosure, reason: nil)
                     return
                 case .sessionFailed?:
-                    throw VolcFailure.server(String(data: message.payload, encoding: .utf8) ?? "会话失败")
+                    throw VolcFailure.server(String(data: message.payload, encoding: .utf8) ?? String(localized: "会话失败"))
                 default:
                     continue  // SentenceStart / SentenceEnd / TTSResponse 的 JSON
                 }
@@ -488,6 +488,7 @@ final class VolcanoSpeechProvider: SpeechSynthesizerProvider, @unchecked Sendabl
         }
     }
 
+    /// 带的那句话会上屏（设置页「火山直连出错：…」，`SpeechFallback.cloudFailed`）：查字符串表；服务端的原话原样。
     enum VolcFailure: Error {
         case timeout
         case server(String)
@@ -515,7 +516,7 @@ final class VolcanoSpeechProvider: SpeechSynthesizerProvider, @unchecked Sendabl
         let message = try await receive(socket, until: deadline, job: job)
         if message.isError { throw VolcFailure.server(message.errorText) }
         guard message.event == event.rawValue else {
-            throw VolcFailure.unexpected("期待事件 \(event.rawValue)，收到 \(message.event.map(String.init) ?? "-")")
+            throw VolcFailure.unexpected(String(localized: "期待事件 \(String(event.rawValue))，收到 \(message.event.map(String.init) ?? "-")"))
         }
     }
 
@@ -543,8 +544,8 @@ final class VolcanoSpeechProvider: SpeechSynthesizerProvider, @unchecked Sendabl
         }
         switch raw {
         case .data(let data): return try VolcTTS.parse(data)
-        case .string(let text): throw VolcFailure.unexpected("收到文本帧：\(text.prefix(80))")
-        @unknown default: throw VolcFailure.unexpected("收到不认识的帧")
+        case .string(let text): throw VolcFailure.unexpected(String(localized: "收到文本帧：\(String(text.prefix(80)))"))
+        @unknown default: throw VolcFailure.unexpected(String(localized: "收到不认识的帧"))
         }
     }
 

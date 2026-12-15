@@ -11083,6 +11083,46 @@
           }
         }
       }
+    },
+    "会话失败" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "the speech session failed"
+          }
+        }
+      }
+    },
+    "期待事件 %@，收到 %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "unexpected reply from the server (expected event %1$@, got %2$@)"
+          }
+        }
+      }
+    },
+    "收到文本帧：%@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "the server sent text instead of audio: %@"
+          }
+        }
+      }
+    },
+    "收到不认识的帧" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "the server sent data Ahoy doesn’t recognize"
+          }
+        }
+      }
     }
   },
   "version" : "1.0"

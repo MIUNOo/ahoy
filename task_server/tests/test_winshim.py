@@ -21,7 +21,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from fakecli import CMD_SHIM_EXE, native_stub, npm_layout
+from fakecli import CMD_SHIM_EXE, native_stub, npm_layout, wheel_claude
 
 from task_server import local_cli, osproc, runner, winshim
 from task_server.local_cli import CliNotFound, Found, LocalAgents, Locator, discover
@@ -49,10 +49,10 @@ def sdk_accepts(path: str, monkeypatch) -> None:
     sdk_transport()._reject_windows_batch_cli(path)
 
 
-def find(name: str, home: Path, *, path: str = "", configured: str | None = None, bundled=None, skipped=None):
+def find(name: str, home: Path, *, path: str = "", configured: str | None = None, skipped=None):
     return discover(
         name, configured, env={"PATH": path}, home=home, auto_npm=False, apps=(), system_dirs=(),
-        bundled=bundled or (lambda: None), skipped=skipped,
+        skipped=skipped,
     )
 
 
@@ -76,7 +76,7 @@ class TestTheReportedFailure:
         shim, real = npm_layout(npm_dir(tmp_path), "claude")
         hit = find("claude", tmp_path, path=str(shim.parent))
         assert hit is not None
-        assert Path(hit.path) == real.resolve() and hit.shim == str(shim) and not hit.bundled
+        assert Path(hit.path) == real.resolve() and hit.shim == str(shim)
         assert not winshim.is_batch(hit.path)
         sdk_accepts(hit.path, monkeypatch)
 
@@ -132,31 +132,52 @@ class TestWhichClaude:
         monkeypatch.chdir(tmp_path)
         assert find("claude", tmp_path / "home", path=os.pathsep.join([".", ""])) is None
 
-    def test_nothing_installed_uses_the_copy_inside_the_sdk(self, as_windows, tmp_path):
-        bundled = tmp_path / "site-packages" / "claude_agent_sdk" / "_bundled" / "claude.exe"
-        bundled.parent.mkdir(parents=True)
-        bundled.write_bytes(b"MZ")
-        hit = find("claude", tmp_path / "home", bundled=lambda: bundled)
-        assert hit == Found(str(bundled), local_cli.BUNDLED_LABEL, bundled=True)
+    def test_nothing_installed_is_not_installed_whatever_the_sdk_package_holds(self, as_windows, tmp_path, monkeypatch):
+        """Ahoy 不带 Claude Code（2026-12-15）：没装就是没装。``claude-agent-sdk`` 的包里就算有一份
+        ``_bundled/claude.exe``（源码环境里的原版包），也不去找它、不用它。"""
+        import importlib.util
+        from importlib.machinery import ModuleSpec
 
-    def test_the_users_own_install_beats_the_bundled_copy(self, as_windows, tmp_path):
-        bundled = tmp_path / "bundled" / "claude.exe"
-        bundled.parent.mkdir()
-        bundled.write_bytes(b"MZ")
-        _shim, real = npm_layout(npm_dir(tmp_path), "claude")
-        hit = find("claude", tmp_path, bundled=lambda: bundled)
-        assert Path(hit.path) == real.resolve() and not hit.bundled
+        package = tmp_path / "site-packages" / "claude_agent_sdk"
+        (package / "_bundled").mkdir(parents=True)
+        (package / "_bundled" / "claude.exe").write_bytes(b"MZ")
+        (package / "__init__.py").write_text("", encoding="utf-8")
+        asked: list[str] = []
+        real_find_spec = importlib.util.find_spec
 
-    def test_a_shim_without_its_program_is_skipped_and_reported(self, as_windows, tmp_path):
-        """npm 装的时候没跑安装脚本：``bin/claude.exe`` 只是占位文件。跳过它，用自带的，并且说得出跳过了谁。"""
+        def find_spec(name, *args):
+            asked.append(name)
+            if name == "claude_agent_sdk":
+                return ModuleSpec(name, None, origin=str(package / "__init__.py"))
+            return real_find_spec(name, *args)
+
+        monkeypatch.setattr(importlib.util, "find_spec", find_spec)
+        assert find("claude", tmp_path / "home") is None
+        assert "claude_agent_sdk" not in asked, "找命令行时不该去问 SDK 装在哪"
+        assert not hasattr(local_cli, "bundled_claude") and not hasattr(local_cli, "BUNDLED_LABEL")
+        assert "bundled" not in {f.name for f in __import__("dataclasses").fields(Found)}
+
+    def test_a_shim_without_its_program_is_not_usable_and_is_reported(self, as_windows, tmp_path, monkeypatch):
+        """npm 装的时候没跑安装脚本：``bin/claude.exe`` 只是占位文件。这一份用不了、也没有别的退路：
+        结果是「没装」，说得出跳过了谁，任务报的是那句带安装命令的话。"""
         shim, _placeholder = npm_layout(npm_dir(tmp_path), "claude", native=False)
-        bundled = tmp_path / "bundled" / "claude.exe"
-        bundled.parent.mkdir()
-        bundled.write_bytes(b"MZ")
         skipped: list[str] = []
-        hit = find("claude", tmp_path, bundled=lambda: bundled, skipped=skipped)
-        assert hit is not None and hit.bundled and hit.path == str(bundled)
+        assert find("claude", tmp_path, skipped=skipped) is None
         assert skipped == [str(shim)]
+        monkeypatch.setattr(osproc, "WINDOWS", True)
+        monkeypatch.setattr(local_cli, "LOCATOR", Locator(finder=lambda name, configured: find(name, tmp_path)))
+        with pytest.raises(runner.ClaudeNotFound) as caught:
+            runner.resolve_cli_path("claude")
+        assert "irm https://claude.ai/install.ps1 | iex" in str(caught.value)
+
+    def test_a_native_install_later_on_path_is_used_when_the_npm_one_is_a_placeholder(self, as_windows, tmp_path):
+        shim, _placeholder = npm_layout(tmp_path / "npm", "claude", native=False)
+        native = tmp_path / "native" / "claude.exe"
+        native.parent.mkdir()
+        native.write_bytes(b"MZ")
+        skipped: list[str] = []
+        hit = find("claude", tmp_path / "home", path=os.pathsep.join([str(shim.parent), str(native.parent)]), skipped=skipped)
+        assert hit is not None and hit.path == str(native) and skipped == [str(shim)]
 
     def test_placeholder_is_replaced_by_the_platform_package(self, as_windows, tmp_path):
         """占位文件旁边有 ``@anthropic-ai/claude-code-win32-x64/claude.exe``（可选依赖装上了）：用它。"""
@@ -177,6 +198,47 @@ class TestWhichClaude:
         assert "PowerShell" in text and "irm https://claude.ai/install.ps1 | iex" in text and "Mac" not in text
         english = runner.claude_missing("en")
         assert "Ahoy window" in english and "Check Again" in english and "Mac" not in english
+        assert "irm https://claude.ai/install.ps1 | iex" in english and "PowerShell" in english
+        for sentence in (text, english):
+            assert "自带" not in sentence and "comes with" not in sentence and "bundled" not in sentence
+
+    def test_the_sdk_is_never_left_to_search_by_itself(self, as_windows, tmp_path, monkeypatch):
+        """SDK 在没给 ``cli_path``、包里又没有 ``_bundled/claude.exe`` 时会自己去 PATH 和
+        ``~/.local/bin`` 找，找不到就抛一大段英文（``CLINotFoundError``）。我们不走到那一步：
+        执行器交下去的名字从不为空，找不到在起 SDK 之前就报；真漏到 SDK 那里，那段英文也换成我们那句。"""
+        from claude_agent_sdk import ClaudeAgentOptions
+        from claude_agent_sdk._errors import CLINotFoundError
+
+        transport_class = sdk_transport()
+        monkeypatch.setattr(platform, "system", lambda: "Windows")
+        monkeypatch.setattr(transport_class, "_find_bundled_cli", lambda self: None)
+        monkeypatch.setenv("PATH", "")
+        monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
+
+        async def nothing():
+            return
+            yield {}  # pragma: no cover
+
+        transport = transport_class(prompt=nothing(), options=ClaudeAgentOptions(cwd=str(tmp_path)))
+        with pytest.raises(CLINotFoundError) as caught:
+            transport._find_cli()
+        monkeypatch.setattr(osproc, "WINDOWS", True)
+        shown = runner.plain_sdk_error(caught.value, "en")
+        assert shown == runner.claude_missing("en") and "ClaudeAgentOptions" not in shown
+
+
+    def test_an_empty_claude_bin_is_the_default_name_on_windows(self, store, monkeypatch):
+        """``.env`` 里空的 ``CLAUDE_BIN=``：Windows 上当成默认名，于是每一轮都先自己找、找不到就报那句话；
+        macOS 上照旧原样交下去。"""
+        from task_server.executor import TaskExecutor
+
+        monkeypatch.setattr(osproc, "WINDOWS", True)
+        assert TaskExecutor(store, allowed_dirs=[], claude_bin="")._claude_bin == "claude"
+        monkeypatch.setattr(local_cli, "LOCATOR", Locator(finder=lambda name, configured: None))
+        with pytest.raises(runner.ClaudeNotFound):
+            runner.resolve_cli_path("claude")
+        monkeypatch.setattr(osproc, "WINDOWS", False)
+        assert TaskExecutor(store, allowed_dirs=[], claude_bin="")._claude_bin == ""
 
     def test_spaces_and_non_ascii_in_the_path(self, as_windows, tmp_path, monkeypatch):
         home = tmp_path / ODD_HOME
@@ -192,12 +254,6 @@ class TestWhichClaude:
         broken, _ = npm_layout(tmp_path / "broken", "claude", native=False)
         with pytest.raises(CliNotFound, match="批处理"):
             find("claude", tmp_path, configured=str(broken))
-
-    def test_posix_never_uses_the_bundled_copy(self, tmp_path, monkeypatch):
-        """macOS 上的规矩没变：没装就是没装。"""
-        monkeypatch.setattr(local_cli, "_windows", lambda: False)
-        assert local_cli.bundled_claude() is None
-        assert find("claude", tmp_path, bundled=lambda: tmp_path / "claude.exe") is None
 
 
 class TestWhichCodex:
@@ -229,7 +285,7 @@ class TestWhichCodex:
     def test_shim_without_the_native_program_means_not_usable(self, as_windows, tmp_path):
         shim, _ = npm_layout(npm_dir(tmp_path), "codex", native=False)
         skipped: list[str] = []
-        assert find("codex", tmp_path, skipped=skipped) is None, "Codex 没有自带的那份可以兜底"
+        assert find("codex", tmp_path, skipped=skipped) is None
         assert skipped == [str(shim)]
 
     def test_pnpm_style_shim(self, as_windows, tmp_path):
@@ -361,9 +417,9 @@ class TestNoBatchFileIsEverStarted:
 
 
 class TestWhatTheWindowIsTold:
-    def agents(self, home: Path, bundled: Path | None) -> LocalAgents:
+    def agents(self, home: Path) -> LocalAgents:
         locator = Locator(
-            finder=lambda name, configured: find(name, home, bundled=lambda: bundled),
+            finder=lambda name, configured: find(name, home),
             versioner=lambda path: "2.1.337",
         )
         auth = local_cli.ClaudeAuth("claude", locator=locator, runner=lambda argv: (0, '{"loggedIn": true}'))
@@ -371,15 +427,25 @@ class TestWhatTheWindowIsTold:
 
     def test_npm_install_is_described_by_the_program_that_runs(self, as_windows, tmp_path):
         shim, real = npm_layout(npm_dir(tmp_path), "claude")
-        view = self.agents(tmp_path, None).view("claude")
+        view = self.agents(tmp_path).view("claude")
         assert Path(view["path"]) == real.resolve() and view["shim"] == str(shim)
-        assert view["state"] == "connected" and view["bundled"] is False and view["unusable"] == []
+        assert view["state"] == "connected" and "bundled" not in view and view["unusable"] == []
 
-    def test_bundled_copy_is_named_as_such(self, as_windows, tmp_path):
-        bundled = tmp_path / "claude.exe"
-        bundled.write_bytes(b"MZ")
-        view = self.agents(tmp_path / "home", bundled).view("claude")
-        assert view["path"] == str(bundled) and view["bundled"] is True and view["state"] == "connected"
+    def test_nothing_installed_is_missing_with_the_install_commands(self, as_windows, tmp_path):
+        view = self.agents(tmp_path / "home").view("claude")
+        assert view["state"] == "missing" and view["path"] == "" and view["version"] == "" and "bundled" not in view
+        assert view["install"] == ["irm https://claude.ai/install.ps1 | iex", "npm install -g @anthropic-ai/claude-code"]
+
+    def test_a_placeholder_npm_install_is_missing_and_names_the_shim(self, as_windows, tmp_path, monkeypatch):
+        """npm 装的那份只有占位文件：窗口拿到的是「没装」+ 那个用不了的垫片 + 安装命令（最后一条是 npm 的，修它用）。"""
+        shim, _placeholder = npm_layout(tmp_path / "npm", "claude", native=False)
+        monkeypatch.setenv("PATH", str(shim.parent))
+        monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
+        monkeypatch.setattr(local_cli, "npm_global_bin", lambda env=None, home=None: None)
+        locator = Locator(versioner=lambda path: "")
+        view = LocalAgents(locator=locator).view("claude")
+        assert view["state"] == "missing" and view["path"] == "" and view["unusable"] == [str(shim)]
+        assert view["install"][-1] == "npm install -g @anthropic-ai/claude-code"
 
     def test_status_is_asked_of_the_same_program(self, as_windows, tmp_path):
         """窗口里那句「已登录」问的是谁，就起谁。"""
@@ -403,14 +469,12 @@ class TestWhatTheWindowIsTold:
         view = LocalAgents(locator=locator, codex_state=lambda: "missing").view("codex")
         assert view["state"] == "missing" and view["unusable"] == [str(shim)]
 
-    def test_bundled_copy_is_not_remembered_once_the_user_installs_their_own(self, as_windows, tmp_path):
-        bundled = tmp_path / "claude.exe"
-        bundled.write_bytes(b"MZ")
-        locator = Locator(finder=lambda name, configured: find(name, tmp_path, bundled=lambda: bundled), versioner=lambda p: "1.0.0")
-        assert locator.find("claude", "claude").bundled
+    def test_not_installed_is_not_remembered_once_the_user_installs(self, as_windows, tmp_path):
+        locator = Locator(finder=lambda name, configured: find(name, tmp_path), versioner=lambda p: "1.0.0")
+        assert locator.find("claude", "claude") is None
         _shim, real = npm_layout(npm_dir(tmp_path), "claude")
         hit = locator.find("claude", "claude")
-        assert Path(hit.path) == real.resolve() and not hit.bundled
+        assert hit is not None and Path(hit.path) == real.resolve() and hit.version == "1.0.0"
 
 
 def test_codex_missing_text_has_an_english_form():
@@ -502,22 +566,29 @@ class TestOnWindowsForReal:
         assert hit is not None and hit.path == str(exe) and not hit.shim
         await sdk_connect(hit.path, tmp_path)
 
-    def test_the_sdk_on_this_machine_bundles_a_claude_that_starts(self):
-        """兜底的那一份：Windows x64 的 ``claude-agent-sdk`` 包里真的有 ``claude.exe``，而且起得来。
+    def test_a_real_claude_code_found_like_a_users_install_starts(self, tmp_path):
+        """一个真的 Claude Code，当成用户自己装的那样找到（它所在的目录在 PATH 里）：路径原样用，起得来。
 
-        ``--version`` 不联网、不要登录。
+        真的程序借的是测试环境里 ``claude-agent-sdk`` 原版包带的那份（:func:`fakecli.wheel_claude`）；
+        安装包里没有它，Ahoy 也不会自己去找它。``--version`` 不联网、不要登录。
         """
         from claude_agent_sdk._cli_version import __cli_version__
 
-        exe = local_cli.bundled_claude()
-        assert exe is not None, "claude-agent-sdk 的 Windows 包里应该带着 claude.exe"
-        assert not winshim.is_batch(str(exe))
-        assert local_cli.read_version(str(exe), timeout=120) == __cli_version__
-
-    async def test_nothing_installed_falls_back_to_the_bundled_claude_and_the_sdk_takes_it(self, tmp_path):
-        hit = discover("claude", env={"PATH": ""}, home=tmp_path / "home", auto_npm=False, apps=(), system_dirs=())
-        assert hit is not None and hit.bundled and Path(hit.path) == local_cli.bundled_claude()
+        exe = wheel_claude()
+        if exe is None:
+            pytest.skip("这个环境的 claude-agent-sdk 包里没有 claude.exe，没有真的命令行可借")
+        hit = find("claude", tmp_path / "home", path=str(exe.parent))
+        assert hit is not None and Path(hit.path) == exe and not hit.shim and hit.source == "PATH"
+        assert not winshim.is_batch(hit.path)
         sdk_transport()._reject_windows_batch_cli(hit.path)
+        assert local_cli.read_version(hit.path, timeout=120) == __cli_version__
+        configured = find("claude", tmp_path / "home", configured=str(exe))
+        assert configured == Found(str(exe), "CLAUDE_BIN")
+
+    def test_nothing_installed_is_none_although_the_sdk_package_has_a_copy(self, tmp_path):
+        """没装就是没装：真的 ``discover``、真的包（里面有没有那一份都一样），什么都不给。"""
+        hit = discover("claude", env={"PATH": ""}, home=tmp_path / "home", auto_npm=False, apps=(), system_dirs=())
+        assert hit is None
 
     def test_codex_from_npm_runs_the_native_program_with_the_shims_environment(self, tmp_path, monkeypatch):
         from task_server import providers

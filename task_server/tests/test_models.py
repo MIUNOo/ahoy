@@ -510,20 +510,25 @@ class TestClaudeAsksTheCli:
             await ModelCatalog(registry(tmp_path)).list_models("nope")
 
 
-@pytest.mark.skipif(os.name != "nt", reason="用 Windows 上 claude-agent-sdk 自带的 claude.exe 真握一次手")
+@pytest.mark.skipif(os.name != "nt", reason="要一个真的 claude.exe：借测试环境里 claude-agent-sdk 的 Windows 包带的那份")
 async def test_the_real_claude_answers_the_handshake_with_its_models():
     """真的命令行、真的握手（不登录、不发对话请求）：回话里的 ``models`` 是我们解析得了的样子。
 
     测试机上没有登录。真的 claude 在没登录时握不上手的话，这条记成跳过并写明原因（不算失败）：
     那种情况下线上也只是退回内置的列表。
+
+    真的命令行借的是测试环境里 ``claude-agent-sdk`` 原版包带的那份，当成「用户自己装的」把路径明着给
+    （和 ``CLAUDE_BIN`` 一样）。安装包里没有它；这个环境里也没有的话，这条跳过。
     """
     import warnings
 
-    from task_server import local_cli
+    from fakecli import wheel_claude
+
     from task_server.models import list_claude_models
 
-    exe = local_cli.bundled_claude()
-    assert exe is not None
+    exe = wheel_claude()
+    if exe is None:
+        pytest.skip("这个环境的 claude-agent-sdk 包里没有 claude.exe，没有真的命令行可借")
     try:
         rows = await asyncio.wait_for(list_claude_models(str(exe)), timeout=120)
     except Exception as exc:

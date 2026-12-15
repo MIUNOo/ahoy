@@ -381,3 +381,36 @@ def test_the_bundle_scan_accepts_the_page_files_and_nothing_else_next_to_them(tm
     (package / "page.html").write_text("<p>", encoding="utf-8")
     problems, notes, count = scan_bundle.scan(tmp_path)
     assert len(problems) == 2 and all("unexpected file in ahoy_launcher" in problem for problem in problems)
+
+
+def test_the_bundle_scan_fails_on_any_claude_code(tmp_path):
+    """Ahoy does not redistribute Claude Code: the build removes the copy inside the claude-agent-sdk
+    wheel, and windows/scan-bundle.py fails if a claude.exe or that folder is still there."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("scan_bundle", Path(__file__).resolve().parents[2] / "scan-bundle.py")
+    scan_bundle = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(scan_bundle)
+    site = tmp_path / "python" / "Lib" / "site-packages"
+    sdk = site / "claude_agent_sdk"
+    sdk.mkdir(parents=True)
+    (sdk / "__init__.py").write_text("", encoding="utf-8")
+    # Python's own folder of that name (the pip wheel for ensurepip) is not Claude Code.
+    (tmp_path / "python" / "Lib" / "ensurepip" / "_bundled").mkdir(parents=True)
+    (tmp_path / "python" / "Lib" / "ensurepip" / "_bundled" / "pip-25.0-py3-none-any.whl").write_bytes(b"PK")
+    assert scan_bundle.scan(tmp_path)[0] == []
+    (sdk / "_bundled").mkdir()
+    problems = scan_bundle.scan(tmp_path)[0]
+    assert len(problems) == 1 and "Claude Code must not be included" in problems[0], "an empty folder is enough"
+    (sdk / "_bundled" / "claude.exe").write_bytes(b"MZ")
+    (sdk / "_bundled" / "claude.version").write_text("2.1.337", encoding="utf-8")
+    problems = scan_bundle.scan(tmp_path)[0]
+    assert len(problems) == 3 and all("Claude Code must not be included" in problem for problem in problems)
+    assert scan_bundle.main([str(tmp_path)]) == 1
+    for name in ("claude.exe", "claude.version"):
+        (sdk / "_bundled" / name).unlink()
+    (sdk / "_bundled").rmdir()
+    (site / "somewhere").mkdir()
+    (site / "somewhere" / "Claude.EXE").write_bytes(b"MZ")
+    problems = scan_bundle.scan(tmp_path)[0]
+    assert problems == ["Claude Code must not be included: python/Lib/site-packages/somewhere/Claude.EXE"]

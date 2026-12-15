@@ -28,6 +28,7 @@ import http.client
 import json
 import os
 import re
+import shutil
 import sys
 import time
 from pathlib import Path
@@ -176,12 +177,19 @@ def check(root: Path, record: Path) -> None:
         time.sleep(1)
     expect(agents_seen is not None and [agent["name"] for agent in agents_seen] == ["claude", "codex"],
            "Claude Code and Codex are reported: " + ", ".join(f"{a['name']}={a['state']}" for a in agents_seen or []))
-    # No Claude Code is installed on the test machine: the copy that comes with Ahoy is found, so a
-    # Claude task can start once the user has signed in. (A machine with its own Claude Code reports that one.)
+    # Ahoy does not include Claude Code. No Claude Code is installed on the test machine, so the
+    # window must say "not installed" and show the command that installs it, while both services
+    # run (checked above). A machine that has its own Claude Code reports that one instead.
     claude = next((agent for agent in agents_seen or [] if agent["name"] == "claude"), {})
-    expect(claude.get("installed") is True and claude.get("state") != "missing",
-           f"Claude Code is usable without a separate install (bundled copy: {claude.get('bundled')}, "
-           f"version {claude.get('version')})")
+    expect("bundled" not in claude, "the window is told nothing about a Claude Code inside Ahoy")
+    own = shutil.which("claude")
+    if own is None:
+        expect(claude.get("installed") is False and claude.get("state") == "missing" and not claude.get("version"),
+               "with no Claude Code on this computer, Claude Code is reported as not installed")
+        expect(claude.get("install") == "irm https://claude.ai/install.ps1 | iex",
+               f"the window shows the command that installs Claude Code: {claude.get('install')}")
+    else:
+        print(f"note: this machine has its own Claude Code ({own}); it is reported as {claude.get('state')}")
 
     status, headers, text = call(port, "POST", "/api/pairing", key=key, body={})
     code = json.loads(text)

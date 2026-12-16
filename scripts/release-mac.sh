@@ -233,18 +233,49 @@ SPARKLE_BIN="${SPARKLE_BIN:-$DERIVED/SourcePackages/artifacts/sparkle/Sparkle/bi
 BUILT_APP="$DERIVED/Build/Products/$CONFIGURATION/Ahoy.app"
 MANIFEST_REL="Resources/ahoy-runtime/ahoy-runtime.json"
 
+# ── 包里不带这台机器的路径（用户名、目录结构）。路径有三条路进二进制，各堵各的：
+# 1. 源文件路径的字面量（Swift 的 #file / #filePath，C 的 __FILE__）和调试信息里的路径：编译时用
+#    -file-prefix-map / -ffile-prefix-map 把仓库根换成「.」。DerivedData、iroh 的 scratch 目录都在仓库里
+#    （build/mac-release/…），一并盖住。仓库根有两种写法都要换：APFS 不分大小写，脚本拿到的是你 cd 时
+#    敲的那个（…/projects/…），Xcode 给编译器的是盘上真正的大小写（…/Projects/…）。/bin/pwd -P 给后一种
+#    （bash 内建的 pwd -P 不行：目录没变它就照抄 $PWD）。
+# 2. 链接器留在二进制里的调试表（每个 .o / .a 的绝对路径，dsymutil 靠它出 .dSYM）：Release 默认只在
+#    归档（install）时才 strip，这里是 build，所以带 DEPLOYMENT_POSTPROCESSING=YES 让 Xcode 在出完 .dSYM
+#    之后照样 strip（STRIP_INSTALLED_PRODUCT 本来就是 YES）。iroh 桥是 swift build 编的，没有这一步，
+#    拷进包之后自己 strip -S（第 4 步）。
+# 3. .pyc：build-python-bundle.sh 用 compileall -s/-p 编，见那边第 4 步。
+# 这些只在出包时带（命令行上的构建设置），平时在 Xcode 里编、跑单测都不受影响——单测靠 #filePath 找仓库里的文件。
+# 第 5 步之后 check-no-build-paths.sh 把拼好的包整个扫一遍，还有就不签名。
+REPO_REAL="$(/bin/pwd -P)"
+PREFIX_ROOTS=("$REPO_ROOT")
+[[ "$REPO_REAL" != "$REPO_ROOT" ]] && PREFIX_ROOTS+=("$REPO_REAL")
+swift_prefix_flags=""   # 给 xcodebuild 的 OTHER_SWIFT_FLAGS（一个字符串，Xcode 自己按引号拆）
+c_prefix_flags=""       # 给 xcodebuild 的 OTHER_CFLAGS
+iroh_prefix_args=()     # 给 swift build 的
+for root in "${PREFIX_ROOTS[@]}"; do
+    [[ "$root" != *[\"\\]* ]] || { echo "仓库路径里有引号或反斜杠，没法安全地传给编译器：$root" >&2; exit 1; }
+    swift_prefix_flags+=" -file-prefix-map \"$root=.\""
+    c_prefix_flags+=" \"-ffile-prefix-map=$root=.\""
+    iroh_prefix_args+=(-Xswiftc -file-prefix-map -Xswiftc "$root=." -Xcc "-ffile-prefix-map=$root=.")
+done
+
 xcode_cmd=(xcodebuild build
     -project "$PROJECT" -scheme "$SCHEME" -configuration "$CONFIGURATION"
     -destination 'generic/platform=macOS'
     -derivedDataPath "$DERIVED"
     "ARCHS=arm64" "ONLY_ACTIVE_ARCH=NO"
     "CURRENT_PROJECT_VERSION=$BUILD_NUMBER"
-    "CODE_SIGN_IDENTITY=-")
+    "CODE_SIGN_IDENTITY=-"
+    # \$(inherited)：工程和 SwiftPM 包自己设的旗标照旧，只在后面追加
+    "OTHER_SWIFT_FLAGS=\$(inherited)$swift_prefix_flags"
+    "OTHER_CFLAGS=\$(inherited)$c_prefix_flags"
+    "DEPLOYMENT_POSTPROCESSING=YES")
 # 自动更新的地址和公钥：给了才传（命令行的构建设置盖得住 xcconfig）；没给就用 xcconfig 里的（默认空）。
 if [[ -n "$UPDATE_FEED" ]]; then
     xcode_cmd+=("AHOY_UPDATE_FEED_URL=$UPDATE_FEED" "AHOY_UPDATE_PUBLIC_KEY=$UPDATE_KEY")
 fi
-iroh_cmd=(swift build -c release --arch arm64 --package-path "$IROH_DIR" --scratch-path "$IROH_BUILD")
+iroh_cmd=(swift build -c release --arch arm64 --package-path "$IROH_DIR" --scratch-path "$IROH_BUILD"
+    "${iroh_prefix_args[@]}")
 runtime_cmd=(bash "$REPO_ROOT/scripts/build-python-bundle.sh" "$RUNTIME_OUT"
     --sign "$SIGN_ID" --version "$VERSION" --build "$BUILD_NUMBER")
 
@@ -345,8 +376,11 @@ if [[ $DRY_RUN -eq 1 ]]; then
     echo "          iroh 桥 → Contents/Helpers/speech2agent-iroh；$AGENTS_SRC/*.plist → Contents/Library/LaunchAgents/"
     echo "          删掉 Sparkle.framework 里的 XPCServices（Installer.xpc / Downloader.xpc 只有沙盒 App 才用）"
     echo "          LICENSE、THIRD_PARTY_NOTICES.md → Contents/Resources/"
+    echo "          iroh 桥拷进包之后 strip -S（去掉链接器留的调试表：里面是每个 .o 的绝对路径）"
     echo "          拼完删掉 $DERIVED 里编出来的 Ahoy.app（同一个 bundle id 不留第二份能启动的；.dSYM 留着）"
     echo "[dry-run] 5. 写运行时清单 Contents/${MANIFEST_REL}（版本、构建号、Python 版本、布局、入口）"
+    echo "          然后把整个包扫一遍，里面还有这台机器的路径（/Users/<用户名>/…）就停，不签名："
+    print_cmd bash "$REPO_ROOT/scripts/check-no-build-paths.sh" "$APP"
     echo "[dry-run] 6. 由内而外签名（--options runtime ${TS_FLAG}）："
     print_sign_cmd codesign --force --sign "$SIGN_ID" --options runtime "$TS_FLAG" --identifier com.speech2agent.irohbridge \
         --entitlements "$IROH_ENTITLEMENTS" "$APP/Contents/Helpers/speech2agent-iroh"
@@ -656,6 +690,9 @@ PY
 if [[ $DMG_ONLY -eq 1 ]]; then
     [[ -d "$APP" ]] || { echo "没有现成的 ${APP}：--dmg-only 要先完整出过一次包（构建号要一样，现在是 ${BUILD_NUMBER}）" >&2; exit 1; }
     codesign --verify --deep --strict "$APP" || { echo "现成的 Ahoy.app 签名核对不过，整套重跑" >&2; exit 1; }
+    # 现成的包也照查：带着这台机器路径的老包不能再包成 DMG 发出去
+    bash "$REPO_ROOT/scripts/check-no-build-paths.sh" "$APP" \
+        || { echo "现成的 Ahoy.app 里有这台机器的路径：整套重跑，不能只做 DMG" >&2; exit 1; }
     if [[ -n "$NOTARY_PROFILE" ]]; then
         # DMG 里的包必须是钉好票据的那份；没钉就说明上次没走到公证 App 那一步
         xcrun stapler validate "$APP" >/dev/null 2>&1 \
@@ -727,6 +764,10 @@ SPARKLE_B="$SPARKLE_FW/Versions/B"
 rm -rf "${SPARKLE_B:?}/XPCServices" "${SPARKLE_FW:?}/XPCServices"
 ditto "$RUNTIME_OUT/Contents" "$APP/Contents"
 ditto "$IROH_BIN" "$APP/Contents/Helpers/speech2agent-iroh"
+# swift build 的 release 也带 -g，链接器把调试表（每个 .o、libiroh_ffi.a 里每个成员的绝对路径）留在二进制里，
+# 而 SwiftPM 不像 Xcode 那样出完 .dSYM 再 strip。只 strip 包里这份（-S：只去调试符号，别的不动；第 6 步重新签名）；
+# iroh-build/ 里那份原样留着，本机要看崩溃栈还用得上。
+strip -S "$APP/Contents/Helpers/speech2agent-iroh"
 mkdir -p "$APP/Contents/Library/LaunchAgents"
 BUNDLE_ID="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Contents/Info.plist")"
 for f in "$AGENTS_SRC"/*.plist; do
@@ -794,6 +835,10 @@ with open(path, "w", encoding="utf-8") as f:
     json.dump(manifest, f, ensure_ascii=False, indent=2)
     f.write("\n")
 PY
+
+# ── 包里不能有这台机器的路径。签名之前查：查出来就停，不给一个带着用户名的包盖章、更不送去公证。
+# 查不过先看 check-no-build-paths.sh 打出来的是哪类文件，再对着上面 xcode_cmd 那段注释找是哪条路漏的。
+bash "$REPO_ROOT/scripts/check-no-build-paths.sh" "$APP" || exit 1
 
 echo "6/8 签名（由内而外，hardened runtime，${SIGN_NOTE}）"
 # 运行时（每个 .so、libpython、启动器）第 3 步已经用同一个身份签好了；这里签 iroh 桥，最后签 App 本身

@@ -141,13 +141,35 @@ echo "版本 ${MARKETING_VERSION}（构建号 ${BUILD_NUMBER}），bundle id ${B
 echo "上架包：值班关；${push_note}；entitlements ${ENTITLEMENTS:-（空）}。"
 echo "产物目录：$OUT_DIR"
 
+# ── 包里不带这台机器的路径（用户名、目录结构），和 release-mac.sh 同一套：
+# 源文件路径的字面量（Swift 的 #file / #filePath，C 的 __FILE__）和调试信息里的路径，编译时用
+# -file-prefix-map / -ffile-prefix-map 把仓库根换成「.」（DerivedData 在仓库里，一并盖住；随 uploadSymbols
+# 传给苹果的 .dSYM 里也就不是绝对路径了）。仓库根有两种写法都要换：APFS 不分大小写，脚本拿到的是你 cd 时
+# 敲的那个，Xcode 给编译器的是盘上真正的大小写——/bin/pwd -P 给后一种（bash 内建的 pwd -P 照抄 $PWD）。
+# 链接器留的调试表（每个 .o 的绝对路径）归档时 Xcode 本来就会 strip，不用另外管。
+# 只在出包时带（命令行上的构建设置），平时在 Xcode 里编、跑单测都不受影响——单测靠 #filePath 找仓库里的文件。
+# 归档之后、导出之前 check-no-build-paths.sh 把归档里的 App 整个扫一遍，还有就不导出。
+REPO_REAL="$(/bin/pwd -P)"
+PREFIX_ROOTS=("$REPO_ROOT")
+[[ "$REPO_REAL" != "$REPO_ROOT" ]] && PREFIX_ROOTS+=("$REPO_REAL")
+swift_prefix_flags=""   # 给 OTHER_SWIFT_FLAGS（一个字符串，Xcode 自己按引号拆）
+c_prefix_flags=""       # 给 OTHER_CFLAGS
+for root in "${PREFIX_ROOTS[@]}"; do
+    [[ "$root" != *[\"\\]* ]] || { echo "仓库路径里有引号或反斜杠，没法安全地传给编译器：$root" >&2; exit 1; }
+    swift_prefix_flags+=" -file-prefix-map \"$root=.\""
+    c_prefix_flags+=" \"-ffile-prefix-map=$root=.\""
+done
+
 archive_cmd=(xcodebuild archive
     -project "$PROJECT" -scheme "$SCHEME" -configuration "$CONFIGURATION"
     -destination 'generic/platform=iOS'
     -archivePath "$ARCHIVE"
     -derivedDataPath "$DERIVED"
     "CURRENT_PROJECT_VERSION=$BUILD_NUMBER"
-    "${STORE_FLAGS[@]}")
+    "${STORE_FLAGS[@]}"
+    # \$(inherited)：工程和 SwiftPM 包自己设的旗标照旧，只在后面追加
+    "OTHER_SWIFT_FLAGS=\$(inherited)$swift_prefix_flags"
+    "OTHER_CFLAGS=\$(inherited)$c_prefix_flags")
 export_cmd=(xcodebuild -exportArchive
     -archivePath "$ARCHIVE"
     -exportPath "$EXPORT_DIR"
@@ -186,6 +208,8 @@ if [[ $DRY_RUN -eq 1 ]]; then
     echo
     echo "[dry-run] 1. 归档："
     print_cmd "${archive_cmd[@]}"
+    echo "          归档里的 App 整个扫一遍，里面还有这台机器的路径（/Users/<用户名>/…）就停，不导出："
+    print_cmd bash "$REPO_ROOT/scripts/check-no-build-paths.sh" "$ARCHIVE/Products/Applications"
     echo "[dry-run] 2. 写 ${EXPORT_OPTIONS}："
     # Team ID 不打到终端（会被贴进 issue / 聊天）；真跑时写进的是 git 忽略的产物目录。
     ( TEAM_ID="<DEVELOPMENT_TEAM>"; write_export_options ) | sed 's/^/    /'
@@ -206,6 +230,19 @@ print_cmd "${archive_cmd[@]}"
 if ! "${archive_cmd[@]}" >"$OUT_DIR/archive.log" 2>&1; then
     tail -n 40 "$OUT_DIR/archive.log" >&2
     echo "归档失败，完整日志：$OUT_DIR/archive.log" >&2
+    exit 1
+fi
+
+# ── 包里不能有这台机器的路径。导出之前查归档里的 App（导出只是重新签名、打成 .ipa，内容就是它）：
+# 查出来就停，不导出——归档留着好看是哪个文件，但别拿它去 Organizer 上传。
+# 不查的：.ipa 里的 Symbols/*.symbols（uploadSymbols 让导出时从 .dSYM 生成的，只交给苹果做崩溃栈符号化，
+# 不随 App 装到用户手机上）。带了 prefix-map 之后它里面不再有每个源文件的绝对路径，但还剩几条去不掉的
+# （.dSYM 自己的位置、DerivedData 里 SwiftPM 包的源文件）；要一条不剩只能把 uploadSymbols 关掉，那崩溃报告就没符号了。
+ARCHIVED_APPS="$ARCHIVE/Products/Applications"
+[[ -n "$(find "$ARCHIVED_APPS" -maxdepth 1 -name '*.app' -print -quit 2>/dev/null)" ]] \
+    || { echo "归档里没有 App（$ARCHIVED_APPS）" >&2; exit 1; }
+if ! bash "$REPO_ROOT/scripts/check-no-build-paths.sh" "$ARCHIVED_APPS"; then
+    echo "归档里的 App 带着这台机器的路径，不导出。归档还在（${ARCHIVE}），别上传它。" >&2
     exit 1
 fi
 

@@ -292,15 +292,21 @@ step "装自检模块、预编译 .pyc（unchecked-hash，-s/-p 去掉构建机�
 # ahoy_selfcheck：`Ahoy Services selfcheck` 跑的模块（导入每个 C 扩展、跑一次 VAD），随包带着，出了问题也能在
 # 用户机器上跑一遍。
 cp "$REPO_ROOT/apps/AhoyServices/ahoy_selfcheck.py" "$SITE/ahoy_selfcheck.py"
-"$PY" -I -m compileall -q -j 0 --invalidation-mode unchecked-hash \
+# -B：compileall 自己要导入几十个标准库模块（multiprocessing、concurrent.futures、re……），不带 -B 的话解释器
+# 导入时顺手给它们各写一份 .pyc——按修改时间校验的那种，里面记的是这台机器上的绝对路径；接着 compileall
+# 一看「已经有了、时间对得上」就跳过，这几十份就原样进了包（出过：74 个 .pyc 带着 /Users/<用户名>/…）。
+# -I 会忽略 PYTHONDONTWRITEBYTECODE，所以只能用 -B；-j 起的子进程会继承 -B。
+# -f：不管已经有什么，全部重编——包里的 .pyc 只能是这一条命令编出来的。
+"$PY" -I -B -m compileall -q -f -j 0 --invalidation-mode unchecked-hash \
     -s "$OUT" -p "/" "$STDLIB" > "$WORK/compileall.log" \
     || { echo "  有文件编不了（多半是包里给别的 Python 版本准备的模板），没编的照样从源码跑："; \
          grep -E '^\*\*\*|Error' "$WORK/compileall.log" | head -5 | sed 's/^/    /'; }
 step_done
 
 # 清单要的东西趁构建用的解释器还在先拿到；然后删掉它（包里不带 python 可执行文件，见文件头）。
-PYVER="$("$PY" -I -c 'import sys; print(sys.version.split()[0])')"
-PACKAGES="$(PYTHONDONTWRITEBYTECODE=1 "$PY" -I -c '
+# 都带 -B（-I 下 PYTHONDONTWRITEBYTECODE 不起作用）：没编成 .pyc 的模块被导入时，别在这里补写一份带本机路径的。
+PYVER="$("$PY" -I -B -c 'import sys; print(sys.version.split()[0])')"
+PACKAGES="$("$PY" -I -B -c '
 from importlib.metadata import distributions
 for d in sorted(distributions(), key=lambda d: d.name.lower()):
     lic = d.metadata.get("License-Expression") or d.metadata.get("License") or "?"

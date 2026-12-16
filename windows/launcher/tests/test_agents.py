@@ -20,8 +20,8 @@ def test_installed_but_signed_out_gives_the_command():
 
 def test_missing_gives_the_install_command():
     lines = agents.describe(AgentReport("claude", agents.MISSING, install=("irm https://claude.ai/install.ps1 | iex", "npm i")))
-    assert "not found" in lines[0]
-    assert "irm https://claude.ai/install.ps1 | iex" in lines[1]
+    assert lines[0] == "Claude Code: not installed on this computer."
+    assert lines[1] == "    To install, open PowerShell and run:  irm https://claude.ai/install.ps1 | iex"
     assert len(lines) == 2
 
 
@@ -51,21 +51,49 @@ def test_detect_uses_the_task_servers_search_and_reports_a_wrong_configured_path
     assert "CLAUDE_BIN" in text and "Neither" in text
 
 
-def test_the_bundled_copy_is_named_and_signed_in_by_its_full_path():
-    report = AgentReport("claude", agents.LOGGED_OUT, r"C:\Ahoy\python\Lib\site-packages\claude_agent_sdk\_bundled\claude.exe",
-                         "2.1.337", bundled=True)
+def test_nothing_says_that_claude_code_comes_with_ahoy():
+    """Ahoy does not include Claude Code: the sign-in command is the plain one, and no report, row
+    or text of the window speaks of a copy inside Ahoy."""
+    from dataclasses import fields
+
+    from ahoy_launcher import control, strings
+
+    report = AgentReport("claude", agents.LOGGED_OUT, r"C:\Users\a\.local\bin\claude.exe", "2.1.337")
     lines = agents.describe(report)
-    assert "NOT signed in" in lines[0]
-    assert lines[1].endswith(r'& "C:\Ahoy\python\Lib\site-packages\claude_agent_sdk\_bundled\claude.exe" auth login')
-    assert "comes with Ahoy" in lines[2]
-    assert AgentReport("claude", agents.LOGGED_OUT, r"C:\bin\claude.exe").login_command == "claude auth login"
+    assert "NOT signed in" in lines[0] and lines[1].endswith("run:  claude auth login") and len(lines) == 2
+    assert report.login_command == "claude auth login"
+    assert "bundled" not in {f.name for f in fields(AgentReport)}
+    assert "bundled" not in control.Controller._agent_row(report)
+    for table in (strings.EN, strings.ZH):
+        assert "agent_bundled" not in table
+        for text in table.values():
+            assert "comes with Ahoy" not in text and "Ahoy 自带" not in text and "_bundled" not in text
+
+
+def test_a_claude_code_from_npm_without_its_program_is_not_installed_with_the_repair():
+    """npm ran without install scripts: only claude.cmd and a placeholder. Not usable, and nothing else to fall back on."""
+    from ahoy_launcher import control
+
+    report = AgentReport("claude", agents.MISSING,
+                         install=("irm https://claude.ai/install.ps1 | iex", "npm install -g @anthropic-ai/claude-code"),
+                         unusable=(r"C:\Users\a\AppData\Roaming\npm\claude.cmd",))
+    lines = agents.describe(report)
+    assert lines[0] == "Claude Code: not installed on this computer."
+    assert r"npm\claude.cmd" in lines[1] and "cannot be used" in lines[1]
+    assert lines[2] == "    To repair it, open PowerShell and run:  npm install -g @anthropic-ai/claude-code"
+    assert len(lines) == 3
+    row = control.Controller._agent_row(report)
+    assert row["installed"] is False and row["state"] == "missing"
+    assert row["unusable"] == r"C:\Users\a\AppData\Roaming\npm\claude.cmd"
+    assert row["install"] == "npm install -g @anthropic-ai/claude-code"
+    assert not report.usable or not report.path
 
 
 def test_a_batch_file_that_cannot_be_used_is_named_with_the_repair():
     report = AgentReport("codex", agents.MISSING, install=("npm install -g @openai/codex",),
                          unusable=(r"C:\Users\a\AppData\Roaming\npm\codex.cmd",))
     text = "\n".join(agents.describe(report))
-    assert "not found" in text and r"npm\codex.cmd" in text and "batch file" in text
+    assert "not installed" in text and r"npm\codex.cmd" in text and "batch file" in text
     assert "npm install -g @openai/codex" in text and "To install" not in text
 
 
@@ -83,8 +111,8 @@ def test_row_for_the_window_carries_the_new_facts():
         outdated=("GPT-6.3-Astra", "0.177.0")))
     assert row["outdated"] == {"model": "GPT-6.3-Astra", "needs": "0.177.0", "update": "npm install -g @openai/codex@latest"}
     row = control.Controller._agent_row(AgentReport(
-        "claude", agents.LOGGED_OUT, r"C:\x\claude.exe", bundled=True, install=("irm x | iex", "npm i -g x"),
+        "claude", agents.LOGGED_OUT, r"C:\x\claude.exe", install=("irm x | iex", "npm i -g x"),
         unusable=(r"C:\npm\claude.cmd",)))
-    assert row["bundled"] is True and row["unusable"] == r"C:\npm\claude.cmd"
-    assert row["login"] == r'& "C:\x\claude.exe" auth login' and row["install"] == "npm i -g x"
+    assert "bundled" not in row and row["unusable"] == r"C:\npm\claude.cmd"
+    assert row["login"] == "claude auth login" and row["install"] == "npm i -g x"
     assert row["outdated"] is None

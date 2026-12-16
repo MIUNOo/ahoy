@@ -27,10 +27,10 @@ were downloaded with the pinned sha256 values and opened, and the package list
 was compared with the `manifest.txt` of an installer build (0.1.0, build 236).
 Library versions come from the version information in the shipped DLLs and
 modules, and from `pythonbuild/downloads.json` and `cpython-windows/build.py`
-at the pinned python-build-standalone tag. The Windows build removes only pip
-and the interpreter's `Scripts`, `libs` and `include` folders; everything else
-in the archive and in the wheels is shipped as published, including parts Ahoy
-does not use.
+at the pinned python-build-standalone tag. The Windows build removes only pip,
+the interpreter's `Scripts`, `libs` and `include` folders, and the Claude Code
+executable inside the `claude-agent-sdk` wheel; everything else in the archive
+and in the wheels is shipped as published, including parts Ahoy does not use.
 
 When a pin changes, this file has to be updated by hand.
 
@@ -60,7 +60,6 @@ When a pin changes, this file has to be updated by hand.
 | iroh-ffi (`IrohLib`, prebuilt static library) | 1.2.0 | MIT OR Apache-2.0 | Mac (`speech2agent-iroh` helper), iPhone | https://github.com/n0-computer/iroh-ffi |
 | Rust crates statically linked into iroh-ffi | see section 4 | see section 4 (includes MPL-2.0: `uniffi`) | Mac, iPhone | see section 4 |
 | Silero VAD model (`silero_vad.onnx`) | 6.3 | MIT | Mac, Windows | https://github.com/snakers4/silero-vad |
-| Claude Code command-line program (`claude.exe`, carried inside the `claude-agent-sdk` wheel) | 2.1.337 | Proprietary: © Anthropic PBC, all rights reserved. Not open source | Windows | https://github.com/anthropics/claude-code · see section 6 |
 | pip (the wheel inside CPython's `ensurepip`; not installed, not used) | 26.3 | MIT, with vendored packages under their own licences | Windows | https://github.com/pypa/pip · see section 6 |
 | Inno Setup (the Setup program and the uninstaller it leaves in the install folder) | 6.7.4 | Inno Setup License | Windows | https://jrsoftware.org/isinfo.php · see section 6 |
 
@@ -77,10 +76,10 @@ Everything else it uses is part of iOS.
   `generate_keys`, and the Inno Setup compiler (the parts of Inno Setup that
   end up in the installer are in section 6).
 - **The push relay** (`relay/`) runs on a server and is not part of either app.
-- **Claude Code and Codex** are not bundled in the Mac app, which runs the
-  copies you installed yourself. The Windows installer does contain a copy of
-  Claude Code, which is proprietary software of Anthropic; see section 6. Codex
-  is not bundled on either system.
+- **Claude Code and Codex** are not bundled, in the Mac app or in the Windows
+  installer. Ahoy runs the copies you installed yourself. The
+  `claude-agent-sdk` wheel carries a Claude Code executable; it is removed
+  from both bundles at build time (section 2).
 - **zlib, libedit and ncurses** are not redistributed. On macOS the interpreter
   links the copies that come with the system (`/usr/lib/libz`, `libedit`,
   `libncurses`, `libpanel`). Tcl/Tk is not redistributed either: the `_tkinter`
@@ -105,8 +104,6 @@ Everything else it uses is part of iOS.
   C++; what CPython's own licence file says about Microsoft's code is
   reproduced in section 1. Microsoft's licence terms themselves are **not
   reproduced here**.
-- **What is inside the bundled `claude.exe`.** It is one compiled program. Any
-  third-party software inside it was not examined and is not listed here.
 - **OpenBLAS inside the Windows numpy wheel.** numpy's `LICENSE.txt` covers it
   and is printed in section 2; nothing beyond that file was examined.
 
@@ -1462,8 +1459,9 @@ Windows, `ahoy-launcher`) are AGPL-3.0-only and are not listed.
 
 Both bundles contain the packages below at the same versions, with two
 exceptions: `uvloop` is in the Mac bundle only, and `pywin32` is in the Windows
-installer only. The Windows installer ships each wheel complete; the Mac build
-removes parts of some, as the notes say. Compiled wheels are the builds for
+installer only. The Windows installer ships each wheel complete, except
+`claude-agent-sdk` (see its note); the Mac build removes parts of some, as the
+notes say. Compiled wheels are the builds for
 each system (`macosx_*_arm64`, `win_amd64`); their licence files are the same
 unless a note says otherwise.
 
@@ -1475,7 +1473,7 @@ unless a note says otherwise.
 | attrs | 26.1.0 | MIT | https://github.com/python-attrs/attrs |  |
 | certifi | 2026.11.20 | MPL-2.0 | https://github.com/certifi/python-certifi | Mozilla's CA root bundle, as published by certifi. |
 | cffi | 2.1.1 | MIT-0 | https://github.com/python-cffi/cffi |  |
-| claude-agent-sdk | 0.2.190 | MIT | https://github.com/anthropics/claude-agent-sdk-python | Mac: the Claude Code executable that the wheel carries (`_bundled/`) is removed at build time and is **not** redistributed. Windows: the wheel is shipped complete, with `_bundled/claude.exe`, which is not under the SDK's MIT licence; see section 6. |
+| claude-agent-sdk | 0.2.190 | MIT | https://github.com/anthropics/claude-agent-sdk-python | The Claude Code executable that the wheel carries (`_bundled/`) is removed at build time, on the Mac and on Windows, and is **not** redistributed. |
 | click | 8.5.1 | BSD-3-Clause | https://github.com/pallets/click/ |  |
 | cryptography | 51.0.1 | Apache-2.0 OR BSD-3-Clause | https://github.com/pyca/cryptography/ | The wheel statically links OpenSSL (Apache-2.0) and Rust crates. |
 | fastapi | 0.165.2 | MIT | https://github.com/fastapi/fastapi |  |
@@ -6305,55 +6303,6 @@ iroh-ffi `LICENSE-APACHE`: the Apache License 2.0, see Appendix A. Copyright 202
 
 These are in the Windows installer only. The interpreter's libraries are in
 section 1 and `pywin32` is in section 2.
-
-### Claude Code 2.1.337 (`claude.exe`)
-
-**Proprietary software of Anthropic PBC. It is not open source, and it is not
-covered by Ahoy's AGPL licence or by the MIT licence of `claude-agent-sdk`.**
-
-The installer contains the `claude-agent-sdk` 0.2.190 wheel for Windows
-(`py3-none-win_amd64`) as Anthropic publishes it on PyPI. That wheel carries
-the Claude Code command-line program at `claude_agent_sdk/_bundled/claude.exe`
-(about 381 MB), together with `claude.version`, which reads `2.1.337 (Claude
-Code)`. The file is byte for byte the `claude.exe` of the npm package
-`@anthropic-ai/claude-code-win32-x64` 2.1.337 (sha256
-`22c67de30d21ccd540329b9c81d045f023338be79ebfbce700be8656bae44a9a`). Ahoy does
-not modify it, and starts it only when it finds no Claude Code of your own that
-it can use (see `WINDOWS.md`, "Which Claude Code and Codex run"). You sign in
-to it yourself, with your own account.
-
-The wheel has no licence file for this program; the `LICENSE` in it is the
-SDK's MIT licence. What Anthropic states about the program:
-
-- `LICENSE.md` of the npm packages `@anthropic-ai/claude-code` and
-  `@anthropic-ai/claude-code-win32-x64`, version 2.1.337, in full:
-
-  ````text
-  © Anthropic PBC. All rights reserved. Use is subject to the Legal Agreements outlined here: https://code.claude.com/docs/en/legal-and-compliance.
-  ````
-
-- The README of `claude-agent-sdk` 0.2.190, under "License and terms":
-
-  ````text
-  Use of this SDK is governed by Anthropic's [Commercial Terms of Service](https://www.anthropic.com/legal/commercial-terms), including when you use it to power products and services that you make available to your own customers and end users, except to the extent a specific component or dependency is covered by a different license as indicated in that component's LICENSE file.
-  ````
-
-- The page that `LICENSE.md` points to, under "Can customers offer Claude Code
-  in their products?" (as published on 15 December 2026):
-
-  ````text
-  Unless we've mutually agreed otherwise, preinstalling or running Claude Code in your products or services (e.g. in hosted sandboxes or other agent infrastructure) requires agreeing to our [Commercial Terms of Service](https://www.anthropic.com/legal/commercial-terms) and complying with the conditions below:
-
-  * **The Claude Code binary must not be modified.** Claude Code must be installed and run as published by Anthropic, and customers may not remove, disable, or restrict any authentication method built into it (including methods that permit signing in with a Claude account or the user's own API key).
-  * **Customers may not pay for, resell, or intermediate Claude usage on their end users' behalf.** Each end user must authenticate with their own Anthropic API key, Claude subscription plan credentials, or 3P inference provider credential (Amazon Bedrock, Google Cloud's Agent Platform, Microsoft Foundry). That usage is billed directly to the end user under their own agreement with Anthropic or, for third-party inference providers, with the applicable provider.
-
-  **Using the Claude Code name and logo.** You can accurately say, in plain text, that your product has Claude Code preinstalled or that it runs Claude Code. But you can't use the Claude Code or Anthropic names or logos as part of your own product, feature, or company name, in your own logo, or in a way that suggests Anthropic built, endorses, or is partnered with your product. Any other use of Anthropic's names or logos is governed by our [Trademark Guidelines](https://www.anthropic.com/legal/trademark-guidelines) and requires our written permission.
-
-  Claude Code remains governed by Anthropic's standard terms (see the License and Commercial agreements sections above) regardless of the platform through which it is accessed.
-  ````
-
-Your use of the bundled program is subject to Anthropic's terms named above,
-not to any licence in this file.
 
 ### pip 26.3
 

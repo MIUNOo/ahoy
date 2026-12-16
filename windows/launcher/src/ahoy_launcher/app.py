@@ -830,19 +830,26 @@ def cmd_selfcheck(args: argparse.Namespace, ctx: Context) -> int:
             failed.append("job")
             say("FAIL could not create a job object")
         job.close()
-        # The Claude Code inside the claude-agent-sdk package: what tasks run when the user has no
-        # Claude Code of their own. ``--version`` needs no network and no sign-in.
+        # Ahoy does not include Claude Code: it is Anthropic's program, and the user installs their
+        # own. The claude-agent-sdk wheel for Windows carries a copy; the build removes it, so an
+        # installed program that still has one was not built by windows/build-installer.ps1. In a
+        # virtual environment (a source checkout) the wheel's copy is there and is never used.
         try:
-            from task_server import local_cli
+            import importlib.util
 
-            bundled = local_cli.bundled_claude()
-            version = local_cli.read_version(str(bundled), timeout=120) if bundled else ""
-            if not version:
-                raise ValueError("not in the bundle" if bundled is None else "it did not report a version")
-            say(f"ok   bundled Claude Code {version}")
+            spec = importlib.util.find_spec("claude_agent_sdk")
+            if spec is None or not spec.origin:
+                raise ValueError("the claude_agent_sdk package is missing")
+            leftover = os.path.join(os.path.dirname(spec.origin), "_bundled")
+            if not os.path.exists(leftover):
+                say("ok   no Claude Code inside the program (you install your own)")
+            elif sys.prefix != sys.base_prefix:
+                say("ok   source checkout: the Claude Code inside the claude-agent-sdk package is not used")
+            else:
+                raise ValueError(f"{leftover} must not be in the installed program")
         except Exception as exc:
             failed.append("claude")
-            say(f"FAIL the bundled Claude Code: {exc.__class__.__name__}: {exc}")
+            say(f"FAIL Claude Code must not be included: {exc.__class__.__name__}: {exc}")
     # Not a failure when it does not work: a machine without a desktop session cannot open windows.
     try:
         import tkinter

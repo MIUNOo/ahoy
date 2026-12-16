@@ -108,12 +108,12 @@ MESSAGES: dict[str, dict[str, str]] = {
         "en": "Claude Code isn't installed on this Mac. Install it, then open AI Providers "
         "in the Mac console and click Check Again.",
     },
-    # Windows（2026-12-12）：正常情况下到不了这句——用户没装也有随 Ahoy 带的那份兜底。
+    # Windows：用户没装 Claude Code，或者装的那份起不了（npm 装的时候没跑安装脚本）。Ahoy 自己不带。
     "claude_missing_windows": {
         "zh": "这台电脑上找不到能用的 Claude Code：在 PowerShell 里运行 irm https://claude.ai/install.ps1 | iex 安装，"
         "然后在 Ahoy 窗口的 Agent 一栏点「重新检查」",
-        "en": "Ahoy can't find Claude Code on this computer. Open the Ahoy window on the computer: "
-        "the Agent section shows how to install it. Then press Check Again.",
+        "en": "Ahoy can't find a Claude Code it can use on this computer. Install it in PowerShell with "
+        "irm https://claude.ai/install.ps1 | iex, then press Check Again in the Agent section of the Ahoy window.",
     },
     # ── 给模型看的（影响它用什么语言回话）─────────────────
     "auto_choice": {
@@ -532,7 +532,6 @@ NAMES_EN: dict[str, str] = {
     "platform.openai.com 申请（可选；不填就用本机 codex login 的 ChatGPT 账号）":
         "Get a key at platform.openai.com (optional: without one, Codex uses the ChatGPT account it is signed in with here)",
     # local_cli：命令行是哪来的、登的是什么账号。
-    "Ahoy 自带": "comes with Ahoy",
     "Claude 桌面版自带": "comes with the Claude desktop app",
     "Codex 桌面版自带": "comes with the Codex desktop app",
     "npm 全局": "npm global install",

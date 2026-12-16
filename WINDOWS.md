@@ -11,8 +11,10 @@ of the two safety boundaries.
 ## Install
 
 You need Windows 10 or 11 (x64) and Claude Code or the Codex CLI, installed and
-signed in. You do not need Python, Git or administrator rights. The installer
-is a test build and is **not code-signed**.
+signed in. Ahoy does not include either: install one yourself before or after
+Setup (the **Agent** section of the window shows the commands). You do not need
+Python, Git or administrator rights. The installer is a test build and is
+**not code-signed**.
 
 1. Download the installer, the file named `Ahoy-Setup-<version>-<build>-<commit>.exe`,
    from the [latest release](https://github.com/MIUNOo/ahoy/releases/latest)
@@ -41,9 +43,8 @@ is a test build and is **not code-signed**.
    - **Install and sign in to Claude Code or Codex.** The **Agent** section
      says what Ahoy found and shows the command to install or sign in. Press
      **Check Again** afterwards. Ahoy runs without an agent, but tasks fail.
-     Claude Code does not have to be installed separately: Ahoy brings a copy
-     and uses it when it finds none of yours (see "Which Claude Code and Codex
-     run"). You still have to sign in once.
+     Neither agent is part of Ahoy: until you install one, the section says
+     **not installed** (see "Which Claude Code and Codex run").
    - **Pair your iPhone.** **Show Code** shows the pairing code in the window.
      With the iPhone on the same Wi-Fi, scan it with the Camera and tap the Ahoy
      link. The code contains the connection token: do not photograph or share
@@ -251,17 +252,20 @@ Claude Code, in this order:
    for the native installer, `%APPDATA%\npm` for npm, Volta, Bun, pnpm, Scoop,
    WinGet). A `claude.exe` is used as it is. For `claude.cmd`, Ahoy uses
    `node_modules\@anthropic-ai\claude-code\bin\claude.exe` behind it.
-3. The `claude.exe` that comes with Ahoy (inside the `claude-agent-sdk`
-   package), when you have none or yours cannot be used.
+3. Otherwise Claude Code is **not installed**. The **Agent** section says so
+   and shows the install command (`irm https://claude.ai/install.ps1 | iex` in
+   PowerShell); a Claude task started from the iPhone fails with the same
+   advice. Install it, sign in (`claude auth login`), then press **Check
+   Again**.
 
-Your own install comes first because it is the one you signed in with and keep
-up to date; the copy in Ahoy is as old as the installer. The sign-in is stored
-in your user folder (`%USERPROFILE%\.claude`) and is shared by every copy, so
-signing in with one signs in the other. The **Agent** section shows the
-program that will really run, says when it is the copy that comes with Ahoy,
-and then shows the sign-in command with its full path.
+Ahoy does not include Claude Code. Claude Code is Anthropic's program; the
+installer carries no copy of it, and the build fails if one is found in it.
+(The `claude-agent-sdk` package for Windows carries a `claude.exe`; the
+build removes it, and Ahoy never looks for it. In a source checkout, where
+the package still has it, it is not used either, unless you point `CLAUDE_BIN`
+at it yourself.) The **Agent** section shows the program that will really run.
 
-Codex has no copy inside Ahoy. A `codex.exe` is used as it is. For npm's
+Codex is found the same way. A `codex.exe` is used as it is. For npm's
 `codex.cmd`, Ahoy starts the native `codex.exe` inside the package
 (`node_modules\@openai\codex\node_modules\@openai\codex-win32-x64\vendor\x86_64-pc-windows-msvc\bin\codex.exe`,
 or the older `...\codex\codex.exe`), with the two environment variables the
@@ -269,8 +273,10 @@ npm launcher sets.
 
 If a `.cmd` is found but the program behind it is not (an old version, or npm
 ran with `--ignore-scripts` or `--omit=optional`), the **Agent** section names
-the file and shows the command that repairs it. Claude Code then falls back to
-the copy in Ahoy; Codex is reported as not usable.
+the file and shows the command that repairs it
+(`npm install -g @anthropic-ai/claude-code`, or `npm install -g @openai/codex`).
+Until then that agent is reported as **not installed**; Ahoy has nothing to
+fall back on.
 
 ### How the window works, and what protects it
 
@@ -325,7 +331,10 @@ web pages or other devices:
 
 The installer is built by `.github/workflows/windows-installer.yml`
 (`windows/build-installer.ps1`): python-build-standalone CPython 3.12 and every
-package pinned by sha256, the same versions as the macOS bundle. The same
+package pinned by sha256, the same versions as the macOS bundle. The Claude Code
+program inside the `claude-agent-sdk` package is removed, as on macOS, and the
+build's scan of the files (`windows/scan-bundle.py`) fails if a `claude.exe` is
+left. The same
 workflow installs it on the runner, starts it without a person, checks both
 services and the pairing page, stops it, starts the window launcher with a
 stand-in for the browser, checks its page server and the rules above, a second
@@ -362,10 +371,14 @@ and `windows-installer.yml`):
   front, not when switched off), and hostile text (markup, `javascript:`
   links, right-to-left overrides, control characters, very long lines).
 - Finding the `claude` / `codex` program: a native `.exe`, the program behind
-  npm's `.cmd` file, and the Claude Code that comes with Ahoy. The tests start
-  native stand-in programs through the real `claude-agent-sdk` start-up code,
-  and run `--version` of the real bundled `claude.exe`. No batch file is run
+  npm's `.cmd` file, and "not installed" when there is neither or the npm
+  install is incomplete. The tests start native stand-in programs through the
+  real `claude-agent-sdk` start-up code, and run `--version` of a real
+  `claude.exe` found the way a user's install is found. No batch file is run
   anywhere.
+- A fresh install on a computer without Claude Code: both services start, and
+  the window and the console report Claude Code as not installed, with the
+  install command. The installed files contain no `claude.exe`.
 - The sign-in flow, and stopping a command together with the processes it
   started.
 - Secrets in the Windows Credential Manager.

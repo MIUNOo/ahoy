@@ -1,8 +1,8 @@
 # Windows port (experimental): runs the Python test suites of voice_gateway,
 # task_server and the Windows launcher on Windows and smoke-starts both services from PowerShell.
 #
-# Only for the `windows-port` branch and manual runs while the port is in progress;
-# the main workflow (tests.yml) ignores that branch. This workflow only reads the
+# Runs on pushes to `master` and `windows-port`, and by hand. The main workflow
+# (tests.yml) ignores the `windows-port` branch. This workflow only reads the
 # repository and uses no secrets: every token in it is a dummy value.
 name: Windows
 

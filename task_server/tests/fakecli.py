@@ -108,6 +108,21 @@ def npm_layout(prefix: Path, name: str, source: str | None = None, *, native: bo
     return shim, real
 
 
+def wheel_claude() -> Path | None:
+    """测试环境里 ``claude-agent-sdk`` 的包带的那份真的 Claude Code（Windows x64 的包里有），没有 = None。
+
+    只给测试当「用户自己装的 Claude Code」的替身：要一个真的命令行时用它，路径照用户装的那样明着交给
+    被测的代码。Ahoy 自己从不找它，安装包里也没有它（构建时删掉，``windows/scan-bundle.py`` 把关）。
+    """
+    import importlib.util
+
+    spec = importlib.util.find_spec("claude_agent_sdk")
+    if spec is None or not spec.origin:
+        return None
+    exe = Path(spec.origin).parent / "_bundled" / ("claude.exe" if os.name == "nt" else "claude")
+    return exe if exe.is_file() else None
+
+
 def alive(pid: int) -> bool:
     """这个进程还在不在。**不要**在 Windows 上用 ``os.kill(pid, 0)``：那里它会把进程结束掉。"""
     if os.name == "nt":

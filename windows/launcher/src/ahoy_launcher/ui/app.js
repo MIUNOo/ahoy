@@ -417,7 +417,6 @@
           h("span", { class: "agent-name" }, agent.title),
           h("span", { class: "agent-state " + tone }, (tone === "ok" ? "✓ " : "") + t(words))),
         agent.bad_path ? h("p", { class: "command-hint" }, t("agent_bad_path", { key: agent.key })) : null,
-        agent.bundled ? h("p", { class: "command-hint" }, t("agent_bundled")) : null,
         agent.unusable ? h("p", { class: "command-hint" }, t("agent_unusable", { path: agent.unusable })) : null,
         agent.outdated
           ? [h("p", { class: "command-hint" }, t("agent_outdated", { title: agent.title, model: agent.outdated.model, needs: agent.outdated.needs })),

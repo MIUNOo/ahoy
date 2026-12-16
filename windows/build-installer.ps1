@@ -16,6 +16,10 @@
 #   its hash (pip --require-hashes --no-deps); the build backend for our own wheels comes from
 #   windows/build-requirements.txt the same way.
 # - The version is VERSION at the repository root, the build number is the commit count.
+# - Claude Code is not included. The claude-agent-sdk wheel for Windows carries Anthropic's
+#   claude.exe (claude_agent_sdk\_bundled, about 380 MB); it is removed from the staged files, as
+#   on macOS, and windows/scan-bundle.py fails the build if any of it is left. The user installs
+#   and signs in to their own Claude Code; the task service always starts that one by its path.
 #
 # -Python is only used to build our three wheels (it never ends up in the installer).
 param(
@@ -108,6 +112,18 @@ $site = Join-Path $stage "python\Lib\site-packages"
 @{ version = $version; build = $build; commit = $commit } | ConvertTo-Json -Compress |
     Set-Content -Path (Join-Path $site "ahoy_launcher\build.json") -Encoding ascii -NoNewline
 
+# Anthropic's Claude Code inside the claude-agent-sdk wheel (claude.exe and its version file):
+# proprietary, not ours to redistribute, and never started by Ahoy. The whole folder goes.
+$sdkBundled = Join-Path $site "claude_agent_sdk\_bundled"
+if (Test-Path $sdkBundled) {
+    $removed = (Get-ChildItem $sdkBundled -Recurse -File | Measure-Object -Property Length -Sum)
+    Remove-Item -Recurse -Force $sdkBundled
+    Write-Host ("Removed claude_agent_sdk\_bundled: {0} file(s), {1:N0} MB" -f $removed.Count, ($removed.Sum / 1MB))
+} else {
+    Write-Host "claude_agent_sdk\_bundled is not in this wheel; nothing to remove"
+}
+if (Test-Path $sdkBundled) { throw "could not remove $sdkBundled" }
+
 # Not needed at run time: pip itself, and the .exe shims pip generated (they point at this machine's path).
 Get-ChildItem $site -Directory | Where-Object { $_.Name -eq "pip" -or $_.Name -like "pip-*.dist-info" } |
     Remove-Item -Recurse -Force
@@ -140,7 +156,7 @@ $manifest = @(
 ) + ($frozen | ForEach-Object { "  $_" })
 $manifest | Set-Content -Path (Join-Path $stage "manifest.txt") -Encoding utf8
 
-Step "Secret scan of the staged bundle"
+Step "Scan of the staged bundle (no secrets, no Claude Code)"
 Run $buildPy @((Join-Path $repo "windows\scan-bundle.py"), $stage)
 
 $size = (Get-ChildItem $stage -Recurse -File | Measure-Object -Property Length -Sum)

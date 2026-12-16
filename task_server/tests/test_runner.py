@@ -394,12 +394,13 @@ class TestTruncate:
 
 
 class TestResolveCliPath:
-    def test_empty_means_use_the_bundled_cli(self):
+    def test_empty_is_not_resolved_here(self):
+        # 空 = 不解析（只有测试这么调）；执行器交下来的从不为空。
         assert resolve_cli_path("") is None
         assert resolve_cli_path(None) is None
 
     def test_missing_absolute_path_raises(self):
-        # 静默回落到 bundled 会让"我明明指定了另一个 CLI"变成一个查不出来的谜
+        # 静默换成别处的会让"我明明指定了另一个 CLI"变成一个查不出来的谜
         with pytest.raises(ClaudeNotFound):
             resolve_cli_path("/nope/claude")
 

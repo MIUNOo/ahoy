@@ -693,7 +693,6 @@ class Controller:
             # (the npm command, last in the list), not to install a second copy.
             "install": (report.install[-1] if report.unusable else report.install[0]) if report.install else "",
             "login": report.login_command,
-            "bundled": report.bundled,
             "unusable": report.unusable[0] if report.unusable else "",
             # Codex too old for the newest models: which model, which version it needs, how to update.
             "outdated": (

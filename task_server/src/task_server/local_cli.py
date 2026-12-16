@@ -93,8 +93,9 @@ WINDOWS_EXTS = (".exe", ".cmd", ".bat", ".com")
 #   1. ``.env`` 里的 CLAUDE_BIN（只认它）；
 #   2. 用户自己装的：PATH 里按目录顺序（和在终端里敲 ``claude`` 是同一个），再是那几个固定目录、npm 全局。
 #      ``claude.exe`` 直接用；``claude.cmd`` 换成它背后的 ``claude.exe``；
-#   3. 都没有 → ``claude-agent-sdk`` 的 Windows 包里自带的 ``claude.exe``（登录状态在用户目录下，各份共用）。
-BUNDLED_LABEL = "Ahoy 自带"
+#   3. 都没有 → 没装。Ahoy 不带 Claude Code（2026-12-15）：安装包里没有 ``claude.exe``，这里也不去用
+#      ``claude-agent-sdk`` 的包里可能有的那一份——那是 Anthropic 的专有程序，用户自己装、自己登录。
+#      开发时想用包里那份，把 ``CLAUDE_BIN`` 指过去（那就是第 1 条）。
 
 
 def _windows() -> bool:
@@ -145,15 +146,13 @@ class Found:
     """找到的那个命令行：绝对路径、从哪找到的（给人看）、版本（查不到是空串）。
 
     ``path`` 永远是**真正要起的那个程序**：Windows 上找到的是 ``.cmd`` 垫片时，这里是它背后的原生程序，
-    ``shim`` 记着垫片在哪（给人看「这是 npm 装的那一份」）。``bundled`` = 用户自己没装（或装的那份起不了），
-    用的是 ``claude-agent-sdk`` 自带的那份。
+    ``shim`` 记着垫片在哪（给人看「这是 npm 装的那一份」）。
     """
 
     path: str
     source: str
     version: str = ""
     shim: str = ""
-    bundled: bool = False
 
 
 # 垫片背后的程序起的时候要补的环境变量（codex.js 设的那两个）：路径 → 变量。:func:`cli_env` 用。
@@ -184,25 +183,6 @@ def _usable(path: Path, label: str, name: str, skipped: list[str] | None = None)
     if extra:
         _launch_env[str(real)] = extra
     return Found(str(real), label, shim=str(path))
-
-
-def bundled_claude() -> Path | None:
-    """``claude-agent-sdk`` 包里自带的 ``claude.exe``（Windows x64 的包里有，约 380 MB）。没有 = None。
-
-    只在 Windows 上当兜底用：macOS 上找命令行的规矩不变。不 import SDK（只问它装在哪）。
-    """
-    if not _windows():
-        return None
-    import importlib.util
-
-    try:
-        spec = importlib.util.find_spec("claude_agent_sdk")
-    except (ImportError, ValueError):
-        return None
-    if spec is None or not spec.origin:
-        return None
-    exe = Path(spec.origin).parent / "_bundled" / "claude.exe"
-    return exe if exe.is_file() and winshim.is_pe(exe) else None
 
 
 def _is_exe(path: Path) -> bool:
@@ -358,13 +338,11 @@ def discover(
     apps: Iterable[Path] = (Path("/Applications"),),
     system_dirs: Iterable[str] = SYSTEM_DIRS,
     skipped: list[str] | None = None,
-    bundled: Callable[[], Path | None] | None = None,
 ) -> Found | None:
     """找 ``name``（claude / codex）这个命令行。找不到 = None。
 
     Windows 上给出的永远是能直接起的原生程序（见 :class:`Found`）；找到了但起不了的垫片记进
-    ``skipped``（给人看「找到了这个、但用不了」）。``bundled`` 给出 SDK 自带的 claude（默认
-    :func:`bundled_claude`，只有 Windows 上、只有找 ``claude`` 时才用）。
+    ``skipped``（给人看「找到了这个、但用不了」）。都没有就是没装：没有别的退路。
 
     ``configured`` 是 ``.env`` 里的 ``CLAUDE_BIN`` / ``CODEX_BIN``：
 
@@ -399,14 +377,9 @@ def discover(
         if hit:
             return hit
         npm_bin = npm_global_bin(env, home)
-    hit = _first_exe(candidates(  # type: ignore[arg-type]
+    return _first_exe(candidates(  # type: ignore[arg-type]
         want, env=env, home=home, npm_bin=npm_bin, apps=apps, system_dirs=system_dirs
     ), want, skipped)
-    if hit is None and _windows() and want == name == "claude":
-        exe = (bundled or bundled_claude)()
-        if exe is not None:
-            return Found(str(exe), BUNDLED_LABEL, bundled=True)
-    return hit
 
 
 def _which(name: str, path: str) -> str | None:
@@ -531,7 +504,6 @@ class Locator:
         self._cache: dict[tuple[str, str], Found] = {}
         self._skipped: dict[tuple[str, str], tuple[str, ...]] = {}
         self._versions: dict[str, str] = {}
-        self._announced: set[tuple[str, str]] = set()
 
     def find(self, name: str, configured: str | None = None) -> Found | None:
         key = (name, (configured or "").strip())
@@ -539,7 +511,6 @@ class Locator:
         if hit is not None and Path(hit.path).exists():
             return hit
         # 没找到的不缓存：用户刚装上，下一次问就该找得到（npm 的前缀另有缓存，不会每次起 npm）。
-        # 「自带的那份」也不缓存：它只是兜底，用户装了自己的，下一次就该换过去。
         skipped: list[str] = []
         try:
             if self._finder is discover:
@@ -555,14 +526,7 @@ class Locator:
             if hit.path not in self._versions:
                 self._versions[hit.path] = self._versioner(hit.path)
             hit = dataclasses.replace(hit, version=self._versions[hit.path])
-        if hit.bundled:
-            self._cache.pop(key, None)
-            if key in self._announced:
-                return hit
-            self._announced.add(key)
-        else:
-            self._cache[key] = hit
-            self._announced.discard(key)
+        self._cache[key] = hit
         log.info(
             "找到命令行", name=name, path=hit.path, source=hit.source, version=hit.version,
             shim=hit.shim or None, skipped=len(skipped) or None,
@@ -585,7 +549,6 @@ class Locator:
         self._cache.clear()
         self._skipped.clear()
         self._versions.clear()
-        self._announced.clear()
         _npm_prefix_cache.clear()
 
 
@@ -1005,9 +968,8 @@ class LocalAgents:
             "source": found.source if found else "",
             "version": found.version if found else "",
             # Windows（2026-12-12）：``path`` 是真正要起的程序；``shim`` 是它出自哪个 npm 垫片，
-            # ``bundled`` = 用的是随 Ahoy 带的那份，``unusable`` = 找到了但起不了的垫片。
+            # ``unusable`` = 找到了但起不了的垫片（没有别的可用时，这一行就是「没装」）。
             "shim": found.shim if found else "",
-            "bundled": bool(found and found.bundled),
             "unusable": list(self.locator.skipped(name, self._configured(name))),
             "problem": problem,
             "install": list(install_commands(name)),

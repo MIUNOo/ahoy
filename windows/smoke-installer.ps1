@@ -211,9 +211,14 @@ try {
     Get-Content (Join-Path $app "manifest.txt") -TotalCount 3 | Write-Host
 
     # ── 2. what was installed ─────────────────────────
-    Section "Installed files: no settings, tokens or keys"
+    Section "Installed files: no settings, tokens or keys, and no Claude Code"
     & $py -I (Join-Path $repo "windows\scan-bundle.py") $app
-    if ($LASTEXITCODE -ne 0) { Fail "the secret scan of the installed files failed" }
+    if ($LASTEXITCODE -ne 0) { Fail "the scan of the installed files failed" }
+    # Ahoy does not include Claude Code (Anthropic's program; the user installs their own).
+    $claudeInside = @(Get-ChildItem $app -Recurse -Force -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -in @("claude.exe", "claude", "claude.version") -or ($_.PSIsContainer -and $_.Name -eq "_bundled" -and $_.Parent.Name -eq "claude_agent_sdk") })
+    if ($claudeInside.Count) { Fail "the installed program contains Claude Code: $(($claudeInside | ForEach-Object { $_.Name }) -join ', ')" }
+    else { Ok "no claude.exe and no claude_agent_sdk\_bundled in the installed program" }
 
     Section "Self-check with the installed Python (no system Python involved)"
     Write-Host (Launcher @("selfcheck"))
@@ -325,6 +330,14 @@ try {
     if (($taskLog + $gatewayLog) -match "Traceback|UnicodeEncodeError") { Fail "a service log contains a traceback" }
     if ($launcherLog -notmatch "New-NetFirewallRule") { Fail "the launcher did not print the firewall instructions" }
     if ($launcherLog -notmatch "Neither Claude Code nor Codex is ready" -and $launcherLog -notmatch "installed") { Fail "the launcher did not report on Claude Code / Codex" }
+    # A fresh install on a computer without Claude Code: reported as not installed, with the command
+    # that installs it. Both services ran all the same (checked above). Nothing comes with Ahoy.
+    if ($launcherLog -match "comes with Ahoy|_bundled") { Fail "the launcher speaks of a Claude Code inside Ahoy" }
+    if (Get-Command claude -ErrorAction SilentlyContinue) { Write-Host "note: this machine has its own Claude Code; the 'not installed' report is not checked" }
+    elseif ($launcherLog -notmatch "Claude Code: not installed on this computer\." -or
+            $launcherLog -notmatch [regex]::Escape("To install, open PowerShell and run:  irm https://claude.ai/install.ps1 | iex")) {
+        Fail "with no Claude Code on this computer, the launcher did not say 'not installed' with the install command"
+    } else { Ok "Claude Code is reported as not installed, with the install command; the services ran without it" }
     Write-Host "----- what the launcher window showed -----"
     Get-Content (Join-Path $logs "launcher.log") -Encoding utf8 | ForEach-Object { Write-Host (Hide $_) }
     if (Test-Path (Join-Path $data "run\pairing.html")) { Fail "the pairing page was not removed on stop" } else { Ok "the pairing page was removed" }

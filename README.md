@@ -14,20 +14,25 @@
 
 <p align="center">English · <a href="README.zh-CN.md">简体中文</a></p>
 
-You are out walking. You hold a button on your iPhone and say: "The login test
-is flaky. Find out why and fix it." Claude Code, on your computer at home,
-starts working in that repository. Ten minutes later your phone rings. It is
-your agent: two sentences on what it found and changed, and it wants to push
-the branch. You press 1 to approve and keep walking.
+**Direct your coding agent by phone call.** You are out walking. You call your
+computer from your iPhone and say: "The login test is flaky. Find out why and
+fix it." Claude Code, at home, starts working in that repository, and you hang
+up. Ten minutes later your phone rings. It is your agent: two sentences on what
+it found and changed, and it wants to push the branch. You press 1 to approve
+and keep walking.
 
 Ahoy is an iPhone app, an app for your computer (a Mac, or a Windows PC, where
 it is still experimental) and two small local services that make this work. It
 is for developers who already use Claude Code or the Codex CLI and
-want to keep the agent busy while they are away from the keyboard.
+want to direct the agent the way they would phone a colleague, without a
+keyboard or a screen.
 
+- **You phone the agent.** Call your computer and talk, one instruction after
+  another, with the phone locked or at your ear. For a single instruction,
+  hold a button and speak.
 - **The agent phones you.** When a task finishes or needs an approval, your
-  iPhone rings like a normal call and the report is read to you. You do not
-  have to watch a screen.
+  iPhone rings like a normal call and the report is read to you. Press 1 to
+  approve or 2 to deny; saying "yes" never counts.
 - **It runs on your own computer.** Your code and conversations stay on your
   Mac or PC, and there is no account to create. The agent works in project
   folders you allowed, on your machine.

@@ -128,8 +128,13 @@ managed_by_launchd() {
     [[ -f "$SVC_PLIST" ]]
 }
 
+# 先把输出整个接住再 grep，别 `launchctl … | grep -q`：脚本开着 pipefail，grep -q 一配上
+# 就退出，launchctl 若还在往管道里写会吃 SIGPIPE（退 141），整条管道就算失败——
+# 明明配上了却答「没有」，偶发的（CI 上见过 status 把「已关闭」说成「未运行」）。
 launchd_running() {
-    launchctl print "$GUI/$SVC_LABEL" 2>/dev/null | grep -qE 'state = running'
+    local out
+    out="$(launchctl print "$GUI/$SVC_LABEL" 2>/dev/null)"
+    grep -qE 'state = running' <<<"$out"
 }
 
 # launchd 手上这个服务的进程还在不在（2026-10-05）。比 launchd_running 宽：
@@ -150,8 +155,9 @@ STOP_WAIT_TRIES="${GATEWAYCTL_STOP_WAIT_TRIES:-50}"   # × 0.2 秒 = 10 秒
 # print-disabled 的行长这样：`"com.speech2agent.wsgateway" => disabled`
 # （老系统上是 `=> true`），两种都认。
 launchd_disabled() {
-    launchctl print-disabled "$GUI" 2>/dev/null \
-        | grep -qE "\"${SVC_LABEL//./\\.}\"[[:space:]]*=>[[:space:]]*(disabled|true)"
+    local out
+    out="$(launchctl print-disabled "$GUI" 2>/dev/null)"   # 先接住，理由见 launchd_running
+    grep -qE "\"${SVC_LABEL//./\\.}\"[[:space:]]*=>[[:space:]]*(disabled|true)" <<<"$out"
 }
 
 running_pid() {
@@ -161,7 +167,9 @@ running_pid() {
     [[ -n "$pid" ]] || return 1
     # 校验这个 pid 确实是本服务，而不是被别的进程复用了同一个号。
     # macOS 没有 /proc，用 ps 拿命令行。
-    ps -p "$pid" -o command= 2>/dev/null | grep -qE "$SVC_PSRE" || return 1
+    local cmd
+    cmd="$(ps -p "$pid" -o command= 2>/dev/null)"   # 先接住，理由见 launchd_running
+    grep -qE "$SVC_PSRE" <<<"$cmd" || return 1
     echo "$pid"
 }
 

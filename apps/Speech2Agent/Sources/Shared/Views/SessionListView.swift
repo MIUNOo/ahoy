@@ -59,9 +59,22 @@ struct SessionListView: View {
         // 服务端也会主动把我们绑到某个会话上（没发 session_open 就派活时的
         // `on_agent_session`，以及启动参数指定的那条路）。绑上了就把会话页
         // 推出去 —— 不然 transcript 在后台哗哗地滚，屏幕还停在列表上。
-        .onChange(of: model.boundSession?.id) { _, id in
-            if let id, openedSessionID != id { openedSessionID = id }
+        #if os(iOS)
+        // iPhone 上 VoIP 推送冷启动：网关可能在这个列表建好之前就绑上了会话，`onChange` 不会为
+        // 建好那一刻已有的值触发，用户就停在列表上。`initial: true` 在视图创建时补跑一次；
+        // 不能用 `.onAppear`——从会话页返回列表时它会再触发，把人又推回去。
+        .onChange(of: model.boundSession?.id, initial: true) { _, id in
+            if let target = SessionAutoOpen.target(boundID: id, openedID: openedSessionID) {
+                openedSessionID = target
+            }
         }
+        #else
+        .onChange(of: model.boundSession?.id) { _, id in
+            if let target = SessionAutoOpen.target(boundID: id, openedID: openedSessionID) {
+                openedSessionID = target
+            }
+        }
+        #endif
         // 持续通话中从会话页回到列表 = 挂断（2026-10-06 用户改的规则，见 `SessionPageExit`）。
         .onChange(of: openedSessionID) { before, after in
             if SessionPageExit.hangsUp(inCall: model.inCall, openedBefore: before, openedAfter: after) {

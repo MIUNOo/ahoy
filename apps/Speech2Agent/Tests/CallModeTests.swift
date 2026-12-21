@@ -193,4 +193,23 @@ final class CallModeTests: XCTestCase {
         // 接听回拨时停在列表页、随后页面被推出来：没有「离开」这一下。
         XCTAssertFalse(SessionPageExit.hangsUp(inCall: true, openedBefore: nil, openedAfter: "s1"))
     }
+
+    // ── 绑上会话时列表页自动打开会话页（iOS 冷启动补跑）──
+
+    func testBoundWhileOnTheListOpensIt() {
+        XCTAssertEqual(SessionAutoOpen.target(boundID: "s1", openedID: nil), "s1")
+    }
+
+    func testBoundWhileAlreadyOnItDoesNothing() {
+        XCTAssertNil(SessionAutoOpen.target(boundID: "s1", openedID: "s1"))
+    }
+
+    func testNoBoundSessionDoesNothing() {
+        XCTAssertNil(SessionAutoOpen.target(boundID: nil, openedID: nil))
+        XCTAssertNil(SessionAutoOpen.target(boundID: nil, openedID: "s1"))
+    }
+
+    func testBoundWhileOnAnotherSessionSwitchesToIt() {
+        XCTAssertEqual(SessionAutoOpen.target(boundID: "s2", openedID: "s1"), "s2")
+    }
 }

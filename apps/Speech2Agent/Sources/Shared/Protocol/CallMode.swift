@@ -137,6 +137,19 @@ enum SessionPageExit {
     }
 }
 
+/// 连接被绑到某个会话时，列表页要不要把那个会话页推出来、推哪个。
+///
+/// 纯规则：绑定的是 nil、或者页面已经开在这个会话上 → 什么都不做（nil）；否则返回要开的 id
+/// （列表页上、或开着另一个会话时被换绑，都跳过去）。
+/// iOS 上 VoIP 推送冷启动时，网关可能在列表页建好之前就把连接绑上了会话；`onChange` 不会为
+/// 建好那一刻已有的值触发，所以列表页建好时也要按这条规则补一次（见 `SessionListView`）。
+enum SessionAutoOpen {
+    static func target(boundID: String?, openedID: String?) -> String? {
+        guard let boundID, boundID != openedID else { return nil }
+        return boundID
+    }
+}
+
 /// 右边那个按钮（「按住说话」/「按住打断」）此刻长什么样、按下去发什么。
 struct TalkButtonState: Equatable, Sendable {
     enum Tint: Equatable, Sendable {

@@ -599,6 +599,7 @@ scripts/gatewayctl.sh --dry-run stop ws  # 只打印会执行什么，不真动
 | 手机连不上 | 手机上的卡片会写原因。「网关关着」→ 控制台拨开关；「配对已失效」→ token 变了，重扫。用 Tailscale 时地址必须是 MagicDNS 名字（`*.ts.net`），裸 Tailscale IP 会被 iOS 拦掉，网关日志里一点痕迹都没有 |
 | 建不了会话 | 还没有允许的文件夹。在控制台「允许的文件夹…」里加一个（Windows：Ahoy 窗口的**设置** › **允许的文件夹** › **添加**） |
 | agent 说没登录 | 打开「…」›「AI 接口…」，在 Claude 或 Codex 那一行点**连接**。Windows 上，Ahoy 窗口的 **Agent** 一栏会给出登录命令，运行之后点**重新检查** |
+| macOS 弹窗说无法验证「codex-code-mode-host」（或「codex」） | 这个文件是 OpenAI 的 Codex CLI 的一部分，不是 Ahoy 的；macOS 有时会在它第一次启动时拦住它。不要点「移到废纸篓」。用 Homebrew 装的，在终端运行 `xattr -d com.apple.quarantine "$(brew --prefix)"/Caskroom/codex/*/bin/*`（提示 No such xattr 不用管），或者重装 Codex，然后再试 |
 | 手机连不上 Windows 电脑 | Windows 防火墙要对专用网络放行 8092 端口，而且 Windows 得把你的 Wi-Fi 当成专用网络。配对码旁边的**手机连不上？**里有命令，另见 [WINDOWS.md](WINDOWS.md#install) 第 4 步 |
 | Windows 提示「Windows 已保护你的电脑」 | 安装包没有代码签名。点**更多信息**，再点**仍要运行** |
 | 没声音，只出文字 | 看 App 上的横幅。多半是云端语音没配置、这条连接又没用本机语音：在 iPhone 上把「识别」和「播报」都选「手机本机」（识别要 iOS 26），或者把火山配上 |

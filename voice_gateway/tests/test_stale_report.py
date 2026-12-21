@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 
 import pytest
 
@@ -106,10 +107,21 @@ class LongTts(FakeTts):
 
 
 async def _until(predicate, limit: int = 2000) -> None:
-    for _ in range(limit):
+    """最多等 ``limit`` 圈、每圈睡 1 毫秒——并且至少等满 ``limit`` 毫秒的墙上时钟。
+
+    只数圈数在 Windows 上不够：CPython 3.12 的单调时钟 15.6 毫秒才跳一格，事件循环把
+    一格之内到点的定时器当场就跑，``sleep(0.001)`` 常常一眨眼就回来，2000 圈远不到 2 秒。
+    """
+    deadline = time.monotonic() + limit / 1000
+    spins = 0
+    # 圈数另设上限，只防有人把 time.monotonic 冻住时死等
+    while spins < limit or (time.monotonic() < deadline and spins < 1000 * limit):
         if predicate():
             return
         await asyncio.sleep(0.001)
+        spins += 1
+    if predicate():
+        return
     raise AssertionError("条件没有成立")
 
 

@@ -23,8 +23,7 @@
 from __future__ import annotations
 
 import asyncio
-import os
-import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -34,6 +33,7 @@ from test_stale_report import Timeline, TimelineTransport, _until
 from test_ws_server import FakeServerConn, FakeTasks
 
 from voice_gateway.asr import Transcript
+from voice_gateway import audio
 from voice_gateway.audio import Player
 from voice_gateway.constants import BYTES_PER_FRAME
 from voice_gateway.notifier import ReportSpeechFailed
@@ -164,35 +164,53 @@ class TestSlowFirstByte:
         conn.close()
         await run
 
-    async def test_pacer_does_not_burst_after_a_slow_first_byte(self):
-        """首包慢了，推帧仍按实时走：推完的时刻 ≈ 手机播完的时刻。"""
+    async def test_pacer_does_not_burst_after_a_slow_first_byte(self, monkeypatch):
+        """首包慢了，推帧仍按实时走：推完的时刻 ≈ 手机播完的时刻。
+
+        这条测的是「没有把首包等掉的那 0.2 秒一口气补出去」（那样估计的剩余会接近 0.2 秒）。
+        以前用真时钟量，机器中途卡一下（CI 上 Windows、Linux 都见过 50~100 毫秒）也会让
+        估计的剩余变大——那是如实的估计，不是这条要抓的毛病。所以 ``audio`` 模块的时钟和
+        ``sleep`` 换成假的：只有睡了才走时，结果每次都一样，和机器快慢无关。
+        """
+
+        class Clock:
+            def __init__(self):
+                self.now = 1000.0
+
+            def monotonic(self) -> float:
+                return self.now
+
+            async def sleep(self, delay: float) -> None:
+                self.now += max(delay, 0.0)
+                await asyncio.sleep(0)
+
+        clock = Clock()
+        monkeypatch.setattr(audio, "time", SimpleNamespace(monotonic=clock.monotonic))
+        monkeypatch.setattr(
+            audio, "asyncio", SimpleNamespace(sleep=clock.sleep, Event=asyncio.Event)
+        )
 
         class Sink:
             def __init__(self):
                 self.at: list[float] = []
 
             async def send_frame(self, pcm):
-                self.at.append(time.monotonic())
+                self.at.append(clock.monotonic())
 
         async def chunks():
-            await asyncio.sleep(0.2)
+            await clock.sleep(0.2)  # TTS 首包慢 0.2 秒
             for _ in range(20):
                 yield b"\x33" * BYTES_PER_FRAME
 
-        # 这条测的是「没有把首包等掉的那 0.2 秒一口气补出去」（那样估计的剩余会接近 0.2 秒）。
-        # 机器中途卡一下（CI 的 Windows 机器上见过约 0.1 秒）也会让估计的剩余变大——那是如实的估计，
-        # 不是这条要抓的毛病。所以 Windows 上最多量三遍，有一遍干净就算过；别的系统照旧只量一遍。
-        attempts = 3 if os.name == "nt" else 1
-        for attempt in range(attempts):
-            sink = Sink()
-            player = Player(sink, frame_ms=10)
-            await player.play_stream(chunks())
-            span = sink.at[-1] - sink.at[0]
-            remaining = player.playout_remaining()
-            if span >= 0.15 and remaining <= 0.05:
-                break
-        assert span >= 0.15, f"20 帧 × 10ms 一口气推完了（{span:.3f}s）"
-        assert remaining <= 0.05
+        sink = Sink()
+        player = Player(sink, frame_ms=10)
+        await player.play_stream(chunks())
+        assert sink.at[0] == pytest.approx(1000.2), "第一帧该在首包到的那一刻推"
+        span = sink.at[-1] - sink.at[0]
+        # 20 帧按 10ms 一帧推：第一帧到最后一帧隔 19 帧
+        assert span == pytest.approx(0.19), f"20 帧 × 10ms 一口气推完了（{span:.3f}s）"
+        # 推完那一刻手机也差不多播完：剩下的不超过一帧
+        assert player.playout_remaining() <= 0.01 + 1e-9
 
 
 class TestHalfDuplexWins:

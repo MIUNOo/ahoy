@@ -17,12 +17,13 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 
 import pytest
 from structlog.testing import capture_logs
 from test_client_asr import SpyAsr, _say
 from test_hangup_redial import _asker
-from test_progress_repeat import DONE, REQUEST, Rig, _running
+from test_progress_repeat import DONE, QUIET_TIMEOUT, REQUEST, Rig, _running
 from test_session import FakeTts, _ctx, _session
 from test_session_call import FakeCallVad, _settle
 from test_speech_priority import _request, _script, _with_auto
@@ -632,7 +633,9 @@ class PhoneRig(Rig):
         await _until(lambda: self.phone.playing and self.phone.says[-1]["text"] == text, limit=4000)
 
     async def quiet(self) -> None:
-        for _ in range(3000):
+        # 和 test_progress_repeat.Rig.quiet 一样按墙上时钟给期限（Windows 上 sleep(0.002) 常常当场就回来）
+        deadline = time.monotonic() + QUIET_TIMEOUT
+        while time.monotonic() < deadline:
             await asyncio.sleep(0.002)
             if (
                 not self.session._speaking.locked()

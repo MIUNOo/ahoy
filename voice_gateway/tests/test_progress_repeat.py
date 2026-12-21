@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 
 from test_session import ScriptedAsr, _session
 from test_session_call import FakeCallVad, _settle
@@ -54,6 +55,8 @@ RUNNING = "正在做：把 README 改成中文。做了3 分钟。刚才在改�
 IDLE = "现在没有在做的事。"
 REQUEST = "任务需要你确认才能继续。执行命令 rm -rf build，要我继续吗？"
 DONE = "README 改好了，一共改了三段。"
+# Rig.quiet 最多等几秒（墙上时钟）。安静了立刻返回，所以宽一点只在真出毛病时多等。
+QUIET_TIMEOUT = 15.0
 
 
 class CountingTts:
@@ -209,8 +212,14 @@ class Rig:
         return [item[1] for item in self.tl.items[mark:] if item[0] == "phase"]
 
     async def quiet(self) -> None:
-        """等所有话念完、手机那头（估计的）也播完。"""
-        for _ in range(3000):
+        """等所有话念完、手机那头（估计的）也播完。
+
+        按墙上时钟给期限，不按转了几圈：Windows 上 CPython 3.12 的单调时钟 15.6 毫秒才跳一格，
+        事件循环把一格之内到点的定时器当场就跑，``sleep(0.002)`` 常常一眨眼就回来——
+        3000 圈在 CI 上 0.2 秒就转完了，后一句还没念完就报「没安静下来」。
+        """
+        deadline = time.monotonic() + QUIET_TIMEOUT
+        while time.monotonic() < deadline:
             await asyncio.sleep(0.002)
             if (
                 not self.session._speaking.locked()

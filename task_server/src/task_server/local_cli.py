@@ -616,6 +616,9 @@ def codex_status(login: str | None) -> AuthStatus:
     """:class:`task_server.providers.CodexLogin` 的结论 → :class:`AuthStatus`。"""
     if login == MISSING:
         return AuthStatus(MISSING)
+    if login == "blocked":
+        # 被 macOS 拦着起不来：登录状态问不出来，控制台上照旧按「没登录」显示（和以前一样）。
+        return AuthStatus(LOGGED_OUT)
     if login == "chatgpt":
         return AuthStatus(CONNECTED, "ChatGPT 账号")
     if login == "apikey":

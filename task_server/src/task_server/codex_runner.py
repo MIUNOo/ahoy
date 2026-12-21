@@ -53,7 +53,15 @@ from .logredact import said
 from .images import StoredImage
 from . import osproc, winshell
 from .policy import ExecutionPolicy, find_red_lines, path_allowed
-from .providers import CODEX_KEY_ENV, CODEX_MISSING, CODEX_NOT_LOGGED_IN, Launch, resolve_codex_bin
+from .providers import (
+    CODEX_KEY_ENV,
+    CODEX_MISSING,
+    CODEX_NOT_LOGGED_IN,
+    Launch,
+    codex_blocked,
+    codex_blocked_text,
+    resolve_codex_bin,
+)
 from .runner import (
     CANCEL_GRACE_SECONDS,
     KIND_CHOICE,
@@ -348,6 +356,11 @@ class CodexClient:
     @property
     def stderr_tail(self) -> str:
         return self._stderr_tail.decode("utf-8", "replace")
+
+    @property
+    def returncode(self) -> int | None:
+        """进程怎么收场的（``close()`` 之后才一定有）。负数 = 被信号杀的。"""
+        return self._proc.returncode
 
     async def _drain(self) -> None:
         assert self._proc.stderr is not None
@@ -1168,6 +1181,8 @@ async def run_task(
     except CodexNotFound:
         raise
     except OSError as exc:
+        if codex_blocked(error=exc):
+            return fail(codex_blocked_text(lang))
         return fail(t("codex_start_failed", lang, error=exc))
     runner = _CodexTurnRunner(
         client, policy, bridge=bridge, tracker=tracker, rules=rules, on_event=on_event,
@@ -1183,8 +1198,10 @@ async def run_task(
 
     num_turns = 0
     outcome = _TurnOutcome()
+    started_up = False  # 握手过了没有：没过就被杀，多半是 macOS 拦的；过了之后被杀是别的事
     try:
         await client.initialize()
+        started_up = True
         if not (launch and launch.env.get(CODEX_KEY_ENV)):
             account = await client.request("account/read", {"refreshToken": False})
             if isinstance(account, dict) and account.get("account") is None and account.get("requiresOpenaiAuth"):
@@ -1288,6 +1305,8 @@ async def run_task(
         if isinstance(exc, CodexClosed):
             tail = client.stderr_tail.strip().splitlines()[-1:] or [""]
             message = t("codex_exited", lang, tail=tail[0][:200]).strip()
+            if not started_up and codex_blocked(getattr(client, "returncode", None)):
+                message = codex_blocked_text(lang)
         return fail(message)
 
     await runner.drain_handlers()

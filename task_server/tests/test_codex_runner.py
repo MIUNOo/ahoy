@@ -12,15 +12,18 @@
 from __future__ import annotations
 
 import asyncio
+import errno
 import json
 import os
 import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
 
 from task_server import codex_runner
 from task_server import executor as executor_module
+from task_server import providers as providers_module
 from task_server.codex_runner import (
     CODEX_SYSTEM_PROMPT,
     PLAN_PREFACE,
@@ -35,6 +38,8 @@ from task_server.images import StoredImage
 from task_server.policy import SAFE_TOOLS, ExecutionPolicy
 from task_server.providers import (
     CODEX,
+    CODEX_BLOCKED,
+    CODEX_BLOCKED_EN,
     CODEX_KEY_ENV,
     CODEX_NOT_LOGGED_IN,
     CodexLogin,
@@ -42,7 +47,9 @@ from task_server.providers import (
     MemoryKeys,
     ProviderError,
     ProviderRegistry,
+    codex_blocked,
     describe_failure,
+    localize_provider_error,
     parse_login_status,
 )
 from task_server.runner import Decision, RunResult, ToolRequest
@@ -500,6 +507,38 @@ class TestRun:
         result = await go(binary, policy, Recorder())
         assert not result.ok and "意外退出" in result.error
 
+    @pytest.mark.parametrize("lang, expected", [("zh", CODEX_BLOCKED), ("en", CODEX_BLOCKED_EN)])
+    async def test_killed_before_the_handshake_says_macos_blocked_it(self, policy, monkeypatch, lang, expected):
+        monkeypatch.setattr(providers_module, "_MACOS", True)
+        rec = Recorder()
+        result = await run_task(
+            "看看", policy, decide=rec.decide, on_event=rec.on_event, lang=lang,
+            client_factory=lambda: _dead_client(-9),
+        )
+        assert not result.ok and result.error == expected
+        assert rec.of("error")[0]["message"] == expected
+
+    async def test_other_early_exits_keep_the_plain_message(self, policy, monkeypatch):
+        monkeypatch.setattr(providers_module, "_MACOS", True)
+        result = await run_task("看看", policy, decide=Recorder().decide, client_factory=lambda: _dead_client(3))
+        assert not result.ok and "意外退出" in result.error
+        # 不是 macOS：被 SIGKILL 也不往「被 macOS 拦了」上说。
+        monkeypatch.setattr(providers_module, "_MACOS", False)
+        result = await run_task("看看", policy, decide=Recorder().decide, client_factory=lambda: _dead_client(-9))
+        assert not result.ok and "意外退出" in result.error
+
+    @pytest.mark.parametrize("code, blocked", [(errno.EPERM, True), (errno.EACCES, False)])
+    async def test_spawn_refused_by_macos(self, policy, monkeypatch, code, blocked):
+        monkeypatch.setattr(providers_module, "_MACOS", True)
+
+        async def refuse():
+            raise PermissionError(code, "refused")
+
+        result = await run_task("看看", policy, decide=Recorder().decide, client_factory=refuse)
+        assert not result.ok
+        assert (result.error == CODEX_BLOCKED) is blocked
+        assert ("起不来" in result.error) is not blocked
+
     async def test_user_input_question_maps_to_a_choice(self, fake_codex, policy):
         binary, script, received = fake_codex
         script({"turns": [[
@@ -517,6 +556,26 @@ class TestRun:
     async def test_missing_cli(self, policy):
         with pytest.raises(codex_runner.CodexNotFound):
             await run_task("x", policy, decide=Recorder().decide, codex_bin="/nope/codex")
+
+
+class _DeadClient:
+    """一起来就没了的 app-server：握手那一下就断。``returncode`` 是它怎么收场的。"""
+
+    stderr_tail = ""
+
+    def __init__(self, returncode: int) -> None:
+        self.returncode = returncode
+        self.inbox: asyncio.Queue = asyncio.Queue()
+
+    async def initialize(self):
+        raise codex_runner.CodexClosed("codex app-server 退出了")
+
+    async def close(self) -> None:
+        return None
+
+
+async def _dead_client(returncode: int) -> _DeadClient:
+    return _DeadClient(returncode)
 
 
 # ── 接口配置 ────────────────────────────────────────────
@@ -559,6 +618,54 @@ class TestProviders:
         keyed = ProviderRegistry(None, MemoryKeys({CODEX: SECRET}), codex_login=FixedLogin(None)).launch(CODEX)
         assert keyed.env == {CODEX_KEY_ENV: SECRET}
         assert SECRET not in repr(keyed)
+
+    def test_blocked_by_macos_is_not_reported_as_logged_out(self):
+        # 被 macOS 拦着起不来：有没有 Key 都说「被拦了」，不让人去登录（登录也一样被拦）。
+        for keys in (MemoryKeys(), MemoryKeys({CODEX: SECRET})):
+            reg = ProviderRegistry(None, keys, codex_login=FixedLogin("blocked"))
+            assert reg.get(CODEX).login == "blocked"
+            with pytest.raises(ProviderError, match="被 macOS 拦住了") as caught:
+                reg.launch(CODEX)
+            assert str(caught.value) == CODEX_BLOCKED
+        reg = ProviderRegistry(None, MemoryKeys(), codex_login=FixedLogin("blocked"))
+        assert not reg.get(CODEX).configured
+        with pytest.raises(ProviderError, match="被 macOS 拦住了"):
+            reg.resolve_for_new_session(CODEX)
+
+    def test_blocked_message_in_both_languages(self):
+        provider = ProviderRegistry(None, MemoryKeys()).get(CODEX)
+        english = localize_provider_error(CODEX_BLOCKED, "en")
+        assert english.startswith("Codex was blocked by macOS") and "Terminal" in english
+        assert localize_provider_error(CODEX_BLOCKED, "zh") == CODEX_BLOCKED
+        # 任务失败那句不再套一层「Codex 出错了：」。
+        assert describe_failure(provider, CODEX_BLOCKED) == CODEX_BLOCKED
+        assert describe_failure(provider, english, "en") == english
+
+    def test_only_a_kill_at_startup_on_macos_counts_as_blocked(self, monkeypatch):
+        monkeypatch.setattr(providers_module, "_MACOS", True)
+        assert codex_blocked(-9)
+        assert codex_blocked(error=PermissionError(errno.EPERM, "Operation not permitted"))
+        assert not codex_blocked(0) and not codex_blocked(1) and not codex_blocked(-15) and not codex_blocked(None)
+        assert not codex_blocked(error=PermissionError(errno.EACCES, "Permission denied"))
+        monkeypatch.setattr(providers_module, "_MACOS", False)
+        assert not codex_blocked(-9)
+        assert not codex_blocked(error=PermissionError(errno.EPERM, "Operation not permitted"))
+
+    @pytest.mark.parametrize("how", ["killed", "eperm"])
+    def test_login_probe_tells_blocked_from_logged_out(self, monkeypatch, tmp_path, how):
+        binary = fake_cli(tmp_path / "bin" / "codex", "print('never runs')\n")
+        monkeypatch.setattr(providers_module, "_MACOS", True)
+
+        def run(argv, **_kwargs):
+            if how == "eperm":
+                raise PermissionError(errno.EPERM, "Operation not permitted")
+            return subprocess.CompletedProcess(argv, -9, b"", b"")
+
+        monkeypatch.setattr(providers_module.subprocess, "run", run)
+        assert CodexLogin(str(binary))._probe() == "blocked"
+        # 别的系统上同样的收场不这么认：还是「没登录」。
+        monkeypatch.setattr(providers_module, "_MACOS", False)
+        assert CodexLogin(str(binary))._probe() is None
 
     def test_model_is_editable(self, tmp_path):
         reg = ProviderRegistry(tmp_path / "p.json", MemoryKeys(), codex_login=FixedLogin("chatgpt"))

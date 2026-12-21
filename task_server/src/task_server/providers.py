@@ -30,10 +30,12 @@ agent（OpenAI 的 ``codex app-server``），执行器按 kind 分流到 :mod:`t
 from __future__ import annotations
 
 import asyncio
+import errno
 import json
 import os
 import re
 import subprocess
+import sys
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
@@ -419,10 +421,31 @@ def parse_login_status(returncode: int, output: str) -> str | None:
     return "loggedin"
 
 
+# macOS 把 codex 拦下了（2026-12-21）。Homebrew cask 装的 codex 带着隔离标记
+# （com.apple.quarantine）时，头一回启动可能过不了系统的检查：进程一起来就被 SIGKILL，
+# 或者干脆起不来（EPERM）。以前这两种都落进「没登录」，让人去登录——登录也一样被拦。
+_MACOS = sys.platform == "darwin"
+_SIGKILL = 9
+
+
+def codex_blocked(returncode: int | None = None, error: BaseException | None = None) -> bool:
+    """这次没跑起来，像不像是被 macOS 拦的。只在 macOS 上认：被 SIGKILL 收掉，或者 exec 报 EPERM。
+
+    调用方只在「刚启动」这个时刻问（查登录状态、app-server 握手之前）——跑到一半被杀的不算，
+    那多半是别的事（内存、用户自己杀的）。
+    """
+    if not _MACOS:
+        return False
+    if isinstance(error, OSError):
+        return error.errno == errno.EPERM
+    return returncode == -_SIGKILL
+
+
 class CodexLogin:
     """这台 Mac 上 ``codex login`` 了没有。**只看状态，不读凭据文件**（~/.codex/auth.json 不碰）。
 
-    ``state()``：chatgpt / apikey / loggedin = 登录了；``missing`` = 没装 codex；None = 没登录。
+    ``state()``：chatgpt / apikey / loggedin = 登录了；``missing`` = 没装 codex；
+    ``blocked`` = 被 macOS 拦着起不来；None = 没登录。
     """
 
     def __init__(self, codex_bin: str | None = "codex", *, clock: Callable[[], float] = time.monotonic) -> None:
@@ -461,14 +484,17 @@ class CodexLogin:
             )
         except (OSError, subprocess.SubprocessError) as exc:
             log.warning("查 codex 登录状态失败", error=exc.__class__.__name__)
-            return None
+            return "blocked" if codex_blocked(error=exc) else None
+        if codex_blocked(done.returncode):
+            log.warning("codex 一启动就被系统收掉了，多半是 macOS 拦的")
+            return "blocked"
         # 状态那句有的版本打在 stderr 上：两路都看。只取结论，原文不进日志。
         output = (done.stdout + b"\n" + done.stderr).decode("utf-8", "replace")
         return parse_login_status(done.returncode, output)
 
 
 def codex_logged_in(state: str | None) -> bool:
-    return state not in (None, "missing")
+    return state not in (None, "missing", "blocked")
 
 
 CODEX_NOT_LOGGED_IN = (
@@ -479,6 +505,21 @@ CODEX_MISSING = (
     "这台 Mac 上找不到 codex 命令行：先装 Codex CLI（npm install -g @openai/codex），"
     "装好后在 Mac 控制台「…」›「AI 接口」里点「重新检测」"
 )
+# 以 "Codex " 开头：describe_failure 认这个开头，不再套一层「Codex 出错了：」。
+CODEX_BLOCKED = (
+    "Codex 被 macOS 拦住了，没能启动：在这台 Mac 的终端里运行一次 codex，"
+    "系统问的时候到「系统设置」›「隐私与安全性」里允许它，然后再试一次"
+)
+CODEX_BLOCKED_EN = (
+    "Codex was blocked by macOS before it could start. Run codex once in Terminal on your Mac, "
+    "allow it under System Settings, Privacy & Security if macOS asks, then try again."
+)
+
+
+def codex_blocked_text(lang: str = LANG_ZH) -> str:
+    return CODEX_BLOCKED_EN if is_en(lang) else CODEX_BLOCKED
+
+
 if os.name == "nt":
     # Windows（2026-12-12）：没装，或者装的是一个解不开的 .cmd 垫片（批处理我们不执行，见 winshim）。
     # 两种情况同一个办法：装 / 升级到最新的 npm 包，它带原生的 codex.exe。
@@ -682,6 +723,8 @@ class ProviderRegistry:
         login = self.codex_login_state()
         if login == "missing":
             raise ProviderError(CODEX_MISSING)
+        if login == "blocked":
+            raise ProviderError(CODEX_BLOCKED)  # 有没有 Key 都一样：程序本身起不来
         key = self._keys.read(provider.id)
         if key:
             env = {CODEX_KEY_ENV: key}
@@ -766,6 +809,8 @@ class ProviderRegistry:
         provider = self.get(pid)
         if not provider.configured:
             if provider.kind == KIND_CODEX:
+                if provider.login == "blocked":
+                    raise ProviderError(CODEX_BLOCKED)
                 raise ProviderError(CODEX_MISSING if provider.login == "missing" else CODEX_NOT_LOGGED_IN)
             raise ProviderError(f"{provider.name} 还没填好 Key，先在 Mac 控制台「…」›「AI 接口」里填")
         return None if pid == CLAUDE else pid
@@ -911,6 +956,7 @@ _LAUNCH_EN: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"^(?P<x>.+) 这种接口还不支持$"), "{x} isn't supported yet."),
     (re.compile(r"^(?P<x>.+) 还没填地址："), "{x} has no address yet. Enter one under AI Providers in the Mac console."),
     (re.compile(r"^(?P<x>.+) 的 Key 没填："), "{x} has no key yet. Enter one under AI Providers in the Mac console."),
+    (re.compile(r"^Codex 被 macOS 拦住了"), CODEX_BLOCKED_EN),
     (re.compile(r"^Codex 还没登录：在这台电脑的 PowerShell"), "Codex isn't signed in. On the computer, run codex login in PowerShell "
      "and sign in with a ChatGPT account, then press Check Again under Agent in the Ahoy window."),
     (re.compile(r"^Codex 还没登录"), "Codex isn't signed in. Open AI Providers in the Mac console and click Connect "

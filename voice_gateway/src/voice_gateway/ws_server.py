@@ -889,6 +889,15 @@ class WsTransport:
         await self._conn.hangup()
 
 
+def _log_replay_failure(task: asyncio.Task) -> None:
+    """后台补历史的任务收尾：被掐掉是常态，别的异常记一行（没人 await 它）。"""
+    if task.cancelled():
+        return
+    exc = task.exception()
+    if exc is not None:
+        log.warning("后台补 transcript 失败", error=str(exc))
+
+
 class AppClient:
     """一条 App 连接的控制面：绑哪个 agent 会话、收哪些事件、按钮打回哪里。
 
@@ -978,6 +987,14 @@ class AppClient:
         # 已经发给 App 的最大 transcript seq。断线重连、事件流 reset 之后
         # 都从它往下补。
         self.last_seq = 0
+        # 进会话页补历史放后台（2026-12-22，run_session 打开）。补一段长 transcript 要一阵
+        # （手机收得慢时一帧一帧堵在发送上），以前读循环就卡在这里：这期间手机发来的
+        # ``session_close`` / 下一次 ``session_open`` 读不到，用户早退出去了、甚至已经
+        # 进了下一个会话，网关还在给上一次补历史、念上一次的问候。现在绑定当场办完，
+        # 历史在后台补，下一次绑定 / 解绑把没补完的那段掐掉。默认关着：直接调
+        # ``bind`` / ``handle_control`` 的地方照旧等补完才返回。
+        self.replay_in_background = False
+        self._replay: asyncio.Task | None = None
         # ── 过时的播报要撤回（2026-09-29）──────────────────
         # 登记 / 撤回播报的那一头（run_session 接 CallSession）。没接上时
         # 「要你批准」照老样子念完。
@@ -1103,6 +1120,8 @@ class AppClient:
         绑到它所属的会话，这不是用户"进了会话页"，问候语不该被这次绑定
         触发（见 on_bind / on_report_bind 的注释）。
         """
+        # 上一次绑定没补完的历史到此为止：再补下去，那些行会顶着新会话的号发出去。
+        self.stop_replay()
         self.agent_session_id = agent_session.id
         self.last_seq = after_seq
         await self._note_agent_status(agent_session.status)
@@ -1115,9 +1134,24 @@ class AppClient:
         await self._conn.send_text(
             "session_event", session=agent_session.as_dict(), bound=True
         )
+        if announce and self.replay_in_background:
+            # 用户自己进的会话页：历史放后台补，读循环马上回去读下一帧（见 __init__ 的注释）。
+            # 接播报顺带的绑定（announce=False）照旧等补完——那条路后面紧跟着念播报稿。
+            self._replay = asyncio.create_task(self._replay_history(), name="ws-replay")
+            self._replay.add_done_callback(_log_replay_failure)
+            return
+        await self._replay_history()
+
+    async def _replay_history(self) -> None:
         await self._catch_up()
         # 托盘对一次（2026-11-01）：重连 / 换设备进同一个会话，挑好没发的图还在。
         await self.send_pending_images()
+
+    def stop_replay(self) -> None:
+        """掐掉后台还没补完的历史（换会话、退出会话页、连接收线）。没在补是空操作。"""
+        task, self._replay = self._replay, None
+        if task is not None and not task.done():
+            task.cancel()
 
     async def _catch_up(self) -> None:
         if not self.agent_session_id:
@@ -2199,6 +2233,7 @@ class AppClient:
         if self.agent_session_id is None:
             return
         log.info("App 退出会话页，停推 transcript", agent_session=self.agent_session_id)
+        self.stop_replay()
         self.agent_session_id = None
         self.agent_status = None
         self.last_seq = 0
@@ -3155,12 +3190,27 @@ async def run_session(conn: WsConnection) -> None:
             # A→B 直接切会话不重置：换一次会话说一遍会成复读机。
             greeted = False
 
+            # 被掐掉、还在收尾的问候（2026-12-22）。取消一句话不是一瞬间的事：它要给手机
+            # 发 ``say_abort``（清掉已经缓冲 / 正在念的那句）和 ``say_end``，手机收得慢时
+            # 这两帧会在发送上等一会儿。**一个任务只取消一次**：收尾途中再 cancel 一下，
+            # 那两帧就没了——手机本机播报时上一句没人叫停，和下一句问候接着念成两遍。
+            # 所以掐掉的任务挪到这里、不再碰它；下一句问候排在话筒后面，等它收完尾才开口。
+            retired_greetings: set[asyncio.Task] = set()
+
+            def stop_greeting() -> None:
+                nonlocal greeting_task
+                task, greeting_task = greeting_task, None
+                if task is None or task.done():
+                    return
+                task.cancel()
+                retired_greetings.add(task)
+                task.add_done_callback(retired_greetings.discard)
+
             def start_greeting() -> None:
                 nonlocal greeting_task
                 # 上一句问候还没念完就被打断（close 又立刻 open）：那半句
                 # 已经没有意义了，掐掉它，别让新旧两句「你好，我在」叠着念。
-                if greeting_task is not None and not greeting_task.done():
-                    greeting_task.cancel()
+                stop_greeting()
                 greeting_task = asyncio.create_task(
                     session.say(DEFAULT_GREETING), name="ws-greeting"
                 )
@@ -3199,12 +3249,13 @@ async def run_session(conn: WsConnection) -> None:
                 """
                 nonlocal greeted
                 greeted = False
-                if greeting_task is not None and not greeting_task.done():
-                    greeting_task.cancel()
+                stop_greeting()
 
             client.on_bind = bound
             client.on_report_bind = report_bound
             client.on_unbind = unbound
+            # 进会话页补历史放后台，读循环不等它（见 AppClient.replay_in_background）。
+            client.replay_in_background = True
             # 念播报稿走 CallSession.report —— 和电话回拨「把播报稿当开场白
             # 念完再销账」是同一套语义、同一份实现，不另写一份。
             client.on_report = session.report
@@ -3244,10 +3295,13 @@ async def run_session(conn: WsConnection) -> None:
                     report_task.cancel()
                     with contextlib.suppress(asyncio.CancelledError):
                         await report_task
-                if greeting_task is not None and not greeting_task.done():
-                    greeting_task.cancel()
+                client.stop_replay()
+                # 连接收线：念着的、收尾中的问候都不等了。
+                stop_greeting()
+                for task in list(retired_greetings):
+                    task.cancel()
                     with contextlib.suppress(asyncio.CancelledError):
-                        await greeting_task
+                        await task
                 for cue in list(cue_tasks):
                     cue.cancel()
                 await feedback.aclose()

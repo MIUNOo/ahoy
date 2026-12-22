@@ -206,12 +206,45 @@ final class ClientUtteranceTrackerTests: XCTestCase {
         _ = t.voice(peak: 3000, audioEnd: 0.3, now: 0.3)
         _ = t.recognizer(text("看下磁盘", 0, 0.5), now: 0.6, audioNow: 0.5)
         _ = t.voice(peak: 3000, audioEnd: 1.0, now: 1.0)   // 最后一次有人声
-        XCTAssertEqual(t.voice(peak: 50, audioEnd: 1.5, now: 1.5), [], "停顿还不够 800ms")
-        XCTAssertEqual(t.voice(peak: 50, audioEnd: 1.81, now: 1.81), [.endpoint(id: "t-1", throughAudio: 1.2)],
+        XCTAssertEqual(t.voice(peak: 50, audioEnd: 1.5, now: 1.5), [], "才停了 0.5 秒")
+        XCTAssertEqual(t.voice(peak: 50, audioEnd: 1.81, now: 1.81), [], "2026-12-22 前 0.8 秒就收了；现在要 1.5 秒")
+        XCTAssertEqual(t.voice(peak: 50, audioEnd: 2.49, now: 2.49), [], "差一点，还不够 1.5 秒")
+        XCTAssertEqual(t.voice(peak: 50, audioEnd: 2.51, now: 2.51), [.endpoint(id: "t-1", throughAudio: 1.2)],
                        "末尾人声 + 0.2 秒尾音")
-        let out = t.recognizer(text("看下磁盘。", final: true, 0, 1.2), now: 1.95, audioNow: 1.95)
+        let out = t.recognizer(text("看下磁盘。", final: true, 0, 1.2), now: 2.65, audioNow: 2.65)
         XCTAssertEqual(out, [.final(id: "t-1", text: "看下磁盘。",
-                                    latency: UtteranceLatency(firstPartialMs: 0, endpointToFinalMs: 140, voiceToFinalMs: 950))])
+                                    latency: UtteranceLatency(firstPartialMs: 0, endpointToFinalMs: 140, voiceToFinalMs: 1650))])
+    }
+
+    func testDefaultPauseIsOneAndAHalfSeconds() {
+        XCTAssertEqual(ClientUtteranceTracker.Config().hangover, 1.5, "和网关 CALL_HANGOVER_MS 的默认值（1500）一起改")
+        XCTAssertGreaterThanOrEqual(ClientUtteranceTracker.Config().noisyQuietCap - ClientUtteranceTracker.Config().hangover, 1.7,
+                                    "停顿里字不变、接着说之后新字还要晚一秒上下：这道闸得比停顿长出一截")
+    }
+
+    /// 2026-12-22 真机：「The login test is flaky.（喘口气）Find out why and fix it…」
+    /// 第一句说完停了一秒多，半句就被派出去了。停顿不到 1.5 秒接着说，还是同一句。
+    func testABreathBetweenTwoSentencesStaysOneUtterance() {
+        var t = tracker()
+        _ = t.setListening(true, audioNow: 0, now: 0)
+        _ = t.voice(peak: 3000, audioEnd: 0.5, now: 0.5)
+        _ = t.recognizer(text("The login test is flaky.", 0, 1.8), now: 1.9, audioNow: 1.9)
+        _ = t.voice(peak: 3000, audioEnd: 2.0, now: 2.0)   // 第一句的最后一点人声
+        var out: [ClientUtteranceTracker.Output] = []
+        for step in 1...28 {                                // 停 1.4 秒（2.05 … 3.40）
+            let now = 2.0 + Double(step) * 0.05
+            out += t.voice(peak: 50, audioEnd: now, now: now)
+        }
+        XCTAssertEqual(out, [], "停顿不到 1.5 秒：不收尾")
+        // 接着说第二句。新字晚一秒才到（识别器一秒一批）：这期间字一直没变，也不许收。
+        for step in 29...49 {                               // 3.45 … 4.45
+            let now = 2.0 + Double(step) * 0.05
+            out += t.voice(peak: 3000, audioEnd: now, now: now)
+        }
+        XCTAssertEqual(out, [], "离上一次字变已经 2.5 秒（以前那道闸的数），人还在说，不许切")
+        XCTAssertEqual(t.recognizer(text("The login test is flaky. Find out why", 0, 4.4), now: 4.5, audioNow: 4.5),
+                       [.partial(id: "t-1", text: "The login test is flaky. Find out why")])
+        XCTAssertEqual(t.openID, "t-1")
     }
 
     func testNoisyRoomEndsWhenTextStopsChanging() {
@@ -219,10 +252,14 @@ final class ClientUtteranceTrackerTests: XCTestCase {
         _ = t.setListening(true, audioNow: 0, now: 0)
         _ = t.recognizer(text("跑一下测试", 0, 0.5), now: 0.5, audioNow: 0.5)
         var out: [ClientUtteranceTracker.Output] = []
-        var now = 0.5
-        while now < 3.2 {
-            now += 0.1
+        for step in 1...30 {
+            let now = 0.5 + Double(step) * 0.1
             out += t.voice(peak: 5000, audioEnd: now, now: now)  // 一直吵
+        }
+        XCTAssertEqual(out, [], "字停了才 3 秒（2026-12-22 前 2.5 秒就收了）")
+        for step in 31...35 {
+            let now = 0.5 + Double(step) * 0.1
+            out += t.voice(peak: 5000, audioEnd: now, now: now)
         }
         XCTAssertEqual(out.count, 1)
         guard case .endpoint = out.first else { return XCTFail("\(out)") }
@@ -235,8 +272,25 @@ final class ClientUtteranceTrackerTests: XCTestCase {
         _ = t.recognizer(.speech(detected: true, start: 0, end: 0.6), now: 0.6, audioNow: 0.6)
         _ = t.voice(peak: 5000, audioEnd: 1.0, now: 1.0)
         XCTAssertEqual(t.recognizer(.speech(detected: false, start: 0.6, end: 1.0), now: 1.0, audioNow: 1.0), [], "才 0.4 秒")
-        XCTAssertEqual(t.recognizer(.speech(detected: false, start: 1.0, end: 1.5), now: 1.5, audioNow: 1.5),
+        XCTAssertEqual(t.recognizer(.speech(detected: false, start: 1.0, end: 1.5), now: 1.5, audioNow: 1.5), [],
+                       "0.9 秒：2026-12-22 前这里就收了")
+        XCTAssertEqual(t.recognizer(.speech(detected: false, start: 1.5, end: 2.2), now: 2.2, audioNow: 2.2),
                        [.endpoint(id: "t-1", throughAudio: 0.8)])
+    }
+
+    /// 字比声音晚到：开句时这句的人声检测器早就报过了。开句后第一个「没人声」得从那段人声的
+    /// 末尾算停顿，不是从句子开头算——不然话音刚落就收尾。
+    func testDetectorSpeechHeardBeforeTheFirstWordCounts() {
+        var t = tracker()
+        _ = t.setListening(true, audioNow: 0, now: 0)
+        _ = t.recognizer(.speech(detected: true, start: 0, end: 1.5), now: 1.5, audioNow: 1.5)
+        _ = t.voice(peak: 5000, audioEnd: 1.55, now: 1.55)
+        _ = t.recognizer(text("The login test is flaky.", 0, 1.5), now: 1.55, audioNow: 1.55)
+        XCTAssertEqual(t.recognizer(.speech(detected: false, start: 1.5, end: 1.75), now: 1.75, audioNow: 1.75), [],
+                       "话音落下才 0.25 秒（从句子开头算是 1.75 秒）")
+        XCTAssertEqual(t.recognizer(.speech(detected: false, start: 1.75, end: 2.75), now: 2.75, audioNow: 2.75), [], "1.25 秒")
+        XCTAssertEqual(t.recognizer(.speech(detected: false, start: 2.75, end: 3.25), now: 3.25, audioNow: 3.25),
+                       [.endpoint(id: "t-1", throughAudio: 1.7)])
     }
 
     func testLeavingListeningEndsTheSentenceNormally() {

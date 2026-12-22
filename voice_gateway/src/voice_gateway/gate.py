@@ -90,7 +90,7 @@ class SpeechGate:
         self,
         *,
         preroll_ms: int = 1000,
-        hangover_ms: int = 800,
+        hangover_ms: int = 1500,
         frame_ms: int = FRAME_MS,
     ) -> None:
         self.preroll_frames = max(0, preroll_ms // frame_ms)

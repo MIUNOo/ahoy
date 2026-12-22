@@ -115,7 +115,7 @@ Mac app 自己也连着 127.0.0.1，不认平台就会把自己数成「1 个客
 **持续通话（2026-09-28）**：同一条连接用 ``call_start`` / ``call_end`` 在
 「按住说话」和「持续通话」之间切换。通话中 App 一直送麦克风音频，服务端用
 silero-vad 当门（:mod:`voice_gateway.gate`）：有人声才开一条 ASR 请求（带
-1 秒预录，2026-10-03 起；VAD 的输入先过自动增益），停顿 800ms 收尾；agent 说话时门关着（半双工）。**没人说话时
+1 秒预录，2026-10-03 起；VAD 的输入先过自动增益），停顿 1500ms 收尾（2026-12-22 前是 800ms）；agent 说话时门关着（半双工）。**没人说话时
 没有 ASR 请求存在**——这条性质和按住说话一样。``call_start.greet`` 缺省为
 真：主动拨过来的先应一声「在呢，你说。」；接听回拨后转过来的传 false。
 通话中的连接有播报时**不响铃、直接念**。``talk_start`` / ``talk_end`` 在通话
@@ -2637,7 +2637,7 @@ def _call_vad() -> VoiceActivityDetector:
     """持续通话用的 VAD。
 
     ``min_silence_ms`` 故意给得很短：「停顿多久算说完」由门自己数
-    （``CALL_HANGOVER_MS``，默认 800ms），VAD 只回答「这一帧像不像人声」。
+    （``CALL_HANGOVER_MS``，默认 1500ms），VAD 只回答「这一帧像不像人声」。
     两层都拖尾的话，实际收尾时间是两者相加，调参时会对不上。
     """
     return VoiceActivityDetector(

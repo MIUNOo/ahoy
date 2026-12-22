@@ -453,7 +453,7 @@ class CallSession:
         call_vad_factory: Callable[[], VoiceActivityDetector] | None = None,
         call_greeting: str = "",
         call_preroll_ms: int = 300,
-        call_hangover_ms: int = 800,
+        call_hangover_ms: int = 1500,
         call_unmute_guard_ms: int = 600,
         call_uplink_ready_frames: int = UPLINK_READY_FRAMES,
         on_call_state: CallStateHook | None = None,
@@ -665,6 +665,8 @@ class CallSession:
         # 电话路径（有 VAD）维持原逻辑：定稿即行动。
         self._ptt_mode = vad is None
         self._ptt_pending: list[str] = []
+        # 持续通话：最近一条定稿攒下之后，门里又过了人声没有（2026-12-22，见门关那一支）。
+        self._voiced_since_final = False
         # 每条攒着的定稿来自哪条 ASR 请求（和 _ptt_pending 一一对应）。
         self._ptt_pending_from: list[int | None] = []
         self._ptt_flush: asyncio.Task | None = None
@@ -2248,6 +2250,7 @@ class CallSession:
                 self._ptt_pending.append(transcript.text)
                 self._ptt_pending_from.append(request)
                 self._utt_partial = ""
+                self._voiced_since_final = False
                 self._log.info("按住中，定稿先攒着等松手", t=self._t)
                 return
             # 松手后的尾巴到了，不用再等超时。
@@ -2504,7 +2507,7 @@ class CallSession:
     async def _discard_utterance(self, when: str, how: str) -> None:
         """这一句没说完就作废（2026-10-01，用户否决第八轮「挂断时说到一半照常派活」）。
 
-        「没说完」= 门还开着（还没因 800ms 静音收尾）、按住说话 / 按住打断还按着、
+        「没说完」= 门还开着（还没因停顿够久收尾）、按住说话 / 按住打断还按着、
         或者是被 App 强制松开的（切后台）。用户原话：「半句直接丢掉」——挂断时被截断的
         「删掉这个……」派给 agent，它只能猜着执行。
 
@@ -3498,6 +3501,8 @@ class CallSession:
                 await self._begin_utterance()
                 await self._publish_call_state()
             elif step.action is GateAction.FEED:
+                if voiced:
+                    self._voiced_since_final = True
                 if self._utt is not None:
                     self._utt.note_in(step.pcm)
                 self._captured.extend(step.pcm)
@@ -3519,7 +3524,17 @@ class CallSession:
                         self._log.info(
                             "门被规则关上，收掉这条识别请求", 原因=step.reason, **fields
                         )
-                    self._end_ptt()
+                    # 定稿在门还开着时就到齐了（2026-12-22）：门的停顿（1500ms）比火山的
+                    # end_window（800ms）长，这是常态。那之后门里没再过人声、火山也没再
+                    # 出字，尾巴上不会再有定稿——别干等那道兜底（1.9 秒），这条请求一收完
+                    # 就行动。
+                    settled = (
+                        step.reason == CLOSE_HANGOVER
+                        and bool(self._ptt_pending)
+                        and not self._voiced_since_final
+                        and not self._utt_partial.strip()
+                    )
+                    self._end_ptt(delay=0.0 if settled else None)
                     await self._finish_utterance(
                         "持续通话",
                         hangover=self._call_hangover_ms / 1000

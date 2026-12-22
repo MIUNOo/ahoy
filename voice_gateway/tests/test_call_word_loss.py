@@ -61,7 +61,7 @@ class RequestAsr(ScriptedAsr):
 
 
 def _wordloss_session(conn, asr, *, tts=None, **kw):
-    kw.setdefault("call_hangover_ms", 800)  # 40 帧，和线上一样
+    kw.setdefault("call_hangover_ms", 800)  # 40 帧（这些用例按 40 帧数；线上 2026-12-22 起是 1500）
     kw.setdefault("call_preroll_ms", 1000)  # 50 帧，和线上一样
     return _call_session(conn, asr=asr, tts=tts, **kw)
 

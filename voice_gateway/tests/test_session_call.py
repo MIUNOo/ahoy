@@ -128,6 +128,102 @@ class TestGateDrivesAsr:
         await run
 
 
+class TestPauseBetweenSentences:
+    """2026-12-22：停顿从 800ms 加到 1500ms。说两三句的指令，句子之间喘口气不算说完。"""
+
+    async def test_a_breath_between_two_sentences_stays_one_utterance(self):
+        asr, conn, tts = ScriptedAsr(), ScriptedTransport(), FakeTts()
+        session = _call_session(conn, asr=asr, tts=tts, call_hangover_ms=1500)
+        run = asyncio.create_task(session.run())
+        conn.push(CallStart(greet=False))
+        for pcm in [VOICE] * 3 + [QUIET] * 60:  # 第一句，然后停 1.2 秒
+            conn.push(AudioIn(pcm))
+        await _settle(400)
+        # 火山自己的断句（end_window 800ms）这时已经把第一句定稿了：攒着，不派。
+        asr.push(Transcript(text="登录测试不稳定。", definite=True))
+        await _settle(100)
+        assert asr.utterance_open, "才停了 1.2 秒，这句还没说完"
+        assert tts.spoken == []
+        for pcm in [VOICE] * 3 + [QUIET] * 74:
+            conn.push(AudioIn(pcm))
+        await _settle(400)
+        assert asr.utterances == 1 and asr.utterance_open
+        conn.push(AudioIn(QUIET))  # 第 75 帧：连着 1500ms 没人声
+        await _settle(100)
+        assert not asr.utterance_open
+        asr.push(Transcript(text="查出原因修好。", definite=True))
+        await asyncio.sleep(0.05)
+        assert tts.spoken == ["我听到你说：登录测试不稳定。查出原因修好。"], "两句当一条指令派"
+        conn.close()
+        await run
+
+    async def test_finals_already_in_when_the_gate_closes_are_acted_on_without_the_fallback_wait(self):
+        """门的停顿比火山的 end_window 长：门关时定稿早到了、尾巴上不会再有。不许再干等
+        「松手后等尾巴」那道兜底（线上 1.1 + 0.8 秒），请求一收完就派。"""
+        asr, conn, tts = ScriptedAsr(), ScriptedTransport(), FakeTts()
+        session = _call_session(conn, asr=asr, tts=tts)
+        session._ptt_endpoint_seconds = 1.1  # 和线上一样：兜底要等 1.9 秒
+        run = asyncio.create_task(session.run())
+        conn.push(CallStart(greet=False))
+        for pcm in [VOICE] * 3 + [QUIET] * 3:
+            conn.push(AudioIn(pcm))
+        await _settle(100)
+        asr.push(Transcript(text="看下磁盘", definite=True))
+        await _settle(100)
+        assert tts.spoken == [], "门还开着：攒着"
+        for pcm in [QUIET] * 2:
+            conn.push(AudioIn(pcm))
+        await asyncio.sleep(0.2)
+        assert tts.spoken == ["我听到你说：看下磁盘"]
+        conn.close()
+        await run
+
+    async def test_voice_after_the_last_final_still_waits_for_its_own_final(self):
+        """定稿之后又说了一句、火山还一个字没回（链路慢）：尾巴上还有一句，照旧等它。"""
+        asr, conn, tts = ScriptedAsr(), ScriptedTransport(), FakeTts()
+        session = _call_session(conn, asr=asr, tts=tts)
+        session._ptt_endpoint_seconds = 1.1
+        run = asyncio.create_task(session.run())
+        conn.push(CallStart(greet=False))
+        for pcm in [VOICE] * 3 + [QUIET] * 3:
+            conn.push(AudioIn(pcm))
+        await _settle(100)
+        asr.push(Transcript(text="看下磁盘，", definite=True))
+        await _settle(100)
+        for pcm in [VOICE] * 3 + [QUIET] * 5:
+            conn.push(AudioIn(pcm))
+        await asyncio.sleep(0.2)
+        assert tts.spoken == [], "后半句的定稿还没到，不许把前半句先派了"
+        asr.push(Transcript(text="再看内存", definite=True))
+        await asyncio.sleep(0.05)
+        assert tts.spoken == ["我听到你说：看下磁盘，再看内存"]
+        conn.close()
+        await run
+
+    async def test_words_after_the_last_final_still_wait_for_their_own_final(self):
+        """定稿之后火山又出了字（VAD 没认出来的轻声）：尾巴上还有一句，照旧等它。"""
+        asr, conn, tts = ScriptedAsr(), ScriptedTransport(), FakeTts()
+        session = _call_session(conn, asr=asr, tts=tts)
+        session._ptt_endpoint_seconds = 1.1
+        run = asyncio.create_task(session.run())
+        conn.push(CallStart(greet=False))
+        for pcm in [VOICE] * 3 + [QUIET] * 3:
+            conn.push(AudioIn(pcm))
+        await _settle(100)
+        asr.push(Transcript(text="看下磁盘，", definite=True))
+        asr.push(Transcript(text="再看", definite=False))
+        await _settle(100)
+        for pcm in [QUIET] * 2:
+            conn.push(AudioIn(pcm))
+        await asyncio.sleep(0.2)
+        assert tts.spoken == [], "尾巴的定稿还没到，不许把半句先派了"
+        asr.push(Transcript(text="再看内存", definite=True))
+        await asyncio.sleep(0.05)
+        assert tts.spoken == ["我听到你说：看下磁盘，再看内存"]
+        conn.close()
+        await run
+
+
 class TestHalfDuplex:
     async def test_voice_while_agent_speaks_is_not_sent(self):
         """agent 在说话时录到的多半是它自己的回声：不当指令，也不花钱。"""

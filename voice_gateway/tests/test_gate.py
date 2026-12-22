@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""持续通话的门：预录缓冲、800ms 收尾、半双工关门。
+"""持续通话的门：预录缓冲、停顿收尾（默认 1500ms，2026-12-22 前 800ms）、半双工关门。
 
 这组测试守的也是钱：**没人说话时门必须关着**，关着就一个字节都不送。
 """
@@ -81,6 +81,19 @@ class TestHangover:
             steps = gate.feed(frame(0), voiced=False, muted=False)
         assert gate.is_open
         assert GateAction.CLOSE not in actions(steps)
+
+    def test_default_waits_1500ms_so_a_breath_between_sentences_does_not_close(self):
+        """2026-12-22：「…is flaky.（喘口气）Find out why…」中间停 1 秒多，不许当成说完。"""
+        gate = self._open()
+        for _ in range(60):  # 1.2 秒：以前的 800ms 早关了
+            gate.feed(frame(0), voiced=False, muted=False)
+        assert gate.is_open
+        gate.feed(frame(1), voiced=True, muted=False)
+        for _ in range(74):
+            steps = gate.feed(frame(0), voiced=False, muted=False)
+            assert actions(steps) == [GateAction.FEED]
+        steps = gate.feed(frame(0), voiced=False, muted=False)
+        assert actions(steps) == [GateAction.FEED, GateAction.CLOSE], "连着 1500ms 没人声才关"
 
     def test_reopens_for_the_next_sentence(self):
         gate = self._open(hangover_ms=100)
@@ -183,3 +196,21 @@ class TestVoiceGateRule:
 
         for state in ("idle", "running", "waiting", None):
             assert voice_gate_open(state, speaking=True) is False
+
+
+class TestConfiguredHangover:
+    def test_default_is_1500ms(self):
+        import inspect
+
+        from voice_gateway.config import Settings
+        from voice_gateway.session import CallSession
+
+        assert Settings(_env_file=None).call_hangover_ms == 1500
+        assert inspect.signature(CallSession.__init__).parameters["call_hangover_ms"].default == 1500
+        assert SpeechGate().hangover_frames == 75
+
+    def test_env_var_still_overrides(self, monkeypatch):
+        from voice_gateway.config import Settings
+
+        monkeypatch.setenv("CALL_HANGOVER_MS", "800")
+        assert Settings(_env_file=None).call_hangover_ms == 800

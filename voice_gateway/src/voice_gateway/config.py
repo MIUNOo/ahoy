@@ -164,8 +164,10 @@ class Settings(BaseSettings):
     # agent 念完之后再闭门多久（手机端播放有缓冲，回声会比服务端晚一点结束）。
     # 预录 300ms → 1000ms（2026-10-03）：VAD 晚认出人声时开头那几个字靠它补回来。
     # 门关着时它只在内存里滚动、不送 ASR；agent 说话 / 回声保护期的帧不进。
+    # 停顿 800ms → 1500ms（2026-12-22）：说两三句的指令，句子之间喘口气就被当成说完、
+    # 半句派出去。手机本机识别那头是同一个数（ClientUtteranceTracker.Config.hangover）。
     call_preroll_ms: int = 1000
-    call_hangover_ms: int = 800
+    call_hangover_ms: int = 1500
     call_unmute_guard_ms: int = 600
 
     @property

@@ -84,10 +84,13 @@ struct LatencyStats: Equatable, Sendable {
 /// **丢弃**：静音、挂断、网关说不认（`utterance_drop`）、强制松手：这一句的字一律不发。
 struct ClientUtteranceTracker {
     struct Config: Equatable {
-        /// 停顿多久算说完。和网关 `CALL_HANGOVER_MS`（800ms）同一个口径。
-        var hangover: Double = 0.8
+        /// 停顿多久算说完。和网关 `CALL_HANGOVER_MS`（1500ms）同一个口径。
+        /// 0.8 → 1.5（2026-12-22）：说两三句的指令，句子之间喘口气就被当成说完、半句派出去。
+        var hangover: Double = 1.5
         /// 一直有声音（环境吵、电平降不下来）、字却这么久没变：也当说完。
-        var noisyQuietCap: Double = 2.5
+        /// 必须比 `hangover` 长出一截（留 1.7 秒，和以前 2.5 对 0.8 一样）：停顿里字本来就不变，
+        /// 接着说之后识别器还要一秒上下才出新字——卡得太紧，刚接上的后半句就被它切了。
+        var noisyQuietCap: Double = 3.2
         /// 一句话最长这么久，到了强制收尾（网关那道 120 秒的闸之前先收）。
         var maxUtterance: Double = 60
         /// 叫识别器定稿之后最多等这么久，到了就用手上的字。
@@ -148,6 +151,10 @@ struct ClientUtteranceTracker {
     /// 还没开句时最近一次有人声（开句那一刻接上，别让第一段停顿算错）。
     private var idleVoicedAt: Double?
     private var idleVoicedAudio: Double?
+    /// 还没开句时检测器最近一次听到人声到哪（音频时刻）。字比声音晚到一秒上下，开句时
+    /// 这句开头的人声检测器早报过了——不接上的话，开句后第一个「没人声」会从句子开头
+    /// 算停顿，话音刚落就收尾（2026-12-22）。
+    private var idleDetectorSpeechEnd: Double?
     private var counter = 0
     private let prefix: String
 
@@ -196,6 +203,7 @@ struct ClientUtteranceTracker {
         listening = on
         idleVoicedAt = nil
         idleVoicedAudio = nil
+        idleDetectorSpeechEnd = nil
         guard !on, let utt = current, !utt.ptt else {
             if !on { consumedUntil = max(consumedUntil, audioNow) }
             return []
@@ -230,6 +238,10 @@ struct ClientUtteranceTracker {
     }
 
     private mutating func detector(detected: Bool, start: Double, end: Double, now: Double, audioNow: Double) -> [Output] {
+        if current == nil, detected, listening, end > consumedUntil {
+            idleDetectorSpeechEnd = max(idleDetectorSpeechEnd ?? end, end)
+            return []
+        }
         guard var utt = current, !utt.ptt else { return [] }
         if detected {
             utt.lastDetectorSpeechEnd = max(utt.lastDetectorSpeechEnd ?? end, end)
@@ -238,7 +250,7 @@ struct ClientUtteranceTracker {
         }
         // 检测器说这一段没有人声、而且离它最后一次听到人声已经够久：说完了（电平因为
         // 环境吵一直降不下来时，靠这一条收尾）。
-        let lastSpeech = utt.lastDetectorSpeechEnd ?? utt.audioStart
+        let lastSpeech = max(utt.lastDetectorSpeechEnd ?? utt.audioStart, utt.audioStart)
         guard end - lastSpeech >= config.hangover else { return [] }
         return endpoint(throughAudio: min(audioNow, lastSpeech + config.tail), now: now)
     }
@@ -268,6 +280,7 @@ struct ClientUtteranceTracker {
         let id = nextID()
         var utt = Utterance(id: id, ptt: false, audioStart: max(start, consumedUntil), beganAt: now,
                             lastVoicedAt: idleVoicedAt ?? now, lastVoicedAudio: idleVoicedAudio ?? end,
+                            lastDetectorSpeechEnd: idleDetectorSpeechEnd,
                             lastTextChangeAt: now)
         apply(text: text, isFinal: isFinal, to: &utt, now: now)
         utt.sentPartial = utt.text
@@ -275,6 +288,7 @@ struct ClientUtteranceTracker {
         current = utt
         idleVoicedAt = nil
         idleVoicedAudio = nil
+        idleDetectorSpeechEnd = nil
         out.append(.begin(id: id, ptt: false))
         out.append(.partial(id: id, text: utt.text))
         return out
@@ -338,6 +352,7 @@ struct ClientUtteranceTracker {
         consumedUntil = max(consumedUntil, audioNow)
         idleVoicedAt = nil
         idleVoicedAudio = nil
+        idleDetectorSpeechEnd = nil
         return out
     }
 

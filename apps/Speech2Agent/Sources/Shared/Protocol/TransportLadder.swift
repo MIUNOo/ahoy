@@ -52,6 +52,39 @@ enum TransportLadder {
     }
 }
 
+/// 经 iroh 的那条 WS 断了之后，手机里的隧道要不要修、修多少（2026-12-22）。
+///
+/// **为什么要它**：经 iroh 时 WS 连的是手机自己的 `127.0.0.1:<端口>`。App 被系统挂起过之后，
+/// 那个监听口可能已经被收走而 `NWListener` 没报 failed——回前台重连拿到的还是那个旧端口，
+/// 每一次都是「连接被拒」，以前被说成「Mac 端没开」而且永远好不了（真机：切到别的 App 再
+/// 回来，网关明明开着）。本地口被拒说的是**手机自己的隧道**坏了，和 Mac 的网关开没开无关。
+enum TunnelRepair: Int, Equatable, Sendable, Comparable {
+    case none
+    /// 换一个本地监听口（毫秒级，iroh 连接留着）。
+    case listener
+    /// 连 iroh 连接和 endpoint 一起重来（要重拨，1.4–4 秒）。
+    case everything
+
+    static func < (a: TunnelRepair, b: TunnelRepair) -> Bool { a.rawValue < b.rawValue }
+
+    /// - `refused`：这次 WS 是不是「连接被拒」（-1004）。
+    /// - `strikes`：经 iroh 连续第几次没连上（连上一次就清零；含这一次）。
+    ///
+    /// 被拒：头一次换监听口，再被拒就整条重来。不是被拒（流开了又被关——Mac 的网关真关着时
+    /// 就是这样）：只在连续第 2 次时整条重来**一次**，之后不再折腾，免得网关真关着时每 5 秒重拨。
+    static func afterFailure(route: TransportRoute, refused: Bool, strikes: Int) -> TunnelRepair {
+        guard route == .iroh else { return .none }
+        if refused { return strikes >= 2 ? .everything : .listener }
+        return strikes == 2 ? .everything : .none
+    }
+
+    /// 这次失败要不要换掉界面上那句原因。本地口头一次被拒先不说话——换个口重连多半就好了，
+    /// 界面留在「正在连接」；再不行才照实说连不上。
+    static func showsFailure(route: TransportRoute, refused: Bool, strikes: Int) -> Bool {
+        !(route == .iroh && refused && strikes < 2)
+    }
+}
+
 /// 设置页 ▸ 连接里「当前路径」那一行（用户定的：只在这里显示，别处不加东西）。
 enum TransportPath: Equatable, Sendable {
     /// 直连局域网地址（`.local` / 192.168.x.x）。

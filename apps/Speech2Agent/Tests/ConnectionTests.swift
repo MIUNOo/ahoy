@@ -21,6 +21,25 @@ final class ConnectionFailureTests: XCTestCase {
         XCTAssertEqual(classify(url: NSURLErrorCannotConnectToHost), .macGatewayOff)
     }
 
+    /// 经 iroh 时连的是手机本地的隧道口：被拒是手机自己的隧道口没了（切到别的 App 再回来），
+    /// 不能说成「Mac 端没开」（2026-12-22）。token 不对照旧认得、照旧停手。
+    func testRefusedOnTheLocalTunnelPortIsNotTheMacGatewayBeingOff() {
+        let refused = ConnectionFailure.classify(
+            urlErrorCode: NSURLErrorCannotConnectToHost, closeCode: nil, sawUnauthorizedFrame: false,
+            host: tailnetHost, fallback: "系统给的原因", viaTunnel: true)
+        XCTAssertEqual(refused, .other("系统给的原因"))
+        XCTAssertTrue(refused.retriesAutomatically)
+        let badToken = ConnectionFailure.classify(
+            urlErrorCode: NSURLErrorCannotConnectToHost, closeCode: ServerFrame.unauthorizedCloseCode,
+            sawUnauthorizedFrame: false, host: tailnetHost, fallback: "", viaTunnel: true)
+        XCTAssertEqual(badToken, .unauthorized)
+        XCTAssertFalse(badToken.retriesAutomatically)
+        // 别的错误码不受影响。
+        XCTAssertEqual(ConnectionFailure.classify(
+            urlErrorCode: NSURLErrorTimedOut, closeCode: nil, sawUnauthorizedFrame: false,
+            host: tailnetHost, fallback: "", viaTunnel: true), .macUnreachable)
+    }
+
     /// MagicDNS 名字只有 Tailscale 的 DNS 答得上来：查不到 = 手机上 Tailscale 没开。
     func testCannotFindATailnetHostMeansTailscaleIsOff() {
         XCTAssertEqual(classify(url: NSURLErrorCannotFindHost), .tailscaleOff)

@@ -35,19 +35,23 @@ enum ConnectionFailure: Equatable, Sendable {
     ///   close code 在 URLSession 那边偶尔拿不到（连接被系统先一步收掉），所以
     ///   两样任一个看到都算数。
     /// - `host`：连的是哪个主机，区分「Tailscale 没开」和「找不到 Mac」。
+    /// - `viaTunnel`：这条 WS 连的是手机本地的 iroh 隧道口（127.0.0.1），不是 Mac。那时
+    ///   「连接被拒」说的是手机自己的隧道口没了，**不是** Mac 的网关关着（2026-12-22，
+    ///   见 `TunnelRepair`）。
     static func classify(
         urlErrorCode: Int?,
         closeCode: Int?,
         sawUnauthorizedFrame: Bool,
         host: String,
-        fallback: String
+        fallback: String,
+        viaTunnel: Bool = false
     ) -> ConnectionFailure {
         if sawUnauthorizedFrame || closeCode == ServerFrame.unauthorizedCloseCode {
             return .unauthorized
         }
         switch urlErrorCode {
         case NSURLErrorCannotConnectToHost:
-            return .macGatewayOff
+            return viaTunnel ? .other(fallback) : .macGatewayOff
         case NSURLErrorCannotFindHost, NSURLErrorDNSLookupFailed:
             return PairingLink.hostKind(host) == .tailnet ? .tailscaleOff : .macNotFound
         case NSURLErrorTimedOut:

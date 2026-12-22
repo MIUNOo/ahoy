@@ -74,7 +74,13 @@ final class GatewayClient: ObservableObject {
     /// 而打开开关时 `AppModel.controlGateway` 会每 0.5 秒催一次 `reconnectNow`
     /// 直到连上（`reconnectUntilGatewayListens`）。
     #if os(iOS)
-    var isForeground = true
+    var isForeground = true {
+        didSet {
+            // 从后台回来：App 可能被挂起过，隧道的本地监听口信不过了，下次经 iroh 连之前换一个
+            // （`TunnelRepair`，2026-12-22）。还连着的那条不受影响——只在下次开连接时才换。
+            if isForeground, !oldValue { tunnelRepair = max(tunnelRepair, .listener) }
+        }
+    }
     #else
     var isForeground = false
     #endif
@@ -118,6 +124,10 @@ final class GatewayClient: ObservableObject {
     /// 跟着 client 活（= 跟着 App 活），理由见 `IrohTunnel` 的注释。
     private let tunnel = IrohTunnel()
     #endif
+    /// 下次经 iroh 开连接之前，隧道要先修多少（`TunnelRepair`）。
+    private var tunnelRepair: TunnelRepair = .none
+    /// 经 iroh 连续几次没连上（连上一次清零）。
+    private var tunnelStrikes = 0
     /// 冷启动直达 / 接听时连接是断的：下一发 `hello` 要带上「我是来听这条
     /// 播报的」。
     ///
@@ -312,6 +322,9 @@ final class GatewayClient: ObservableObject {
                 AppLog.info("直连 \(LogPrivacy.address(host)) 此刻不通，试下一条")
             case .iroh:
                 do {
+                    let repair = tunnelRepair
+                    tunnelRepair = .none
+                    await tunnel.repair(repair)
                     let port = try await tunnel.open(peer: peer, timeout: timeout)
                     var local = URLComponents(url: url, resolvingAgainstBaseURL: false)
                     local?.host = "127.0.0.1"
@@ -475,6 +488,7 @@ final class GatewayClient: ObservableObject {
                     // 收到第一帧才算真连上：服务端答话了，握手也就过了。
                     status = .connected
                     attempt = 0
+                    tunnelStrikes = 0
                     lastFailure = nil
                     if route != pendingRoute { heartbeatRTTms = nil }
                     route = pendingRoute
@@ -499,13 +513,27 @@ final class GatewayClient: ObservableObject {
                 }
             } catch {
                 guard !Task.isCancelled, socket === task else { return }
-                let failure = Self.classify(error, task: task, sawUnauthorized: sawUnauthorized, host: url?.host ?? "")
-                lastFailure = failure
-                AppLog.warn("WS 断开：\(error.localizedDescription)（归类：\(failure.title)）")
+                let route = pendingRoute
+                let failure = Self.classify(
+                    error, task: task, sawUnauthorized: sawUnauthorized, host: url?.host ?? "", viaTunnel: route == .iroh)
                 guard failure.retriesAutomatically else {
+                    lastFailure = failure
+                    AppLog.warn("WS 断开：\(error.localizedDescription)（归类：\(failure.title)）")
                     stopRetryingOnUnauthorized()
                     return
                 }
+                // 经 iroh 时连的是手机本地的隧道口：被拒 = 隧道口没了（App 被挂起过），不是 Mac 的
+                // 网关关着。修隧道、照常退避重连；头一次先不换界面上那句原因（`TunnelRepair`）。
+                let ns = error as NSError
+                let refused = ns.domain == NSURLErrorDomain && ns.code == NSURLErrorCannotConnectToHost
+                if route == .iroh { tunnelStrikes += 1 }
+                let repair = TunnelRepair.afterFailure(route: route, refused: refused, strikes: tunnelStrikes)
+                tunnelRepair = max(tunnelRepair, repair)
+                if TunnelRepair.showsFailure(route: route, refused: refused, strikes: tunnelStrikes) {
+                    lastFailure = failure
+                }
+                AppLog.warn("WS 断开：\(error.localizedDescription)（归类：\(failure.title)）"
+                    + (route == .iroh ? "，经 iroh 第 \(tunnelStrikes) 次没连上\(refused ? "，本地口被拒" : "")\(repair == .none ? "" : "，重连前先修隧道")" : ""))
                 scheduleReconnect()
                 return
             }
@@ -516,7 +544,8 @@ final class GatewayClient: ObservableObject {
         _ error: Error,
         task: URLSessionWebSocketTask,
         sawUnauthorized: Bool,
-        host: String
+        host: String,
+        viaTunnel: Bool
     ) -> ConnectionFailure {
         let ns = error as NSError
         let close = task.closeCode.rawValue
@@ -525,7 +554,8 @@ final class GatewayClient: ObservableObject {
             closeCode: close == 0 ? nil : close,
             sawUnauthorizedFrame: sawUnauthorized,
             host: host,
-            fallback: error.localizedDescription
+            fallback: error.localizedDescription,
+            viaTunnel: viaTunnel
         )
     }
 

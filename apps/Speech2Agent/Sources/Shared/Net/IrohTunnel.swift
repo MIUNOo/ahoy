@@ -114,6 +114,29 @@ actor IrohTunnel {
         AppLog.info("iroh：这条连接卡住了，丢掉，下次重拨")
     }
 
+    /// 下次 `open` 之前先修（`TunnelRepair`，2026-12-22）。`.listener`：换一个本地监听口——
+    /// App 被挂起过之后旧口可能已经被系统收走，而 `isDead` 不一定知道。`.everything`：iroh 连接
+    /// 和 endpoint 也丢掉，下次 `open` 重绑重拨。
+    func repair(_ repair: TunnelRepair) async {
+        guard repair != .none else { return }
+        if let listener {
+            listener.cancel()
+            self.listener = nil
+            AppLog.info("iroh：本地口不要了，下次换一个新的")
+        }
+        guard repair == .everything else { return }
+        if let connection {
+            try? connection.close(errorCode: 0, reason: Data("reset".utf8))
+            self.connection = nil
+        }
+        if let old = endpoint {
+            endpoint = nil
+            endpointRelay = nil
+            try? await old.close()
+            AppLog.info("iroh：隧道整条重来，下次重绑重拨")
+        }
+    }
+
     func snapshot() -> Snapshot? {
         guard let connection, connection.closeReason() == nil else { return nil }
         let paths = connection.paths()

@@ -280,3 +280,39 @@ final class TransportLadderTests: XCTestCase {
         XCTAssertEqual(TransportPath.iroh(selectedIsRelay: nil, relayAddr: nil).label, "中转")
     }
 }
+
+/// 经 iroh 的 WS 断了之后隧道修多少（2026-12-22，切到别的 App 再回来一直说「Mac 端没开」）。
+final class TunnelRepairTests: XCTestCase {
+    func testDirectRouteNeverTouchesTheTunnel() {
+        for strikes in 0...5 {
+            XCTAssertEqual(TunnelRepair.afterFailure(route: .direct, refused: true, strikes: strikes), .none)
+            XCTAssertEqual(TunnelRepair.afterFailure(route: .direct, refused: false, strikes: strikes), .none)
+            // 直连被拒照旧马上说（那才是真的「Mac 端没开」）。
+            XCTAssertTrue(TunnelRepair.showsFailure(route: .direct, refused: true, strikes: strikes))
+        }
+    }
+
+    func testRefusedLocalPortGetsANewListenerThenAFullReset() {
+        XCTAssertEqual(TunnelRepair.afterFailure(route: .iroh, refused: true, strikes: 1), .listener)
+        XCTAssertEqual(TunnelRepair.afterFailure(route: .iroh, refused: true, strikes: 2), .everything)
+        XCTAssertEqual(TunnelRepair.afterFailure(route: .iroh, refused: true, strikes: 7), .everything)
+    }
+
+    /// 流开了又被关（Mac 的网关真关着时就是这样）：只整条重来一次，不是每次重连都重拨。
+    func testOtherFailuresResetTheTunnelOnlyOnce() {
+        let repairs = (1...8).map { TunnelRepair.afterFailure(route: .iroh, refused: false, strikes: $0) }
+        XCTAssertEqual(repairs.filter { $0 != .none }, [.everything])
+        XCTAssertEqual(repairs[1], .everything)
+    }
+
+    func testFirstRefusalOnTheLocalPortStaysQuiet() {
+        XCTAssertFalse(TunnelRepair.showsFailure(route: .iroh, refused: true, strikes: 1))
+        XCTAssertTrue(TunnelRepair.showsFailure(route: .iroh, refused: true, strikes: 2))
+        XCTAssertTrue(TunnelRepair.showsFailure(route: .iroh, refused: false, strikes: 1))
+    }
+
+    func testRepairsAreOrderedSoTheBiggerOneWins() {
+        XCTAssertEqual(max(TunnelRepair.listener, .everything), .everything)
+        XCTAssertEqual(max(TunnelRepair.none, .listener), .listener)
+    }
+}

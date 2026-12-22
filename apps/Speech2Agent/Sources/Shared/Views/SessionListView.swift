@@ -18,6 +18,10 @@ struct SessionListView: View {
     @State private var newCustomModel = ""
     @State private var newEffort: String?
     @State private var openedSessionID: String?
+    #if os(iOS)
+    /// 列表头一回出现时的「绑了就打开」补跑做过没有，见下面 `onAppear`。
+    @State private var didColdAutoOpen = false
+    #endif
     @State private var showPairingGuide = false
     /// 忙着 / 正在通话的会话归档前那个确认框（`ArchiveGuard`）。
     @State private var archiveAsk: ArchiveAsk?
@@ -59,18 +63,22 @@ struct SessionListView: View {
         // 服务端也会主动把我们绑到某个会话上（没发 session_open 就派活时的
         // `on_agent_session`，以及启动参数指定的那条路）。绑上了就把会话页
         // 推出去 —— 不然 transcript 在后台哗哗地滚，屏幕还停在列表上。
-        #if os(iOS)
-        // iPhone 上 VoIP 推送冷启动：网关可能在这个列表建好之前就绑上了会话，`onChange` 不会为
-        // 建好那一刻已有的值触发，用户就停在列表上。`initial: true` 在视图创建时补跑一次；
-        // 不能用 `.onAppear`——从会话页返回列表时它会再触发，把人又推回去。
-        .onChange(of: model.boundSession?.id, initial: true) { _, id in
+        .onChange(of: model.boundSession?.id) { _, id in
             if let target = SessionAutoOpen.target(boundID: id, openedID: openedSessionID) {
                 openedSessionID = target
             }
         }
-        #else
-        .onChange(of: model.boundSession?.id) { _, id in
-            if let target = SessionAutoOpen.target(boundID: id, openedID: openedSessionID) {
+        #if os(iOS)
+        // iPhone 上 VoIP 推送冷启动：网关可能在这个列表建好之前就绑上了会话，上面的 `onChange`
+        // 不会为建好那一刻已有的值触发，用户就停在列表上——所以列表**头一回**出现时补跑一次。
+        // 只补这一回（`didColdAutoOpen`）：`onAppear` 和 `onChange(initial: true)` 在从会话页返回
+        // 列表时都会再触发，那时会话页的 `onDisappear` 还没来得及解绑，会把 `openedSessionID`
+        // 又写回刚离开的会话；页面没推出来、值却占着，之后再点这个会话就进不去了（2026-12-22）。
+        .onAppear {
+            guard !didColdAutoOpen else { return }
+            didColdAutoOpen = true
+            if let target = SessionAutoOpen.target(boundID: model.boundSession?.id,
+                                                   openedID: openedSessionID) {
                 openedSessionID = target
             }
         }

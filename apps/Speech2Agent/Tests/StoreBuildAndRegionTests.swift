@@ -4,7 +4,7 @@ import XCTest
 
 /// 2026-12-03（TestFlight / 审核）两件事的纯判断：
 /// 1. 上架包里没有「值班」（`BuildFlavor` / `DutyAvailability`）。
-/// 2. 中国大陆店面不用 CallKit（`CallKitRegion`）。
+/// 2. 中国大陆店面不用 CallKit（`CallKitRegion`），改用 LiveCommunicationKit（`SystemCallBackend`）。
 final class DutyAvailabilityTests: XCTestCase {
     func testSelfBuildOffersDutyAndKeepsTheStoredValue() {
         XCTAssertTrue(DutyAvailability.isOffered(isStore: false))
@@ -103,5 +103,48 @@ final class CallKitRegionTests: XCTestCase {
         let d = CallKitRegion.decide(storefront: nil, cachedStorefront: nil, deviceRegion: "CN")
         XCTAssertTrue(d.logText.contains("CN"))
         XCTAssertTrue(d.logText.contains("不用 CallKit"))
+    }
+}
+
+final class SystemCallBackendTests: XCTestCase {
+    private func os(_ major: Int, _ minor: Int) -> OperatingSystemVersion {
+        OperatingSystemVersion(majorVersion: major, minorVersion: minor, patchVersion: 0)
+    }
+
+    /// 中国大陆以外永远是 CallKit，不看系统版本。
+    func testCallKitWhereverItIsAllowed() {
+        for version in [os(17, 0), os(17, 5), os(26, 0)] {
+            for code in ["USA", "HKG", "TWN", "MAC", "JPN"] {
+                let d = CallKitRegion.decide(storefront: code, cachedStorefront: "CHN", deviceRegion: "CN")
+                XCTAssertEqual(SystemCallBackend.choose(callKitAllowed: d.enabled, os: version), .callKit, code)
+            }
+        }
+    }
+
+    func testMainlandChinaUsesLiveCommunicationFrom17_4() {
+        let allowed = CallKitRegion.decide(storefront: "CHN", cachedStorefront: nil, deviceRegion: "US").enabled
+        let table: [(OperatingSystemVersion, SystemCallBackend)] = [
+            (os(16, 9), .none), (os(17, 3), .none), (os(17, 4), .liveCommunication),
+            (os(17, 5), .liveCommunication), (os(18, 0), .liveCommunication), (os(26, 0), .liveCommunication),
+        ]
+        for (version, expected) in table {
+            XCTAssertEqual(SystemCallBackend.choose(callKitAllowed: allowed, os: version), expected, "\(version)")
+        }
+    }
+
+    func testWhatEachBackendDoes() {
+        typealias B = SystemCallBackend
+        XCTAssertEqual(B.allCases.filter(\.ringsAsCall), [.callKit, .liveCommunication])
+        XCTAssertEqual(B.allCases.filter(\.placesOutgoingCalls), [.callKit])
+        XCTAssertEqual(B.allCases.filter(\.needsBlockingPushDelivery), [.liveCommunication], "CallKit 照旧在主队列上收推送")
+    }
+
+    /// CallKit 不看手上有没有通话（和以前一样）；LiveCommunicationKit 不打断 App 内通话。
+    func testReportsRing() {
+        for inAppCall in [true, false] {
+            XCTAssertTrue(SystemCallBackend.callKit.reportsRing(inAppCall: inAppCall))
+            XCTAssertFalse(SystemCallBackend.none.reportsRing(inAppCall: inAppCall))
+            XCTAssertEqual(SystemCallBackend.liveCommunication.reportsRing(inAppCall: inAppCall), !inAppCall)
+        }
     }
 }

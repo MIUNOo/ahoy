@@ -28,8 +28,8 @@ enum PushSettingsText {
 
     struct Inputs: Equatable, Sendable {
         var availability: PushRegistrationPolicy.Availability
-        /// CallKit 地区闸此刻开着。
-        var callKitEnabled: Bool
+        /// 回拨来电此刻用哪个后端报。
+        var backend: SystemCallBackend
         /// 用户存的回拨方式（`AppSettings.pushCallbackMode`）。
         var mode: PushCallbackMode
         /// 配过 Mac（网关地址不是空的）。
@@ -106,6 +106,8 @@ enum PushSettingsText {
                 return Status(text: String(localized: "连上 Mac 后就能用。"), tone: .pending)
             }
             switch inputs.availability {
+            case .ringsAsCall where inputs.backend == .liveCommunication:
+                return Status(text: String(localized: "会像来电一样响铃，显示为横幅或灵动岛。"), tone: .ok)
             case .ringsAsCall:
                 return Status(text: String(localized: "来电会在系统通话界面响铃。"), tone: .ok)
             case .ringsAsNotification:
@@ -129,27 +131,27 @@ enum PushSettingsText {
         }
     }
 
-    /// 分段选择里给哪几个。CallKit 不能用的地区不给「响铃」——那里响不了系统来电。
-    static func choices(callKitEnabled: Bool) -> [PushCallbackMode] {
-        callKitEnabled ? [.ring, .notify, .off] : [.notify, .off]
+    /// 分段选择里给哪几个。报不了系统来电时不给「响铃」。
+    static func choices(systemCallEnabled: Bool) -> [PushCallbackMode] {
+        systemCallEnabled ? [.ring, .notify, .off] : [.notify, .off]
     }
 
-    /// 分段选择上显示哪一格。CallKit 不能用时存着的「响铃」显示成「通知」（网关那时就是用通知叫你）。
-    static func displayed(_ stored: PushCallbackMode, callKitEnabled: Bool) -> PushCallbackMode {
-        (!callKitEnabled && stored == .ring) ? .notify : stored
+    /// 分段选择上显示哪一格。报不了系统来电时存着的「响铃」显示成「通知」（网关那时就是用通知叫你）。
+    static func displayed(_ stored: PushCallbackMode, systemCallEnabled: Bool) -> PushCallbackMode {
+        (!systemCallEnabled && stored == .ring) ? .notify : stored
     }
 
-    /// 用户点了哪一格 → 存什么。CallKit 不能用时点「通知」存成「响铃」：在这个地区两者都是通知，
+    /// 用户点了哪一格 → 存什么。报不了系统来电时点「通知」存成「响铃」：那时两者都是通知，
     /// 但「响铃」让网关按一通来电去叫（时效性通知、等你接），回到能用系统来电的地方也就自动恢复响铃。
     /// 已经存着「通知」的不动。
-    static func stored(picked: PushCallbackMode, current: PushCallbackMode, callKitEnabled: Bool) -> PushCallbackMode {
-        guard !callKitEnabled, picked == .notify else { return picked }
+    static func stored(picked: PushCallbackMode, current: PushCallbackMode, systemCallEnabled: Bool) -> PushCallbackMode {
+        guard !systemCallEnabled, picked == .notify else { return picked }
         return current == .notify ? .notify : .ring
     }
 
-    /// 分段选择下面那一行说明：只在 CallKit 不能用、又没关的时候有。
-    static func modeNote(callKitEnabled: Bool, mode: PushCallbackMode) -> String? {
-        guard !callKitEnabled, mode != .off else { return nil }
+    /// 分段选择下面那一行说明：只在报不了系统来电、又没关的时候有。
+    static func modeNote(systemCallEnabled: Bool, mode: PushCallbackMode) -> String? {
+        guard !systemCallEnabled, mode != .off else { return nil }
         return String(localized: "你所在的地区不使用系统通话界面，所以用通知叫你。")
     }
 

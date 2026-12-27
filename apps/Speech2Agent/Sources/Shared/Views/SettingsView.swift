@@ -115,7 +115,12 @@ struct SettingsView: View {
                 VStack(alignment: .leading, spacing: Theme.Space.xs) {
                     Text("念完不挂断：接了回拨、汇报念完之后电话不挂，可以直接说话回应或派新活，想结束自己挂；关掉则念完 2 秒自动挂断。没人说话、agent 也没在干活才算没动静——静音不花钱，自动挂断是防忘挂、省电。")
                     // 中国大陆店面不用 CallKit（2026-12-03，`CallKitRegion`）。
-                    if !model.callKitEnabled {
+                    switch model.systemCallBackend {
+                    case .callKit:
+                        EmptyView()
+                    case .liveCommunication:
+                        Text("在你所在的地区，回拨会像来电一样响铃，显示为横幅或灵动岛；你打给 Mac 的通话在 App 里进行。")
+                    case .none:
                         Text("在你所在的地区，Ahoy 不使用 iPhone 的系统通话界面：回拨在 App 里响铃并发通知，接听后直接播报；通话在 App 里进行。")
                     }
                 }
@@ -134,7 +139,7 @@ struct SettingsView: View {
                 CallbackSection(
                     snapshot: CallbackSnapshot(
                         availability: model.pushAvailability,
-                        callKitEnabled: model.callKitEnabled,
+                        backend: model.systemCallBackend,
                         connected: model.connection == .connected,
                         macRegistered: model.pushRegisteredWithGateway,
                         gatewayAdvertised: model.pushGatewayAdvertised,
@@ -572,7 +577,7 @@ struct SettingsView: View {
 /// 值没变 SwiftUI 就不重算它。
 struct CallbackSnapshot: Equatable {
     var availability: PushRegistrationPolicy.Availability
-    var callKitEnabled: Bool
+    var backend: SystemCallBackend
     var connected: Bool
     var macRegistered: Bool
     var gatewayAdvertised: Bool?
@@ -611,7 +616,7 @@ struct CallbackSection: View {
         let mode = settings.pushCallbackMode
         let status = PushSettingsText.status(PushSettingsText.Inputs(
             availability: snapshot.availability,
-            callKitEnabled: snapshot.callKitEnabled,
+            backend: snapshot.backend,
             mode: mode,
             paired: PairingLink.shortName(ofGatewayURL: settings.gatewayURL) != nil,
             macRegistered: snapshot.macRegistered,
@@ -642,7 +647,7 @@ struct CallbackSection: View {
             VStack(alignment: .leading, spacing: Theme.Space.xs) {
                 LabeledContent("方式") {
                     Picker("方式", selection: modeBinding) {
-                        ForEach(PushSettingsText.choices(callKitEnabled: snapshot.callKitEnabled), id: \.self) { choice in
+                        ForEach(PushSettingsText.choices(systemCallEnabled: snapshot.backend.ringsAsCall), id: \.self) { choice in
                             Text(PushSettingsText.label(choice)).tag(choice)
                         }
                     }
@@ -650,7 +655,7 @@ struct CallbackSection: View {
                     .labelsHidden()
                     .fixedSize()
                 }
-                if let note = PushSettingsText.modeNote(callKitEnabled: snapshot.callKitEnabled, mode: mode) {
+                if let note = PushSettingsText.modeNote(systemCallEnabled: snapshot.backend.ringsAsCall, mode: mode) {
                     Text(note).footnoteStyle()
                 }
             }
@@ -691,13 +696,13 @@ struct CallbackSection: View {
         }
     }
 
-    /// 分段选择：CallKit 不能用的地区「响铃」显示成「通知」（`PushSettingsText.displayed` / `stored`）。
+    /// 分段选择：报不了系统来电时「响铃」显示成「通知」（`PushSettingsText.displayed` / `stored`）。
     private var modeBinding: Binding<PushCallbackMode> {
         Binding(
-            get: { PushSettingsText.displayed(settings.pushCallbackMode, callKitEnabled: snapshot.callKitEnabled) },
+            get: { PushSettingsText.displayed(settings.pushCallbackMode, systemCallEnabled: snapshot.backend.ringsAsCall) },
             set: { picked in
                 let next = PushSettingsText.stored(
-                    picked: picked, current: settings.pushCallbackMode, callKitEnabled: snapshot.callKitEnabled)
+                    picked: picked, current: settings.pushCallbackMode, systemCallEnabled: snapshot.backend.ringsAsCall)
                 // 要通知的方式：走启动时那条问权限的路（没问过才弹框，问过的只回答当前状态）。
                 if PushSettingsText.needsNotificationPermission(next) {
                     model.alerts.requestAuthorization()

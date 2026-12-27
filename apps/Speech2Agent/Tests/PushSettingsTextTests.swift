@@ -14,10 +14,10 @@ final class PushSettingsTextTests: XCTestCase {
     ]
 
     private func inputs(
-        _ availability: A, callKit: Bool = true, mode: PushCallbackMode = .ring, paired: Bool = true,
+        _ availability: A, backend: SystemCallBackend = .callKit, mode: PushCallbackMode = .ring, paired: Bool = true,
         macRegistered: Bool = true, relay: T.RelayProblem = .none
     ) -> T.Inputs {
-        T.Inputs(availability: availability, callKitEnabled: callKit, mode: mode, paired: paired,
+        T.Inputs(availability: availability, backend: backend, mode: mode, paired: paired,
                  macRegistered: macRegistered, relayProblem: relay)
     }
 
@@ -39,10 +39,10 @@ final class PushSettingsTextTests: XCTestCase {
         ]
         XCTAssertEqual(expected.count, Self.allAvailabilities.count, "表里要有每一种 availability")
         for (availability, text, tone, action) in expected {
-            for callKit in [true, false] {
+            for backend in [SystemCallBackend.callKit, .none] {
                 for mode in PushCallbackMode.allCases {
-                    let status = T.status(inputs(availability, callKit: callKit, mode: mode))
-                    let name = "\(availability) callKit=\(callKit) mode=\(mode)"
+                    let status = T.status(inputs(availability, backend: backend, mode: mode))
+                    let name = "\(availability) backend=\(backend) mode=\(mode)"
                     XCTAssertEqual(status.text, text, name)
                     XCTAssertEqual(status.tone, tone, name)
                     XCTAssertEqual(status.action, action, name)
@@ -93,59 +93,77 @@ final class PushSettingsTextTests: XCTestCase {
         XCTAssertEqual(T.RelayProblem(RelayError(status: 410, code: "bad_token")), .rejected)
     }
 
-    /// 和真的策略表连起来：CallKit 关着的地区永远不会说「系统通话界面响铃」。
-    func testRealPolicyNeverPromisesSystemCallsWhereCallKitIsOff() {
+    /// 和真的策略表连起来：报不了系统来电时永远不会说「系统通话界面响铃」。
+    func testRealPolicyNeverPromisesSystemCallsWhereTheyAreOff() {
         for mode in PushCallbackMode.allCases {
             for authorized in [true, false] {
                 for held in [Set<PushHandleKind>(), [.alert], [.voip], [.voip, .alert]] {
                     let policy = PushRegistrationPolicy.Inputs(
-                        buildHasPush: true, relayConfigured: true, callKitEnabled: false, mode: mode,
+                        buildHasPush: true, relayConfigured: true, systemCallEnabled: false, mode: mode,
                         notificationsAuthorized: authorized)
                     let availability = PushRegistrationPolicy.availability(
                         policy, gatewaySupportsPush: true, gatewayState: .active, heldKinds: held)
-                    let status = T.status(inputs(availability, callKit: false, mode: mode))
+                    let status = T.status(inputs(availability, backend: .none, mode: mode))
                     XCTAssertNotEqual(status.text, "来电会在系统通话界面响铃。", "mode=\(mode) held=\(held)")
                 }
             }
         }
     }
 
+    /// 中国大陆店面（LiveCommunicationKit）：给「响铃」，字里不说系统通话界面 / 全屏；别的状态字不变。
+    func testLiveCommunicationRingsWithoutPromisingACallScreen() {
+        let backend = SystemCallBackend.choose(
+            callKitAllowed: false, os: OperatingSystemVersion(majorVersion: 17, minorVersion: 5, patchVersion: 0))
+        let policy = PushRegistrationPolicy.Inputs(
+            buildHasPush: true, relayConfigured: true, systemCallEnabled: backend.ringsAsCall, mode: .ring,
+            notificationsAuthorized: true)
+        XCTAssertTrue(PushRegistrationPolicy.system(policy).voip)
+        let availability = PushRegistrationPolicy.availability(
+            policy, gatewaySupportsPush: true, gatewayState: .active, heldKinds: [.voip, .alert])
+        XCTAssertEqual(T.status(inputs(availability, backend: backend)).text, "会像来电一样响铃，显示为横幅或灵动岛。")
+        XCTAssertEqual(T.choices(systemCallEnabled: backend.ringsAsCall), [.ring, .notify, .off])
+        XCTAssertNil(T.modeNote(systemCallEnabled: backend.ringsAsCall, mode: .ring))
+        for other in Self.allAvailabilities where other != .ringsAsCall {
+            XCTAssertEqual(T.status(inputs(other, backend: backend)), T.status(inputs(other)), "\(other)")
+        }
+    }
+
     // ── 方式 ─────────────────────────────────────────
 
     func testModeChoicesAndDisplay() {
-        XCTAssertEqual(T.choices(callKitEnabled: true), [.ring, .notify, .off])
-        XCTAssertEqual(T.choices(callKitEnabled: false), [.notify, .off], "响不了系统来电的地区不给「响铃」")
+        XCTAssertEqual(T.choices(systemCallEnabled: true), [.ring, .notify, .off])
+        XCTAssertEqual(T.choices(systemCallEnabled: false), [.notify, .off], "报不了系统来电时不给「响铃」")
         XCTAssertEqual(T.label(.ring), "响铃")
         XCTAssertEqual(T.label(.notify), "通知")
         XCTAssertEqual(T.label(.off), "关")
 
         for mode in PushCallbackMode.allCases {
-            XCTAssertEqual(T.displayed(mode, callKitEnabled: true), mode)
-            XCTAssertTrue(T.choices(callKitEnabled: false).contains(T.displayed(mode, callKitEnabled: false)),
+            XCTAssertEqual(T.displayed(mode, systemCallEnabled: true), mode)
+            XCTAssertTrue(T.choices(systemCallEnabled: false).contains(T.displayed(mode, systemCallEnabled: false)),
                           "显示的那一格总在可选的里面：\(mode)")
         }
-        XCTAssertEqual(T.displayed(.ring, callKitEnabled: false), .notify)
+        XCTAssertEqual(T.displayed(.ring, systemCallEnabled: false), .notify)
     }
 
     func testPickingStoresTheRightMode() {
         // 能用系统来电：点什么存什么。
         for picked in PushCallbackMode.allCases {
             for current in PushCallbackMode.allCases {
-                XCTAssertEqual(T.stored(picked: picked, current: current, callKitEnabled: true), picked)
+                XCTAssertEqual(T.stored(picked: picked, current: current, systemCallEnabled: true), picked)
             }
         }
         // 不能用：点「通知」存「响铃」（网关按来电去叫），原本就是「通知」的不动；「关」就是关。
-        XCTAssertEqual(T.stored(picked: .notify, current: .off, callKitEnabled: false), .ring)
-        XCTAssertEqual(T.stored(picked: .notify, current: .ring, callKitEnabled: false), .ring)
-        XCTAssertEqual(T.stored(picked: .notify, current: .notify, callKitEnabled: false), .notify)
-        XCTAssertEqual(T.stored(picked: .off, current: .ring, callKitEnabled: false), .off)
+        XCTAssertEqual(T.stored(picked: .notify, current: .off, systemCallEnabled: false), .ring)
+        XCTAssertEqual(T.stored(picked: .notify, current: .ring, systemCallEnabled: false), .ring)
+        XCTAssertEqual(T.stored(picked: .notify, current: .notify, systemCallEnabled: false), .notify)
+        XCTAssertEqual(T.stored(picked: .off, current: .ring, systemCallEnabled: false), .off)
     }
 
-    func testModeNoteOnlyWhereCallKitIsOff() {
+    func testModeNoteOnlyWhereSystemCallsAreOff() {
         let note = "你所在的地区不使用系统通话界面，所以用通知叫你。"
         for mode in PushCallbackMode.allCases {
-            XCTAssertNil(T.modeNote(callKitEnabled: true, mode: mode))
-            XCTAssertEqual(T.modeNote(callKitEnabled: false, mode: mode), mode == .off ? nil : note)
+            XCTAssertNil(T.modeNote(systemCallEnabled: true, mode: mode))
+            XCTAssertEqual(T.modeNote(systemCallEnabled: false, mode: mode), mode == .off ? nil : note)
         }
         XCTAssertTrue(T.needsNotificationPermission(.ring))
         XCTAssertTrue(T.needsNotificationPermission(.notify))
@@ -218,11 +236,12 @@ final class PushSettingsTextTests: XCTestCase {
                 }
             }
         }
+        lines.insert(T.status(inputs(.ringsAsCall, backend: .liveCommunication)).text)
         for mode in PushCallbackMode.allCases {
             lines.insert(T.label(mode))
             lines.insert(T.footer(mode: mode, dutyOn: false))
             lines.insert(T.footer(mode: mode, dutyOn: true))
-            if let note = T.modeNote(callKitEnabled: false, mode: mode) { lines.insert(note) }
+            if let note = T.modeNote(systemCallEnabled: false, mode: mode) { lines.insert(note) }
         }
         let outcomes: [T.TestOutcome] = [
             .notSent(connected: true), .notSent(connected: false), .timedOut,

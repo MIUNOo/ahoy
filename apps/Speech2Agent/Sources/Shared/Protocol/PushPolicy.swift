@@ -11,8 +11,8 @@ enum PushRegistrationPolicy {
         var buildHasPush: Bool
         /// 包里有中继地址（`PushRelayConfig.url` 不是 nil）。
         var relayConfigured: Bool
-        /// CallKit 地区闸此刻说能用（`CallKitRegionGate.decision.enabled`）。
-        var callKitEnabled: Bool
+        /// 此刻能报系统来电（`SystemCallBackend.ringsAsCall`：CallKit，或中国大陆店面的 LiveCommunicationKit）。
+        var systemCallEnabled: Bool
         /// 用户选的回拨方式。
         var mode: PushCallbackMode
         /// 通知权限给了（`push_register.alert_ok`）。
@@ -37,12 +37,12 @@ enum PushRegistrationPolicy {
         }
     }
 
-    /// VoIP 只在「包里有推送 + 有中继 + CallKit 能用 + 选了来电」时要（收了 VoIP 推送就必须报来电，
-    /// CallKit 不能用的地方就不能要 VoIP 令牌）。alert 在「包里有推送 + 有中继 + 没关」时要：
-    /// 通知模式靠它，CallKit 不能用时网关也靠它响铃（`mode` 仍然是 ring）。
+    /// VoIP 只在「包里有推送 + 有中继 + 能报系统来电 + 选了来电」时要（收了 VoIP 推送就必须报来电，
+    /// 报不了的地方就不能要 VoIP 令牌）。alert 在「包里有推送 + 有中继 + 没关」时要：
+    /// 通知模式靠它，报不了系统来电时网关也靠它响铃（`mode` 仍然是 ring）。
     static func system(_ inputs: Inputs) -> SystemRegistration {
         guard inputs.buildHasPush, inputs.relayConfigured, inputs.mode != .off else { return .none }
-        return SystemRegistration(voip: inputs.mode == .ring && inputs.callKitEnabled, alert: true)
+        return SystemRegistration(voip: inputs.mode == .ring && inputs.systemCallEnabled, alert: true)
     }
 
     /// 对网关：这次连上（看到 `capabilities` 之后）发什么。
@@ -86,11 +86,11 @@ enum PushRegistrationPolicy {
         case gatewayRefused(PushState.Status)
         /// 还没从中继拿到可用的 handle（中继连不上 / 拒了）。
         case relayUnavailable
-        /// 通知权限没给，而此刻能用的推送方式全靠通知（通知模式，或 CallKit 不能用时的来电）。
+        /// 通知权限没给，而此刻能用的推送方式全靠通知（通知模式，或报不了系统来电时的来电）。
         case needsNotificationPermission
         /// 来电走系统来电界面。
         case ringsAsCall
-        /// 来电走时效性通知（CallKit 不能用的地区）。
+        /// 来电走时效性通知（报不了系统来电时）。
         case ringsAsNotification
         /// 只发通知。
         case notifyOnly
@@ -143,13 +143,13 @@ enum VoipPushDecision {
         case staleMac
         /// 在路上太久了。
         case expired
-        /// CallKit 地区闸说不能用（照理不该发生：那时不要 VoIP 令牌）。
-        case callKitOff
+        /// 此刻报不了系统来电（照理不该发生：那时不要 VoIP 令牌）。
+        case systemCallOff
     }
 
     enum Action: Equatable, Sendable {
         /// 报来电，立刻以失败结束。`postLocalAlert`：再发一条本地通知「Mac 在找你，打开 Ahoy」，
-        /// 并停掉 VoIP 登记（只在 `callKitOff` 时）。
+        /// 并停掉 VoIP 登记（只在 `systemCallOff` 时）。
         case reportAndEnd(EndReason, postLocalAlert: Bool)
         /// 这一轮已经在响了（同一个 ring id，WS 铃或更早的推送）：用同一个 UUID 报一次（CallKit 回
         /// `callUUIDAlreadyExists`），别的什么都不做。**不能**结束它——那是正在响的那通。
@@ -194,7 +194,7 @@ enum VoipPushDecision {
             return Outcome(callUUID: uuid, action: .reportDuplicate)
         }
         if !gateEnabled {
-            return Outcome(callUUID: uuid, action: .reportAndEnd(.callKitOff, postLocalAlert: true))
+            return Outcome(callUUID: uuid, action: .reportAndEnd(.systemCallOff, postLocalAlert: true))
         }
         if !knownFingerprints.isEmpty {
             guard let g = ring.g, knownFingerprints.contains(g) else {

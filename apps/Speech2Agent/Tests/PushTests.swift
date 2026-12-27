@@ -422,7 +422,7 @@ final class ApsEnvironmentTests: XCTestCase {
 final class PushRegistrationPolicyTests: XCTestCase {
     private func inputs(push: Bool = true, relay: Bool = true, callKit: Bool = true,
                         mode: PushCallbackMode = .ring, notify: Bool = true) -> PushRegistrationPolicy.Inputs {
-        .init(buildHasPush: push, relayConfigured: relay, callKitEnabled: callKit, mode: mode, notificationsAuthorized: notify)
+        .init(buildHasPush: push, relayConfigured: relay, systemCallEnabled: callKit, mode: mode, notificationsAuthorized: notify)
     }
 
     func testSystemRegistrationTable() {
@@ -432,7 +432,7 @@ final class PushRegistrationPolicyTests: XCTestCase {
             ("没中继", inputs(relay: false), .none),
             ("关了", inputs(mode: .off), .none),
             ("来电 + CallKit", inputs(), R(voip: true, alert: true)),
-            ("来电 + 中国大陆店面", inputs(callKit: false), R(voip: false, alert: true)),
+            ("来电 + 报不了系统来电", inputs(callKit: false), R(voip: false, alert: true)),
             ("只通知", inputs(mode: .notify), R(voip: false, alert: true)),
             ("只通知 + 没通知权限（alert 照登记，不弹框）", inputs(mode: .notify, notify: false), R(voip: false, alert: true)),
             ("来电 + 没通知权限", inputs(notify: false), R(voip: true, alert: true)),
@@ -529,7 +529,7 @@ final class VoipPushDecisionTests: XCTestCase {
             ("在路上 91 秒", decide(ring(ts: now - 91)), ringUUID, .reportAndEnd(.expired, postLocalAlert: false)),
             ("在路上 90 秒还响", decide(ring(ts: now - 90)), ringUUID, .ring(r.with(ts: now - 90), alongsideOtherCall: false)),
             ("中继时钟快一点也响", decide(ring(ts: now + 30)), ringUUID, .ring(r.with(ts: now + 30), alongsideOtherCall: false)),
-            ("CallKit 本该关着", decide(ring(), gate: false), ringUUID, .reportAndEnd(.callKitOff, postLocalAlert: true)),
+            ("CallKit 本该关着", decide(ring(), gate: false), ringUUID, .reportAndEnd(.systemCallOff, postLocalAlert: true)),
             ("同一轮已经在响（WS 铃）", decide(ring(), existing: [ringUUID]), ringUUID, .reportDuplicate),
             ("重复优先于过期：不能把正在响的那通掐掉", decide(ring(ts: now - 500), existing: [ringUUID]), ringUUID, .reportDuplicate),
             ("重复优先于 g 对不上", decide(ring(g: "AAAAAAAAAAA"), existing: [ringUUID]), ringUUID, .reportDuplicate),

@@ -40,7 +40,7 @@ final class AppRuntime {
             push = registrar
             // 先接线再建 registry：registry 一建好，排着的那条 VoIP 推送就可能到。
             model.attachPush(registrar)
-            registrar.startAtLaunch()
+            registrar.startAtLaunch(blocking: model.calls.needsBlockingPushDelivery)
             model.applyPushPolicy(why: "启动")
         }
         #if DEBUG

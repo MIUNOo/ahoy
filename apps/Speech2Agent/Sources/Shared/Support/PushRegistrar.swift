@@ -41,6 +41,10 @@ final class PushRegistrar: NSObject, ObservableObject {
     private let store: SecretStore
     private let client: RelayClient
     private var registry: PKPushRegistry?
+    /// `registry` 建在 `blockingQueue` 上（而不是主队列）。
+    private var registryBlocks = false
+    /// 报来电是 async 的后端（LiveCommunicationKit）用：PushKit 在这条队列上回调，堵住它等报完，主线程空着。
+    private let blockingQueue = DispatchQueue(label: "ahoy.pushkit", qos: .userInitiated)
     /// 系统这次启动给的令牌（只在内存里，不落盘）。
     private var tokens: [PushHandleKind: Data] = [:]
     private var credentials: [PushHandleKind: PushCredential] = [:]
@@ -83,14 +87,12 @@ final class PushRegistrar: NSObject, ObservableObject {
         )
     }
 
-    /// `didFinishLaunching` 里调一次：建 `PKPushRegistry`（主队列回调，和 `MainThread` 的规矩一致）、
-    /// 设好 delegate。此刻 `desiredPushTypes` 先不设——等 `apply` 按地区闸 / 模式决定。
-    func startAtLaunch() {
+    /// `didFinishLaunching` 里调一次：建 `PKPushRegistry`（默认主队列回调，和 `MainThread` 的规矩一致；
+    /// `blocking` 见 `apply`）、设好 delegate。此刻 `desiredPushTypes` 先不设——等 `apply` 按地区闸 / 模式决定。
+    func startAtLaunch(blocking: Bool) {
         guard registry == nil else { return }
         AppLog.info("推送：中继 \(relay.map { LogPrivacy.address($0.host ?? "") } ?? "（包里没配）")，APNs 环境 \(environment.logText)")
-        let registry = PKPushRegistry(queue: .main)
-        registry.delegate = self
-        self.registry = registry
+        makeRegistry(blocking: blocking)
         loadCredentialsIfPossible()
         if !credentialsLoaded {
             protectedDataObserver = NotificationCenter.default.addObserver(
@@ -106,10 +108,22 @@ final class PushRegistrar: NSObject, ObservableObject {
         }
     }
 
+    private func makeRegistry(blocking: Bool) {
+        let made = PKPushRegistry(queue: blocking ? blockingQueue : .main)
+        made.delegate = self
+        registry?.delegate = nil
+        registry = made
+        registryBlocks = blocking
+        AppLog.info("推送：PushKit 在\(blocking ? "自己的队列" : "主队列")上回调")
+    }
+
     /// 按策略要令牌（`PushRegistrationPolicy.system` 的结果）。幂等，地区闸 / 模式 / 通知权限一变就再调。
-    func apply(_ system: PushRegistrationPolicy.SystemRegistration) {
+    /// `blocking`：VoIP 推送要在主线程以外收、等来电报完再返回（`SystemCallBackend.needsBlockingPushDelivery`）。
+    /// 队列只能在建的时候定，所以变了就换一个 registry。
+    func apply(_ system: PushRegistrationPolicy.SystemRegistration, blocking: Bool) {
         let previous = wanted
         wanted = system
+        if registry != nil, registryBlocks != blocking { makeRegistry(blocking: blocking) }
         if let registry {
             let types: Set<PKPushType> = system.voip ? [.voIP] : []
             if registry.desiredPushTypes != types {
@@ -310,12 +324,39 @@ extension PushRegistrar: PKPushRegistryDelegate {
     }
 
     /// **每一条都要在这里报来电**（`AppModel.handleVoipPush` → `CallProvider.reportPushCall`），
-    /// completion 在报完的回调里调。registry 建在主队列上，所以 `MainThread.run` 是同步跑完的。
+    /// completion 在报完的回调里调。registry 建在主队列上时，`MainThread.run` 是同步跑完的；
+    /// 建在自己的队列上时（LiveCommunicationKit）走 `deliverBlocking`。
     nonisolated func pushRegistry(
         _ registry: PKPushRegistry, didReceiveIncomingPushWith payload: PKPushPayload, for type: PKPushType,
         completion: @escaping () -> Void
     ) {
         let dictionary = payload.dictionaryPayload
+        if Thread.isMainThread {
+            deliver(dictionary, type: type, completion: completion)
+        } else {
+            deliverBlocking(dictionary, type: type, completion: completion)
+        }
+    }
+
+    /// **LiveCommunicationKit 的被杀问题就躲在这里**：PushKit 在 delegate 方法返回时查「报了来电没有」，没报就以
+    /// 「never posted an incoming call to the system」杀掉进程；而 `reportNewIncomingConversation` 是 async 的。
+    /// 所以活儿照样交给主线程，这条（PushKit 自己的）队列堵着等到系统回话，再 completion、再返回。
+    /// 主线程不能跟着等：处理推送、系统回话都要它。
+    private nonisolated func deliverBlocking(
+        _ dictionary: [AnyHashable: Any], type: PKPushType, completion: @escaping () -> Void
+    ) {
+        let settled = DispatchSemaphore(value: 0)
+        deliver(dictionary, type: type) { settled.signal() }
+        // 到点还没回话也只能返回（多半会被杀）：一直堵着，后面的推送也收不到。
+        if settled.wait(timeout: .now() + .seconds(10)) == .timedOut {
+            AppLog.error("推送：报来电 10 秒没回话，先从 PushKit 的回调返回")
+        }
+        completion()
+    }
+
+    private nonisolated func deliver(
+        _ dictionary: [AnyHashable: Any], type: PKPushType, completion: @escaping () -> Void
+    ) {
         MainThread.run {
             guard type == .voIP else {
                 completion()

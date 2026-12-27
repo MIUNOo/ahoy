@@ -8,7 +8,7 @@ import StoreKit
 ///
 /// **不拖启动**：`init` 只读缓存和设备地区，同步、不碰 StoreKit；`start()` 起一个 Task 去问
 /// `Storefront.current`、再一直跟着 `Storefront.updates`，答案到了才改判（`decision` 一变，
-/// `AppModel` 就把它交给 `CallProvider.setEnabled`）。
+/// `AppModel` 就据它选系统来电的后端，交给 `CallProvider.setBackend`）。
 ///
 /// DEBUG 联调：启动参数 `-simulateStorefront CHN`（或 USA 等）= 假装这个店面，不问 StoreKit。
 @MainActor

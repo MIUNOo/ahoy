@@ -101,6 +101,16 @@
         }
       }
     },
+    "会像来电一样响铃，显示为横幅或灵动岛。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rings like a call, shown as a banner or in the Dynamic Island."
+          }
+        }
+      }
+    },
     "先在菜单栏打开 Tailscale 并登录，再点一次显示配对码。" : {
       "localizations" : {
         "en" : {
@@ -157,6 +167,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "In your region, Ahoy doesn’t use the iPhone’s system call screen. Callbacks ring in the app and arrive as a notification, the report plays when you answer, and calls take place in the app."
+          }
+        }
+      }
+    },
+    "在你所在的地区，回拨会像来电一样响铃，显示为横幅或灵动岛；你打给 Mac 的通话在 App 里进行。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "In your region, callbacks ring like a call and appear as a banner or in the Dynamic Island. Calls you make to your Mac take place in the app."
           }
         }
       }

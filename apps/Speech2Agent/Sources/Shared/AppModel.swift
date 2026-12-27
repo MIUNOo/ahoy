@@ -334,12 +334,12 @@ final class AppModel: ObservableObject {
     let alerts = ReportAlerts()
     #if os(iOS)
     /// iOS 走 CallKit 报来电：锁屏全屏 UI、可穿透静音。
-    /// 中国大陆店面不用 CallKit（`callKitGate`，2026-12-03）：那时它整个关着、`CXProvider` 都不建。
+    /// 中国大陆店面不用 CallKit（`callKitGate`，2026-12-03）：改用 LiveCommunicationKit，`CXProvider` 都不建。
     let calls = CallProvider()
     /// 按 App Store 店面判断用不用 CallKit。不拖启动：先按缓存 / 设备地区判，StoreKit 答了再改判。
     let callKitGate = CallKitRegionGate()
-    /// 此刻用不用 CallKit（设置页「通话」那段的说明看它）。跟着 `callKitGate.decision` 走。
-    @Published private(set) var callKitEnabled = true
+    /// 回拨来电此刻该用哪个后端报（设置页的说明看它）。跟着 `callKitGate.decision` 走。
+    @Published private(set) var systemCallBackend = SystemCallBackend.callKit
     /// 通话内发声自检（第七轮，**默认关**）。开着的时候接听后只跑三条发声
     /// 探针，不念播报、不挂电话；关着的时候一行都不会被执行。见 `CallSelfTest`。
     let selfTest = CallSelfTestRunner()
@@ -661,7 +661,7 @@ final class AppModel: ObservableObject {
         alerts.onDecline = { [weak self] taskID in self?.declineReport(taskID: taskID) }
         #if os(iOS)
         // CallKit 开不开（中国大陆店面不开）：先按缓存 / 设备地区定一次，StoreKit 答了再改。
-        // 回调都在下面接好；provider 是 `setEnabled(true)` 时才建的，建之前没有任何 CallKit 回调。
+        // 回调都在下面接好；后端是 `setBackend` 时才建的，建之前没有任何系统回调。
         applyCallKitDecision(callKitGate.decision)
         callKitGate.$decision
             .dropFirst()
@@ -696,6 +696,13 @@ final class AppModel: ObservableObject {
         // 让下一次 activateSession 真的去激活一次（见 AudioIO 那边的注释）。
         calls.onAudioSessionDeactivated = { [weak self] in self?.audio.handleCallKitDeactivation() }
         calls.onContinuousEnded = { [weak self] why in self?.continuousEnded(why: why) }
+        // App 里按的接听、系统没接成：收掉那通，按没有系统来电时那样直接念。
+        calls.onAnswerFailed = { [weak self] taskID in
+            guard let self else { return }
+            self.calls.end(taskID: taskID, why: "App 里按了接听，系统没接起来")
+            self.endCallKitOwnership(why: "系统没接起来，改普通播放")
+            self.acceptReport(taskID: taskID)
+        }
         calls.onOutgoingFailed = { [weak self] why in
             guard let self else { return }
             self.serverError = String(localized: "打给 Mac 没打出去：\(why)")
@@ -703,7 +710,7 @@ final class AppModel: ObservableObject {
         }
         calls.onDigits = { [weak self] digits in self?.handleDtmf(digits) }
         // 静音只有这一个落地点（App 圆按钮和系统通话界面的静音键都汇到这里，2026-10-13）。
-        calls.onMuteChanged = { [weak self] muted in self?.applyCallMute(muted, source: "CallKit") }
+        calls.onMuteChanged = { [weak self] muted in self?.applyCallMute(muted, source: "系统") }
         // 通话内播放判定失败（1.5 秒硬件一帧都没播出）：把这一通电话结束掉，
         // `AudioIO` 那边会自己收回会话并从头重放整句。
         //
@@ -2416,7 +2423,7 @@ final class AppModel: ObservableObject {
         // `didActivate` 可等，直接发 `call_start`。回话走主 rig 普通播放；挂断走同一个
         // `hangUpCall` → `calls.endContinuous`（没有 CallKit 通话就直接回 `onContinuousEnded`）。
         // 少的东西：系统通话界面、锁屏绿条、拨号键（App 里的按钮照常能用）。
-        guard calls.isEnabled else {
+        guard calls.placesOutgoingCalls else {
             AppLog.info("通话派活：CallKit 关着，在 App 里通话（不报系统外呼）")
             sendCallStartIfNeeded(trigger: "App 内通话（没有 CallKit）")
             return
@@ -2788,11 +2795,11 @@ final class AppModel: ObservableObject {
         incomingReport = report
         alerts.post(report)
         #if os(iOS)
-        // CallKit 关着（中国大陆店面）：只有上面的 App 内横幅和系统通知，接听后普通播放——
+        // 报不了系统来电（或手上有一通 App 内通话，见 `reportsRing`）：只有上面的 App 内横幅和系统通知，接听后普通播放——
         // 和 Mac 上一样。**不能**调 `prepareForCallKitCall()`：它把会话交给 CallKit，
         // 没有一通 CallKit 通话来接手的话，播报音频会一直压在 stash 里出不了声。
-        guard calls.isEnabled else {
-            AppLog.info("report \(report.taskID)：CallKit 关着，只发通知、挂 App 内横幅")
+        guard calls.isEnabled, calls.wanted.reportsRing(inAppCall: inCall && calls.continuousCall == nil) else {
+            AppLog.info("report \(report.taskID)：不报系统来电，只发通知、挂 App 内横幅")
             return
         }
         // **必须在 reportNewIncomingCall 之前把 category 配好**：苹果对
@@ -2816,6 +2823,10 @@ final class AppModel: ObservableObject {
         // 看不出因果的 `_performBlockAfterCATransactionCommit`（见 `MainThread`）。
         MainThread.assertOnMain("acceptReport")
         guard !taskID.isEmpty else { return }
+        #if os(iOS)
+        // 中国大陆店面：系统那通还在响，先请系统接起来，接起来了会再走到这里（CallKit 恒为假）。
+        if calls.answerThroughSystem(taskID: taskID) { return }
+        #endif
         AppLog.info("接听播报 \(taskID)（连接=\(connection.label)）")
         // **只收铃，不收线**。M7 之前这里调的是把 CallKit 通话也一起 end 掉的
         // `clearRing`——接听的第一个动作是挂断刚接起来的电话，播报稿那时候才
@@ -3105,9 +3116,11 @@ final class AppModel: ObservableObject {
 
     #if os(iOS)
     private func applyCallKitDecision(_ decision: CallKitRegion.Decision) {
-        calls.setEnabled(decision.enabled, why: decision.logText)
-        callKitEnabled = decision.enabled
-        // 真推送（§3.2）：地区闸关了就不要 VoIP 令牌、删掉 VoIP 登记，重发 `push_register`（不带 voip，
+        let backend = SystemCallBackend.choose(
+            callKitAllowed: decision.enabled, os: ProcessInfo.processInfo.operatingSystemVersion)
+        calls.setBackend(backend, why: decision.logText)
+        systemCallBackend = backend
+        // 真推送（§3.2）：报不了系统来电就不要 VoIP 令牌、删掉 VoIP 登记，重发 `push_register`（不带 voip，
         // mode 仍是 ring，网关退到 alert 推送响铃）；开了再要回来。默认的包里 `pushRegistrar` 是 nil。
         applyPushPolicy(why: "CallKit 地区判断")
     }
@@ -3148,7 +3161,7 @@ final class AppModel: ObservableObject {
         // 上按「接听」走同一条路（`acceptReport`）。
         incomingReport = report
         guard calls.isEnabled else {
-            CallSelfTestRunner.log("CallKit 关着（地区），自检来电报不出去：自检验的就是 CallKit 通话里的发声")
+            CallSelfTestRunner.log("系统来电关着，自检来电报不出去：自检验的就是系统通话里的发声")
             return
         }
         audio.prepareForCallKitCall()
@@ -4289,7 +4302,7 @@ extension AppModel {
             // 推送令牌只在「连上自己的 Mac」之后才有用，同意页上也是这么说的。
             buildHasPush: BuildFlavor.hasPush && pushRegistrar != nil && settings.configured && connectionAllowed,
             relayConfigured: pushRegistrar?.relay != nil,
-            callKitEnabled: callKitGate.decision.enabled,
+            systemCallEnabled: systemCallBackend.ringsAsCall,
             mode: settings.pushCallbackMode,
             notificationsAuthorized: alerts.authorized
         )
@@ -4308,7 +4321,7 @@ extension AppModel {
     /// 地区闸 / 回拨方式 / 通知权限变了，或者刚启动：按策略向系统要令牌，再对网关重发一次登记。
     func applyPushPolicy(why: String) {
         if let registrar = pushRegistrar {
-            registrar.apply(PushRegistrationPolicy.system(pushInputs))
+            registrar.apply(PushRegistrationPolicy.system(pushInputs), blocking: calls.needsBlockingPushDelivery)
         }
         refreshPushAvailability()
         syncPushWithGateway(why: why)
@@ -4474,7 +4487,7 @@ extension AppModel {
         let push = VoipPush.parse(payload)
         let outcome = VoipPushDecision.decide(
             push,
-            gateEnabled: callKitGate.decision.enabled,
+            gateEnabled: systemCallBackend.ringsAsCall,
             existingCallUUIDs: calls.reportedCallUUIDs,
             otherCallActive: inCall || calls.systemHasOtherCall,
             knownFingerprints: pushRegistrar?.fingerprints ?? [],
@@ -4496,7 +4509,7 @@ extension AppModel {
                 if case .ring(let ring) = push { taskID = ring.taskID }
                 if let taskID { pushRings.notePushTap(taskID: taskID, now: ProcessInfo.processInfo.systemUptime) }
                 alerts.post(.macCalling, taskID: taskID)
-                applyPushPolicy(why: "CallKit 关着却收到 VoIP 推送")
+                applyPushPolicy(why: "报不了系统来电却收到 VoIP 推送")
             }
         case .reportDuplicate:
             AppLog.info("VoIP 推送：这一轮已经在响了，同一个 UUID 再报一次（系统会回已存在）")

@@ -7,8 +7,9 @@ import Foundation
 /// 会变（换 Apple 账号地区、TestFlight），所以代码里照样得管。上架包和自己编的包一样管——这是
 /// 法规要求，不是为了过审。macOS 没有 CallKit，不涉及。
 ///
-/// 关掉之后：回拨不报系统来电，只走 App 内横幅 + 系统通知，接听后普通播放；「通话派活」在 App 里
-/// 打（不报系统外呼），见 `AppModel.ring` / `placeOutgoingCall`、`CallProvider.setEnabled`。
+/// 关掉之后（2026-12-26 起）：回拨改用 LiveCommunicationKit 报来电（`SystemCallBackend`）；系统太老没有它时
+/// 只走 App 内横幅 + 系统通知，接听后普通播放。「通话派活」两种情况都在 App 里打（不报系统外呼），
+/// 见 `AppModel.ring` / `placeOutgoingCall`、`CallProvider.setBackend`。
 ///
 /// 这里只有纯判断（有单测）；去问 StoreKit、存缓存的是 `CallKitRegionGate`（iOS）。
 enum CallKitRegion {
@@ -88,5 +89,40 @@ enum CallKitRegion {
 
     private static func normalized(_ code: String) -> String {
         code.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+    }
+}
+
+/// 回拨来电报给系统的哪一套框架（2026-12-26）。纯判断（有单测）；真去报的是 `CallProvider` 和它的两个后端。
+enum SystemCallBackend: String, Equatable, Sendable, CaseIterable {
+    /// CallKit：中国大陆以外的店面。
+    case callKit = "CallKit"
+    /// LiveCommunicationKit（iOS 17.4 起）：中国大陆店面。横幅 / 灵动岛，没有全屏来电界面。
+    case liveCommunication = "LiveCommunicationKit"
+    /// 都不能用：只有通知和 App 内横幅。
+    case none = "none"
+
+    /// CallKit 能用就一直用它；不能用时看系统有没有 LiveCommunicationKit。
+    static func choose(callKitAllowed: Bool, os: OperatingSystemVersion) -> SystemCallBackend {
+        if callKitAllowed { return .callKit }
+        return (os.majorVersion, os.minorVersion) >= (17, 4) ? .liveCommunication : .none
+    }
+
+    /// 回拨能像来电一样响（要 VoIP 令牌、设置里有「响铃」）。
+    var ringsAsCall: Bool { self != .none }
+
+    /// 「通话派活」报不报系统外呼。LiveCommunicationKit 那边照旧在 App 里打。
+    var placesOutgoingCalls: Bool { self == .callKit }
+
+    /// 报来电是 async 的：VoIP 推送要在主线程以外收，等报完再从 PushKit 的回调返回（`PushRegistrar`）。
+    var needsBlockingPushDelivery: Bool { self == .liveCommunication }
+
+    /// WS 来的这条播报要不要报系统来电。`inAppCall`：手上正有一通没报给系统的 App 内通话——那时再报来电会把
+    /// 音频会话从它手里交出去，所以只发通知、挂横幅。
+    func reportsRing(inAppCall: Bool) -> Bool {
+        switch self {
+        case .callKit: return true
+        case .liveCommunication: return !inAppCall
+        case .none: return false
+        }
     }
 }

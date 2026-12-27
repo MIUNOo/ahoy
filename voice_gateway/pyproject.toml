@@ -27,6 +27,11 @@ client = [
     "sounddevice>=0.4",
     "pynput>=1.7",
 ]
+# voice_gateway.iroh_bridge 用：Windows 上的远程服务（Mac 用 apps/IrohBridge）。版本和
+# Swift 那边的 iroh-ffi、windows/requirements-win64.txt 保持一致。
+remote = [
+    "iroh==1.2.0",
+]
 
 [project.scripts]
 voice-gateway = "voice_gateway.__main__:main"

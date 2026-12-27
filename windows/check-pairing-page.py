@@ -8,6 +8,9 @@ pairing link the phone expects (``speech2agent://pair?v=1&host=...&port=...&toke
 address shown on the page, encodes it with the repository's QR encoder, and compares that square by
 square with the code drawn on the page. Also checks that the secret is not on the page as text.
 
+When the remote service runs, the code also carries its endpoint id; a page that was written before
+the service was up carries none, which is accepted and said.
+
 Prints the address and the size of the code, never the secret. Run it with the bundled Python.
 """
 
@@ -19,7 +22,8 @@ from pathlib import Path
 
 from dotenv import dotenv_values
 
-from ahoy_launcher import pairpage
+from ahoy_launcher import pairpage, remote
+from ahoy_launcher.paths import Paths
 from voice_gateway import pair, qr
 
 
@@ -52,22 +56,31 @@ def main(argv: list[str]) -> int:
     if port != int(values.get("WS_PORT") or pair.DEFAULT_PORT):
         print(f"the page shows port {port}, the settings say otherwise")
         return 1
+    found = remote.peer(Paths(root))
     link = pair.PairingLink(host, port, token)
     if not link.url.startswith("speech2agent://pair?v=1&host="):
         print("unexpected link format")
         return 1
-    code = qr.encode(link.url, level="M")
-    expected = {(x, y) for y, row in enumerate(code.modules) for x, dark in enumerate(row) if dark}
     path = re.search(r'<path fill="#000000" d="([^"]*)"', page)
     drawn = set()
     for x, y, width in re.findall(r"M(\d+) (\d+)h(\d+)v1h-\d+z", path.group(1) if path else ""):
         for offset in range(int(width)):
             drawn.add((int(x) + offset - pairpage.QUIET, int(y) - pairpage.QUIET))
+
+    def squares(candidate: pair.PairingLink) -> tuple[qr.QRCode, set]:
+        code = qr.encode(candidate.url, level="M")
+        return code, {(x, y) for y, row in enumerate(code.modules) for x, dark in enumerate(row) if dark}
+
+    code, expected = squares(link)
+    remote_words = "without the remote service"
+    if found and drawn != expected:
+        code, expected = squares(pair.PairingLink(host, port, token, found.endpoint_id, found.relay_url))
+        remote_words = "with the remote service"
     if drawn != expected:
         print(f"the code on the page is not the code for this link ({len(drawn)} vs {len(expected)} dark squares)")
         return 1
     print(
-        f"pairing page ok: {pair.redacted(link.url)} drawn as a QR code "
+        f"pairing page ok: {pair.redacted(link.url)} drawn as a QR code {remote_words} "
         f"(version {code.version}, {code.size}x{code.size}, {len(expected)} dark squares)"
     )
     return 0

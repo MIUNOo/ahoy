@@ -128,6 +128,15 @@ EN: dict[str, str] = {
     "phone_idle_hint": "It connects when Ahoy is open on the iPhone.",
     "phone_never": "not paired yet",
     "phone_stopped": "cannot connect while Ahoy is stopped",
+    # remote service (the words of the Mac console)
+    "remote_label": "Remote service:",
+    "remote_online": "online",
+    "remote_online_hint": "The iPhone can also connect from other networks, such as mobile data. "
+                          "If it was paired before this was available, scan the code once more.",
+    "remote_starting": "coming online…",
+    "remote_starting_hint": "Until then the iPhone connects on the same Wi-Fi only.",
+    "remote_off": "not running",
+    "remote_off_hint": "The iPhone connects on the same Wi-Fi only. See iroh-bridge.log in the log folder.",
     # pairing code
     "pair_title": "Pair Your iPhone",
     "pair_steps": "Open the Camera on the iPhone, point it at the code and tap the Ahoy link.",
@@ -135,7 +144,7 @@ EN: dict[str, str] = {
     "pair_secret": "This code contains the connection token. Anyone who scans it can send tasks to "
                    "this computer. Do not photograph or share it.",
     "pair_trouble": "iPhone cannot connect?",
-    "pair_trouble_wifi": "The iPhone and this computer must be on the same Wi-Fi (or the same Tailscale network).",
+    "pair_trouble_wifi": "The iPhone and this computer must be on the same Wi-Fi (or the same Tailscale network), unless the remote service is online.",
     "pair_trouble_firewall": 'If Windows Firewall asked about "Python", choose Allow for private networks. '
                              "If it never asked, run this in PowerShell as administrator:",
     "pair_trouble_public": "Windows treats the current network as Public, so the iPhone cannot reach this "
@@ -353,12 +362,19 @@ ZH: dict[str, str] = {
     "phone_idle_hint": "在 iPhone 上打开 Ahoy 就会连上。",
     "phone_never": "还没有配对",
     "phone_stopped": "Ahoy 停止时手机连不上",
+    "remote_label": "远程服务：",
+    "remote_online": "已上线",
+    "remote_online_hint": "手机不在同一个 Wi-Fi 时（比如用移动网络）也能连上。如果是在有这个功能之前配对的，请重新扫一次码。",
+    "remote_starting": "正在上线…",
+    "remote_starting_hint": "上线之前，手机只能在同一个 Wi-Fi 下连接。",
+    "remote_off": "没在跑",
+    "remote_off_hint": "手机只能在同一个 Wi-Fi 下连接。原因见日志文件夹里的 iroh-bridge.log。",
     "pair_title": "配对 iPhone",
     "pair_steps": "打开 iPhone 的相机对准这个码，再点一下出现的 Ahoy 链接。",
     "pair_address": "这台电脑：{address}",
     "pair_secret": "这个码里带着连接密钥，扫到它的人就能给这台电脑派任务。不要拍照，也不要发给别人。",
     "pair_trouble": "手机连不上？",
-    "pair_trouble_wifi": "手机和这台电脑要连着同一个 Wi-Fi（或者在同一个 Tailscale 网络里）。",
+    "pair_trouble_wifi": "手机和这台电脑要连着同一个 Wi-Fi（或者在同一个 Tailscale 网络里），除非远程服务已经上线。",
     "pair_trouble_firewall": "Windows 防火墙如果问过是否允许“Python”，请对专用网络选“允许”。"
                              "如果从来没问过，请用管理员身份打开 PowerShell，运行：",
     "pair_trouble_public": "Windows 把当前的网络当成了“公用网络”，所以手机连不进来。如果这是家里或办公室的 Wi-Fi，"

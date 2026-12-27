@@ -33,7 +33,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from types import SimpleNamespace
 
-from . import agents, envfile, folders, pairpage, procs
+from . import agents, envfile, folders, pairpage, procs, remote
 from .paths import BuildInfo, Paths, announce_install_dir, build_info, default_paths, install_dir
 
 START_TIMEOUT_SECONDS = 150.0
@@ -163,6 +163,14 @@ class Context:
     sleep: Callable[[float], None] = time.sleep
     start_timeout: float = START_TIMEOUT_SECONDS
     told_idle: bool = False
+    remote: remote.RemoteService = field(init=False)
+
+    def __post_init__(self) -> None:
+        self.remote = remote.RemoteService(self.paths, version=self.build.version, build=self.build.build)
+
+    def running_services(self) -> list[procs.Service]:
+        """Every process there is to stop and to name in the state file, the remote service included."""
+        return [*self.services, *self.remote.processes()]
 
     def settings(self) -> dict[str, str]:
         return envfile.read(self.paths.env_file)
@@ -365,14 +373,16 @@ def show_log_tails(ctx: Context, service_name: str) -> None:
 
 
 def stop_all(ctx: Context) -> None:
-    if not ctx.services:
+    services = ctx.running_services()
+    if not services:
         return
-    results = procs.stop_services(ctx.services, ctx.job, sleep=ctx.sleep)
-    for service in ctx.services:
+    results = procs.stop_services(services, ctx.job, sleep=ctx.sleep)
+    for service in services:
         how = results.get(service.spec.name, "gone")
         words = {"clean": "stopped", "forced": "did not stop in time and was ended", "gone": "was not running"}[how]
         ctx.console.say(f"  The {service.spec.title} {words}.")
     ctx.services = []
+    ctx.remote.stopped()
     procs.write_state(ctx.paths, [])
 
 
@@ -430,6 +440,10 @@ def start_all(ctx: Context) -> bool:
         stop_all(ctx)
         return False
 
+    # Only now, and never waited for: a problem with it must not keep Ahoy from starting.
+    ctx.remote.start(ctx.job)
+    procs.write_state(ctx.paths, ctx.running_services(), {"task_port": task_port, "ws_port": ws_port})
+
     say("")
     say("Ahoy is running.")
     say(f"  task service  127.0.0.1:{task_port}   (this computer only)   pid {ctx.services[0].pid}")
@@ -447,7 +461,9 @@ def _link(ctx: Context, host: str | None = None):
     from voice_gateway import pair
 
     task_port, ws_port, ws_host = _ports(ctx)
-    return pair.build_link(token=_token(ctx), port=ws_port, bind_host=ws_host, host=host)
+    found = remote.peer(ctx.paths)
+    return pair.build_link(token=_token(ctx), port=ws_port, bind_host=ws_host, host=host,
+                           iroh=found.endpoint_id if found else None, relay=found.relay_url if found else None)
 
 
 def show_pairing(ctx: Context, *, host: str | None = None, open_page: bool | None = None) -> bool:
@@ -464,6 +480,10 @@ def show_pairing(ctx: Context, *, host: str | None = None, open_page: bool | Non
         return False
     page = pairpage.write(ctx.paths.pairing_page, link)
     say(f"Pairing code for {link.host}:{link.port}")
+    if link.iroh:
+        say("  It works on the same network, and away from home through the remote service.")
+    else:
+        say("  It works only on the same network: the remote service is not running.")
     say(f"  link (token hidden): {pair.redacted(link.url)}")
     say(f"  page: {page}")
     should_open = ctx.open_browser if open_page is None else open_page
@@ -485,7 +505,9 @@ def show_pairing_in_terminal(ctx: Context, host: str | None = None) -> None:
     task_port, ws_port, ws_host = _ports(ctx)
     settings = SimpleNamespace(ws_auth_token=_token(ctx), ws_port=ws_port, ws_host=ws_host)
     ctx.console.say("")
-    pair.main(["--host", host] if host else [], settings=settings, out=ctx.console.out)
+    found = remote.peer(ctx.paths)
+    pair.main(["--host", host] if host else [], settings=settings, out=ctx.console.out,
+              iroh=found.endpoint_id if found else None, relay=found.relay_url if found else None)
 
 
 # ── the "Ahoy" entry ──────────────────────────────────
@@ -519,6 +541,7 @@ def _after_start(ctx: Context, *, first: bool = True) -> None:
     task_port, ws_port, ws_host = _ports(ctx)
     if first:
         firewall_notes(ctx, ws_port)
+    ctx.remote.wait_for_id(sleep=ctx.sleep)  # so that the first code already carries it
     # The browser is opened once, at the first start; after a restart the page is only refreshed.
     show_pairing(ctx, open_page=None if first else False)
     ctx.console.say("")
@@ -562,6 +585,9 @@ def _watch(ctx: Context) -> int:
                 running = False
                 if not ctx.console.interactive:
                     return EXIT_SERVICE_FAILED
+            elif ctx.remote.poll(ctx.job, say):
+                task_port, ws_port, _ = _ports(ctx)
+                procs.write_state(ctx.paths, ctx.running_services(), {"task_port": task_port, "ws_port": ws_port})
         if not running and ctx.console.interactive and not ctx.told_idle:
             say("")
             say("Ahoy is NOT running. Press R to try again, F to change folders, L to open the log")
@@ -627,7 +653,7 @@ def cmd_run(args: argparse.Namespace, ctx: Context) -> int:
         code = EXIT_ERROR
     finally:
         try:
-            if ctx.services:
+            if ctx.running_services():
                 say("")
                 say("Stopping Ahoy ...")
             stop_all(ctx)
@@ -764,18 +790,19 @@ def cmd_status(args: argparse.Namespace, ctx: Context) -> int:
     say(f"Ahoy is running (launcher pid {state.get('launcher_pid', '?')}).")
     say(f"  task service on 127.0.0.1:{task_port}: {'answers' if health else 'does NOT answer'}")
     say(f"  gateway on port {ws_port}: {'listening' if gateway else 'NOT listening'}")
+    say(f"  remote service: {remote.state(ctx.paths)}")
     return EXIT_OK if (health and gateway) else 1
 
 
 SELFCHECK_MODULES = (
-    "voice_gateway.ws_server", "voice_gateway.vad", "voice_gateway.pair", "task_server.__main__",
+    "voice_gateway.ws_server", "voice_gateway.vad", "voice_gateway.pair", "voice_gateway.iroh_bridge", "task_server.__main__",
     "task_server.runner", "task_server.allowlist", "onnxruntime", "numpy", "pydantic_core",
     "cryptography.hazmat.bindings._rust", "httptools", "websockets", "dotenv", "ssl", "sqlite3", "ctypes",
     "tkinter", "tkinter.filedialog",
-    "ahoy_launcher.gui", "ahoy_launcher.uiserver", "ahoy_launcher.control",
+    "ahoy_launcher.gui", "ahoy_launcher.uiserver", "ahoy_launcher.control", "ahoy_launcher.remote",
 )
-# Only on Windows: the tray icon and finding the window again.
-SELFCHECK_MODULES_WINDOWS = ("win32api", "win32con", "win32gui", "win32process", "winreg")
+# Only on Windows: the tray icon and finding the window again, and iroh (importing it loads its DLL).
+SELFCHECK_MODULES_WINDOWS = ("iroh", "win32api", "win32con", "win32gui", "win32process", "winreg")
 
 
 def cmd_selfcheck(args: argparse.Namespace, ctx: Context) -> int:

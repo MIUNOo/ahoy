@@ -4,7 +4,7 @@ The computer side of Ahoy is two Python services: the WebSocket gateway
 (`voice_gateway`) and the task service (`task_server`), which runs Claude Code or
 Codex. They were written for macOS. This page describes the Windows port: an
 installer for Windows 10/11 (x64) that needs no Python on the computer, a small
-app with one window and a tray icon that starts the two services, manages the
+app with one window and a tray icon that starts the services, manages the
 folders the agent may work in and shows the pairing code, and the Windows rules
 of the two safety boundaries.
 
@@ -74,6 +74,7 @@ The window:
 | Allowed Folders | **Add** opens the folder dialog; **Remove** asks once, in the window. |
 | Agent | Whether Claude Code and Codex are installed and signed in; **Check Again** looks again. When the installed Codex is too old for the newest models, it says which version is needed and how to update (OpenAI offers a model only to a Codex that is new enough, so an old one does not list it on the iPhone). |
 | iPhone | On both tabs. Whether an iPhone is connected right now, and **Show Code**. The name of the iPhone is not shown: the iPhone does not send one. |
+| Remote service | On the Settings tab while Ahoy runs. **online**, **coming online…** or **not running**: whether the iPhone can also connect from other networks. See "Away from home". |
 | **⋯** | **Start at Sign-In** (off unless you switch it on; it starts Ahoy with only the tray icon), **Notify me when a session needs approval** (on unless you switch it off), **Open Log Folder**, **Show Getting Started**, **About Ahoy** (version, build, commit), **Quit Ahoy**. |
 
 Closing the window with ✕ does **not** stop Ahoy: it keeps running so that the
@@ -149,6 +150,7 @@ Where things are:
 | --- | --- |
 | The program (its own Python, the services, the launcher) | The folder you chose in Setup; `%LOCALAPPDATA%\Programs\Ahoy` unless you changed it |
 | Your settings (`.env`: the connection token, the folder list) | `%LOCALAPPDATA%\Ahoy\.env` |
+| The remote service's private key and status (`iroh.key`, `iroh-status.json`) | `%LOCALAPPDATA%\Ahoy\data\iroh` |
 | The services' data (task history, console token) | `%LOCALAPPDATA%\Ahoy\data` |
 | Log files (`launcher.log` is what the launcher did) | `%LOCALAPPDATA%\Ahoy\logs` |
 | What the window remembers (three yes/no facts) and its browser profile | `%LOCALAPPDATA%\Ahoy\ui.json`, `%LOCALAPPDATA%\Ahoy\run\window-profile` |
@@ -199,9 +201,39 @@ allowed folders, the task history, the logs) are always in
   A folder that Setup refuses ends a silent install with exit code 7 and
   nothing installed; the reason is in the Setup log (`/LOG=file`).
 
-### Away from home: Tailscale
+### Away from home: the remote service (experimental)
 
-There is no remote service on Windows yet (see "Not there yet"). With Tailscale
+Ahoy starts a third program next to its two services: the remote service
+(`voice_gateway.iroh_bridge`, log file `iroh-bridge.log`). Through it the iPhone
+reaches the computer when they are not on the same network, for example on
+mobile data. It uses [iroh](https://github.com/n0-computer/iroh), like the
+remote service on the Mac: the connection is encrypted between the iPhone and
+the computer, direct when the networks allow it and through a relay otherwise.
+**It has not been tried on a real Windows computer yet.**
+
+- **Pairing.** While the remote service runs, the pairing code also carries the
+  computer's remote id. An iPhone that was paired before (or while the service
+  was not running) does not know the id: press **Show Code** and scan once
+  more. Scan at home; away from home the iPhone then connects by itself.
+- **The connection token is still required.** The remote service only passes
+  data on to the gateway, which checks the token as on the local network. The
+  service refuses to start when no token is set.
+- **Ahoy does not depend on it.** If it cannot run, sessions, approval and
+  pairing on the same Wi-Fi work as before, and the pairing code carries no
+  remote id. If it stops, Ahoy starts it again after a pause (5 seconds, then
+  longer).
+- **The private key** decides the remote id. It is made on the first start, is
+  readable by your Windows account only and is never logged. If you delete it,
+  the id changes and every iPhone has to scan the code again.
+- **Relays.** The public relays of the iroh project are used unless you set
+  `IROH_RELAY_URL=https://your-relay` in `%LOCALAPPDATA%\Ahoy\.env`. Restart
+  Ahoy and scan the code again after changing it.
+- No firewall rule is needed for it. A network that blocks outgoing UDP makes
+  the connection use a relay.
+
+### Away from home: Tailscale (fallback)
+
+If the remote service does not work for you: with Tailscale
 on the computer and on the iPhone, the iPhone can reach the computer from
 anywhere, but it needs a pairing code with the computer's MagicDNS name. The
 code in the window always carries the computer's LAN address, and the iPhone
@@ -389,7 +421,8 @@ Not verified on a real Windows machine (the tests use stand-in programs and a
 runner where nobody looks at the screen): a real `claude` or `codex` session
 end to end (the layout of the real npm packages was read from the packages
 themselves, Claude Code 2.1.346 and Codex 0.177.3, but no real npm install was
-run), sign-in in a browser, scanning the code with a phone, the Windows
+run), sign-in in a browser, scanning the code with a phone, the remote service
+(an iPhone on mobile data, sleep and network changes, antivirus programs), the Windows
 Firewall prompt and the SmartScreen warning. Of the window: how the Edge
 window, the tray icon, its menu and its notice look and behave, the folder
 dialog opened from the window, bringing the window to the front, and scaling
@@ -414,8 +447,6 @@ Not there yet:
 - Code signing, automatic updates.
 - The name of the paired phone (the iPhone does not send one), and a list of
   paired iPhones.
-- The remote bridge (iroh). The iPhone must be on the same network as the
-  computer, or reach it through Tailscale (see "Away from home: Tailscale").
 - A firewall rule. You allow the port by hand (see step 4 of "Install").
 - Sending images from the agent to the iPhone (it uses `sips`, a macOS tool).
 - Log rotation while the service runs (logs rotate only at start).
@@ -489,6 +520,17 @@ For development, or if you do not want the installer. You need Windows 10 or 11
    secret, so do not run it where others can see the screen. If the camera does
    not read the code, try `--style blocks --invert` or `--style ascii`. If the
    address is wrong (several network adapters), pass `--host 192.168.1.20`.
+
+7. Optional: the remote service. Install its library and run it in a third
+   PowerShell window:
+
+   ```powershell
+   .venv\Scripts\python -m pip install -e "voice_gateway[remote]"
+   .venv\Scripts\python -m voice_gateway.iroh_bridge
+   ```
+
+   `python -m voice_gateway.pair` does not put the remote id into its code; the
+   launcher does (`python -m ahoy_launcher`).
 
 ## Run the tests
 

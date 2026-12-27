@@ -35,7 +35,8 @@ from pathlib import Path
 
 from dotenv import dotenv_values
 
-from ahoy_launcher import autostart
+from ahoy_launcher import autostart, remote
+from ahoy_launcher.paths import Paths
 from voice_gateway import pair, qr
 
 KEY_HEADER = "X-Ahoy-Key"
@@ -164,7 +165,9 @@ def check(root: Path, record: Path) -> None:
     expect(answer.get("phase") == "running" and answer.get("failures") == [],
            "the status says both services are running (the refused POSTs above stopped nothing)")
     services = json.loads((root / "run" / "state.json").read_text(encoding="utf-8")).get("services") or {}
-    expect(sorted(services) == ["task-server", "ws-gateway"], "the state file names both service processes")
+    expect({"task-server", "ws-gateway"} <= set(services) <= {"task-server", "ws-gateway", "iroh-bridge"},
+           f"the state file names the service processes ({len(services)})")
+    expect(answer.get("remote") in ("online", "starting", "off"), f"the status row of the remote service: {answer.get('remote')}")
     saved = [part for part in (values.get("ALLOWED_DIRS") or "").split(";") if part.strip()]
     expect(bool(saved) and [folder["path"] for folder in answer["folders"]] == saved and all(f["ok"] for f in answer["folders"]),
            f"the window lists the saved folder ({len(saved)})")
@@ -195,7 +198,9 @@ def check(root: Path, record: Path) -> None:
     code = json.loads(text)
     expect(status == 200 and code.get("ok") is True, f"a pairing code for {code.get('host')}:{code.get('port')}")
     expect(token not in text and "speech2agent" not in text, "the pairing answer has no link and no secret as text")
-    expected = qr.encode(pair.PairingLink(code["host"], code["port"], token).url, level="M")
+    found = remote.peer(Paths(root)) if code.get("remote") else None
+    expected = qr.encode(pair.PairingLink(code["host"], code["port"], token, found.endpoint_id if found else None,
+                                          found.relay_url if found else None).url, level="M")
     expect(code["rows"] == ["".join("1" if cell else "0" for cell in row) for row in expected.modules],
            f"the squares are the code of the pairing link ({expected.size}x{expected.size})")
     expect(not (root / "run" / "pairing.html").exists(), "the pairing code was not written to disk")

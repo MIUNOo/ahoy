@@ -8,11 +8,14 @@ Fails (exit code 1) when the folder contains
 
 - a settings or credential file by name: ``.env`` in any form, ``console_token``, key stores and
   private-key files (``*.key``, ``*.p8``, ``*.p12``, ``*.pfx``, ``id_rsa`` ...), ``auth.json``,
-  ``credentials.json``, a ``data`` folder of the services, a database;
+  ``credentials.json``, a ``data`` folder of the services, a database, the remote service's key
+  (``iroh.key``) or its status file;
 - a ``.pem`` file that is not a public certificate bundle;
 - Claude Code: a file named ``claude.exe`` or ``claude`` anywhere, or the folder
   ``claude_agent_sdk/_bundled`` with anything in it (the ``claude-agent-sdk`` wheel carries
   Anthropic's proprietary program there; Ahoy does not redistribute it, and the build removes it);
+- the remote service's library without its licence files (``iroh/iroh_ffi.dll``: the wheel brings
+  both), or a file in the ``iroh`` package that is not known to belong there;
 - inside Ahoy's own packages: any file that is not source code, package metadata or one of the
   three files of the launcher's page (named one by one below), or any private key block.
 
@@ -29,7 +32,7 @@ from pathlib import Path
 FORBIDDEN_NAMES = (
     ".env", ".env.*", "*.env", "console_token", "*.key", "*.p8", "*.p12", "*.pfx", "*.jks", "*.keystore",
     "id_rsa*", "id_dsa*", "id_ecdsa*", "id_ed25519*", "auth.json", "credentials.json", ".credentials.json",
-    "*.db", "*.sqlite3", "allowed_dirs.json", "providers.json", ".netrc", "*.mobileprovision",
+    "*.db", "*.sqlite3", "allowed_dirs.json", "iroh-status.json", "providers.json", ".netrc", "*.mobileprovision",
 )
 # Python's own modules whose names merely look like the patterns above.
 ALLOWED_NAMES: tuple[str, ...] = ()
@@ -41,6 +44,9 @@ OWN_PAGE_FILES = ("ahoy_launcher/ui/page.html", "ahoy_launcher/ui/app.css", "aho
 # Anthropic's Claude Code: the program by name, and the folder the claude-agent-sdk wheel keeps it in.
 CLAUDE_CODE_NAMES = ("claude.exe", "claude", "claude.version")
 CLAUDE_CODE_FOLDER = ("claude_agent_sdk", "_bundled")
+# The iroh wheel (win_amd64): exactly these files, plus compiled Python.
+IROH_FILES = ("__init__.py", "__init__.pyi", "iroh_ffi.dll", "iroh_ffi.py", "py.typed")
+IROH_LICENCES = ("LICENSE-MIT", "LICENSE-APACHE")
 PRIVATE_KEY = b"PRIVATE KEY-----"
 MAX_CONTENT_BYTES = 4 * 1024 * 1024
 
@@ -66,6 +72,19 @@ def own_package(path: Path, root: Path) -> str | None:
             if top in OWN_PACKAGES:
                 return top
     return None
+
+
+def check_iroh(root: Path) -> list[str]:
+    """What is wrong with the ``iroh`` packages under ``root`` (none there: nothing to say)."""
+    problems = []
+    for package in sorted(root.rglob("site-packages/iroh")):
+        names = {path.name for path in package.iterdir() if path.name != "__pycache__"}
+        where = package.relative_to(root).as_posix()
+        problems += [f"missing in {where}: {name}" for name in sorted(set(IROH_FILES) - names)]
+        problems += [f"unexpected file in {where}: {name}" for name in sorted(names - set(IROH_FILES))]
+        licences = {path.name for path in package.parent.glob("iroh-*.dist-info/licenses/*")}
+        problems += [f"licence file of iroh is missing: {name}" for name in IROH_LICENCES if name not in licences]
+    return problems
 
 
 def scan(root: Path) -> tuple[list[str], list[str], int]:
@@ -106,6 +125,7 @@ def scan(root: Path) -> tuple[list[str], list[str], int]:
                 notes.append(f"private key block in a third-party file (not Ahoy's): {relative}")
         elif path.suffix == ".pem" and b"-----BEGIN CERTIFICATE-----" not in content:
             problems.append(f".pem file that is not a certificate bundle: {relative}")
+    problems += check_iroh(root)
     return problems, notes, count
 
 

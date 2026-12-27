@@ -123,7 +123,7 @@ function Listening([int]$port) {
 }
 
 function Show-Logs {
-    foreach ($name in @("launcher.log", "task-server.log", "task-server.start.log", "ws-gateway.log", "ws-gateway.start.log")) {
+    foreach ($name in @("launcher.log", "task-server.log", "task-server.start.log", "ws-gateway.log", "ws-gateway.start.log", "iroh-bridge.log", "iroh-bridge.start.log")) {
         $path = Join-Path $data "logs\$name"
         if (Test-Path $path) {
             Write-Host "----- last lines of $name -----"
@@ -296,6 +296,29 @@ try {
     if ($LASTEXITCODE -ne 0 -or $output -notmatch "token=\*\*\*") { Fail "the 'pair' command failed (exit code $LASTEXITCODE)`n$output" }
     else { Ok "the 'pair' command works while Ahoy runs" }
 
+    Section "Remote service (iroh): runs, has an id, keeps its key to itself"
+    $irohStatus = Join-Path $data "data\iroh\iroh-status.json"
+    $irohKey = Join-Path $data "data\iroh\iroh.key"
+    $script:remote = $null
+    $hasId = Wait-Until {
+        $script:remote = Get-Content $irohStatus -Raw -Encoding utf8 | ConvertFrom-Json
+        return ($script:remote.endpoint_id -match '^[0-9a-f]{64}$' -and (Get-Process -Id $script:remote.pid -ErrorAction SilentlyContinue))
+    } 60
+    if (-not $hasId) { Fail "the remote service has no endpoint id after 60 seconds ($($script:remote.error))" }
+    else {
+        Ok "the remote service runs from the bundled Python and has an endpoint id"
+        $online = Wait-Until { return (Get-Content $irohStatus -Raw -Encoding utf8 | ConvertFrom-Json).online } 30
+        # Needs the internet and the public relays: said, not failed.
+        Write-Host "note: remote service online: $online"
+    }
+    if (-not (Test-Path $irohKey) -or (Get-Item $irohKey).Length -ne 32) { Fail "the remote service's key is missing or not 32 bytes" }
+    else {
+        $me = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+        $others = @((Get-Acl $irohKey).Access | Where-Object { $_.IsInherited -or $_.IdentityReference.Value -ne $me })
+        if ($others) { Fail "others can read the remote service's key: $(($others | ForEach-Object { $_.IdentityReference.Value }) -join ', ')" }
+        else { Ok "only this account can read the remote service's key" }
+    }
+
     # ── 6. second copy ────────────────────────────────
     Section "A second copy refuses to start"
     $output = Launcher @("run", "--no-ui")
@@ -324,6 +347,15 @@ try {
     if ($gatewayLog -notmatch "WS 网关已停止") { Fail "the gateway log has no clean-stop line" }
     if ($launcherLog -notmatch "The task service stopped\." -or $launcherLog -notmatch "The gateway stopped\.") { Fail "the launcher had to end a service by force" }
     else { Ok "both services shut down by themselves when asked" }
+    if ($launcherLog -notmatch "The remote service stopped\.") { Fail "the launcher had to end the remote service by force, or it was not running" }
+    else { Ok "the remote service shut down by itself when asked" }
+    $irohLog = Get-Content (Join-Path $logs "iroh-bridge.log") -Raw -Encoding utf8
+    if ($irohLog -match "Traceback|UnicodeEncodeError") { Fail "the remote service's log contains a traceback" }
+    if (Test-Path $irohKey) {
+        $keyHex = [System.Convert]::ToHexString([System.IO.File]::ReadAllBytes($irohKey))
+        if ($irohLog -match $keyHex) { Fail "the remote service's key appears in its log" }
+    }
+    if (Test-Path $irohStatus) { Fail "the status file of the remote service was left behind on stop" }
     foreach ($log in Get-ChildItem $logs -File) {
         if ((Get-Content $log.FullName -Raw -Encoding utf8) -match [regex]::Escape($token)) { Fail "the connection secret appears in $($log.Name)" }
     }

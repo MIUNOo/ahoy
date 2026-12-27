@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import io
 from types import SimpleNamespace
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
 import pytest
 
@@ -39,8 +39,6 @@ class TestLinkFormatMatchesTheApp:
         # 按 App 的解析方式读回来（URLComponents：不把 + 当空格）。
         query = urlsplit(url).query
         fields = dict(part.split("=", 1) for part in query.split("&"))
-        from urllib.parse import unquote
-
         assert unquote(fields["token"]) == token
         assert list(fields) == ["v", "host", "port", "token"], "键的顺序和 App 一样"
 
@@ -74,6 +72,63 @@ class TestLinkFormatMatchesTheApp:
     def test_redacted(self):
         url = PairingLink(HOST, 8092, "SECRET123").url
         assert "SECRET123" not in pair.redacted(url) and pair.redacted(url).endswith("token=***")
+
+
+def parse_like_the_app(url: str) -> dict[str, str]:
+    """PairingLink.parse：重复的键整张拒掉；``+`` 不当空格；带了 iroh / relay 就必须合格。"""
+    parts = urlsplit(url)
+    assert (parts.scheme, parts.netloc) == ("speech2agent", "pair")
+    fields: dict[str, str] = {}
+    for part in parts.query.split("&"):
+        key, _, value = part.partition("=")
+        assert key not in fields
+        fields[key] = unquote(value)
+    return fields
+
+
+class TestRemoteKeys:
+    """``iroh`` / ``relay``（RemoteConnectionTests.swift 的 PairingLinkIrohTests）。"""
+
+    ID = "0123456789abcdef" * 4
+    RELAY = "https://relay.example.com:8443/a%20b"
+
+    def test_without_them_the_link_is_what_it_always_was(self):
+        old = f"speech2agent://pair?v=1&host={HOST}&port=8092&token={DUMMY}"
+        assert PairingLink(HOST, 8092, DUMMY).url == old
+        assert PairingLink(HOST, 8092, DUMMY, None, None).url == old
+        assert PairingLink(HOST, 8092, DUMMY, "", "").url == old
+        assert build_link(token=DUMMY, port=8092, host=HOST).url == old
+        assert PairingLink(HOST, 8092, DUMMY, None, self.RELAY).url == old, "没有 id 时中继没用，不带"
+
+    def test_round_trip(self):
+        link = build_link(token=DUMMY, port=8092, candidates=["192.168.1.20"], iroh=self.ID.upper(), relay=self.RELAY)
+        fields = parse_like_the_app(link.url)
+        assert list(fields) == ["v", "host", "port", "token", "iroh", "relay"], "键的顺序和 App 一样"
+        assert fields["v"] == "1" and fields["iroh"] == self.ID and fields["relay"] == self.RELAY
+        assert link.url.endswith("&relay=https%3A%2F%2Frelay.example.com%3A8443%2Fa%2520b")
+        assert list(parse_like_the_app(PairingLink(HOST, 8092, "t", self.ID).url))[-1] == "iroh"
+        assert qr.encode(link.url, level="M").size <= 81, "还是一张手机扫得动的码"
+
+    @pytest.mark.parametrize("bad", ["", "abc", "g" * 64, "a" * 63, "a" * 65, "０" * 64])
+    def test_a_bad_id_is_left_out(self, bad):
+        assert pair.normalize_endpoint_id(bad) is None
+        assert PairingLink(HOST, 8092, "t", bad, self.RELAY).url == PairingLink(HOST, 8092, "t").url
+
+    def test_relay_rules(self):
+        for good in ("https://relay.example.com", "HTTPS://relay.example.com/", "https://[2001:db8::1]:443/x",
+                     "https://1.2.3.4:3340"):
+            assert pair.normalize_relay(f" {good} ") == good
+        for bad in ("", "http://relay.example.com", "relay.example.com", "https://", "https://a b", "https://a/'",
+                    'https://a/"', "https://a/#x", "https://a?x=1", "https://u@a", "https://u:p@a", "https://a:99999",
+                    "https://a/%zz", "http\u017f://a", "https://a/\nb", "https://例子.example", "https://a/" + "x" * 200):
+            assert pair.normalize_relay(bad) is None, bad
+        assert PairingLink(HOST, 8092, "t", self.ID, "http://x").url == PairingLink(HOST, 8092, "t", self.ID).url
+
+    def test_the_command_can_carry_them(self):
+        out = io.StringIO()
+        settings = SimpleNamespace(ws_auth_token=DUMMY, ws_port=8092, ws_host="0.0.0.0")
+        assert pair.main(["--no-qr"], settings=settings, out=out, candidates=["192.168.1.20"], iroh=self.ID) == 0
+        assert f"&iroh={self.ID}\n" in out.getvalue()
 
 
 class TestLanAddress:

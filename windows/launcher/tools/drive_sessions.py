@@ -141,6 +141,7 @@ def main() -> int:
         procs.interpreter_args = lambda: [sys.executable]
         procs.SERVICE_SPECS = (procs.ServiceSpec("task-server", "task service", "ahoy_fake_service task"),
                                procs.ServiceSpec("ws-gateway", "gateway", "ahoy_fake_service gateway"))
+        procs.REMOTE_SPEC = None
         real_start = procs.start_service
 
         def start(paths_, spec, **kwargs):

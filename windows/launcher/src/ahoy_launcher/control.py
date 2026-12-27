@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """What the Ahoy window shows and does, without any window: the state behind the page.
 
-:class:`Controller` owns the two services (start, stop, restart, noticing that one died), the list
+:class:`Controller` owns the services (start, stop, restart, noticing that one died), the list
 of allowed folders, the report on Claude Code / Codex, and whether a phone is connected. The page
 only ever sees :meth:`Controller.status` (plain data) and calls a handful of methods through
 :mod:`ahoy_launcher.uiserver`. Nothing here depends on Windows, so all of it is tested on macOS too.
@@ -34,7 +34,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import agents, app, envfile, folders, procs, sessions
+from . import agents, app, envfile, folders, procs, remote, sessions
 from .paths import Paths
 
 PHASES = ("starting", "running", "restarting", "stopping", "stopped", "failed")
@@ -478,6 +478,9 @@ class Controller:
                 for ready, service in zip((task_ready, gateway_ready), list(ctx.services)) if not ready
             ])
             return
+        # Only now, and never waited for: a problem with it must not keep Ahoy from starting.
+        ctx.remote.start(ctx.job)
+        self._write_state(task_port, ws_port)
         self.log(f"Ahoy is running: task service on 127.0.0.1:{task_port}, gateway on port {ws_port}.")
         self._set_phase("running")
 
@@ -486,20 +489,22 @@ class Controller:
         if task_port and ws_port:
             extra.update({"task_port": task_port, "ws_port": ws_port})
         with contextlib.suppress(OSError):
-            procs.write_state(self.paths, self.ctx.services, extra)
+            procs.write_state(self.paths, self.ctx.running_services(), extra)
 
     # ── stop ──────────────────────────────────────────
 
     def _stop_services(self) -> None:
         ctx = self.ctx
-        if ctx.services:
-            results = procs.stop_services(ctx.services, ctx.job, sleep=ctx.sleep)
-            for service in ctx.services:
+        services = ctx.running_services()
+        if services:
+            results = procs.stop_services(services, ctx.job, sleep=ctx.sleep)
+            for service in services:
                 how = results.get(service.spec.name, "gone")
                 words = {"clean": "stopped", "forced": "did not stop in time and was ended",
                          "gone": "was not running"}[how]
                 self.log(f"  The {service.spec.title} {words}.")
             ctx.services = []
+        ctx.remote.stopped()
         self.phone.stop()
         self.sessions.forget()
         self._write_state()
@@ -526,6 +531,8 @@ class Controller:
                 for service in dead
             ])
             return
+        if self.ctx.remote.poll(self.ctx.job, self.log):
+            self._write_state(*app._ports(self.ctx)[:2])
         self.phone.poll()
         if self.phone.seen_phone:
             self.prefs.set("paired_once", True)
@@ -712,8 +719,11 @@ class Controller:
             return {"ok": False, "error": "stopped"}
         task_port, ws_port, ws_host = app._ports(self.ctx)
         token = app._token(self.ctx)
+        found = self.ctx.remote.wait_for_id(3.0)
         try:
-            link = pair.build_link(token=token, port=ws_port, bind_host=ws_host)
+            link = pair.build_link(token=token, port=ws_port, bind_host=ws_host,
+                                   iroh=found.endpoint_id if found else None,
+                                   relay=found.relay_url if found else None)
         except pair.PairingError:
             try:
                 pair.build_link(token=token, port=ws_port, bind_host=ws_host, candidates=["192.168.1.1"])
@@ -730,6 +740,7 @@ class Controller:
             "port": link.port,
             "size": code.size,
             "rows": ["".join("1" if cell else "0" for cell in row) for row in code.modules],
+            "remote": link.iroh is not None,  # works away from home too
             "network_public": self._network_public,
         }
 
@@ -821,6 +832,7 @@ class Controller:
                 "connected": self.phone.phones if running else 0,
                 "paired": self.prefs.get("paired_once"),
             },
+            "remote": self.ctx.remote.state() if running else remote.OFF,
             "checklist": {
                 "folder": bool(listed),
                 "agent": bool(ready),

@@ -43,6 +43,9 @@ class Settings(BaseSettings):
     # hello 帧里的鉴权令牌。留空 = 不校验，只在回环地址上允许；绑对外地址却
     # 留空的，ws_server 启动时直接拒绝（见 ws_server._insecure_bind_reason）。
     ws_auth_token: str = ""
+    # 远程服务用的自建中继（https://…），空 = n0 公共中继。网关自己不用，
+    # 只有 Windows 上的 voice_gateway.iroh_bridge 读（Mac 的桥自己读 .env）。
+    iroh_relay_url: str = ""
 
     # Asterisk ARI —— 网关独占话务控制面：呼入接管、鉴权、呼出回拨都走这里
     ari_url: str = "http://127.0.0.1:8088/ari"

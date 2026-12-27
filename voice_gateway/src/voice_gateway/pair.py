@@ -7,10 +7,12 @@ macOS 上配对码由 Ahoy.app 画出来。没有 App 的地方（Windows、Linu
 链接的格式和 App 出的**一字不差**（``apps/Speech2Agent/Sources/Shared/Protocol/PairingLink.swift``）::
 
     speech2agent://pair?v=1&host=<这台电脑的地址>&port=<WS_PORT>&token=<WS_AUTH_TOKEN>
+                       [&iroh=<远程 id>[&relay=<自建中继>]]
 
 - ``host``：默认是这台电脑的局域网 IPv4（只认 RFC1918 私网：10/8、172.16/12、192.168/16）。手机只收
   私网 IPv4、``*.local``、``*.ts.net`` 三类地址，别的会被拒；``--host`` 可以指定（同样只收这三类）。
 - ``port`` / ``token``：读 ``.env`` 的 ``WS_PORT`` / ``WS_AUTH_TOKEN``（和网关读的是同一份配置）。
+- ``iroh`` / ``relay``：可选，手机不在同一个网络时经 iroh 连（见 ``iroh_bridge``）。没有时链接和以前一字不差。
 
 **连接密钥只出现在这条命令的输出里**（链接和二维码就是为了把它交给手机）。它不进日志，这个模块也
 不往别处写。在别人看得到屏幕的地方、或者会被录下来的终端（CI）里别跑它。
@@ -23,6 +25,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import socket
 import sys
 from dataclasses import dataclass
@@ -97,6 +100,33 @@ def host_kind(raw: str) -> str | None:
     return None
 
 
+_ENDPOINT_ID = re.compile(r"[0-9a-f]{64}")
+_RELAY = re.compile(
+    r"https://(?:[A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\])(?::(?P<port>[0-9]{1,5}))?"
+    r"(?:/(?:[A-Za-z0-9._~!$&()*+,;=:@/-]|%[0-9A-Fa-f]{2})*)?",
+    re.IGNORECASE | re.ASCII,
+)
+
+
+def normalize_endpoint_id(raw: str) -> str | None:
+    """iroh endpoint id：64 位十六进制，规整成小写（``IrohEndpointID.normalize``）。不对 → None。"""
+    text = raw.strip(" ").lower()
+    return text if _ENDPOINT_ID.fullmatch(text) else None
+
+
+def normalize_relay(raw: str) -> str | None:
+    """自建中继：只收 ``https://主机[:端口][/路径]``、最长 200 字。不对（含空的）→ None。
+
+    比手机的 ``RelayAddress.check`` 略严（只收 ASCII）：手机收到不合规矩的中继会拒掉整张码，
+    所以这边放行的必须是那边一定收的。
+    """
+    text = raw.strip()
+    found = _RELAY.fullmatch(text) if len(text) <= 200 else None
+    if found is None or int(found["port"] or 443) > 65535:
+        return None
+    return text
+
+
 def _encode(value: str) -> str:
     # 只留非保留字符 A-Z a-z 0-9 - . _ ~，其余百分号编码（和 Swift 那边的字符集一样）。
     return quote(value, safe="")
@@ -107,13 +137,23 @@ class PairingLink:
     host: str
     port: int
     token: str
+    iroh: str | None = None  # 这台电脑的 iroh endpoint id
+    relay: str | None = None  # 自建中继；只在有 iroh 时有意义
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "host", normalize_host(self.host))
+        # 和 PairingLink.swift 的 init 一样：不合格的丢掉，没有 id 就不带中继。
+        iroh = normalize_endpoint_id(self.iroh or "")
+        object.__setattr__(self, "iroh", iroh)
+        object.__setattr__(self, "relay", normalize_relay(self.relay or "") if iroh else None)
 
     @property
     def url(self) -> str:
-        items = (("v", VERSION), ("host", self.host), ("port", str(self.port)), ("token", self.token))
+        items = [("v", VERSION), ("host", self.host), ("port", str(self.port)), ("token", self.token)]
+        if self.iroh:
+            items.append(("iroh", self.iroh))
+            if self.relay:
+                items.append(("relay", self.relay))
         return f"{SCHEME}://{ACTION}?" + "&".join(f"{k}={_encode(v)}" for k, v in items)
 
     @property
@@ -163,7 +203,8 @@ def local_ipv4_candidates() -> list[str]:
 
 
 def build_link(*, token: str, port: int, bind_host: str = "", host: str | None = None,
-               candidates: list[str] | None = None) -> PairingLink:
+               candidates: list[str] | None = None, iroh: str | None = None,
+               relay: str | None = None) -> PairingLink:
     """凑出配对链接；出不了就抛 :class:`PairingError`（说明里不含密钥）。"""
     if not token:
         raise PairingError(
@@ -184,14 +225,14 @@ def build_link(*, token: str, port: int, bind_host: str = "", host: str | None =
                 f"The phone will not accept the address {normalize_host(host)!r}: it only takes a private IPv4 "
                 "(10.x, 172.16-31.x, 192.168.x), a *.local name or a *.ts.net name."
             )
-        return PairingLink(host, port, token)
+        return PairingLink(host, port, token, iroh, relay)
     address = pick_lan_ipv4(local_ipv4_candidates() if candidates is None else candidates)
     if address is None:
         raise PairingError(
             "Could not find a private LAN IPv4 address on this computer (10.x, 172.16-31.x or 192.168.x). "
             "Connect to the same Wi-Fi as the phone, or pass --host <address>."
         )
-    return PairingLink(address, port, token)
+    return PairingLink(address, port, token, iroh, relay)
 
 
 def enable_ansi(stream) -> bool:
@@ -240,7 +281,8 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
-def main(argv: list[str] | None = None, *, settings=None, out=None, candidates: list[str] | None = None) -> int:
+def main(argv: list[str] | None = None, *, settings=None, out=None, candidates: list[str] | None = None,
+         iroh: str | None = None, relay: str | None = None) -> int:
     args = _parse_args(argv)
     out = sys.stdout if out is None else out
     if settings is None:
@@ -254,6 +296,8 @@ def main(argv: list[str] | None = None, *, settings=None, out=None, candidates: 
             bind_host=settings.ws_host or "",
             host=args.host,
             candidates=candidates,
+            iroh=iroh,
+            relay=relay,
         )
     except PairingError as exc:
         print(f"Cannot make a pairing code: {exc}", file=sys.stderr)

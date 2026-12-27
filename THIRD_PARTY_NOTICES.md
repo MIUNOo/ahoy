@@ -41,7 +41,7 @@ When a pin changes, this file has to be updated by hand.
 - [1. Python runtime](#1-python-runtime)
 - [2. Python packages](#2-python-packages)
 - [3. Sparkle (Mac app only)](#3-sparkle-mac-app-only)
-- [4. iroh (Mac helper and iPhone app)](#4-iroh-mac-helper-and-iphone-app)
+- [4. iroh (Mac helper, Windows remote service and iPhone app)](#4-iroh-mac-helper-windows-remote-service-and-iphone-app)
 - [5. Fonts, sounds, icons and models](#5-fonts-sounds-icons-and-models)
 - [6. Other components of the Windows installer](#6-other-components-of-the-windows-installer)
 - [Appendix A. Apache License 2.0](#appendix-a-apache-license-20)
@@ -55,10 +55,10 @@ When a pin changes, this file has to be updated by hand.
 | CPython (python-build-standalone build `20261110`, `x86_64-pc-windows-msvc`, `install_only_stripped`) | 3.12.16 | PSF-2.0 | Windows | https://www.python.org · https://github.com/astral-sh/python-build-standalone |
 | Libraries shipped with the Windows interpreter, as DLLs or inside its modules (OpenSSL, SQLite, bzip2, XZ Utils, zlib, Expat, libffi, mpdecimal, Tcl/Tk, Tix) | see section 1 | Apache-2.0, public domain, bzip2-1.0.6, 0BSD, Zlib, MIT, BSD-2-Clause, TCL | Windows | see section 1 |
 | Microsoft C runtime (`vcruntime140.dll`, `vcruntime140_1.dll`) | 14.44.35211.0 | Microsoft's terms for Visual C++ redistributable files; no licence file is shipped | Windows | see section 1 |
-| Python packages (49 distributions in each bundle: 48 in both, `uvloop` only on the Mac, `pywin32` only on Windows) | see section 2 | MIT, BSD, Apache-2.0, MPL-2.0, PSF-2.0 and others; LGPL-2.1 for one part of `pywin32` | Mac, Windows | see section 2 |
+| Python packages (49 distributions in the Mac bundle, 50 in the Windows one: 48 in both, `uvloop` only on the Mac, `pywin32` and `iroh` only on Windows) | see section 2 | MIT, BSD, Apache-2.0, MPL-2.0, PSF-2.0 and others; LGPL-2.1 for one part of `pywin32` | Mac, Windows | see section 2 |
 | Sparkle | 2.10.1 | MIT, with bundled BSD-2-Clause, MIT and zlib-licensed parts | Mac | https://github.com/sparkle-project/Sparkle |
-| iroh-ffi (`IrohLib`, prebuilt static library) | 1.2.0 | MIT OR Apache-2.0 | Mac (`speech2agent-iroh` helper), iPhone | https://github.com/n0-computer/iroh-ffi |
-| Rust crates statically linked into iroh-ffi | see section 4 | see section 4 (includes MPL-2.0: `uniffi`) | Mac, iPhone | see section 4 |
+| iroh-ffi (`IrohLib`, prebuilt static library; on Windows the `iroh` wheel) | 1.2.0 | MIT OR Apache-2.0 | Mac (`speech2agent-iroh` helper), iPhone, Windows | https://github.com/n0-computer/iroh-ffi |
+| Rust crates statically linked into iroh-ffi | see section 4 | see section 4 (includes MPL-2.0: `uniffi`) | Mac, iPhone, Windows | see section 4 |
 | Silero VAD model (`silero_vad.onnx`) | 6.3 | MIT | Mac, Windows | https://github.com/snakers4/silero-vad |
 | pip (the wheel inside CPython's `ensurepip`; not installed, not used) | 26.3 | MIT, with vendored packages under their own licences | Windows | https://github.com/pypa/pip · see section 6 |
 | Inno Setup (the Setup program and the uninstaller it leaves in the install folder) | 6.7.4 | Inno Setup License | Windows | https://jrsoftware.org/isinfo.php · see section 6 |
@@ -94,7 +94,8 @@ Everything else it uses is part of iOS.
   verified by a tool** for this file (the Ahoy build downloads a prebuilt
   library and does not run cargo). Transitive crates are not enumerated; the
   `Cargo.lock` of iroh-ffi 1.2.0 has 464 entries, including crates for platforms
-  and language bindings that are not part of the Apple build.
+  and language bindings that are not part of the Apple build. The Windows wheel
+  ships its own list (`iroh-1.2.0.dist-info/sboms/iroh-ffi.cyclonedx.json`).
 - **onnxruntime's third-party components.** Their notices are a 335 KB file that
   is shipped inside each bundle instead of being copied here; see section 2.
 - **Microsoft's C and C++ runtime in the Windows installer** (`vcruntime140.dll`
@@ -1457,9 +1458,9 @@ Installed into the embedded interpreter's `site-packages` from pinned wheels
 for Windows). Ahoy's own packages (`voice-gateway`, `task-server` and, on
 Windows, `ahoy-launcher`) are AGPL-3.0-only and are not listed.
 
-Both bundles contain the packages below at the same versions, with two
-exceptions: `uvloop` is in the Mac bundle only, and `pywin32` is in the Windows
-installer only. The Windows installer ships each wheel complete, except
+Both bundles contain the packages below at the same versions, with three
+exceptions: `uvloop` is in the Mac bundle only, and `pywin32` and `iroh` are in
+the Windows installer only. The Windows installer ships each wheel complete, except
 `claude-agent-sdk` (see its note); the Mac build removes parts of some, as the
 notes say. Compiled wheels are the builds for
 each system (`macosx_*_arm64`, `win_amd64`); their licence files are the same
@@ -1485,6 +1486,7 @@ unless a note says otherwise.
 | httpx | 0.29.0 | BSD-3-Clause | https://github.com/encode/httpx |  |
 | httpx2 | 2.18.0 | BSD-3-Clause | https://github.com/pydantic/httpx2 |  |
 | idna | 3.21 | BSD-3-Clause | https://github.com/kjd/idna |  |
+| iroh | 1.2.0 | MIT OR Apache-2.0 | https://github.com/n0-computer/iroh-ffi | Windows only. Carries `iroh_ffi.dll`; see section 4. |
 | jsonschema | 4.26.0 | MIT | https://github.com/python-jsonschema/jsonschema |  |
 | jsonschema-specifications | 2025.9.1 | MIT | https://github.com/python-jsonschema/jsonschema-specifications |  |
 | mcp | 2.3.0 | MIT | https://github.com/modelcontextprotocol/python-sdk |  |
@@ -6214,13 +6216,14 @@ IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
 POSSIBILITY OF SUCH DAMAGE.
 ````
 
-## 4. iroh (Mac helper and iPhone app)
+## 4. iroh (Mac helper, Windows remote service and iPhone app)
 
 **iroh-ffi 1.2.0** (Swift product `IrohLib`), https://github.com/n0-computer/iroh-ffi,
 licensed MIT OR Apache-2.0. Ahoy uses the prebuilt static library
 (`Iroh.xcframework`) attached to the upstream release. It is linked into
 `Ahoy.app/Contents/Helpers/speech2agent-iroh` on the Mac and into the iPhone
-app.
+app. The Windows installer carries the same release as the `iroh` wheel from
+PyPI (`iroh_ffi.dll` and its Python bindings), unmodified.
 
 Direct Rust dependencies of iroh-ffi 1.2.0, with the versions resolved in its
 `Cargo.lock`. Licences are as the crates declare them upstream and were not

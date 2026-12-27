@@ -448,6 +448,19 @@
       button("pair", t("gs_pair_btn"), showPairing, { class: "quiet" }));
   }
 
+  // Can the iPhone get here from another network? Only shown while Ahoy runs.
+  function remote() {
+    if (state.phase !== "running") return null;
+    let words, hint;
+    if (state.remote === "online") { words = "remote_online"; hint = "remote_online_hint"; }
+    else if (state.remote === "starting") { words = "remote_starting"; hint = "remote_starting_hint"; }
+    else { words = "remote_off"; hint = "remote_off_hint"; }
+    return h("section", { class: "card phone" },
+      h("div", { class: "phone-text" },
+        h("div", {}, h("span", { class: "phone-label" }, t("remote_label") + (boot.lang === "zh" ? "" : " ")), t(words)),
+        h("div", { class: "muted small" }, t(hint))));
+  }
+
   // ── tabs, the session list, one session ────────────
   function tabs() {
     const waiting = sessions && sessions.ok ? sessions.waiting : 0;
@@ -708,7 +721,7 @@
       parts.push(statusRow(), failureCards());
       if (ui.open) parts.push(sessionDetail());
       else if (ui.tab === "sessions") parts.push(tabs(), sessionList(), phone());
-      else parts.push(tabs(), checklist(), folders(), agents(), phone());
+      else parts.push(tabs(), checklist(), folders(), agents(), phone(), remote());
       if (ui.pairing) parts.push(pairingSheet());
       if (ui.about) parts.push(aboutSheet());
     }

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Running the two services as children of the launcher, and making sure they never outlive it.
+"""Running the services as children of the launcher, and making sure they never outlive it.
 
 - **One launcher at a time**: a lock file held open and locked for as long as the launcher lives
   (:class:`SingleInstance`). The operating system drops the lock when the process dies, however it
@@ -200,7 +200,7 @@ class KillOnCloseJob:
 
 @dataclass(frozen=True, slots=True)
 class ServiceSpec:
-    name: str  # "task-server" / "ws-gateway": also the log file name
+    name: str  # "task-server" / "ws-gateway" / "iroh-bridge": also the log file name
     title: str  # for people
     module: str  # python -m <module>
 
@@ -209,6 +209,10 @@ SERVICE_SPECS = (
     ServiceSpec("task-server", "task service", "task_server"),
     ServiceSpec("ws-gateway", "gateway", "voice_gateway.ws_server"),
 )
+
+# The remote service (iroh): the iPhone reaches the gateway through it away from home. Not one of
+# SERVICE_SPECS, because Ahoy works without it: see :mod:`ahoy_launcher.remote`. None = never started.
+REMOTE_SPEC: ServiceSpec | None = ServiceSpec("iroh-bridge", "remote service", "voice_gateway.iroh_bridge")
 
 
 def interpreter_args() -> list[str]:

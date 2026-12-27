@@ -8,7 +8,7 @@ installer never touches::
     %LOCALAPPDATA%\\Ahoy\\
         .env            settings the services read (they find it through SPEECH2AGENT_ROOT)
         data\\           the services' own data (database, console token, ...)
-        logs\\           task-server.log, ws-gateway.log (+ *.start.log: output before logging is up)
+        logs\\           task-server.log, ws-gateway.log, iroh-bridge.log (+ *.start.log: output before logging is up)
         run\\            lock file, state of the running launcher, the pairing page (console
                         launcher), the browser profile of the Ahoy window
         ui.json         what the window remembers (first-close notice shown, phone seen)
@@ -32,7 +32,7 @@ ENV_HOME = "AHOY_HOME"
 # The folder the program is installed in, for the services' folder check (task_server.policy): the
 # agent must not work inside Ahoy's own program files, wherever the user chose to install them.
 ENV_INSTALL_DIR = "AHOY_INSTALL_DIR"
-SERVICES = ("task-server", "ws-gateway")
+SERVICES = ("task-server", "ws-gateway", "iroh-bridge")
 
 
 def settings_root(environ: Mapping[str, str] | None = None) -> Path:

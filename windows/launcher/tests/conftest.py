@@ -102,6 +102,7 @@ def fake_services(monkeypatch, paths):
         procs.ServiceSpec("task-server", "task service", "ahoy_fake_service task"),
         procs.ServiceSpec("ws-gateway", "gateway", "ahoy_fake_service gateway"),
     ))
+    monkeypatch.setattr(procs, "REMOTE_SPEC", None)  # test_remote.py switches a stand-in on
     real_start = procs.start_service
 
     def start(paths_, spec, **kwargs):

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Stand-ins for the two services, for the launcher's tests.
+"""Stand-ins for the services, for the launcher's tests.
 
-    python -m ahoy_fake_service task | gateway
+    python -m ahoy_fake_service task | gateway | bridge
 
 They behave like the real ones as far as the launcher can tell: they find ``.env`` through
 ``SPEECH2AGENT_ROOT``, write to ``AHOY_LOG_FILE``, listen on the configured port, and stop on
@@ -9,11 +9,15 @@ Ctrl+Break (Windows) or SIGINT. ``FAKE_<ROLE>_MODE`` in ``.env`` changes the beh
 ``die`` (exit at once with a port error in the log), ``stubborn`` (ignore the request to stop),
 ``child`` (start a child process of its own and record its pid).
 
+``bridge`` stands in for the remote service: it writes the status file (``FAKE_BRIDGE_MODE=refuse``:
+exit the way the real one does without a usable configuration).
+
 The task stand-in also answers the session endpoints the window uses: see ``fake_tasks.py``.
 """
 
 from __future__ import annotations
 
+import json
 import os
 import signal
 import socket
@@ -64,7 +68,15 @@ def main() -> int:
         child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)"])
         (root / f"{role}.child.pid").write_text(str(child.pid), encoding="utf-8")
 
-    if role == "task":
+    if role == "bridge":
+        folder = root / "data" / "iroh"
+        folder.mkdir(parents=True, exist_ok=True)
+        if mode == "refuse":
+            return 78
+        (folder / "iroh-status.json").write_text(json.dumps({
+            "endpoint_id": "ab" * 32, "relay_url": env.get("IROH_RELAY_URL", ""), "online": True, "pid": os.getpid(),
+        }), encoding="utf-8")
+    elif role == "task":
         folders = [part for part in env.get("ALLOWED_DIRS", "").split(";") if part.strip()]
 
         # Sessions and Allow / Deny answer from sessions.json in the settings folder (see fake_tasks).

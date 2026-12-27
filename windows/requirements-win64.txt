@@ -4,15 +4,17 @@
 # Nothing is resolved at build time: this file is the complete list.
 #
 # The versions are the ones the macOS bundle pins (scripts/build-python-bundle.sh),
-# minus uvloop (no Windows build) plus pywin32 (a Windows-only dependency of mcp).
+# minus uvloop (no Windows build) plus pywin32 (a Windows-only dependency of mcp) and
+# iroh (the remote service; the Mac has a Swift helper built on the same iroh-ffi release).
 # silero-vad is listed without its dependencies on purpose: the gateway only needs
 # the ONNX model file inside it and runs it with onnxruntime, not PyTorch.
 #
 # To regenerate (the hashes are those of every file PyPI publishes for the version):
 #   1. put the dependencies of voice_gateway/pyproject.toml and task_server/pyproject.toml
-#      (without silero-vad) plus "onnxruntime>=1.29" into req.in
+#      (without silero-vad) plus "onnxruntime>=1.29" and "iroh==1.2.0" into req.in
 #   2. uv pip compile req.in --python-version 3.12 --python-platform x86_64-pc-windows-msvc \
 #        --only-binary :all: --generate-hashes --no-header --no-annotate
+#      (for iroh keep only the hash of its win_amd64 wheel)
 #   3. append silero-vad==<version> with the hash of its py3-none-any wheel
 annotated-doc==0.0.7 \
     --hash=sha256:0a30ef8f5322a4173720ae6712dc9a5e58f5a19868f3f167b4b5778db066c2b5 \
@@ -345,6 +347,8 @@ httpx2==2.18.0 \
 idna==3.21 \
     --hash=sha256:13c8b14853c5c336eaab526f3390817e9c8fcd8fa175abdd1a7480a5c94f99cb \
     --hash=sha256:387ab0bbea1ee7a196ea5b24eb007bad0242cc3127fe96713939942bc9e720d7
+iroh==1.2.0 \
+    --hash=sha256:1eedafeb906f57d4252b69379673b039894e28a35bbb9b54ddfdcae83411cfa5
 jsonschema==4.26.0 \
     --hash=sha256:0c26707e2efad8aa1bfc5b7ce170f3fccc2e4918ff85989ba9ffa9facb2be326 \
     --hash=sha256:d489f15263b8d200f8387e64b4c3a75f06629559fb73deb8fdfb525f2dab50ce

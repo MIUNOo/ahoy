@@ -19,6 +19,9 @@ final class LiveCommunicationEngine: SystemCallEngine {
     private let manager: ConversationManager
     /// 正在报、系统还没回话的那几通，和这期间攒下的事件。
     private var deferred: [UUID: [Conversation.Event]] = [:]
+    /// 正在报的那一次。同一个 UUID 再报（同一轮的第二条推送）排在它后面：并着报的话谁先成说不准，
+    /// 输的要是第一次，`CallProvider` 会以为这通没响起来。
+    private var reporting: [UUID: Task<Void, Never>] = [:]
 
     init() {
         manager = ConversationManager(configuration: .init(
@@ -38,8 +41,10 @@ final class LiveCommunicationEngine: SystemCallEngine {
         if deferred[uuid] == nil { deferred[uuid] = [] }
         let manager = manager
         let update = Self.update(name: name)
+        let previous = reporting[uuid]
         // 不继承主 actor：报来电这一步不能排在主线程后面。
-        Task.detached(priority: .userInitiated) {
+        let task = Task.detached(priority: .userInitiated) {
+            await previous?.value
             var failure: Error?
             do {
                 try await manager.reportNewIncomingConversation(uuid: uuid, update: update)
@@ -52,6 +57,11 @@ final class LiveCommunicationEngine: SystemCallEngine {
                 completion(result)
                 for event in events { self.send(event, uuid: uuid) }
             }
+        }
+        reporting[uuid] = task
+        Task { @MainActor [weak self] in
+            await task.value
+            if self?.reporting[uuid] == task { self?.reporting[uuid] = nil }
         }
     }
 
@@ -182,7 +192,7 @@ extension LiveCommunicationEngine: ConversationManagerDelegate {
             // 没经过 EndConversationAction 就没了的，在这里收尾（经过的话 `CallProvider` 早忘了它，是空操作）。
             // 还在报的不算：报失败有自己的收尾，不能当成用户拒接。
             guard state == .left, self.deferred[uuid] == nil else { return }
-            self.events?.callEndRequested(uuid: uuid)
+            self.events?.callVanished(uuid: uuid)
         }
     }
 

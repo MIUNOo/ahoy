@@ -162,6 +162,50 @@ final class PushRuntimeTests: XCTestCase {
         XCTAssertFalse(ReportHandoff.isUnreachable(.spokenThrough(taskID: "t"), origin: .push, connected: false))
     }
 
+    // MARK: 没听到就留一条通知
+
+    func testNoticeTable() {
+        typealias E = MissedReport.Ending
+        let table: [(String, E, Bool, MissedReport.Notice?)] = [
+            ("自己按了稍后", .declined, true, nil),
+            ("接了，等不到声音挂了", .hungUpBeforeVoice, true, .missed),
+            ("听到一半自己挂的", .hungUpWhileSpeaking, true, nil),
+            ("响够了没人接", .unanswered, false, .missed),
+            ("推送到得太晚", .expired, false, .missed),
+            ("系统没让它响", .systemRefused, true, .missed),
+            ("系统自己结束的", .systemEnded, true, .missed),
+            ("网关：没人接", .dismissed(reason: "timeout", ended: nil), true, .missed),
+            ("网关：别的设备接了", .dismissed(reason: "taken", ended: nil), true, nil),
+            ("网关：看过了", .dismissed(reason: "seen", ended: nil), true, nil),
+            ("网关：都拒了", .dismissed(reason: "declined", ended: nil), true, nil),
+            ("迟到，那一轮没人接", .dismissed(reason: "stale", ended: "timeout"), true, .missed),
+            ("迟到，那一轮被接走了", .dismissed(reason: "stale", ended: "taken"), true, nil),
+            ("迟到，看过了", .dismissed(reason: "stale", ended: "seen"), true, nil),
+            ("迟到，老网关没说", .dismissed(reason: "stale", ended: nil), true, .missed),
+            ("念完了", .closed(.spokenThrough(taskID: "t")), true, nil),
+            ("念到一半断了", .closed(.gatewayLost(taskID: "t")), false, .unreachable),
+            ("一直没开口，断着", .closed(.neverSpoke(taskID: "t", seconds: 20)), false, .unreachable),
+            ("一直没开口，连着", .closed(.neverSpoke(taskID: "t", seconds: 20)), true, .missed),
+        ]
+        for (name, ending, connected, expected) in table {
+            XCTAssertEqual(MissedReport.notice(for: ending, connected: connected), expected, name)
+        }
+        XCTAssertGreaterThan(MissedReport.guardSeconds, VoipPushDecision.localRingTimeoutSeconds)
+    }
+
+    func testMissedReportBook() {
+        var book = MissedReportBook()
+        book.noteNoticed("t")
+        XCTAssertTrue(book.noticed.contains("t"))
+        book.reopen("t")
+        XCTAssertFalse(book.noticed.contains("t"), "又响起来了")
+        XCTAssertFalse(book.settled("t", pushSentAt: 100))
+        book.noteSettled("t", now: 200)
+        XCTAssertTrue(book.settled("t", pushSentAt: 100), "听过之后才到的老推送：不算未接")
+        XCTAssertFalse(book.settled("t", pushSentAt: 300), "同一个任务后来的新一轮照算")
+        XCTAssertFalse(book.settled("other", pushSentAt: 100))
+    }
+
     func testPushAnswerWaitsLongerThanWSAnswer() {
         var handoff = ReportHandoff()
         _ = handoff.accept(taskID: "t", connectionOpen: false, origin: .push)

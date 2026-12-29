@@ -34,6 +34,8 @@ final class ReportAlerts: NSObject, ObservableObject {
     private static let category = "REPORT"
     private static let acceptAction = "REPORT_ACCEPT"
     private static let declineAction = "REPORT_DECLINE"
+    /// `userInfo` 里标明「这是本地兜底通知」：点开时多半要从头连 Mac，和推送来路一样多等一会儿。
+    fileprivate nonisolated static let noticeKey = "local_notice"
 
     override init() {
         super.init()
@@ -119,21 +121,37 @@ final class ReportAlerts: NSObject, ObservableObject {
         }
     }
 
-    /// 本地发一条时效性通知（真推送的两种兜底，2026-12-05）。点开 = 接听那一条（`task_id`）；
-    /// 收铃时 `dismiss` 按 `userInfo.task_id` 一起撤（标识符另起，免得和那条播报通知互相顶掉）。
+    /// 会话页上看到汇报的文字了：这几条的通知撤掉。
+    func dismissSeen(taskIDs: Set<String>) {
+        guard !taskIDs.isEmpty else { return }
+        center.getDeliveredNotifications { notes in
+            let ids = notes
+                .filter { S2APayload.taskID(fromUserInfo: $0.request.content.userInfo).map(taskIDs.contains) ?? false }
+                .map(\.request.identifier)
+            guard !ids.isEmpty else { return }
+            UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: ids)
+        }
+    }
+
+    /// 本地发一条时效性通知（真推送的兜底，2026-12-05）。点开 = 接听那一条（`task_id`）。
+    /// 标识符就是 task_id，和播报通知、远程「未接」推送的 collapse id 同一个：同一条播报只留最新的一条。
+    /// - `missed`：没接到 / 没听到（`MissedReport`，2026-12-29）。
     /// - `macCalling`：VoIP 推送到了、CallKit 却不能用（设计 §3.3「地区闸关着」那一格）。
     /// - `unreachable`：推送叫醒后接听了，但连不上 Mac（§3.4 第 4 步）。
     enum LocalNotice {
+        case missed
         case macCalling
         case unreachable
         /// 接听回拨时麦克风没授权：汇报念完了，但没法接着通话（2026-12-06）。
         case micNeeded
     }
 
-    func post(_ notice: LocalNotice, taskID: String?) {
+    /// - Parameter after: 过这么多秒才发（App 到时候不在了系统也会发）；nil = 立刻。
+    func post(_ notice: LocalNotice, taskID: String?, after: TimeInterval? = nil) {
         let content = UNMutableNotificationContent()
         content.title = PushCallerName.generic
         switch notice {
+        case .missed: content.body = String(localized: "PUSH_BODY_MISSED")
         case .macCalling: content.body = String(localized: "你的 Mac 在找你，打开 Ahoy 接听。")
         case .unreachable: content.body = String(localized: "连不上你的 Mac。等它回来后打开 Ahoy 再听。")
         case .micNeeded: content.body = String(localized: "汇报念完了。想接着和 Mac 说话，请打开 Ahoy，允许使用麦克风。")
@@ -142,11 +160,12 @@ final class ReportAlerts: NSObject, ObservableObject {
         content.interruptionLevel = .timeSensitive
         if let taskID, !taskID.isEmpty {
             content.categoryIdentifier = Self.category
-            content.userInfo = ["task_id": taskID]
+            content.userInfo = ["task_id": taskID, Self.noticeKey: true]
         }
         let request = UNNotificationRequest(
-            identifier: "ahoy-notice-" + (taskID.flatMap { $0.isEmpty ? nil : $0 } ?? UUID().uuidString),
-            content: content, trigger: nil
+            identifier: taskID.flatMap { $0.isEmpty ? nil : $0 } ?? "ahoy-notice-" + UUID().uuidString,
+            content: content,
+            trigger: after.map { UNTimeIntervalNotificationTrigger(timeInterval: $0, repeats: false) }
         )
         center.add(request) { error in
             if let error { AppLog.warn("发本地通知失败：\(error.localizedDescription)") }
@@ -209,7 +228,8 @@ extension ReportAlerts: UNUserNotificationCenterDelegate {
         // 本地通知 / Bark 用 `userInfo["task_id"]`，远程推送用 `userInfo.s2a.d.t`（真推送 2026-12-05）。
         let userInfo = response.notification.request.content.userInfo
         let taskID = S2APayload.taskID(fromUserInfo: userInfo) ?? ""
-        let fromPush = userInfo["task_id"] == nil && S2APayload.parse(userInfo) != nil
+        let fromPush = userInfo[Self.noticeKey] != nil
+            || (userInfo["task_id"] == nil && S2APayload.parse(userInfo) != nil)
         let action = response.actionIdentifier
         MainThread.run { [weak self] in
             self?.route(taskID: taskID, action: action, fromPush: fromPush)

@@ -99,6 +99,20 @@ final class PushClientFrameTests: XCTestCase {
         XCTAssertEqual(ClientFrame.pushRegister(reg).kindForLog, "push_register")
     }
 
+    func testPushRegisterCarriesStaleFingerprints() throws {
+        var reg = PushRegistration(relay: "https://r.example", env: .sandbox, mode: .ring, alertOK: true, handles: [])
+        XCTAssertNil(try json(.pushRegister(reg))["stale_g"], "没有就不带")
+        reg.staleFingerprints = ["dnwXRJy81VT"]
+        XCTAssertEqual(try json(.pushRegister(reg))["stale_g"] as? [String], ["dnwXRJy81VT"])
+
+        var list = StaleFingerprints.adding(nil, to: [])
+        list = StaleFingerprints.adding("short", to: list)
+        XCTAssertEqual(list, [])
+        for i in 0..<20 { list = StaleFingerprints.adding(String(format: "g%010d", i), to: list) }
+        XCTAssertEqual(list.count, StaleFingerprints.maxCount)
+        XCTAssertEqual(StaleFingerprints.adding(list[0], to: list), list, "不重复记")
+    }
+
     func testPushRegisterWithoutHandlesOrApp() throws {
         let reg = PushRegistration(relay: "https://r.example", env: .sandbox, mode: .off, alertOK: false, handles: [])
         XCTAssertEqual(try ClientFrame.pushRegister(reg).jsonString(),
@@ -178,7 +192,7 @@ final class PushServerFrameTests: XCTestCase {
     }
 
     func testReportTakenStale() {
-        guard case .reportTaken(let taskID, let reason) = ServerFrame.decode(#"{"type":"report_taken","task_id":"t","reason":"stale"}"#) else {
+        guard case .reportTaken(let taskID, let reason, nil) = ServerFrame.decode(#"{"type":"report_taken","task_id":"t","reason":"stale"}"#) else {
             return XCTFail()
         }
         XCTAssertEqual(taskID, "t")
@@ -218,11 +232,26 @@ final class DeviceIdentityTests: XCTestCase {
         let suite = "PushTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        let first = DeviceIdentity.loadOrCreate(in: defaults, make: { "AAAAAAAA-1111" })
+        let secrets = MemorySecretStore()
+        let first = DeviceIdentity.loadOrCreate(in: defaults, secrets: secrets, make: { "AAAAAAAA-1111" })
         XCTAssertEqual(first, "AAAAAAAA-1111")
-        XCTAssertEqual(DeviceIdentity.loadOrCreate(in: defaults, make: { "BBBBBBBB-2222" }), "AAAAAAAA-1111", "存过就一直用它")
+        XCTAssertEqual(DeviceIdentity.loadOrCreate(in: defaults, secrets: secrets, make: { "BBBBBBBB-2222" }), "AAAAAAAA-1111", "存过就一直用它")
+        defaults.removePersistentDomain(forName: suite)
+        XCTAssertEqual(DeviceIdentity.loadOrCreate(in: defaults, secrets: secrets, make: { "BBBBBBBB-2222" }), "AAAAAAAA-1111",
+                       "卸载重装：UserDefaults 没了，钥匙串还在，还是同一个 id")
+        XCTAssertEqual(defaults.string(forKey: DeviceIdentity.defaultsKey), "AAAAAAAA-1111")
         defaults.set("bad id!", forKey: DeviceIdentity.defaultsKey)
-        XCTAssertEqual(DeviceIdentity.loadOrCreate(in: defaults, make: { "CCCCCCCC-3333" }), "CCCCCCCC-3333")
+        XCTAssertEqual(DeviceIdentity.loadOrCreate(in: defaults, secrets: MemorySecretStore(), make: { "CCCCCCCC-3333" }), "CCCCCCCC-3333")
+    }
+
+    func testTheOldDefaultsIDMovesIntoTheKeychain() throws {
+        let suite = "PushTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set("OLD-DEVICE-ID", forKey: DeviceIdentity.defaultsKey)
+        let secrets = MemorySecretStore()
+        XCTAssertEqual(DeviceIdentity.loadOrCreate(in: defaults, secrets: secrets), "OLD-DEVICE-ID")
+        XCTAssertEqual(secrets.read(DeviceIdentity.keychainAccount), "OLD-DEVICE-ID")
     }
 }
 
@@ -522,14 +551,14 @@ final class VoipPushDecisionTests: XCTestCase {
             ("另一通在打：照报", decide(ring(), other: true), ringUUID, .ring(r, alongsideOtherCall: true)),
             ("解不开：随机 UUID，报完就挂", decide(.invalid(reason: "no_task")), fallback,
              .reportAndEnd(.invalid("no_task"), postLocalAlert: false)),
-            ("老 Mac 的 g", decide(ring(g: "AAAAAAAAAAA")), ringUUID, .reportAndEnd(.staleMac, postLocalAlert: false)),
-            ("没带 g、手机知道自己的指纹", decide(ring(g: nil)), ringUUID, .reportAndEnd(.staleMac, postLocalAlert: false)),
+            ("老 Mac 的 g", decide(ring(g: "AAAAAAAAAAA")), fallback, .reportAndEnd(.staleMac, postLocalAlert: false)),
+            ("没带 g、手机知道自己的指纹", decide(ring(g: nil)), fallback, .reportAndEnd(.staleMac, postLocalAlert: false)),
             ("手机不知道指纹（没解锁过）：不核对", decide(ring(g: "AAAAAAAAAAA"), known: []), ringUUID, .ring(r.with(g: "AAAAAAAAAAA"), alongsideOtherCall: false)),
             ("alert handle 的指纹也认", decide(ring(g: "ZmkX4f_SYli")), ringUUID, .ring(r.with(g: "ZmkX4f_SYli"), alongsideOtherCall: false)),
-            ("在路上 91 秒", decide(ring(ts: now - 91)), ringUUID, .reportAndEnd(.expired, postLocalAlert: false)),
+            ("在路上 91 秒", decide(ring(ts: now - 91)), fallback, .reportAndEnd(.expired, postLocalAlert: false)),
             ("在路上 90 秒还响", decide(ring(ts: now - 90)), ringUUID, .ring(r.with(ts: now - 90), alongsideOtherCall: false)),
             ("中继时钟快一点也响", decide(ring(ts: now + 30)), ringUUID, .ring(r.with(ts: now + 30), alongsideOtherCall: false)),
-            ("CallKit 本该关着", decide(ring(), gate: false), ringUUID, .reportAndEnd(.systemCallOff, postLocalAlert: true)),
+            ("CallKit 本该关着", decide(ring(), gate: false), fallback, .reportAndEnd(.systemCallOff, postLocalAlert: true)),
             ("同一轮已经在响（WS 铃）", decide(ring(), existing: [ringUUID]), ringUUID, .reportDuplicate),
             ("重复优先于过期：不能把正在响的那通掐掉", decide(ring(ts: now - 500), existing: [ringUUID]), ringUUID, .reportDuplicate),
             ("重复优先于 g 对不上", decide(ring(g: "AAAAAAAAAAA"), existing: [ringUUID]), ringUUID, .reportDuplicate),
@@ -549,8 +578,8 @@ final class VoipPushDecisionTests: XCTestCase {
                 for existing in [Set<UUID>(), [ringUUID]] {
                     for known in [Set<String>(), ["dnwXRJy81VT"]] {
                         let outcome = decide(push, gate: gate, existing: existing, known: known)
-                        if case .invalid = push {
-                            XCTAssertEqual(outcome.callUUID, fallback)
+                        if case .reportAndEnd = outcome.action {
+                            XCTAssertEqual(outcome.callUUID, fallback, "报完就结束的绝不用这一轮的 UUID")
                         } else {
                             XCTAssertEqual(outcome.callUUID, ringUUID, "同一轮永远是同一个 UUID")
                         }
@@ -558,6 +587,36 @@ final class VoipPushDecisionTests: XCTestCase {
                 }
             }
         }
+    }
+
+    /// 重装过的手机一轮收到两条：老记录的（`g` 不认识）和真的。谁先到都一样：真的那通在响、没人结束它。
+    func testAStalePushOfTheSameRoundNeverTouchesTheRealRing() {
+        let real = ring(), stale = ring(g: "AAAAAAAAAAA")
+        for order in [[real, stale], [stale, real], [stale, real, stale], [stale, stale, real]] {
+            var ringing = Set<UUID>(), ended = Set<UUID>()
+            for push in order {
+                let outcome = VoipPushDecision.decide(
+                    push, gateEnabled: true, existingCallUUIDs: ringing, otherCallActive: false,
+                    knownFingerprints: ["dnwXRJy81VT"], now: now, fallbackUUID: UUID())
+                switch outcome.action {
+                // 记进表里是报的那一刻，不等系统回话：第一条还没报完时第二条到了也走这里。
+                case .ring: ringing.insert(outcome.callUUID)
+                case .reportAndEnd: ended.insert(outcome.callUUID)
+                case .reportDuplicate: XCTAssertTrue(ringing.contains(outcome.callUUID))
+                }
+            }
+            XCTAssertEqual(ringing, [ringUUID])
+            XCTAssertFalse(ended.contains(ringUUID))
+        }
+    }
+
+    /// 老记录那通先占了唯一的位子，真的那通报不上：等一会儿再报，有上限。
+    func testTheRealRingIsRetriedOnlyRightAfterAThrowawayCall() {
+        XCTAssertNil(VoipPushDecision.retryDelay(attempt: 1, sinceThrowaway: nil), "勿扰之类：没有占位的，不重试")
+        XCTAssertNil(VoipPushDecision.retryDelay(attempt: 1, sinceThrowaway: 6))
+        let delays = (1...6).compactMap { VoipPushDecision.retryDelay(attempt: $0, sinceThrowaway: 0.3) }
+        XCTAssertEqual(delays.count, 4)
+        XCTAssertLessThan(delays.reduce(0, +), 5, "PushKit 那条队列最多堵 10 秒")
     }
 }
 

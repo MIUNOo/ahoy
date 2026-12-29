@@ -78,6 +78,8 @@ struct PushRegistration: Equatable, Sendable {
     var handles: [PushHandleCredential]
     /// App 版本，比如 `1.0 (183)`，只进网关日志。nil / 空 = 不带。
     var app: String? = nil
+    /// 这台手机收到过的老记录的 `g`（`StaleFingerprints`）。空 = 不带。
+    var staleFingerprints: [String] = []
 
     var json: [String: JSONValue] {
         var fields: [String: JSONValue] = [
@@ -89,6 +91,7 @@ struct PushRegistration: Equatable, Sendable {
             "handles": .array(handles.map { .object($0.json) }),
         ]
         if let app, !app.isEmpty { fields["app"] = .string(app) }
+        if !staleFingerprints.isEmpty { fields["stale_g"] = .array(staleFingerprints.map { .string($0) }) }
         return fields
     }
 }
@@ -172,10 +175,11 @@ enum ReportTakenReason {
     static let stale = "stale"
 }
 
-/// 每次安装一个的设备 id（`hello.device_id`）：网关按它认「这是同一台手机」、存推送登记。
+/// 一台手机一个的设备 id（`hello.device_id`）：网关按它认「这是同一台手机」、存推送登记。
 ///
-/// 不是秘密（网关日志里只记前 8 位），所以放 UserDefaults，不进钥匙串。卸载重装 = 新 id，
-/// 网关上的老记录按 `PUSH_DEVICE_TTL_DAYS` 过期。格式必须过网关的 `^[A-Za-z0-9-]{8,64}$`，
+/// 不是秘密，放钥匙串只为了**卸载重装之后还是它**（2026-12-29）。以前只在 UserDefaults 里，重装一次
+/// 网关就多一条记录，一轮铃推好几条到同一台手机。UserDefaults 里也留一份：钥匙串写不进 / 读不出时用它，
+/// 老版本的 id 也从那儿搬过来。格式必须过网关的 `^[A-Za-z0-9-]{8,64}$`，
 /// 不过的网关当没带（等于老 App）。
 enum DeviceIdentity {
     static let defaultsKey = "pushDeviceID"
@@ -189,11 +193,20 @@ enum DeviceIdentity {
     /// 新编一个：大写 UUID 字符串（36 字符，只有十六进制和连字符）。
     static func generate() -> String { UUID().uuidString }
 
-    /// 读存着的；没有或不合规就编一个新的存进去。
-    static func loadOrCreate(in defaults: UserDefaults, make: () -> String = generate) -> String {
-        if let stored = defaults.string(forKey: defaultsKey), isValid(stored) { return stored }
-        let fresh = make()
-        defaults.set(fresh, forKey: defaultsKey)
-        return fresh
+    static let keychainAccount = "device.id"
+
+    /// 读存着的（钥匙串优先）；都没有或不合规就编一个新的存进去。
+    static func loadOrCreate(in defaults: UserDefaults, secrets: SecretStore, make: () -> String = generate) -> String {
+        if let kept = secrets.read(keychainAccount), isValid(kept) {
+            if defaults.string(forKey: defaultsKey) != kept { defaults.set(kept, forKey: defaultsKey) }
+            return kept
+        }
+        var id = defaults.string(forKey: defaultsKey) ?? ""
+        if !isValid(id) {
+            id = make()
+            defaults.set(id, forKey: defaultsKey)
+        }
+        secrets.write(id, for: keychainAccount)
+        return id
     }
 }

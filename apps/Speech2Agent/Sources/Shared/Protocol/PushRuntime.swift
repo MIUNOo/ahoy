@@ -195,6 +195,91 @@ struct PresenceSync: Equatable, Sendable {
     mutating func reset() { lastSent = nil }
 }
 
+/// 一次回拨是怎么结束的，要不要给用户留一条「未接」通知（2026-12-29，国内网络不稳时「响一下就挂了、
+/// 之后什么提示都没有」）。通知是手机本地发的，不靠网络。
+enum MissedReport {
+    enum Ending: Equatable, Sendable {
+        /// 响铃时用户按了「稍后」/ 红键。
+        case declined
+        /// 接了，还没开口就被挂了（多半是等不到声音自己挂的）。
+        case hungUpBeforeVoice
+        /// 念到一半用户自己挂了。
+        case hungUpWhileSpeaking
+        /// 响够了没人接。
+        case unanswered
+        /// 网关收铃。`ended`：`stale` 时网关说的「那一轮其实是怎么结束的」，老网关没有。
+        case dismissed(reason: String, ended: String?)
+        /// 推送到得太晚，没响。
+        case expired
+        /// 系统没让它响（勿扰、占线）。
+        case systemRefused
+        /// 不是用户、也不是我们，系统把这通结束了。
+        case systemEnded
+        /// 接听之后走到头了。
+        case closed(ReportHandoff.Close)
+    }
+
+    enum Notice: Equatable, Sendable {
+        /// 「你错过了 agent 的一通来电，点开回听。」
+        case missed
+        /// 「连不上你的 Mac。等它回来后打开 Ahoy 再听。」
+        case unreachable
+    }
+
+    /// nil = 不发：听到了、看过了、在别的设备上接了，或者用户自己不想现在听。
+    static func notice(for ending: Ending, connected: Bool) -> Notice? {
+        switch ending {
+        case .declined, .hungUpWhileSpeaking: return nil
+        case .hungUpBeforeVoice, .unanswered, .expired, .systemRefused, .systemEnded: return .missed
+        case .dismissed(let reason, let ended):
+            // 不认识的原因（以后的网关、`stale` 又没说怎么结束的）按没听到算：多一条好过没有。
+            let real = reason == ReportTakenReason.stale ? ended ?? reason : reason
+            return ["taken", "seen", "declined", "decided"].contains(real) ? nil : .missed
+        case .closed(.spokenThrough): return nil
+        case .closed(.gatewayLost): return .unreachable
+        case .closed(.neverSpoke): return connected ? .missed : .unreachable
+        }
+    }
+
+    /// 推送一到就先向系统排一条定时的「未接」：App 被挂起 / 杀掉、55 秒的本地闹钟没机会响时靠它。
+    /// 比本地闹钟晚一点；接了、收铃了、拒了就撤掉。
+    static let guardSeconds = 62
+}
+
+/// 哪些播报此刻留着「未接」通知、哪些已经处理完了。只在内存里。
+struct MissedReportBook: Equatable, Sendable {
+    /// 留着通知的：之后同一通电话的收尾（系统回来的挂断、网关迟到的收铃）不能再把通知撤掉。
+    private(set) var noticed: Set<String> = []
+    /// 听过 / 在别处接了 / 拒了的时刻（unix 秒）：在那之前发出、迟到的推送不算未接。
+    private var settledAt: [String: Int] = [:]
+
+    mutating func noteNoticed(_ taskID: String) { noticed.insert(taskID) }
+    /// 又响起来了，或者接听了：之前的都不算。
+    mutating func reopen(_ taskID: String) { noticed.remove(taskID) }
+
+    mutating func noteSettled(_ taskID: String, now: Int) {
+        noticed.remove(taskID)
+        settledAt = settledAt.filter { now - $0.value < 3600 }
+        settledAt[taskID] = now
+    }
+
+    func settled(_ taskID: String, pushSentAt: Int) -> Bool {
+        settledAt[taskID].map { pushSentAt <= $0 } ?? false
+    }
+}
+
+/// 收到过、但不是自己当前登记算出来的 `g`：重装之前留在网关上的老记录推来的。随 `push_register` 报给
+/// 网关，它据此删掉那几条（别的手机的 `g` 到不了这台手机，不会误删）。
+enum StaleFingerprints {
+    static let defaultsKey = "pushStaleFingerprints"
+    static let maxCount = 8
+
+    static func adding(_ g: String?, to list: [String]) -> [String] {
+        guard let g, g.count == PairingFingerprint.length, !list.contains(g) else { return list }
+        return Array((list + [g]).suffix(maxCount))
+    }
+}
+
 extension ReportHandoff {
     /// 推送叫醒后接听、一直没等到开口、此刻也没连上 Mac：算「Mac 连不上」——放一段下降的提示音、
     /// 发一条本地通知「连不上你的 Mac」（设计 §3.4 第 4 步）。WS 来的铃照旧只收线。

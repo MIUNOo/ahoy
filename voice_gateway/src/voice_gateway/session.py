@@ -227,6 +227,11 @@ REPORT_CUT = "cut"
 REPORT_YIELDED = "yielded"
 
 
+# 念完汇报、销账之前，等手机证明它还连着的上限（2026-12-29）。连着的话一个来回就回了；等不到就当
+# 没念到：多响一次好过丢一条。
+PEER_ALIVE_TIMEOUT = 15.0
+
+
 class Urgent(str):
     """按键回话里的「决策确认」（2026-10-06 B3）。
 
@@ -556,6 +561,10 @@ class CallSession:
         self._current_say_cut: asyncio.Event | None = None
         # 上一次 _say_locked 是不是被挂断截掉了（汇报据此不销账，见 REPORT_CUT）。
         self._last_say_cut = False
+        # 对端已经断了（只有 WS 会置位）：汇报不念、不销账。
+        self._peer_gone = False
+        # 正在念的这条汇报被手机挂掉了（:meth:`cut_report`）。
+        self._report_abandoned = False
         # 这一句（门开的那一刻 / 按住打断按下时）是哪一通电话里说的：挂断之后才派出去
         # 的话，回话不念（只派活），免得「收到，我这就去办」追着用户响到下一通电话里。
         self._heard_call: asyncio.Event | None = None
@@ -854,7 +863,9 @@ class CallSession:
             while True:
                 async with self._speaking.turn(priority, label) as turn:
                     preempted = False
-                    if topic is not None and topic.stale:
+                    if self._peer_gone or self._report_abandoned:
+                        cut = True
+                    elif topic is not None and topic.stale:
                         self._log.info(
                             "这条播报开念之前就过时了，不念",
                             t=self._t,
@@ -910,6 +921,10 @@ class CallSession:
             if topic is not None:
                 topic.closed = True
         stale = topic is not None and topic.stale
+        if not (stale or yielded or cut) and not await self._peer_alive():
+            # 音频推完了 / 手机没回执，可手机已经不在了：不能算念过。
+            self._log.warning("汇报念完了但手机没应，当没念到", t=self._t)
+            cut = True
         if yielded and not stale:
             # 没销账、也不算失败：分发器先念那条请求，再把它从头念一遍。
             await self._flush_deferred_digit()
@@ -917,7 +932,7 @@ class CallSession:
         if cut and not stale:
             # 挂断时没念完（2026-09-30 问题 2）：不销账——用户没听完，不能算念过；
             # 也不算合成失败（不转去重念 / 响铃），交给分发器等他重拨进来接着念。
-            self._log.info("汇报念到一半挂断了，不销账，等下一通电话再念", t=self._t)
+            self._log.info("汇报没念完就挂断 / 断线了，不销账，之后再念", t=self._t)
             await self._flush_deferred_digit()
             return REPORT_CUT
         if not spoken and not stale:
@@ -929,6 +944,22 @@ class CallSession:
                 self._log.exception("开场白回调失败")
         await self._flush_deferred_digit()
         return spoken or stale
+
+    async def _peer_alive(self) -> bool:
+        if self._peer_gone:
+            return False
+        confirm = getattr(self.transport, "confirm_alive", None)
+        return True if confirm is None else await confirm(PEER_ALIVE_TIMEOUT)
+
+    def cut_report(self, reason: str) -> None:
+        """手机接了又挂了：正在念的这条汇报当场停，按「没念完」处理（不销账）。"""
+        if not self._report_in_progress:
+            return
+        self._log.info("停下正在念的汇报", t=self._t, 原因=reason)
+        self._report_abandoned = True
+        # 按 0 能重念的只有汇报 / 开场白：正在念的是别的话（插进来的确认）就不碰它。
+        if self._current_restart is not None and self._current_say_cut is not None:
+            self._current_say_cut.set()
 
     async def report(
         self,
@@ -955,6 +986,7 @@ class CallSession:
         返回 False = 合成彻底失败、没销账（见 :meth:`_speak_opening`）。
         """
         self._report_in_progress = True
+        self._report_abandoned = False
         ended = self._call_ended_event if self._call_active else None
         if topic is not None:
             self.track_report(topic)
@@ -1785,6 +1817,12 @@ class CallSession:
                     self._log.warning("通话超过时长上限，主动挂断")
                     break
         finally:
+            if getattr(self.transport, "confirm_alive", None) is not None:
+                # WS 断了（2026-12-29）：不在持续通话里时，以前网关把剩下的音频推进一条死连接、
+                # 照样销账，这条汇报就丢了。
+                self._peer_gone = True
+                if self._current_say_cut is not None:
+                    self._current_say_cut.set()
             # 连接断了（2026-10-01）：和挂断一样判这句说完没有——门还开着 / 还按着就
             # 丢掉；说完了、定稿在路上的照常派（回话不念）。
             if self._call_active:

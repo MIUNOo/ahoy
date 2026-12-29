@@ -283,7 +283,7 @@ final class ServerFrameTests: XCTestCase {
     func testDecodeReportTaken() throws {
         let frame = try XCTUnwrap(ServerFrame.decode(
             #"{"type":"report_taken","task_id":"t-3","reason":"taken"}"#))
-        guard case .reportTaken(let taskID, let reason) = frame else {
+        guard case .reportTaken(let taskID, let reason, _) = frame else {
             return XCTFail("不是 report_taken")
         }
         XCTAssertEqual(taskID, "t-3")

@@ -37,6 +37,8 @@ protocol SystemCallEvents: AnyObject {
     func callAnswered(uuid: UUID, fulfill: () -> Void, fail: () -> Void)
     /// 挂断 / 拒接（用户、系统，或我们自己 `requestEnd` 的）。
     func callEndRequested(uuid: UUID)
+    /// 没经过挂断动作，系统自己把这通结束了（只有 LiveCommunicationKit 会报）。
+    func callVanished(uuid: UUID)
     func callDigits(_ digits: String)
     func callMuteRequested(uuid: UUID, actionID: UUID, muted: Bool)
     func callAudioActivated()

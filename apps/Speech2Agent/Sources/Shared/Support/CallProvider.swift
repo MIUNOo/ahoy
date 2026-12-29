@@ -45,6 +45,8 @@ final class CallProvider: ObservableObject {
     var onAccept: ((String) -> Void)?
     /// 挂断 / 拒接。
     var onDecline: ((String) -> Void)?
+    /// 系统自己把这通结束了，用户没按过（`callVanished`）。
+    var onVanished: ((String) -> Void)?
     /// CallKit 把音频会话交给我们了。
     ///
     /// **不要把引擎的启动 gate 在这条回调上**（M6 的报告里写反了）：不在
@@ -109,7 +111,8 @@ final class CallProvider: ObservableObject {
     /// 手上有没有任何一通（来电在响 / 在念 / 持续通话）。`presence.keep` 看它。
     var hasAnyCall: Bool { !callsByTask.isEmpty || continuousCall != nil }
     /// 此刻挂着的回拨来电的 UUID（`VoipPushDecision` 拿它认「这一轮已经在响了」）。
-    var reportedCallUUIDs: Set<UUID> { Set(callsByTask.values) }
+    /// 念完转成持续通话的那通也算：同一轮迟到的推送不能另起一通。
+    var reportedCallUUIDs: Set<UUID> { Set(callsByTask.values).union(continuousCall.map { [$0] } ?? []) }
     /// 系统里还有没有别的一通（蜂窝电话、别的 App 的通话、我们自己的持续通话）——不算这些回拨来电。
     var systemHasOtherCall: Bool {
         engine?.hasOtherCall { tasksByCall[$0] != nil } ?? false
@@ -507,6 +510,15 @@ extension CallProvider: SystemCallEvents {
         AppLog.info("来电被挂断 \(taskID)（系统或用户发起的 CXEndCallAction）")
         self.forget(taskID: taskID)
         self.onDecline?(taskID)
+    }
+
+    func callVanished(uuid: UUID) {
+        if let taskID = tasksByCall[uuid] {
+            AppLog.warn("来电 \(taskID) 被系统结束了，用户没按过挂断")
+            forget(taskID: taskID)
+            onVanished?(taskID)
+        }
+        if continuousCall == uuid { finishContinuous(uuid: uuid, why: "系统结束了通话") }
     }
 
     /// 系统把音频会话激活了 —— 路由此刻才切到这通"电话"上，复查一遍引擎。

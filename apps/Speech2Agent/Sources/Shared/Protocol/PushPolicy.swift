@@ -160,18 +160,20 @@ enum VoipPushDecision {
     }
 
     struct Outcome: Equatable, Sendable {
-        /// 报来电用的 UUID。
+        /// 报来电用的 UUID。要响的、已经在响的是这一轮的（`RingID.callUUID`）；**报完就结束的一律用一次性的**
+        /// （2026-12-29）：同一轮可能还有一条真的推送（重装过的手机在网关上有几条记录，各推一条），
+        /// 用同一个 UUID 报了再结束，会把后到的那通也掐掉——响一下就没了。
         var callUUID: UUID
         var action: Action
     }
 
     /// - Parameters:
-    ///   - existingCallUUIDs: CallKit 此刻挂着的（响铃中或通话中的）Ahoy 来电的 UUID。
+    ///   - existingCallUUIDs: 此刻挂着的（正在报的、响铃中或通话中的）Ahoy 来电的 UUID。
     ///   - otherCallActive: 手上有另一通电话（持续通话 / 蜂窝电话）。
     ///   - knownFingerprints: 手机按当前登记的 secret 算出来的 `g`（VoIP 和 alert 各一个）。
     ///     空 = 不知道（开机后还没解锁过、钥匙串读不出来）→ 不核对。
     ///   - now: 当前 unix 秒。
-    ///   - fallbackUUID: 解不开时用的随机 UUID（调用方传 `UUID()`，单测传固定值）。
+    ///   - fallbackUUID: 报完就结束的那种用的随机 UUID（调用方传 `UUID()`，单测传固定值）。
     static func decide(
         _ push: VoipPush,
         gateEnabled: Bool,
@@ -194,16 +196,25 @@ enum VoipPushDecision {
             return Outcome(callUUID: uuid, action: .reportDuplicate)
         }
         if !gateEnabled {
-            return Outcome(callUUID: uuid, action: .reportAndEnd(.systemCallOff, postLocalAlert: true))
+            return Outcome(callUUID: fallbackUUID, action: .reportAndEnd(.systemCallOff, postLocalAlert: true))
         }
         if !knownFingerprints.isEmpty {
             guard let g = ring.g, knownFingerprints.contains(g) else {
-                return Outcome(callUUID: uuid, action: .reportAndEnd(.staleMac, postLocalAlert: false))
+                return Outcome(callUUID: fallbackUUID, action: .reportAndEnd(.staleMac, postLocalAlert: false))
             }
         }
         if now - ring.ts > maxAgeSeconds {
-            return Outcome(callUUID: uuid, action: .reportAndEnd(.expired, postLocalAlert: false))
+            return Outcome(callUUID: fallbackUUID, action: .reportAndEnd(.expired, postLocalAlert: false))
         }
         return Outcome(callUUID: uuid, action: .ring(ring, alongsideOtherCall: otherCallActive))
+    }
+    /// 真的那通系统没让响：要是刚报过一通「报完就结束」的，多半是它还占着唯一的位子（两个后端都只许
+    /// 一通），等一会儿再报。返回等几秒；nil = 不再试，当没响起来。
+    /// - Parameters:
+    ///   - attempt: 已经失败了几次（从 1 起）。
+    ///   - sinceThrowaway: 上一通「报完就结束」的过去多少秒；nil = 没有过。
+    static func retryDelay(attempt: Int, sinceThrowaway: Double?) -> Double? {
+        guard let sinceThrowaway, sinceThrowaway < 5, attempt <= 4 else { return nil }
+        return 0.4 * Double(attempt)
     }
 }

@@ -72,7 +72,7 @@
   S→C        ``permission_request {...}``            agent 卡在一次要授权的调用上（全量推）
   S→C        ``task_event {task}``                   任务状态变化
   S→C        ``report {session_id, task_id, text, kind, ring_id?}`` 有播报要念，响铃。``ring_id``（2026-12-05）只发给报了 ``device_id`` 的连接：同一轮的 WS 铃和推送铃共用它，App 拿它去重
-  S→C        ``report_taken {task_id, reason}``      别人接走了 / 超时 / 被拒，收铃（``reason=stale``：``ringing`` 来的时候这一轮已经结束了）
+  S→C        ``report_taken {task_id, reason}``      别人接走了 / 超时 / 被拒，收铃（``reason=stale``：``ringing`` 来的时候这一轮已经结束了，``ended`` 是它怎么结束的）
   S→C        ``push_state {status, kinds, reason?}`` 真推送登记的状态（2026-12-05）：答 ``push_register``，以及连上时这台设备的记录不可用时发一次。``status`` = active / reregister（中继说某个 handle 失效了，去中继重新登记）/ disabled（网关关了推送）/ relay_refused（``reason`` = not_https / host_not_allowed）；``kinds`` = 网关手上还有的 handle 种类
   S→C        ``push_test {what, ok, code?}``         答 ``push_test``
   S→C        ``status {count, clients, usage, version, build}`` 状态快照，答上面那一帧（每行带 platform，报了 ``hello.app`` 的行还带 ``app {version, build, protocol}``；usage 是今日花费；``version`` / ``build`` 是这个网关进程的版本和构建号，2026-12-06）
@@ -728,6 +728,19 @@ class WsConnection:
         except websockets.ConnectionClosed:
             self._closed = True
 
+    async def confirm_alive(self, timeout: float) -> bool:
+        """对端真的还在、之前发的都收到了吗：发一个 ping，等 pong（排在前面那些帧后面）。
+
+        连接半死不活时（手机换了网），发送照样成功，要几十秒后保活超时才知道断了。"""
+        if self._closed:
+            return False
+        try:
+            pong = await self._ws.ping()
+            await asyncio.wait_for(pong, timeout)
+        except (TimeoutError, websockets.ConnectionClosed, OSError):
+            return False
+        return True
+
     async def send_text(self, type_: str, **fields: object) -> None:
         if self._closed:
             return
@@ -885,6 +898,9 @@ class WsTransport:
     async def send_frame(self, pcm_frame: bytes) -> None:
         await self._conn.send_frame(pcm_frame)
 
+    async def confirm_alive(self, timeout: float) -> bool:
+        return await self._conn.confirm_alive(timeout)
+
     async def hangup(self) -> None:
         await self._conn.hangup()
 
@@ -940,6 +956,9 @@ class AppClient:
         # 真推送（2026-12-05）：哪台设备、在不在前台。getattr：单测里的假连接没有这两个。
         self.device_id: str | None = getattr(conn, "device_id", None)
         self.presence: Presence | None = getattr(conn, "presence", None)
+        # 正在这条连接上念的那条汇报；手机接了又挂掉的是哪一条（2026-12-29）。
+        self._playing_report: str | None = None
+        self._abandoned_report: str | None = None
         # push_test 的节流：上一次的时刻（monotonic）。
         self._last_push_test = 0.0
         # 这条连接发起的访问申请 id（选项目，2026-11-28）：结果只推给发起的那条连接。
@@ -1376,9 +1395,12 @@ class AppClient:
         """一条横幅（``error`` 帧带 ``code``：App 显示 message，不念、不断线）。"""
         await self._conn.send_text("error", message=message, code=code)
 
-    async def send_report_taken(self, task_id: str, reason: str) -> None:
-        """收铃。``reason``：taken（别人接走了）/ timeout / declined。"""
-        await self._conn.send_text("report_taken", task_id=task_id, reason=reason)
+    async def send_report_taken(self, task_id: str, reason: str, *, ended: str | None = None) -> None:
+        """收铃。``reason``：taken（别人接走了）/ timeout / declined / seen / stale。
+
+        ``ended``：``stale`` 时带上那一轮其实是怎么结束的，手机据此决定要不要留「未接」通知。"""
+        extra = {"ended": ended} if ended else {}
+        await self._conn.send_text("report_taken", task_id=task_id, reason=reason, **extra)
 
     async def play_report(self, item: PendingAnnouncement) -> bool:
         """在这条连接上念完这条播报，念完才销账。
@@ -1393,6 +1415,7 @@ class AppClient:
         # 认领（2026-09-29）：从这一刻到念完（或撤回、或合成失败），通话的门跟着
         # 这条汇报关着——「等汇报」那个 5 秒计时器不再管它。首包慢十秒也不开门。
         tracker = self.report_tracker
+        self._playing_report, self._abandoned_report = item.task_id, None
         claim = getattr(tracker, "claim_report", None)
         release = getattr(tracker, "release_report", None)
         if claim is not None:
@@ -1400,6 +1423,7 @@ class AppClient:
         try:
             return await self._play_claimed_report(item)
         finally:
+            self._playing_report = None
             if release is not None:
                 await release(item.task_id)
 
@@ -1468,7 +1492,9 @@ class AppClient:
         if memo is not None:
             extra["remember"] = memo.keep_audio
         try:
-            spoken = await self.on_report(script, mark, **extra)
+            # 还没开念手机就挂了（绑会话、查任务那一会儿）：不念，按「没念完」处理。
+            abandoned = self._abandoned_report == item.task_id
+            spoken = REPORT_CUT if abandoned else await self.on_report(script, mark, **extra)
         finally:
             if topic is not None and self.report_tracker is not None:
                 self.report_tracker.untrack_report(topic)
@@ -1584,6 +1610,12 @@ class AppClient:
                 task_id = str(msg.get("task_id") or "")
                 log.info("App 拒接播报", task=task_id)
                 self._broker.decline(task_id, self)
+                # 接了之后又挂的也发这一帧：正在这条连接上念的就停下、不销账（2026-12-29）。
+                cut = getattr(self.report_tracker, "cut_report", None)
+                if task_id and self._playing_report == task_id:
+                    self._abandoned_report = task_id
+                    if cut is not None:
+                        cut("手机挂断了")
             elif kind == "status":
                 # 不打日志：Mac 控制台的面板开着时按秒来一帧，记下来只会把
                 # 日志刷成一片没有信息量的 status。
@@ -1927,7 +1959,7 @@ class AppClient:
             log.info("App 报到：这通铃在响", task=task_id, ring_id=ring_id, device=device_short(self.device_id))
             return
         log.info("ringing 来的时候这一轮已经结束了，让 App 收铃", task=task_id, ring_id=ring_id)
-        await self.send_report_taken(task_id, "stale")
+        await self.send_report_taken(task_id, "stale", ended=self._broker.ended_reason(ring_id))
 
     async def _push_test(self, msg: dict) -> None:
         """设置页「发一条试试」。只支持 ``notice``；每台设备 10 秒最多一次。"""

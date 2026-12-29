@@ -36,7 +36,7 @@ import os
 import re
 import secrets
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -94,12 +94,18 @@ RING_ACK_TIMEOUT = 6.0
 BREAKER_THRESHOLD = 3
 BREAKER_COOLDOWN = 60.0
 
+# 「未接」通知没发出去时隔多久再试（2026-12-29）。国内连中继常常 ConnectTimeout，以前试一次就算了，
+# 用户什么都收不到。第四次重试落在熔断的 60 秒之后；一共试约 20 分钟，再久就没意义了。
+MISSED_RETRY_DELAYS: tuple[float, ...] = (5.0, 15.0, 30.0, 70.0, 180.0, 300.0, 600.0)
+
 # 校验（§2.5）。
 DEVICE_ID_RE = re.compile(r"^[A-Za-z0-9-]{8,64}$")
 _HANDLE_RE = re.compile(r"^[A-Za-z0-9._-]{1,512}$")
 # 中继发的 secret 是 b64url、不带 '=' 填充（relay/testvectors/v1.json 的 encodings）。
 _SECRET_RE = re.compile(r"^[A-Za-z0-9_-]{22,64}$")
 _COLLAPSE_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+_FINGERPRINT_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
+MAX_STALE_FINGERPRINTS = 16
 MAX_RELAY_URL = 256
 MAX_APP_VERSION = 32
 
@@ -521,6 +527,11 @@ class PushResult:
     def is_bug(self) -> bool:
         return self.status in (400, 409, 413)
 
+    @property
+    def permanent(self) -> bool:
+        """再发一遍也是同一个结果（4xx，限流和超时除外）。"""
+        return self.status is not None and 400 <= self.status < 500 and self.status not in (408, 429)
+
 
 @dataclass(slots=True)
 class _Breaker:
@@ -818,6 +829,8 @@ class Registration:
     alert_ok: bool
     handles: dict[str, dict[str, str]]
     app: str | None
+    # 这台手机收到过、但不是它现在这份登记算出来的 ``g``（见 PushRinger.register）。
+    stale_g: frozenset[str] = frozenset()
 
 
 def parse_register(
@@ -864,7 +877,13 @@ def parse_register(
         handles[kind] = {"handle": handle, "secret": secret}
     app = msg.get("app")
     app = app.strip()[:MAX_APP_VERSION] if isinstance(app, str) and app.strip() else None
-    return Registration(relay, env, mode, alert_ok, handles, app), None, None
+    raw_stale = msg.get("stale_g")
+    stale_g = frozenset(
+        g
+        for g in (raw_stale[:MAX_STALE_FINGERPRINTS] if isinstance(raw_stale, list) else [])
+        if isinstance(g, str) and _FINGERPRINT_RE.match(g)
+    )
+    return Registration(relay, env, mode, alert_ok, handles, app, stale_g), None, None
 
 
 class PushRinger:
@@ -877,13 +896,17 @@ class PushRinger:
         client: RelayClient,
         *,
         clock: Callable[[], float] = time.time,
+        missed_retry_delays: tuple[float, ...] = MISSED_RETRY_DELAYS,
     ) -> None:
         self.store = store
         self.client = client
         self._clock = clock
-        # 「未接」通知每个 (task_id, status) 只发一次（进程内；重启后重复一条也由
-        # collapse-id 在手机上合并掉）。
-        self._missed: set[tuple[str, str]] = set()
+        self._missed_retry_delays = tuple(missed_retry_delays)
+        # 「未接」通知每个 (task_id, status, device) 只发成一次（进程内；重启后重复一条也由
+        # collapse-id 在手机上合并掉）。**发成了才记**。
+        self._missed: set[tuple[str, str, str]] = set()
+        # 正在发 / 等着重试的那几条。
+        self._missed_jobs: dict[tuple[str, str, str], asyncio.Task] = {}
         # 只发通知的轮次：每个 (task_id, status, device) 只发一次。
         self._noticed: set[tuple[str, str, str]] = set()
         self._background: set[asyncio.Task] = set()
@@ -930,6 +953,7 @@ class PushRinger:
             app=registration.app,
         )
         self.store.upsert(device_id, record)
+        self._drop_superseded(device_id, registration.stale_g)
         log.info(
             "手机登记了推送",
             device=device_short(device_id),
@@ -940,6 +964,32 @@ class PushRinger:
             通知权限=record.alert_ok,
         )
         return record
+
+    def _drop_superseded(self, device_id: str, stale_g: frozenset[str]) -> None:
+        """删掉这台手机重装之前留下的老记录（2026-12-29）。
+
+        一轮铃按记录各推一条，重装过的手机一轮收好几条。凭什么认定是同一台：``g`` 由那条记录的
+        secret 算出来、只跟着推给那条记录的推送走，这台手机报得出它，说明那条推送落到了它手里。
+        别的手机的 ``g`` 它报不出来，不会误删。
+        """
+        if not stale_g:
+            return
+        for other, record in self.devices().items():
+            if other == device_id:
+                continue
+            for cred in record.handles.values():
+                try:
+                    match = pairing_fingerprint(cred["secret"]) in stale_g
+                except (ValueError, TypeError):
+                    continue
+                if match:
+                    self.store.remove(other)
+                    log.info(
+                        "同一台手机的老推送记录，删掉",
+                        device=device_short(other),
+                        现在是=device_short(device_id),
+                    )
+                    break
 
     def unregister(self, device_id: str) -> bool:
         removed = self.store.remove(device_id)
@@ -956,7 +1006,7 @@ class PushRinger:
         kind = record.ring_handle_kind()
         assert kind is not None
         collapse = collapse_for(task_id) if kind == KIND_ALERT else None
-        return await self._push(
+        result = await self._push(
             device_id,
             record,
             kind,
@@ -967,6 +1017,7 @@ class PushRinger:
             task_id=task_id,
             ring_id=ring_id,
         )
+        return result.ok
 
     async def notice(
         self,
@@ -976,9 +1027,16 @@ class PushRinger:
         *,
         collapse: str | None = None,
     ) -> bool:
+        result = await self._notice(device_id, reason, task_id, collapse=collapse)
+        return result is not None and result.ok
+
+    async def _notice(
+        self, device_id: str, reason: str, task_id: str | None, *, collapse: str | None
+    ) -> PushResult | None:
+        """None = 这台设备此刻发不了通知（没记录 / 没权限 / 限流中），没去碰中继。"""
         record = self.store.get(device_id)
         if record is None or not record.can_notice(self._clock()):
-            return False
+            return None
         data: dict[str, str | int] = {"t": task_id} if task_id else {}
         return await self._push(
             device_id,
@@ -1013,16 +1071,57 @@ class PushRinger:
                 sent = True
         return sent
 
-    def missed(self, task_id: str, status: str, device_ids: Iterable[str]) -> None:
-        """响过推送铃、没人接：每个 (任务, 状态) 只发一条「未接」通知（后台发，不等）。"""
-        key = (task_id, status)
-        targets = [d for d in device_ids if self.store.get(d) is not None]
-        if key in self._missed or not targets:
-            return
-        self._missed.add(key)
+    def missed(
+        self,
+        task_id: str,
+        status: str,
+        device_ids: Iterable[str],
+        *,
+        still_wanted: Callable[[], Awaitable[bool]] | None = None,
+    ) -> None:
+        """这一轮没人接（或铃根本没推出去）：每台设备每个 (任务, 状态) 发一条「未接」通知。
+
+        后台发，不等。没发成就按 :data:`MISSED_RETRY_DELAYS` 重试；重试前问一次 ``still_wanted``
+        （已经念过 / 看过就不发了），同一个任务又响起来时由 :meth:`cancel_missed` 停掉。
+        """
+        for device_id in device_ids:
+            key = (task_id, status, device_id)
+            if key in self._missed or key in self._missed_jobs or self.store.get(device_id) is None:
+                continue
+            job = self.spawn(self._send_missed(key, still_wanted))
+            self._missed_jobs[key] = job
+            job.add_done_callback(lambda done, key=key: self._forget_missed_job(key, done))
+
+    def _forget_missed_job(self, key: tuple[str, str, str], job: asyncio.Task) -> None:
+        if self._missed_jobs.get(key) is job:
+            del self._missed_jobs[key]
+
+    def cancel_missed(self, task_id: str) -> None:
+        """这个任务又响起来了（或状态变了、是新的一条）：等着重试的「未接」作废。"""
+        for key in [k for k in self._missed_jobs if k[0] == task_id]:
+            self._missed_jobs.pop(key).cancel()
+
+    async def _send_missed(
+        self, key: tuple[str, str, str], still_wanted: Callable[[], Awaitable[bool]] | None
+    ) -> None:
+        task_id, _, device_id = key
         collapse = collapse_for(task_id)
-        for device_id in targets:
-            self.spawn(self.notice(device_id, REASON_MISSED, task_id, collapse=collapse))
+        for delay in (0.0, *self._missed_retry_delays):
+            if delay:
+                await asyncio.sleep(delay)
+                if still_wanted is not None and not await still_wanted():
+                    log.info("「未接」通知不用补发了，已经听过 / 看过", task=task_id)
+                    return
+            record = self.store.get(device_id)
+            if record is None or record.notice_handle_kind() is None:
+                return
+            result = await self._notice(device_id, REASON_MISSED, task_id, collapse=collapse)
+            if result is not None and result.ok:
+                self._missed.add(key)
+                return
+            if result is not None and result.permanent:
+                return
+        log.warning("「未接」通知一直没发出去，放弃", task=task_id, device=device_short(device_id))
 
     def spawn(self, coro) -> asyncio.Task:
         task = asyncio.get_running_loop().create_task(coro)
@@ -1049,15 +1148,15 @@ class PushRinger:
         collapse: str | None,
         task_id: str | None,
         ring_id: str | None,
-    ) -> bool:
+    ) -> PushResult:
         cred = record.handles.get(handle_kind)
         if cred is None:
-            return False
+            return PushResult(ok=False, code="no_handle")
         payload = dict(data)
         try:
             payload["g"] = pairing_fingerprint(cred["secret"])
         except (ValueError, TypeError):
-            return False
+            return PushResult(ok=False, code="bad_secret")
         started = time.monotonic()
         try:
             result = await self.client.push(
@@ -1073,7 +1172,7 @@ class PushRinger:
             log.warning(
                 "推送出错", device=device_short(device_id), kind=kind, error=type(exc).__name__
             )
-            return False
+            return PushResult(ok=False, code="error")
         fields = {
             "device": device_short(device_id),
             "handle_kind": handle_kind,
@@ -1088,9 +1187,9 @@ class PushRinger:
         }
         if result.ok:
             log.info("推送已交给中继", **fields)
-            return True
+            return result
         self._apply(device_id, handle_kind, result, fields)
-        return False
+        return result
 
     def _apply(self, device_id: str, handle_kind: str, result: PushResult, fields: dict) -> None:
         if result.invalidates_handle:

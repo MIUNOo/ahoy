@@ -37,6 +37,7 @@ Bark 是个例外——它只是把人叫醒，播报稿还在队列里等着 Ap
 from __future__ import annotations
 
 import asyncio
+import time
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
 from typing import Protocol, runtime_checkable
@@ -47,6 +48,7 @@ import structlog
 from .ari import AriClient, AriError
 from .i18n import LANG_ZH, t
 from .push import RING_ACK_TIMEOUT, PushRinger, device_short, make_ring_id
+from .speech_policy import DONE, ERROR, report_category
 from .taskclient import PendingAnnouncement, TaskClient, TaskServerError
 
 log = structlog.get_logger(__name__)
@@ -186,12 +188,17 @@ class ReportBroker:
         # 最近结束的几轮：ring_id → 怎么结束的。手机迟到的 ``ringing`` 据此告诉它这条是被接走 / 看过了，
         # 还是真的没人接（那它就得留一条通知，2026-12-29）。
         self._ended: dict[str, str] = {}
+        # 最近一轮对分发器来说是什么结果（2026-12-29）：taken / withdrawn / timeout / declined，
+        # None = 没响起来（或在通话里直接念的）。和上面那个只差一种：有人明确按了「稍后」、
+        # 别的设备一直没人理，手机那边按 timeout 收铃，这里算 declined。
+        self.last_outcome: str | None = None
 
     def ended_reason(self, ring_id: str | None) -> str | None:
         """那一轮怎么结束的：taken / seen / declined / timeout。不认识（网关重启过）返回 None。"""
         return self._ended.get(ring_id) if ring_id else None
 
     def _note_ended(self, offer: _Offer, reason: str) -> None:
+        self.last_outcome = "declined" if reason == "timeout" and offer.declined else reason
         self._ended[offer.ring_id] = reason
         while len(self._ended) > MAX_ENDED_ROUNDS:
             self._ended.pop(next(iter(self._ended)))
@@ -217,6 +224,7 @@ class ReportBroker:
         still_wanted: Callable[[], Awaitable[bool]] | None = None,
     ) -> bool:
         """给这几条连接（和这几台推送设备）响铃，等谁接，接了就在那条连接上念完。"""
+        self.last_outcome = None
         push_ring = list(push_ring) if push is not None else []
         push_notice = list(push_notice) if push is not None else []
         escalate = list(escalate) if push is not None else []
@@ -239,6 +247,7 @@ class ReportBroker:
             ring_id=make_ring_id(item.task_id),
             item=item,
             push=push,
+            ack_timeout=ack_timeout,
         )
         self._offers[item.task_id] = offer
         try:
@@ -298,6 +307,16 @@ class ReportBroker:
                 log.info("播报被拒接", task=item.task_id)
                 self._note_ended(offer, "declined")
                 await self._dismiss(list(offer.targets), item.task_id, "declined")
+                if push is not None and report_category(item.status) in (DONE, ERROR):
+                    # 做完 / 出错的不再响了：手机上得留一条。新 App 自己留；老 App 不会，替它发。
+                    # 拒的是 Mac、手机一直没回执：也给手机留一条。
+                    silent = [] if offer.declined_devices() else offer.unanswered(push_ring)
+                    push.missed(
+                        item.task_id,
+                        item.status,
+                        sorted(offer.untraced) or silent,
+                        still_wanted=still_wanted,
+                    )
                 return False
             except _Withdrawn as withdrawn:
                 # 铃还在响，用户已经在某台设备的会话页上看到了这条汇报的文字
@@ -305,6 +324,7 @@ class ReportBroker:
                 # 转头去推 Bark，可用户已经知道了。
                 log.info("响铃中的播报已在 App 上看过，收铃", task=item.task_id, 原因=withdrawn.reason)
                 self._note_ended(offer, withdrawn.reason)
+                self.last_outcome = "withdrawn"  # 收了铃，没念
                 await self._dismiss(list(offer.targets), item.task_id, withdrawn.reason)
                 return True
         finally:
@@ -328,6 +348,7 @@ class ReportBroker:
             return False
         # 先占位：推送在路上时手机就可能连上来 attach / 拒接。
         offer.virtual.add(device_id)
+        offer.pushed_at = time.monotonic()
         try:
             ok = await offer.push.ring(device_id, offer.item.task_id, offer.ring_id)
         except Exception:  # 推送炸了不该掀翻这一轮响铃
@@ -402,16 +423,26 @@ class ReportBroker:
         offer.future.set_exception(_Withdrawn(reason))
         return True
 
-    def decline(self, task_id: str, target: ReportTarget) -> None:
+    def withdraw_all(self, reason: str) -> None:
+        """用户已经在电话上了（自己打进来、点通知进来，2026-12-29）：还在响的收掉，在那通里念。"""
+        for task_id in list(self._offers):
+            self.withdraw(task_id, reason)
+
+    def decline(self, task_id: str, target: ReportTarget, *, traced: bool = True) -> None:
         """某条连接按了「稍后」。**所有**响过铃的连接都拒了才算这次失败——
         Mac 上顺手点掉「稍后」不该让手机那边的铃也停掉。
 
         按「一方」计：同一台设备（``device_id``）的几条连接、以及它被推送响着的那一份
-        算一方；没有 device_id 的老连接一条一方（和以前一样）。"""
+        算一方；没有 device_id 的老连接一条一方（和以前一样）。
+
+        ``traced=False``：老 App，拒了之后自己不会在手机上留通知。"""
         offer = self._offers.get(task_id)
         if offer is None or offer.future.done():
             return
-        offer.declined.add(_party(target))
+        party = _party(target)
+        offer.declined.add(party)
+        if not traced and isinstance(party, str):
+            offer.untraced.add(party)
         offer.check_all_declined()
 
     async def _dismiss(
@@ -457,6 +488,14 @@ class _Offer:
     acked: set[str] = field(default_factory=set)
     # 推送和升级计时器，这一轮结束时一起取消。
     jobs: list[asyncio.Task] = field(default_factory=list)
+    # 按了「稍后」、但自己不会留通知的（老 App）。
+    untraced: set[str] = field(default_factory=set)
+    # 最近一次推送是什么时候、推出去之后给手机多久回执（见 check_all_declined）。
+    pushed_at: float = 0.0
+    ack_timeout: float = RING_ACK_TIMEOUT
+
+    def declined_devices(self) -> list[str]:
+        return [party for party in self.declined if isinstance(party, str)]
 
     def unanswered(self, planned: Iterable[str]) -> list[str]:
         """这一轮没人接，该给哪些推送设备留「未接」：推出去过的，加上该响却没推出去、也没在 WS 上
@@ -473,6 +512,16 @@ class _Offer:
         # 老 App 响铃中重连、从新连接上按「稍后」，照旧算数。
         parties = self.parties()
         if parties and len(self.declined) >= len(parties):
+            self.future.set_exception(_AllDeclined())
+        elif parties - self.declined <= self.virtual:
+            # 剩下的全是推出去没回执的（2026-12-29，多半是同一台手机重装前的老记录）：别陪着响满
+            # 60 秒。真有另一台手机正被叫醒的话，给它推出去之后那几秒来报到。
+            left = self.pushed_at + self.ack_timeout - time.monotonic()
+            self.jobs.append(asyncio.create_task(self._declined_unless_acked(max(0.0, left))))
+
+    async def _declined_unless_acked(self, delay: float) -> None:
+        await asyncio.sleep(delay)
+        if not self.future.done() and self.parties() - self.declined <= self.virtual:
             self.future.set_exception(_AllDeclined())
 
 
@@ -494,7 +543,7 @@ class WsNotifier:
     **要真的被念出来才算送达**：推一帧 ``report`` 什么都不证明——App 可能在
     锁屏、可能已经被系统冻住、通知可能被静音吞了。所以销账挂在
     ``play_report`` 里（念完 → ``POST /tasks/{id}/announced``），推送本身只
-    是响铃。拒接或 60 秒没人接就算这次失败，走和电话回拨同一套重试计数，
+    是响铃。60 秒没人接（或「要你批准」被拒接）就算这次失败，走和电话回拨同一套重试计数，
     试满了让给 Bark。
 
     带 ``push``（2026-12-05）时，这一轮的目标由 :func:`voice_gateway.push.ring_plan`
@@ -504,6 +553,8 @@ class WsNotifier:
     """
 
     name = "ws"
+    #: 有人在通话里时能当场念，包括已经不再响铃的那些（见 announcer 模块文档）。
+    reads_in_call = True
 
     def __init__(
         self,
@@ -527,6 +578,11 @@ class WsNotifier:
     def _live(self) -> list[ReportTarget]:
         return [t for t in self._targets() if t.can_report]
 
+    @property
+    def last_outcome(self) -> str | None:
+        """上一次 :meth:`notify` 那一轮铃怎么结束的，见 :attr:`ReportBroker.last_outcome`。"""
+        return self._broker.last_outcome
+
     async def ready(self) -> bool:
         if self._live():
             return True
@@ -544,6 +600,7 @@ class WsNotifier:
         return any(p.task_id == item.task_id and p.status == item.status for p in pending)
 
     async def notify(self, item: PendingAnnouncement) -> bool:
+        self._broker.last_outcome = None
         if self._push is None:
             targets = self._live()
             if not targets:

@@ -171,6 +171,22 @@ class TestPendingDecision:
         assert body["task_id"] == first
         assert body["count"] == 2
 
+    def test_the_one_just_read_out_comes_first(self, client, store):
+        """电话里连着念了两条请求：按键落在刚念的那条上（2026-12-29）。它不等了就照旧报最早的。"""
+        first = _waiting_task(store, TaskStatus.NEEDS_CONFIRM, pending_action="先来的")
+        second = _waiting_task(store, TaskStatus.NEEDS_CONFIRM, pending_action="后来的")
+        ask = lambda task_id: client.get("/pending-decision", params={"task_id": task_id}).json()  # noqa: E731
+        assert ask(second)["task_id"] == second and ask(second)["count"] == 2
+        store.transition(second, TaskStatus.RUNNING)
+        assert ask(second)["task_id"] == first
+
+    def test_declining_over_http(self, client, store):
+        task_id = _waiting_task(store, TaskStatus.NEEDS_CONFIRM, announcement="要批准")
+        url = f"/tasks/{task_id}/announce-declined"
+        assert client.post(url, params={"status": "done"}).json()["announce_declined"] is False
+        assert client.post(url, params={"status": "needs_confirm"}).json()["announce_declined"] is True
+        assert client.post("/tasks/nope/announce-declined", params={"status": "done"}).status_code == 404
+
     def test_dropped_choice_options_are_spoken(self, client, store):
         """超出按键上限被截掉的选项必须念出来。
 

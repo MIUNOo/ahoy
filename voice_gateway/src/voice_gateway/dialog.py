@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import re
+import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from enum import Enum, auto
@@ -602,6 +603,12 @@ def classify(
     return Decision(Intent.DISPATCH, cleaned)
 
 
+# 一通电话里连着念几条请求（2026-12-29）：下一条开念这么久之内按的键，仍算答上一条。
+KEY_FOCUS_GRACE = 2.0
+# 按键做完决定这么久之内又按一下，算连按，不落到下一条请求头上。
+KEY_REPEAT_GRACE = 3.0
+
+
 class DialogRouter:
     """把识别出的文本变成对 task-server 的动作，并给出要念的回复。
 
@@ -650,6 +657,12 @@ class DialogRouter:
         # （执行器那边也是"一个任务同时只挂一个决策"）。按键表就是照这个
         # 派生的，见 hotkeys_for。
         self.pending: PendingDecision | None = None
+        # 这通电话里最近念的那条请求（2026-12-29）：几条请求连着念时，按键落在它身上。
+        self.focus_task_id: str | None = None
+        # 上一条念的是哪条、什么时候换的；上一次按键做决定是什么时候（见 _key_target）。
+        self._focus_before: str | None = None
+        self._focus_since = 0.0
+        self._key_decided_at: float | None = None
         self.should_hang_up = False
         self._last_spoken: str | None = None
         # 最近一次按键做成的决定（2026-09-29）。ws_server 读完就清：拿它把
@@ -688,7 +701,28 @@ class DialogRouter:
             else PendingDecision(kind="confirm", task_id=task_id, prompt="", options=(), count=1)
         )
 
-    async def arm(self) -> int:
+    def focus_on(self, task_id: str) -> None:
+        """电话里开念这条请求了：之后的按键归它（刚开念那一会儿除外，见 _key_target）。"""
+        if task_id != self.focus_task_id:
+            self._focus_before, self._focus_since = self.focus_task_id, time.monotonic()
+        self.focus_task_id = task_id
+
+    def _key_target(self) -> str | None:
+        """这一下按键是答哪条请求的。下一条刚开念时按的，答的还是上一条：他来不及听清新的那条。"""
+        if self._focus_before and time.monotonic() - self._focus_since < KEY_FOCUS_GRACE:
+            return self._focus_before
+        return self.focus_task_id
+
+    def _answers_unheard(self, target: str | None) -> bool:
+        """``target`` 已经定了、手上换成了别的请求，而这一下紧跟着刚才那次决定：多半是连按，
+        不能拿去批一条他没听过的。"""
+        if target is None or self.pending is None or self.pending.task_id == target:
+            return False
+        now = time.monotonic()
+        just_decided = self._key_decided_at is not None and now - self._key_decided_at < KEY_REPEAT_GRACE
+        return just_decided or target != self.focus_task_id
+
+    async def arm(self, focus: str | None = None) -> int:
         """从服务端拉取待决策状态，返回还有几个在等。
 
         每通电话开始都要做。待决策状态一度只存在于发起回拨的那次通话里，
@@ -696,8 +730,12 @@ class DialogRouter:
         实测四个任务因此卡死，用户说了确认也没人接。三种决策（confirm /
         plan / choice）统一走这一个查询，不必先猜是哪种再分别去问。
         """
+        focus = focus or self.focus_task_id
         try:
-            pending = await self._client.pending_decision()
+            if focus:
+                pending = await self._client.pending_decision(focus)
+            else:
+                pending = await self._client.pending_decision()
         except TaskServerError as exc:
             log.warning("拉取待决策状态失败", error=str(exc))
             return 0
@@ -711,11 +749,13 @@ class DialogRouter:
         按键表随当前挂着的决策改写：没有多选问题时 1 是批准，choice 挂着
         时 1234 临时变成选项。
         """
+        target: str | None = None
         if not self._voice_decisions:
             # App 路径：屏幕上的批准按钮也能把请求批掉，手上这份 pending 可能
             # 早就过期了（拿着它按 1 只会换回一个 409 和「后台服务连不上」）。
             # 按键前重新问一次服务端，一次本机 GET。
-            await self.arm()
+            target = self._key_target()
+            await self.arm(target)
         kind = self.pending.kind if self.pending else None
         intent = hotkeys_for(kind).get(digit)
         if intent is None:
@@ -723,6 +763,9 @@ class DialogRouter:
             return t("key_unbound", self.lang, help=hotkey_help_for(self.pending, self.lang))
 
         if intent in (Intent.APPROVE, Intent.DENY, Intent.CHOOSE):
+            if self._answers_unheard(target):
+                log.info("连按 / 按晚了：那条已经定了，下一条还没听清，这一下不算", digit=digit)
+                return None
             if self._deciding:
                 # 上一次按键还在处理。这里必须明确说"正在处理"，
                 # 而不是让它走下去答"没有需要确认的任务"——那会让用户
@@ -739,7 +782,10 @@ class DialogRouter:
 
         log.info("按键指令", digit=digit, intent=intent.name)
         choice_index = int(digit) if intent is Intent.CHOOSE else None
-        return await self._dispatch(Decision(intent, choice_index=choice_index))
+        reply = await self._dispatch(Decision(intent, choice_index=choice_index))
+        if intent in (Intent.APPROVE, Intent.DENY, Intent.CHOOSE):
+            self._key_decided_at = time.monotonic()
+        return reply
 
     async def __call__(self, text: str) -> str | None:
         if not has_words(text):

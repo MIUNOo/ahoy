@@ -307,6 +307,9 @@ class Task:
     # 回拨尝试次数。持久化而不是留在网关内存里 —— 否则网关一重启就
     # 重新开始拨号，"放弃"就形同虚设。
     announce_attempts: int = 0
+    # 用户响铃时按了「稍后」（2026-12-29）：这一条汇报不再响铃，但还算没读过。持久化的理由
+    # 同上。换了状态就是新的一条，和次数一起清掉（见 ``transition``）。
+    announce_declined: bool = False
     changed_files: list[str] = field(default_factory=list)
     # plan 模式下的完整计划正文，取自 ExitPlanMode 的入参。
     # 存库而不是去读 ~/.claude/plans/ 里那份草稿：电话里本来就要念它，
@@ -380,6 +383,7 @@ CREATE TABLE IF NOT EXISTS tasks (
     pending_action TEXT,
     announced      INTEGER NOT NULL DEFAULT 0,
     announce_attempts INTEGER NOT NULL DEFAULT 0,
+    announce_declined INTEGER NOT NULL DEFAULT 0,
     changed_files  TEXT NOT NULL DEFAULT '[]'
 );
 CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status);
@@ -473,6 +477,8 @@ TRANSCRIPT_KINDS = frozenset(
 # 「下一轮」可以再问一次。老库里那两列留着不管，没人读它。
 _ADDED_COLUMNS = {
     "announce_attempts": "announce_attempts INTEGER NOT NULL DEFAULT 0",
+    # 2026-12-29：响铃时按了「稍后」的汇报不再响。
+    "announce_declined": "announce_declined INTEGER NOT NULL DEFAULT 0",
     "plan_text": "plan_text TEXT",
     "choice_options": "choice_options TEXT NOT NULL DEFAULT '[]'",
     # M3：老列 session_id 改名成 claude_session_id 之后，这个名字空出来给
@@ -534,6 +540,7 @@ def _row_to_task(row: sqlite3.Row) -> Task:
         pending_action=row["pending_action"],
         announced=bool(row["announced"]),
         announce_attempts=row["announce_attempts"],
+        announce_declined=bool(row["announce_declined"]),
         changed_files=json.loads(row["changed_files"] or "[]"),
         plan_text=row["plan_text"],
         choice_options=json.loads(row["choice_options"] or "[]"),
@@ -969,6 +976,11 @@ class TaskStore:
                     raise ValueError(f"不可更新的字段：{key}")
                 updates[key] = json.dumps(value) if key in _JSON_FIELDS else value
 
+            # 换了状态 = 新的一条播报：响过几次、拒没拒都从头算（2026-12-29）。不清的话，
+            # 「要你批准」响满三次之后，同一个任务做完了也再不会响。
+            updates.setdefault("announce_attempts", 0)
+            updates["announce_declined"] = 0
+
             assignments = ", ".join(f"{k} = ?" for k in updates)
             conn.execute(
                 f"UPDATE tasks SET {assignments} WHERE id = ?",
@@ -1286,6 +1298,21 @@ class TaskStore:
             if cur.rowcount == 0:
                 raise TaskNotFound(task_id)
             row = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
+        return _row_to_task(row)
+
+    def record_announce_declined(self, task_id: str, *, expect_status: str) -> Task:
+        """响铃时用户按了「稍后」：这一条不再响。不销账——还没听过，也还没看过。
+
+        任务已经不在 ``expect_status`` 了就不记：拒的是上一条，新的那条照常响。
+        """
+        with self._write() as conn:
+            conn.execute(
+                "UPDATE tasks SET announce_declined = 1 WHERE id = ? AND status = ?",
+                (task_id, expect_status),
+            )
+            row = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
+        if row is None:
+            raise TaskNotFound(task_id)
         return _row_to_task(row)
 
     # ── 读 ──────────────────────────────────────────────

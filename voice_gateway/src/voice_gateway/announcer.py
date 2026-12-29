@@ -56,6 +56,20 @@ transcript 里本来就有）并交给 ``on_speech_give_up`` 给 App 发一条�
 正好撞上他紧跟着的重拨。所以留着：冷却期内**只要有连接进入持续通话**（重拨进来，
 ws_server 会戳醒分发器）就当场从头念这一条，不看冷却；一直没人打进来，冷却过了
 照常走响铃 / Bark。
+
+**一通电话管住整个队列**（2026-12-29）：以前每条汇报各响各的，三件事没人接就是一串铃。
+
+- 一轮铃没人接 / 被拒，那段时间里在等的每一条都算响过一次、一起进冷却（:meth:`_share_round`）。
+  之后新来的「要你批准」不在里面，照常马上响。
+- 接起来之后在同一通里一条接一条念：有人在通话里时不看冷却，念完一条马上看下一条；没得念了
+  通知 ``on_drained``（ws_server 据此请手机收线）。
+- 念到一半挂断：剩下的和那一条一起留着，之后还是一通电话。
+
+**按了「稍后」**（2026-12-29）：做完 / 出错的那条不再响铃（记在 task-server，重启也算数），
+也不推 Bark，手机上留一条通知；仍算没读过。「要你批准」照旧再响：agent 在等。
+
+**不再响的也还会念**：响满次数的、按过「稍后」的，用户进了通话（自己打进来，或者接了别的一通）
+就念，每通最多补 :data:`MAX_BACKLOG_PER_CALL` 条汇报，新的先念。
 """
 
 from __future__ import annotations
@@ -95,6 +109,13 @@ CLAIM_TTL_SECONDS = 90.0
 # 第三次还念不出来多半是火山那边真出事了，再刷也是白花钱，放弃并告诉用户。
 SPEECH_RETRY_DELAYS: tuple[float, ...] = (5.0, 20.0)
 
+# 一通电话里最多补念几条「已经不再响铃」的汇报。和 __main__.MAX_SPOKEN_BACKLOG 一个道理：
+# 念多了记不住。剩下的在 App 里仍是未读，下一通接着补。
+MAX_BACKLOG_PER_CALL = 2
+
+# 通话里念完一条「要你批准」，后面还有别的在等：最多留这么久给他按键 / 开口，再念下一条。
+DECISION_PAUSE = 8.0
+
 __all__ = [
     "AnnouncementDispatcher",
     "MAX_ANNOUNCE_ATTEMPTS",
@@ -117,6 +138,9 @@ class AnnouncementDispatcher:
         speech_retry_delays: tuple[float, ...] = SPEECH_RETRY_DELAYS,
         on_speech_give_up: Callable[[PendingAnnouncement], Awaitable[None]] | None = None,
         deferred: Callable[[PendingAnnouncement], bool] | None = None,
+        busy: Callable[[], bool] | None = None,
+        on_drained: Callable[[], Awaitable[None]] | None = None,
+        decision_pause: float = DECISION_PAUSE,
     ) -> None:
         self._tasks = tasks
         self._notifiers = list(notifiers)
@@ -125,8 +149,25 @@ class AnnouncementDispatcher:
         self._cooldown = cooldown
         self._claim_ttl = claim_ttl
         self._preempt = preempt
-        # 键是 (task_id, status)：见模块文档「冷却按任务 × 状态记」。
-        self._last_attempt: dict[tuple[str, str], float] = {}
+        # 键是 (task_id, status, 稿子)：见模块文档「冷却按任务 × 状态记」。
+        self._last_attempt: dict[tuple[str, str, str], float] = {}
+        # 在通话里念过、却没销成账的：通话里不看上面那个冷却，靠它挡着别一遍遍重念。
+        self._last_read: dict[tuple[str, str, str], float] = {}
+        # 按过「稍后」的（task-server 也记一份；这份兜住它是老版本、或者那一下没记上）。
+        self._declined: set[tuple[str, str, str]] = set()
+        # 这通电话里补念了几条已经不再响铃的汇报。
+        self._backlog_read = 0
+        # 有连接正在自己取汇报念（点通知进来的）：等它念完再说。
+        self._busy = busy
+        # 没有要念的了：在等下一条的那通电话可以收线了。
+        self._on_drained = on_drained
+        # 这一轮之后要马上再看一轮（让位、念失败了接着念下一条）。
+        self._again = False
+        # 通话里刚念完的那条「要你批准」，和最多等它到什么时候。
+        self._decision_pause = decision_pause
+        self._deciding: tuple[PendingAnnouncement, float] | None = None
+        # 通话里还在等着念的：电话一挂，它们留着之后一起响，不马上又响。
+        self._waiting_in_call: set[tuple[str, str, str]] = set()
         # 「队列里多了一条，别等下一轮了」（2026-09-29，见 poke）。
         self._wake = asyncio.Event()
         # 合成失败重念（第七轮）：键是 (task_id, status, 稿子)——同一个任务又挂上
@@ -168,8 +209,25 @@ class AnnouncementDispatcher:
                 await asyncio.wait_for(self._wake.wait(), self._poll_interval)
             self._wake.clear()
 
+    def new_call(self) -> None:
+        """有人刚进入持续通话：补念的条数重新数，马上看一轮队列。"""
+        self._backlog_read = 0
+        self.poke()
+
     async def run_once(self) -> int:
-        """处理一轮待播报队列，返回本轮送出的通知数（0 或 1）。
+        """处理一轮待播报队列，返回本轮送出的通知数（0 或 1）。见 :meth:`_round`。"""
+        if self._busy is not None and self._busy():
+            return 0
+        self._again = False
+        sent = await self._round()
+        if self._again:
+            self._wake.set()
+        elif not sent and self._deciding is None and self._on_drained is not None:
+            await self._on_drained()
+        return sent
+
+    async def _round(self) -> int:
+        """处理一轮待播报队列。
 
         **一轮至多一条**。队列里积压 30 个的时候，逐条通知会变成连环呼叫
         （实测把手机打炸了）；而且用户正在听一条播报时也不该被另一条插进来。
@@ -183,12 +241,34 @@ class AnnouncementDispatcher:
 
         self._forget_gone_retries(pending)
         if not pending:
+            self._deciding = None
+            self._waiting_in_call.clear()
             return 0
+        in_call = self._someone_in_call(pending[0])
+        if in_call:
+            self._waiting_in_call = {self._retry_key(i) for i in pending}
+            if await self._still_deciding():
+                return 0
+        else:
+            self._backlog_read = 0
+            self._deciding = None
+            until = time.monotonic() + self._cooldown
+            for key in self._waiting_in_call & {self._retry_key(i) for i in pending}:
+                if key not in self._retry_at:
+                    self._held_for_call.setdefault(key, until)
+            self._waiting_in_call.clear()
         # 要你批准的请求排在汇报前面（2026-10-06 B3，优先级表见决策记录）：两条同时在等时
         # 先念请求；同一档保持 task-server 给的先后。
         pending = sorted(
             pending, key=lambda item: 0 if report_category(item.status) == APPROVAL else 1
         )
+        if in_call:
+            # 通话里：还会响铃的先念，不再响铃的补在最后，新的先念。
+            given_up = [i for i in pending if self._given_up(i)]
+            pending = [i for i in pending if not self._given_up(i)]
+            pending += sorted(
+                reversed(given_up), key=lambda i: 0 if report_category(i.status) == APPROVAL else 1
+            )
 
         # 通道可用性每轮问一次，和具体哪条播报无关（SIP 要问一次 ARI，
         # 逐条问就是每轮 N 次 HTTP）。一条都不可用就整轮不做事。
@@ -209,6 +289,16 @@ class AnnouncementDispatcher:
             # 全都不要就跳过这条看下一条 —— 不是整轮罢工，否则队首一条
             # 试满次数的播报会把后面所有人挡住。
             channels = [n for n in live if n.wants(item)]
+            backlog = in_call and self._given_up(item)
+            if backlog:
+                if (
+                    report_category(item.status) != APPROVAL
+                    and self._backlog_read >= MAX_BACKLOG_PER_CALL
+                ):
+                    continue
+                channels = [n for n in live if getattr(n, "reads_in_call", False)]
+            elif self._is_declined(item):
+                continue
             if not channels:
                 continue
             key = (item.task_id, item.status)
@@ -237,13 +327,15 @@ class AnnouncementDispatcher:
                 if time.monotonic() < retry_at:
                     continue
             else:
-                last = self._last_attempt.get(key)
+                # 通话里只认「刚念过」：响铃没接到的那几条，接起来就该念。
+                last = (self._last_read if in_call else self._last_attempt).get(retry_key)
                 if last is not None and time.monotonic() - last < self._cooldown:
                     continue
             if not await self._claim(item):
                 continue
 
-            self._last_attempt[key] = time.monotonic()
+            started = self._last_attempt[retry_key] = time.monotonic()
+            self._last_read[retry_key] = started
             self._retry_at.pop(retry_key, None)
             self._held_for_call.pop(retry_key, None)
             for channel in channels:
@@ -251,17 +343,21 @@ class AnnouncementDispatcher:
                     delivered = await channel.notify(item)
                 except ReportCutByHangup:
                     self._hold_for_next_call(item)
+                    await self.hold_pending()
                     return 0
                 except ReportYielded:
                     # 给刚到的请求让了位（2026-10-06 B3）：不进冷却，马上再看一轮——
                     # 请求排在前面先念，这条随后从头再念。
                     log.info("汇报给请求让位，马上再看一轮", task=item.task_id)
-                    self._last_attempt.pop(key, None)
-                    self._wake.set()
+                    self._last_attempt.pop(retry_key, None)
+                    self._last_read.pop(retry_key, None)
+                    self._again = True
                     return 0
                 except ReportSpeechFailed:
                     # 念了，没念出来：不销账、不转下一条通道，按退避重念。
+                    # 后面还有别的就接着念，别为这一条把电话收了。
                     await self._speech_failed(item)
+                    self._again = in_call or self._someone_in_call(item)
                     return 0
                 except Exception:
                     # 一条通道炸了不该连累后面那条 —— 那正是分层兜底的意义。
@@ -269,9 +365,121 @@ class AnnouncementDispatcher:
                     continue
                 if delivered:
                     self._speech_failures.pop(retry_key, None)
+                    if getattr(channel, "last_outcome", None) == "withdrawn":
+                        self._last_read.pop(retry_key, None)
+                    if backlog and report_category(item.status) != APPROVAL:
+                        self._backlog_read += 1
+                    if report_category(item.status) == APPROVAL and self._decision_pause > 0:
+                        self._deciding = (item, time.monotonic() + self._decision_pause)
+                    # 还在通话里：马上看有没有下一条。
+                    self._again = self._someone_in_call(item)
                     return 1
+                outcome = getattr(channel, "last_outcome", None)
+                if outcome in ("timeout", "declined"):
+                    self._last_read.pop(retry_key, None)
+                    await self._share_round(item, channel, started, declined=outcome == "declined")
+                    if self._is_declined(item):
+                        return 0  # 他说了「稍后」：别再换个通道找他
             return 0
         return 0
+
+    async def _still_deciding(self) -> bool:
+        """刚念完的那条「要你批准」还在等他拿主意（拿了、或者等够了就不等）。"""
+        if self._deciding is None:
+            return False
+        item, until = self._deciding
+        if time.monotonic() < until:
+            try:
+                now = await self._tasks.get_task(item.task_id)
+            except TaskServerError:
+                return True
+            if now.status == item.status:
+                return True
+        self._deciding = None
+        return False
+
+    def _is_declined(self, item: PendingAnnouncement) -> bool:
+        """响铃时按过「稍后」的汇报。「要你批准」不算：agent 在等，照旧再响。"""
+        return report_category(item.status) in (DONE, ERROR) and (
+            item.declined or self._retry_key(item) in self._declined
+        )
+
+    def _given_up(self, item: PendingAnnouncement) -> bool:
+        """不会再为它响铃了：按过「稍后」，或者没有通道还要它。
+
+        能在通话里念的通道说了算（Bark 要不要推是另一回事）；一条都没有（SIP）就看全部。"""
+        ringers = [n for n in self._notifiers if getattr(n, "reads_in_call", False)]
+        return self._is_declined(item) or not any(n.wants(item) for n in ringers or self._notifiers)
+
+    async def _share_round(
+        self, lead: PendingAnnouncement, channel: Notifier, started: float, *, declined: bool
+    ) -> None:
+        """一轮铃没人接 / 被拒：在等的每一条都算响过了，一起进冷却（见模块文档）。"""
+        if declined:
+            await self._decline(lead)
+        try:
+            pending = await self._tasks.pending_announcements()
+        except TaskServerError as exc:
+            log.warning("拉取待播报队列失败，这一轮只记在领头那条上", error=str(exc))
+            return
+        joined = 0
+        for item in pending:
+            category = report_category(item.status)
+            key = self._retry_key(item)
+            if item.task_id == lead.task_id or not item.announcement or category is None:
+                continue
+            if self._is_declined(item) or not channel.wants(item) or self._being_viewed(item):
+                continue
+            if key in self._held_for_call or key in self._retry_at:
+                continue
+            last = self._last_attempt.get(key)
+            if last is not None and time.monotonic() - last < self._cooldown:
+                # 上一轮的还在冷却：和这一轮对齐，下次一起响。请求不为汇报往后推。
+                if category != APPROVAL or report_category(lead.status) == APPROVAL:
+                    self._last_attempt[key] = started
+            else:
+                self._last_attempt[key] = started
+                joined += 1
+                try:
+                    await self._tasks.record_announce_attempt(item.task_id)
+                except TaskServerError as exc:
+                    log.warning("记录播报尝试失败", task=item.task_id, error=str(exc))
+            if declined:
+                await self._decline(item)
+        if joined:
+            log.info("这一轮铃也算上了同时在等的", 领头=lead.task_id, 另有=joined, 被拒=declined)
+
+    async def _decline(self, item: PendingAnnouncement) -> None:
+        if report_category(item.status) not in (DONE, ERROR):
+            return
+        self._declined.add(self._retry_key(item))
+        log.info("用户按了「稍后」，这条汇报不再响铃，仍算未读", task=item.task_id, kind=item.status)
+        try:
+            await self._tasks.record_announce_declined(item.task_id, status=item.status)
+        except TaskServerError as exc:
+            log.warning("「稍后」没记进 task-server，网关重启后可能再响", task=item.task_id, error=str(exc))
+
+    async def declined_late(self, task_id: str) -> None:
+        """「稍后」来晚了：网络慢，网关这边那一轮已经按没人接结束了。照样算数。"""
+        try:
+            pending = await self._tasks.pending_announcements()
+        except TaskServerError as exc:
+            log.warning("拉取待播报队列失败，迟到的「稍后」没记上", task=task_id, error=str(exc))
+            return
+        for item in pending:
+            if item.task_id == task_id:
+                await self._decline(item)
+
+    async def hold_pending(self) -> None:
+        """电话被挂断了：还没念到的也留着，别一条条接着响。"""
+        try:
+            pending = await self._tasks.pending_announcements()
+        except TaskServerError:
+            return
+        until = time.monotonic() + self._cooldown
+        for item in pending:
+            if item.announcement and report_category(item.status) and not self._given_up(item):
+                self._held_for_call.setdefault(self._retry_key(item), until)
 
     def _being_viewed(self, item: PendingAnnouncement) -> bool:
         """这条汇报所属的会话正开在某台设备的前台会话页上，且没人在持续通话里。"""
@@ -297,6 +505,7 @@ class AnnouncementDispatcher:
     def _hold_for_next_call(self, item: PendingAnnouncement) -> None:
         """念到一半挂断：不销账、不马上重念，留到下一通电话（见模块文档）。"""
         key = self._retry_key(item)
+        self._last_read.pop(key, None)
         self._held_for_call[key] = time.monotonic() + self._cooldown
         log.info(
             "汇报念到一半挂断了，不销账；再打进来就接着念，否则冷却过了照常送",
@@ -415,5 +624,5 @@ class AnnouncementDispatcher:
         return [
             item
             for item in pending
-            if item.announcement and not any(n.wants(item) for n in self._notifiers)
+            if item.announcement and self._given_up(item)
         ]

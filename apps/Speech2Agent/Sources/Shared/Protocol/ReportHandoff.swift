@@ -99,6 +99,12 @@ struct ReportHandoff: Equatable {
     /// 当前（或上一通）"电话"的来路。`accept` 时定下。
     private(set) var origin: Origin = .ws
 
+    /// 网关说「这一通里还接着念，先别挂」时，它正在念的那条（2026-12-29，`ServerFrame.reportCall`）。
+    /// nil = 念完就挂（老网关，或者网关已经说都念完了）。
+    private(set) var heldNow: String?
+    /// 上一通收线时念的是哪条：一通念好几条时和接起来的那条不是同一条。
+    private(set) var endedOn: String?
+
     /// 此刻正在走这条路的 task。`nil` = 没有。
     var taskID: String? {
         switch step {
@@ -119,6 +125,7 @@ struct ReportHandoff: Equatable {
     /// 留着上一条只会让超时定时器去收一通已经不存在的通话。
     mutating func accept(taskID: String, connectionOpen: Bool, origin: Origin = .ws) -> AcceptPlan {
         step = .waitingForVoice(taskID: taskID)
+        heldNow = nil
         self.origin = origin
         return connectionOpen ? .sendNow(taskID: taskID) : .reconnectAndCarry(taskID: taskID)
     }
@@ -132,18 +139,41 @@ struct ReportHandoff: Equatable {
     }
 
     /// 收到一帧 `say_end`。念完了才返回一个 `Close`；还没开口过的
-    /// `say_end`（别的会话在念别的东西）一律不当回事。
+    /// `say_end`（别的会话在念别的东西）一律不当回事。网关说先别挂的，等 `released`。
     mutating func sayEnded() -> Close? {
-        guard case .speaking(let id) = step else { return nil }
-        step = .idle
+        guard heldNow == nil, case .speaking(let id) = step else { return nil }
+        close(on: id)
         return .spokenThrough(taskID: id)
+    }
+
+    /// 网关：这一通马上念 `now`，念完先别挂。
+    mutating func hold(taskID: String, now: String) {
+        guard self.taskID == taskID else { return }
+        heldNow = now
+    }
+
+    /// 网关：在等的都念完了（或者等它说下一句等太久了）。一声都没出过的不算念完，留给超时闹钟。
+    mutating func released(taskID: String) -> Close? {
+        guard self.taskID == taskID, heldNow != nil else { return nil }
+        guard case .speaking = step else {
+            heldNow = nil
+            return nil
+        }
+        close(on: heldNow ?? taskID)
+        return .spokenThrough(taskID: taskID)
+    }
+
+    private mutating func close(on id: String) {
+        step = .idle
+        endedOn = id
+        heldNow = nil
     }
 
     /// 超时到了。**只有还没开口才算超时**：已经在念的不能被定时器掐掉，
     /// 一段长播报念上二三十秒是正常的。
     mutating func timedOut(taskID: String, seconds: Int) -> Close? {
         guard case .waitingForVoice(let id) = step, id == taskID else { return nil }
-        step = .idle
+        close(on: id)
         return .neverSpoke(taskID: id, seconds: seconds)
     }
 
@@ -160,7 +190,7 @@ struct ReportHandoff: Equatable {
     /// 通话在锁屏上是最差的结果。
     mutating func connectionLost() -> Close? {
         guard case .speaking(let id) = step else { return nil }
-        step = .idle
+        close(on: heldNow ?? id)
         return .gatewayLost(taskID: id)
     }
 
@@ -169,6 +199,7 @@ struct ReportHandoff: Equatable {
     mutating func forget(taskID: String) {
         guard self.taskID == taskID else { return }
         step = .idle
+        heldNow = nil
     }
 }
 

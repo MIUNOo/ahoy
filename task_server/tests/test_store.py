@@ -371,3 +371,33 @@ class TestAnnouncedResetsOnResume:
         store.transition(task.id, TaskStatus.DONE, announcement="干完了")
 
         assert [t.id for t in store.pending_announcements()] == [task.id]
+
+
+class TestDeclinedAnnouncement:
+    """响铃时按了「稍后」（2026-12-29）：不再响，但不销账；换了状态从头算。"""
+
+    def test_declined_is_kept_across_a_restart_and_stays_pending(self, tmp_path):
+        store = TaskStore(tmp_path / "t.db")
+        task = _new_task(store)
+        store.transition(task.id, TaskStatus.RUNNING)
+        store.transition(task.id, TaskStatus.DONE, announcement="好了")
+        store.record_announce_declined(task.id, expect_status="needs_confirm")
+        assert not store.get(task.id).announce_declined, "拒的是上一条"
+        store.record_announce_declined(task.id, expect_status="done")
+        store.close()
+        again = TaskStore(tmp_path / "t.db")
+        (pending,) = again.pending_announcements()
+        assert pending.announce_declined and not pending.announced
+        again.close()
+
+    def test_a_new_status_starts_over(self, store):
+        task = _new_task(store)
+        store.transition(task.id, TaskStatus.RUNNING)
+        store.transition(task.id, TaskStatus.NEEDS_CONFIRM, announcement="要批准")
+        for _ in range(3):
+            store.record_announce_attempt(task.id)
+        store.record_announce_declined(task.id, expect_status="needs_confirm")
+        store.transition(task.id, TaskStatus.RUNNING)
+        done = store.transition(task.id, TaskStatus.DONE, announcement="好了")
+        assert done.announce_attempts == 0, "请求响满三次，不该让做完了的汇报也不响"
+        assert not done.announce_declined

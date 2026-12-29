@@ -199,8 +199,10 @@ struct PresenceSync: Equatable, Sendable {
 /// 之后什么提示都没有」）。通知是手机本地发的，不靠网络。
 enum MissedReport {
     enum Ending: Equatable, Sendable {
-        /// 响铃时用户按了「稍后」/ 红键。
-        case declined
+        /// 响铃时用户按了「稍后」/ 红键。`needsDecision`：是不是「要你批准」；nil = 推送刚叫醒，还不知道。
+        case declined(needsDecision: Bool?)
+        /// 没在响、也没在接：迟到的收尾（念完两秒内挂的，我们自己请系统挂断后它回来的那一下）。
+        case alreadyOver
         /// 接了，还没开口就被挂了（多半是等不到声音自己挂的）。
         case hungUpBeforeVoice
         /// 念到一半用户自己挂了。
@@ -222,6 +224,8 @@ enum MissedReport {
     enum Notice: Equatable, Sendable {
         /// 「你错过了 agent 的一通来电，点开回听。」
         case missed
+        /// 自己按了「稍后」（2026-12-29）：不再响了，安静地留一条，点开就念。`known` = 知道它是汇报。
+        case declined(known: Bool)
         /// 「连不上你的 Mac。等它回来后打开 Ahoy 再听。」
         case unreachable
     }
@@ -229,7 +233,9 @@ enum MissedReport {
     /// nil = 不发：听到了、看过了、在别的设备上接了，或者用户自己不想现在听。
     static func notice(for ending: Ending, connected: Bool) -> Notice? {
         switch ending {
-        case .declined, .hungUpWhileSpeaking: return nil
+        // 「要你批准」过两分钟还会响，不用留；还不知道是哪种就留着——真是请求的话，再响时会顶掉它。
+        case .declined(let needsDecision): return needsDecision == true ? nil : .declined(known: needsDecision != nil)
+        case .alreadyOver, .hungUpWhileSpeaking: return nil
         case .hungUpBeforeVoice, .unanswered, .expired, .systemRefused, .systemEnded: return .missed
         case .dismissed(let reason, let ended):
             // 不认识的原因（以后的网关、`stale` 又没说怎么结束的）按没听到算：多一条好过没有。
@@ -250,12 +256,22 @@ enum MissedReport {
 struct MissedReportBook: Equatable, Sendable {
     /// 留着通知的：之后同一通电话的收尾（系统回来的挂断、网关迟到的收铃）不能再把通知撤掉。
     private(set) var noticed: Set<String> = []
+    /// 按过「稍后」的：之后网关来收铃、别的设备没人接，都不再改它那条通知。
+    private(set) var declined: Set<String> = []
     /// 听过 / 在别处接了 / 拒了的时刻（unix 秒）：在那之前发出、迟到的推送不算未接。
     private var settledAt: [String: Int] = [:]
 
     mutating func noteNoticed(_ taskID: String) { noticed.insert(taskID) }
     /// 又响起来了，或者接听了：之前的都不算。
-    mutating func reopen(_ taskID: String) { noticed.remove(taskID) }
+    mutating func reopen(_ taskID: String) {
+        noticed.remove(taskID)
+        declined.remove(taskID)
+    }
+
+    mutating func noteDeclined(_ taskID: String, now: Int) {
+        noteSettled(taskID, now: now)
+        declined.insert(taskID)
+    }
 
     mutating func noteSettled(_ taskID: String, now: Int) {
         noticed.remove(taskID)

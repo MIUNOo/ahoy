@@ -123,6 +123,9 @@ CAPABILITIES: tuple[str, ...] = (
     "claim_preempt",
     # POST /tasks/{id}/announced?status=…：只销念的那一轮，状态已经变了就不销
     "announced_status",
+    # POST /tasks/{id}/announce-declined：响铃时按了「稍后」的汇报不再响；
+    # GET /pending-decision?task_id=…：先报电话里刚念的那一条（2026-12-29）。
+    "announce_declined",
     # 决定下来的那一刻推一条带 decision 的 task 事件（allow / deny / choice / auto /
     # cancel），task 事件带 announced；收场时先推 task 再推会话 idle（2026-09-29）。
     # 网关据此当场撤回正在念的「要你批准」、汇报马上要念时不闪「在听你说」。
@@ -417,6 +420,8 @@ class TaskView(BaseModel):
     pending_action: str | None = None
     error: str | None = None
     announce_attempts: int = 0
+    # 响铃时按了「稍后」：不再响，但还没读过（2026-12-29）。
+    announce_declined: bool = False
     changed_files: list[str] = []
     # plan 模式下的完整计划正文。Task 6 的 /pending-decision 只给摘要
     # （念给用户的那句话），按 7 听全文要的是这个——没有为它专门开一条
@@ -444,6 +449,7 @@ class TaskView(BaseModel):
             pending_action=task.pending_action,
             error=task.error,
             announce_attempts=task.announce_attempts,
+            announce_declined=task.announce_declined,
             changed_files=task.changed_files,
             plan_text=task.plan_text,
             lang=task.lang,
@@ -1684,18 +1690,23 @@ def create_app(
         }
 
     @app.get("/pending-decision")
-    async def pending_decision(lang: str = Depends(request_lang)) -> dict[str, Any]:
+    async def pending_decision(
+        task_id: str | None = None, lang: str = Depends(request_lang)
+    ) -> dict[str, Any]:
         """最早那个在等任何一种决定的任务：口头放行、批计划、还是选一个选项。
 
         统一入口是刻意的——网关不用先猜是哪种停顿，问一次就够，接口内部
         按状态分派成 kind。这里横跨三种等待态，所以用 ``WAITING_STATUSES``
         查而不是自己逐个列状态名：漏列一个就是一种停顿永远播报不出来，而
         ``WAITING_STATUSES`` 将来再加新状态时这里不用跟着改。
+
+        ``task_id``（可选，2026-12-29）：电话里刚念的是哪一条。它还在等就报它，不然报最早
+        那个——一通电话里连着念几条请求时，按键要落在刚听到的那一条上。
         """
         waiting = store.list_by_status(*WAITING_STATUSES)
         if not waiting:
             return {}
-        first = waiting[0]
+        first = next((task for task in waiting if task.id == task_id), waiting[0])
         kind = _DECISION_KIND[first.status]
 
         # dropped（因超过按键上限没能报出来的选项数）已经在执行器停下来的那一刻
@@ -1959,6 +1970,12 @@ def create_app(
         """记一次回拨尝试。次数持久化，网关重启也不会重新开始拨号。"""
         _get(task_id)
         return TaskView.of(store.record_announce_attempt(task_id))
+
+    @app.post("/tasks/{task_id}/announce-declined", response_model=TaskView)
+    async def record_declined(task_id: str, status: str) -> TaskView:
+        """响铃时用户按了「稍后」（2026-12-29）：``status`` 那一条不再响，仍算没读过。"""
+        _get(task_id)
+        return TaskView.of(store.record_announce_declined(task_id, expect_status=status))
 
     @app.post("/announcements/{task_id}/claim", response_model=AnnounceClaimResult)
     async def claim_announcement(

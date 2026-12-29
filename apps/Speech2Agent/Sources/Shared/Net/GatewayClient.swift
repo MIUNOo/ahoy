@@ -111,6 +111,8 @@ final class GatewayClient: ObservableObject {
     /// （Mac、以及没接线时，帧和以前一字不差）。老网关不认 hello 里多出来的键，带了也安全。
     var helloDeviceID: (() -> String?)?
     var helloPresence: (() -> PushPresence?)?
+    /// `open_report` 带不带 `hold`（见 `ClientFrame.reportAccept`）。
+    var helloHoldsReport: (() -> Bool)?
 
     private var url: URL?
     private var token: String = ""
@@ -383,7 +385,8 @@ final class GatewayClient: ObservableObject {
             lang: helloLang?(),
             deviceID: helloDeviceID?(),
             presence: helloPresence?(),
-            app: AppVersionInfo.current()
+            app: AppVersionInfo.current(),
+            openReportHold: helloHoldsReport?() ?? false
         ))
         if let task = openReportTask {
             // **不在这里清**，理由见 `openReportTask` 的注释。

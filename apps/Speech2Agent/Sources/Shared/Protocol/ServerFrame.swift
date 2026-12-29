@@ -34,6 +34,9 @@ enum ServerFrame: Equatable {
     /// 铃收起来：别人接走了 / 超时 / 被拒。
     /// `ended`：`reason` 是 stale 时，那一轮其实是怎么结束的（老网关不带）。
     case reportTaken(taskID: String, reason: String, ended: String? = nil)
+    /// 接听时带了 `hold` 的那通汇报电话（2026-12-29）：`now` = 马上念的是哪条、念完先别挂；
+    /// nil = 在等的都念完了，可以挂。`taskID` 是接起来的那条。
+    case reportCall(taskID: String, now: String?)
     /// 「这个网关上此刻谁连着」——答 C→S 的 `status`（Mac 控制台，2026-09-16）。
     case status(GatewayStatus)
     /// 持续通话状态（2026-09-28）：还在不在通话里、现在谁在说。
@@ -150,6 +153,8 @@ enum ServerFrame: Equatable {
             return .report(IncomingReport(json: root))
         case "report_taken":
             return .reportTaken(taskID: str("task_id"), reason: str("reason"), ended: root["ended"]?.stringValue)
+        case "report_call":
+            return .reportCall(taskID: str("task_id"), now: root["now"]?.stringValue)
         case "status":
             // 和 permission_request / report 一样是平铺的
             // （`send_text("status", **snapshot)`），没有嵌一层 payload。
@@ -250,6 +255,7 @@ extension ServerFrame {
         case .taskEvent: return "task_event"
         case .report: return "report"
         case .reportTaken: return "report_taken"
+        case .reportCall: return "report_call"
         case .status: return "status"
         case .callState: return "call_state"
         case .autoState: return "auto_state"

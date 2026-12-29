@@ -104,7 +104,7 @@ struct DemoBackend: Sendable {
     mutating func handle(_ frame: ClientFrame, now: Date) -> [DemoEffect] {
         var out: [DemoEffect] = []
         switch frame {
-        case .hello(_, _, _, _, let asr, _, let lang, _, _, _):
+        case .hello(_, _, _, _, let asr, _, let lang, _, _, _, _):
             if let lang { language = AppLanguage.fromWire(lang) }
             clientASR = asr == "client"
             out.append(.frame([
@@ -180,9 +180,9 @@ struct DemoBackend: Sendable {
             out.append(.frame(["type": .string("tts_mode"), "mode": .string("client")]))
         case .sayAck(let ack):
             if ack.event != .started, speaking?.id == ack.speechID { out += finishSpeech() }
-        case .reportAccept(let taskID):
+        case .reportAccept(let taskID, _):
             out += accept(taskID: taskID, now: now)
-        case .reportDecline(let taskID):
+        case .reportDecline(let taskID, _):
             ringing[taskID] = nil
         case .callStart(let greet):
             inCall = true

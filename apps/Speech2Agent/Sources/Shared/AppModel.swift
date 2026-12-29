@@ -664,6 +664,7 @@ final class AppModel: ObservableObject {
         wireClientSpeech()
         // 系统通知和 CallKit 是同一件事的两个外壳：接听 = report_accept，
         // 拒接 = report_decline。两条路打到同一对方法，行为不许分叉。
+        client.helloHoldsReport = { [weak self] in self.map { !$0.inCall } ?? false }
         alerts.onAccept = { [weak self] taskID in self?.acceptReport(taskID: taskID) }
         alerts.onDecline = { [weak self] taskID in self?.declineReport(taskID: taskID) }
         #if os(iOS)
@@ -2899,7 +2900,7 @@ final class AppModel: ObservableObject {
         #endif
         switch handoff.accept(taskID: taskID, connectionOpen: client.isOpen, origin: origin) {
         case .sendNow(let task):
-            if client.send(.reportAccept(taskID: task)) {
+            if client.send(.reportAccept(taskID: task, hold: !inCall)) {
                 AppLog.info("已发出 report_accept \(task)，等服务端念稿")
                 if origin == .push, connection != .connected {
                     // socket 开了但还没握上手（推送叫醒后刚拨出去）：这一帧排在这条连接的 hello 后面；
@@ -2940,6 +2941,20 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// 一通念好几条时两条之间的闹钟：网关说了别挂，却迟迟没有下一句，也没说念完了。
+    private func armNextReportTimeout() {
+        guard let taskID = handoff.taskID else { return }
+        reportVoiceTimeout?.cancel()
+        reportVoiceTimeout = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(Self.reportVoiceTimeoutSeconds))
+            guard !Task.isCancelled, let self, let close = self.handoff.released(taskID: taskID) else { return }
+            AppLog.warn("播报 \(taskID) 之后等不到下一句，收线")
+            // 告诉网关这通没了，别再往里念。
+            self.client.send(.reportDecline(taskID: taskID))
+            self.finish(close)
+        }
+    }
+
     /// 这通"电话"到此为止：留一行说明是谁收的线、为什么，然后真的收掉。
     ///
     /// **所有收线都从这一个口子走**（念完、超时、连接断），不然「是我们挂的
@@ -2959,7 +2974,13 @@ final class AppModel: ObservableObject {
             AppLog.warn("播报 \(close.taskID) \(close.reason)")
         }
         #if os(iOS)
-        noteReportEnded(taskID: close.taskID, .closed(close))
+        if let last = handoff.endedOn, last != close.taskID, !close.isSpokenThrough {
+            // 一通念好几条，断在后面那条上：接起来的那条听过了，没听完的是这一条。
+            noteReportEnded(taskID: close.taskID, .closed(.spokenThrough(taskID: close.taskID)))
+            noteReportEnded(taskID: last, .closed(close))
+        } else {
+            noteReportEnded(taskID: close.taskID, .closed(close))
+        }
         if micNoticeTaskID == close.taskID {
             micNoticeTaskID = nil
             if close.isSpokenThrough {
@@ -3015,10 +3036,21 @@ final class AppModel: ObservableObject {
         }
         #endif
         AppLog.info("\(bySystem ? "系统结束了" : "稍后 / 挂断") \(taskID)（此刻状态 \(handoff.step)）")
-        #if os(iOS)
         let answering = handoff.taskID == taskID
-        let ending: MissedReport.Ending = bySystem ? .systemEnded
-            : !answering ? .declined : handoff.isSpeaking ? .hungUpWhileSpeaking : .hungUpBeforeVoice
+        var ringing = !answering && incomingReport?.taskID == taskID
+        #if os(iOS)
+        ringing = ringing || (!answering && pushRings.has(taskID))
+        let ending: MissedReport.Ending
+        if bySystem {
+            ending = .systemEnded
+        } else if answering {
+            ending = handoff.isSpeaking ? .hungUpWhileSpeaking : .hungUpBeforeVoice
+        } else if ringing {
+            // 推送叫醒、还没连上 Mac 的，这时候还不知道是汇报还是「要你批准」。
+            ending = .declined(needsDecision: incomingReport?.taskID == taskID ? incomingReport?.needsDecision : nil)
+        } else {
+            ending = .alreadyOver
+        }
         #endif
         handoff.forget(taskID: taskID)
         reportVoiceTimeout?.cancel()
@@ -3034,14 +3066,15 @@ final class AppModel: ObservableObject {
         clearRing(taskID: taskID, why: "用户按了稍后 / 挂断")
         #endif
         #if os(iOS)
-        pushRingResolved(taskID: taskID, why: "稍后 / 挂断")
-        if !client.send(.reportDecline(taskID: taskID)) {
-            // 推送叫醒后还没连上 Mac 就按了拒接：攒着，连上后补发（§3.4 第 5 步）。攒丢了也无害——网关超时后按「没接」算。
+        if !client.send(.reportDecline(taskID: taskID, ringing: ringing)), ringing {
+            // 推送叫醒后还没连上 Mac 就按了拒接：攒着，连上后补发（§3.4 第 5 步）。攒丢了网关按「没接」算，会再响。
             pendingDeclines.add(taskID, now: ProcessInfo.processInfo.systemUptime)
             AppLog.info("report_decline \(taskID) 先攒着，连上 Mac 后补发")
         }
+        // 放在后面：还有没送出去的「稍后」时，后台时间先不还（见 `pushRingResolved`）。
+        pushRingResolved(taskID: taskID, why: "稍后 / 挂断")
         #else
-        client.send(.reportDecline(taskID: taskID))
+        client.send(.reportDecline(taskID: taskID, ringing: ringing))
         #endif
         #if os(iOS)
         if inCall { continuousEnded(why: "汇报没念完就挂了") }
@@ -3083,15 +3116,28 @@ final class AppModel: ObservableObject {
         // 这通已经没了：别让下一发 hello 再请网关念它——手机这头没人听，网关却会当念过了销账。
         if client.openReportTask == taskID { client.openReportTask = nil }
         if case .closed(.neverSpoke) = ending { client.send(.reportDecline(taskID: taskID)) }
+        // 自己按过「稍后」了：网关随后的收铃、别的设备没人接，都不改那条通知。
+        if missedReports.declined.contains(taskID) { return }
+        let now = Int(Date().timeIntervalSince1970)
         switch MissedReport.notice(for: ending, connected: connection == .connected) {
         case .missed:
             alerts.post(.missed, taskID: taskID)
         case .unreachable:
             alerts.post(.unreachable, taskID: taskID)
+        case .declined(let known):
+            missedReports.noteDeclined(taskID, now: now)
+            alerts.dismiss(taskID: taskID)
+            alerts.post(.declined(known: known), taskID: taskID)
+            AppLog.info("播报 \(taskID) 按了「稍后」，安静地留一条通知（知道是汇报=\(known)）")
+            return
         case nil:
             // 已经为这通电话留了通知，这是迟到的收尾（我们自己请系统挂断后它回来的那一下）：别撤。
-            if ending == .declined, missedReports.noticed.contains(taskID) { return }
-            missedReports.noteSettled(taskID, now: Int(Date().timeIntervalSince1970))
+            if ending == .alreadyOver, missedReports.noticed.contains(taskID) { return }
+            if case .declined = ending {
+                missedReports.noteDeclined(taskID, now: now)
+            } else {
+                missedReports.noteSettled(taskID, now: now)
+            }
             alerts.dismiss(taskID: taskID)
             return
         }
@@ -3925,6 +3971,10 @@ final class AppModel: ObservableObject {
                 audio.beginUtterance(text: text)
                 AppLog.info("服务端开念（\(text.count) 字，引擎在跑=\(audio.isEngineRunning)）：", content: text, limit: 40)
             }
+            if handoff.heldNow != nil {
+                reportVoiceTimeout?.cancel()
+                reportVoiceTimeout = nil
+            }
             if handoff.sayStarted() {
                 // 等到了，闹钟撤掉。这一行也是「接听 → 出声」那条路上的最后
                 // 一个锚点：它出现了，说明服务端确实在这条连接上念了。
@@ -3955,7 +4005,11 @@ final class AppModel: ObservableObject {
             } else {
                 playbackLane.async { AppLog.info(audio.utteranceSummary()) }
             }
-            if let close = handoff.sayEnded() { finish(close) }
+            if let close = handoff.sayEnded() {
+                finish(close)
+            } else if handoff.heldNow != nil, handoff.isSpeaking {
+                armNextReportTimeout()
+            }
         case .sessionList(let list):
             book.replaceAll(list)
             refreshAttention()
@@ -3976,6 +4030,16 @@ final class AppModel: ObservableObject {
             ring(report)
         case .reportTaken(let taskID, let reason, let ended):
             dismissRing(taskID: taskID, reason: reason, ended: ended)
+        case .reportCall(let taskID, let now):
+            // 上一条念过了：它那条「未接」/「稍后」通知撤掉。
+            if let last = handoff.heldNow, last != now { alerts.dismiss(taskID: last) }
+            if let now {
+                AppLog.info("这通汇报电话接着念 \(now)，念完先不挂")
+                handoff.hold(taskID: taskID, now: now)
+            } else if let close = handoff.released(taskID: taskID) {
+                AppLog.info("网关说在等的都念完了")
+                finish(close)
+            }
         case .status(let snapshot):
             // 控制台问的那一帧回来了。不记日志：面板开着时每几秒一帧。
             gatewayStatus = snapshot
@@ -4542,13 +4606,19 @@ extension AppModel {
     fileprivate func pushRingResolved(taskID: String, why: String) {
         pushRings.forget(taskID)
         pushRingTimeouts.removeValue(forKey: taskID)?.cancel()
-        if pushRingTimeouts.isEmpty, handoff.taskID == nil { endPushBackgroundTask(why: why) }
+        if pushRingTimeouts.isEmpty, handoff.taskID == nil, pendingDeclines.isEmpty { endPushBackgroundTask(why: why) }
     }
 
     fileprivate func flushPendingDeclines() {
         guard !pendingDeclines.isEmpty, client.isOpen else { return }
         for taskID in pendingDeclines.drain(now: ProcessInfo.processInfo.systemUptime) {
-            if client.send(.reportDecline(taskID: taskID)) { AppLog.info("补发攒着的 report_decline \(taskID)") }
+            if client.send(.reportDecline(taskID: taskID, ringing: true)) { AppLog.info("补发攒着的 report_decline \(taskID)") }
+        }
+        // 给它一点时间真的发出去，再还后台时间。
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(1))
+            guard let self, self.pushRingTimeouts.isEmpty, self.handoff.taskID == nil, self.pendingDeclines.isEmpty else { return }
+            self.endPushBackgroundTask(why: "「稍后」补发完了")
         }
     }
 

@@ -108,6 +108,24 @@ final class ClientFrameTests: XCTestCase {
             try ClientFrame.reportDecline(taskID: "t-7").jsonString(),
             #"{"task_id":"t-7","type":"report_decline"}"#
         )
+        // 2026-12-29：只在要的时候才带，别的时候和以前一字不差（老网关）。
+        XCTAssertEqual(
+            try ClientFrame.reportAccept(taskID: "t-7", hold: true).jsonString(),
+            #"{"hold":true,"task_id":"t-7","type":"report_accept"}"#
+        )
+        XCTAssertEqual(
+            try ClientFrame.reportDecline(taskID: "t-7", ringing: true).jsonString(),
+            #"{"ringing":true,"task_id":"t-7","type":"report_decline"}"#
+        )
+    }
+
+    func testReportCallFrame() {
+        guard case .reportCall("a", "b") = ServerFrame.decode(#"{"type":"report_call","task_id":"a","now":"b"}"#) else {
+            return XCTFail("没解出 report_call")
+        }
+        guard case .reportCall("a", nil) = ServerFrame.decode(#"{"type":"report_call","task_id":"a"}"#) else {
+            return XCTFail("不带 now = 念完了")
+        }
     }
 
     /// 冷启动直达：Bark 通知点开 / URL scheme 唤起时 hello 要带上它，
@@ -116,6 +134,9 @@ final class ClientFrameTests: XCTestCase {
         let fields = try json(.hello(token: nil, deviceToken: nil, openReport: "t-9"))
         let open = try XCTUnwrap(fields["open_report"] as? [String: Any])
         XCTAssertEqual(open["task_id"] as? String, "t-9")
+        XCTAssertNil(open["hold"])
+        let held = try json(.hello(token: nil, deviceToken: nil, openReport: "t-9", openReportHold: true))
+        XCTAssertEqual((held["open_report"] as? [String: Any])?["hold"] as? Bool, true)
 
         // 平时不带这个字段：带一个空的会让服务端每次连上都去队列里空捞一次
         XCTAssertNil(try json(.hello(token: nil, deviceToken: nil))["open_report"])
@@ -881,6 +902,52 @@ final class MainThreadTests: XCTestCase {
 /// 三个坑同时存在，这一组把每一个都钉住：接听不许顺手挂断、连接断了要重连
 /// 重发、迟迟没出声要认输收线并留一行说得清的日志。
 final class ReportHandoffTests: XCTestCase {
+    /// 一通念好几条（2026-12-29）：网关说先别挂，念完第一条不收线，等它说念完了才收。
+    func testHeldCallEndsAfterTheLastReport() {
+        var handoff = ReportHandoff()
+        _ = handoff.accept(taskID: "a", connectionOpen: true)
+        handoff.hold(taskID: "a", now: "a")
+        XCTAssertTrue(handoff.sayStarted())
+        XCTAssertNil(handoff.sayEnded())
+        handoff.hold(taskID: "a", now: "b")
+        XCTAssertFalse(handoff.sayStarted())
+        XCTAssertNil(handoff.sayEnded())
+        XCTAssertEqual(handoff.released(taskID: "a"), .spokenThrough(taskID: "a"))
+        XCTAssertNil(handoff.taskID)
+        XCTAssertNil(handoff.released(taskID: "a"), "只收一次")
+    }
+
+    /// 老网关从不发 `report_call`：念完第一条就收线，和以前一样。
+    func testOldGatewayStillEndsAfterTheFirstReport() {
+        var handoff = ReportHandoff()
+        _ = handoff.accept(taskID: "a", connectionOpen: true)
+        _ = handoff.sayStarted()
+        XCTAssertEqual(handoff.sayEnded(), .spokenThrough(taskID: "a"))
+    }
+
+    func testLosingTheConnectionBlamesTheReportBeingRead() {
+        var handoff = ReportHandoff()
+        _ = handoff.accept(taskID: "a", connectionOpen: true)
+        handoff.hold(taskID: "a", now: "a")
+        _ = handoff.sayStarted()
+        _ = handoff.sayEnded()
+        handoff.hold(taskID: "a", now: "b")
+        XCTAssertEqual(handoff.connectionLost(), .gatewayLost(taskID: "a"), "收的是接起来的那通")
+        XCTAssertEqual(handoff.endedOn, "b", "没听完的是后面那条")
+    }
+
+    func testReleaseBeforeAnyVoiceLeavesItToTheTimeout() {
+        var handoff = ReportHandoff()
+        _ = handoff.accept(taskID: "a", connectionOpen: true)
+        handoff.hold(taskID: "other", now: "x")
+        XCTAssertNil(handoff.heldNow, "不是这一通的不理")
+        handoff.hold(taskID: "a", now: "a")
+        XCTAssertNil(handoff.released(taskID: "a"))
+        XCTAssertEqual(handoff.taskID, "a")
+        _ = handoff.accept(taskID: "b", connectionOpen: true)
+        XCTAssertNil(handoff.heldNow, "新的一通从头来")
+    }
+
     func testAcceptingSendsRightAwayWhenTheSocketIsUp() {
         var handoff = ReportHandoff()
         XCTAssertEqual(handoff.accept(taskID: "t-1", connectionOpen: true), .sendNow(taskID: "t-1"))

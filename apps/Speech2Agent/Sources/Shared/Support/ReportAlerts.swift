@@ -140,6 +140,8 @@ final class ReportAlerts: NSObject, ObservableObject {
     /// - `unreachable`：推送叫醒后接听了，但连不上 Mac（§3.4 第 4 步）。
     enum LocalNotice {
         case missed
+        /// 按了「稍后」：不出声、不亮屏（2026-12-29）。`known` = 知道是做完 / 出错的汇报。
+        case declined(known: Bool)
         case macCalling
         case unreachable
         /// 接听回拨时麦克风没授权：汇报念完了，但没法接着通话（2026-12-06）。
@@ -151,13 +153,18 @@ final class ReportAlerts: NSObject, ObservableObject {
         let content = UNMutableNotificationContent()
         content.title = PushCallerName.generic
         switch notice {
-        case .missed: content.body = String(localized: "PUSH_BODY_MISSED")
+        case .missed, .declined(known: false): content.body = String(localized: "PUSH_BODY_MISSED")
+        case .declined(known: true): content.body = String(localized: "PUSH_BODY_DONE")
         case .macCalling: content.body = String(localized: "你的 Mac 在找你，打开 Ahoy 接听。")
         case .unreachable: content.body = String(localized: "连不上你的 Mac。等它回来后打开 Ahoy 再听。")
         case .micNeeded: content.body = String(localized: "汇报念完了。想接着和 Mac 说话，请打开 Ahoy，允许使用麦克风。")
         }
-        content.sound = .default
-        content.interruptionLevel = .timeSensitive
+        if case .declined = notice {
+            content.interruptionLevel = .passive
+        } else {
+            content.sound = .default
+            content.interruptionLevel = .timeSensitive
+        }
         if let taskID, !taskID.isEmpty {
             content.categoryIdentifier = Self.category
             content.userInfo = ["task_id": taskID, Self.noticeKey: true]

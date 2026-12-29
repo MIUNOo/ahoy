@@ -167,7 +167,10 @@ final class PushRuntimeTests: XCTestCase {
     func testNoticeTable() {
         typealias E = MissedReport.Ending
         let table: [(String, E, Bool, MissedReport.Notice?)] = [
-            ("自己按了稍后", .declined, true, nil),
+            ("汇报按了稍后", .declined(needsDecision: false), true, .declined(known: true)),
+            ("请求按了稍后，过会儿还会响", .declined(needsDecision: true), true, nil),
+            ("还不知道是哪种就按了稍后", .declined(needsDecision: nil), false, .declined(known: false)),
+            ("早就结束了", .alreadyOver, true, nil),
             ("接了，等不到声音挂了", .hungUpBeforeVoice, true, .missed),
             ("听到一半自己挂的", .hungUpWhileSpeaking, true, nil),
             ("响够了没人接", .unanswered, false, .missed),
@@ -204,6 +207,16 @@ final class PushRuntimeTests: XCTestCase {
         XCTAssertTrue(book.settled("t", pushSentAt: 100), "听过之后才到的老推送：不算未接")
         XCTAssertFalse(book.settled("t", pushSentAt: 300), "同一个任务后来的新一轮照算")
         XCTAssertFalse(book.settled("other", pushSentAt: 100))
+    }
+
+    /// 按过「稍后」的只留那一条通知，直到它再响起来。
+    func testDeclinedIsRememberedUntilItRingsAgain() {
+        var book = MissedReportBook()
+        book.noteDeclined("t", now: 200)
+        XCTAssertTrue(book.declined.contains("t"))
+        XCTAssertTrue(book.settled("t", pushSentAt: 100), "迟到的推送不再算未接")
+        book.reopen("t")
+        XCTAssertFalse(book.declined.contains("t"))
     }
 
     func testPushAnswerWaitsLongerThanWSAnswer() {

@@ -262,6 +262,8 @@ class PendingAnnouncement:
     agent_session_id: str | None = None
     # 已经尝试回拨过几次。超过上限就不再打，改在用户主动打进来时告知。
     attempts: int = 0
+    # 响铃时用户按了「稍后」：不再为它响铃（2026-12-29）。老 task-server 不报，当没有。
+    declined: bool = False
     # 派这个活时用户的语言（2026-11-28）。老 task-server 不报，当 zh。Bark 通知（没有
     # 连接可看）按它说话；连着的 App 按那条连接的语言念结束语和按键提示。
     lang: str = "zh"
@@ -690,6 +692,7 @@ class TaskClient:
             announcement=row.get("announcement") or "",
             instruction=row.get("instruction") or "",
             attempts=row.get("announce_attempts") or 0,
+            declined=bool(row.get("announce_declined")),
             agent_session_id=row.get("session_id"),
             lang=normalize_lang(row.get("lang")),
         )
@@ -731,13 +734,16 @@ class TaskClient:
             spoken=data.get("spoken") or "",
         )
 
-    async def pending_decision(self) -> PendingDecision | None:
+    async def pending_decision(self, task_id: str | None = None) -> PendingDecision | None:
         """服务端当前是否有任务在等任何一种拍板：口头放行、批计划、还是选选项。
 
         三种停顿统一到一个查询——网关不用先猜是哪种，问一次，`kind` 里
         自然带答案，`hotkeys_for` 就靠这个字段决定 1234 当前是什么意思。
+
+        ``task_id``：电话里刚念的那一条，还在等就先报它（老 task-server 不认，照旧报最早的）。
         """
-        data = await self._get("/pending-decision")
+        path = f"/pending-decision?task_id={task_id}" if task_id else "/pending-decision"
+        data = await self._get(path)
         if not isinstance(data, dict) or not data.get("task_id"):
             return None
         return PendingDecision(
@@ -802,6 +808,11 @@ class TaskClient:
 
     async def record_announce_attempt(self, task_id: str) -> None:
         await self._post(f"/tasks/{task_id}/announce-attempted")
+
+    async def record_announce_declined(self, task_id: str, *, status: str) -> None:
+        """响铃时用户按了「稍后」：``status`` 那一条不再响（不销账）。老 task-server 没有
+        这个接口，抛 :class:`TaskServerError`，由分发器记在内存里。"""
+        await self._post(f"/tasks/{task_id}/announce-declined", params={"status": status})
 
     async def claim_announcement(
         self, task_id: str, *, owner: str, ttl: float = 90.0, preempt: bool = False

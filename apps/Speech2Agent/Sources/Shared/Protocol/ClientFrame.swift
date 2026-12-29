@@ -26,7 +26,7 @@ enum ClientFrame: Equatable {
     /// 前后台 / 保活状态。不给就不带（帧和以前一字不差）；老网关不认 hello 里多出来的键，带了也安全。
     /// `app`（2026-12-06，协议版本）：`{version, build, protocol}`（`AppVersionInfo`）。不给就不带；
     /// 老网关只按名字取它认识的键，多出来的 `app` 不看。
-    case hello(token: String?, deviceToken: String?, openReport: String? = nil, platform: String? = nil, asr: String? = nil, tts: String? = nil, lang: String? = nil, deviceID: String? = nil, presence: PushPresence? = nil, app: AppVersionInfo? = nil)
+    case hello(token: String?, deviceToken: String?, openReport: String? = nil, platform: String? = nil, asr: String? = nil, tts: String? = nil, lang: String? = nil, deviceID: String? = nil, presence: PushPresence? = nil, app: AppVersionInfo? = nil, openReportHold: Bool = false)
     /// 按住说话按下。服务端据此打断当前播报。
     case talkStart
     /// 松开。服务端把攒着的尾巴补一帧再判端点。
@@ -71,9 +71,12 @@ enum ClientFrame: Equatable {
     /// 回答 agent 的多选提问（AskUserQuestion）。
     case answer(requestID: String, choice: JSONValue)
     /// 接听一条播报：服务端在这条连接上绑好会话、念出来、念完销账。
-    case reportAccept(taskID: String)
+    /// `hold`（2026-12-29）：念完就要挂的那种（没开「接着通话」）。网关据此把在等的几条在这一通里接着念，
+    /// 都念完了才说可以挂（`ServerFrame.reportCall`）。老网关不认，念完一条就挂，和以前一样。
+    case reportAccept(taskID: String, hold: Bool = false)
     /// 「稍后」。所有在线连接都拒了这次响铃才算失败。
-    case reportDecline(taskID: String)
+    /// `ringing`（2026-12-29）：响铃时按的「稍后」，不是接了又挂。做完 / 出错的那条网关不再响。
+    case reportDecline(taskID: String, ringing: Bool = false)
     /// 问一句「这个网关上此刻谁连着」（Mac 控制台，2026-09-16）。服务端回一帧
     /// `status`。**没有字段**——问题只有一个，答案全在回帧里。
     ///
@@ -160,14 +163,16 @@ enum ClientFrame: Equatable {
 
     var payload: [String: JSONValue] {
         switch self {
-        case .hello(let token, let deviceToken, let openReport, let platform, let asr, let tts, let lang, let deviceID, let presence, let app):
+        case .hello(let token, let deviceToken, let openReport, let platform, let asr, let tts, let lang, let deviceID, let presence, let app, let openReportHold):
             var fields: [String: JSONValue] = ["type": .string("hello")]
             if let token, !token.isEmpty { fields["token"] = .string(token) }
             if let deviceToken, !deviceToken.isEmpty {
                 fields["device_token"] = .string(deviceToken)
             }
             if let openReport, !openReport.isEmpty {
-                fields["open_report"] = .object(["task_id": .string(openReport)])
+                var open: [String: JSONValue] = ["task_id": .string(openReport)]
+                if openReportHold { open["hold"] = .bool(true) }
+                fields["open_report"] = .object(open)
             }
             if let platform, !platform.isEmpty { fields["platform"] = .string(platform) }
             if let asr, !asr.isEmpty { fields["asr"] = .string(asr) }
@@ -235,10 +240,14 @@ enum ClientFrame: Equatable {
                 "request_id": .string(requestID),
                 "choice": choice,
             ]
-        case .reportAccept(let taskID):
-            return ["type": .string("report_accept"), "task_id": .string(taskID)]
-        case .reportDecline(let taskID):
-            return ["type": .string("report_decline"), "task_id": .string(taskID)]
+        case .reportAccept(let taskID, let hold):
+            var fields: [String: JSONValue] = ["type": .string("report_accept"), "task_id": .string(taskID)]
+            if hold { fields["hold"] = .bool(true) }
+            return fields
+        case .reportDecline(let taskID, let ringing):
+            var fields: [String: JSONValue] = ["type": .string("report_decline"), "task_id": .string(taskID)]
+            if ringing { fields["ringing"] = .bool(true) }
+            return fields
         case .status:
             return ["type": .string("status")]
         case .callStart(let greet):

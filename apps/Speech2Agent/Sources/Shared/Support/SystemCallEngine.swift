@@ -12,7 +12,8 @@ protocol SystemCallEngine: AnyObject {
     var backend: SystemCallBackend { get }
     var events: SystemCallEvents? { get set }
 
-    /// 报一通来电。`handle` 是 task_id，`name` 是显示的来电名。
+    /// 报一通来电。`handle` 是 task_id（只有 CallKit 用；LiveCommunicationKit 会把它显示出来，那边不用），
+    /// `name` 是显示的来电名。
     func reportIncoming(uuid: UUID, handle: String, name: String, completion: @escaping @MainActor (Error?) -> Void)
     /// 我们这边结束了这通（收铃、念完、失败）。
     func reportEnded(uuid: UUID, reason: SystemCallEndReason)

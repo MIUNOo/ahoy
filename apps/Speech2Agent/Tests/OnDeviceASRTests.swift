@@ -367,6 +367,92 @@ final class ClientUtteranceTrackerTests: XCTestCase {
         XCTAssertEqual(ClientUtteranceTracker.normalize("看一下 git 的 diff"), "看一下 git 的 diff", "英文词之间的空格不动")
     }
 
+    // ── 坏定稿（2026-12-29，国区真机 build 286 + Mac 上复现的原文）──────────
+
+    /// 按住说一句：先来临时结果，再来定稿，返回最后发出去的字。
+    private func said(_ results: [(String, Bool)]) -> String? {
+        var t = tracker()
+        _ = t.press(audioNow: 0, now: 0)
+        var at = 0.0
+        for (s, final) in results {
+            _ = t.recognizer(text(s, final: final, at, at + 1), now: at + 1, audioNow: at + 1)
+            at += 1
+        }
+        _ = t.release(audioNow: at + 0.5, now: at + 0.5)
+        guard case .final(_, let text, _)? = t.finalized(id: "t-1", now: at + 0.6).first else { return nil }
+        return text
+    }
+
+    func testJunkFinalsFromThePhoneWithoutVolatileText() {
+        XCTAssertEqual(said([(".....", true)]), "")
+        XCTAssertEqual(said([("., what's up? All good?", true)]), "what's up? All good?")
+        XCTAssertEqual(said([(", to., hello to me.", true)]), "hello to me.", "夹在两串标点中间的词是凭空多出来的")
+        XCTAssertEqual(said([("，。。看一下磁盘。", true)]), "看一下磁盘。")
+    }
+
+    func testJunkHeadIsCutWhereTheVolatileTextStarts() {
+        XCTAssertEqual(said([("Say another whole sentence to me.", false), (",.., say another whole sentence to me.", true)]),
+                       "say another whole sentence to me.")
+        XCTAssertEqual(said([("Hi, Test connection and reply hello to me.", false),
+                             (",... Hi, chest connection and reply hello to me.", true)]),
+                       "Hi, chest connection and reply hello to me.")
+        XCTAssertEqual(said([("Find out why the login test is flaky and fix it.", false),
+                             (", you.. Find out why the login test is flaky and fix it.", true)]),
+                       "Find out why the login test is flaky and fix it.")
+    }
+
+    func testVolatileWordsWinWhenTheFinalLostThem() {
+        let hi = "Hi, testest connection and reply hello to me."
+        XCTAssertEqual(said([(hi, false), (",.. Test connection and reply hello to me.", true)]), hi, "开头的 Hi 丢了")
+        let find = "Find out why the login test is flaky and fix it."
+        XCTAssertEqual(said([(find, false), (", you..............", true)]), find)
+        XCTAssertEqual(said([("Say another whole sentence to me.", false), ("to.....", true)]), "Say another whole sentence to me.")
+        XCTAssertEqual(said([("What's up?", false), (",..", true), ("All good?", true)]), "What's up? All good?")
+        XCTAssertEqual(said([("帮我看一下登录页", false), ("。。。", true)]), "帮我看一下登录页")
+        XCTAssertEqual(said([("Fix the login test", false), ("the login test.", true)]), "Fix the login test")
+    }
+
+    func testGoodFinalsAreTakenAsTheyAre() {
+        XCTAssertEqual(said([("Hi, testest connection", false), ("Hi, test connection.", true)]), "Hi, test connection.")
+        XCTAssertEqual(said([("What's up? All good", false), ("What's up?", true), ("All good?", true)]), "What's up? All good?",
+                       "一段临时结果分两次定稿：不算丢字")
+        XCTAssertEqual(said([("帮我看一下登陆业的测试", false), ("帮我看一下登录页的测试。", true)]), "帮我看一下登录页的测试。")
+        XCTAssertEqual(said([("uh", false), ("Run the tests.", true)]), "Run the tests.")
+    }
+
+    func testARescuedPieceDoesNotRepeatTheNextOne() {
+        XCTAssertEqual(said([("What's up? All good", false), (",..", true), ("All good?", true)]), "What's up? All good?")
+        XCTAssertEqual(said([("Stop.", false), ("", true), ("Stop.", true)]), "Stop.")
+        XCTAssertEqual(said([("No.", true), ("No.", true)]), "No. No.", "真说了两遍的留着")
+    }
+
+    func testLegitimatePunctuationIsLeftAlone() {
+        for s in [".env is missing", ".5 is too low", "./run.sh fails", "../docs is empty", "/usr/bin is fine",
+                  "--help prints nothing", "'s what I said", "wait... what", "3.5 or 4", "\"yes\" is fine"] {
+            XCTAssertEqual(said([(s, true)]), s)
+        }
+        XCTAssertEqual(said([("run the tests", true), (", and then push", true)]), "run the tests, and then push")
+        XCTAssertEqual(said([("看一下磁盘", true), ("。", true)]), "看一下磁盘。")
+        XCTAssertEqual(said([("Run it.", true), ("...", true), ("Then push.", true)]), "Run it. Then push.", "中间只有标点的段去掉")
+        XCTAssertEqual(said([(", .env is missing", true)]), ".env is missing")
+    }
+
+    func testPartialsAreCleanedToo() {
+        var t = tracker()
+        _ = t.press(audioNow: 0, now: 0)
+        XCTAssertEqual(t.recognizer(text(".....", 0, 1), now: 1, audioNow: 1), [], "只有标点：字幕不动")
+        XCTAssertEqual(t.recognizer(text("., what's up?", 0, 1), now: 1.5, audioNow: 1), [.partial(id: "t-1", text: "what's up?")])
+    }
+
+    func testPunctuationOnlyDoesNotOpenASentence() {
+        var t = tracker()
+        _ = t.setListening(true, audioNow: 0, now: 0)
+        XCTAssertEqual(t.recognizer(text(".....", 0, 1), now: 1, audioNow: 1), [])
+        XCTAssertEqual(t.recognizer(text(",..", final: true, 0, 1), now: 1.1, audioNow: 1), [])
+        XCTAssertEqual(t.recognizer(text("., what's up?", 1, 2), now: 2, audioNow: 2),
+                       [.begin(id: "t-1", ptt: false), .partial(id: "t-1", text: "what's up?")])
+    }
+
     func testLateResultsOfAFinishedSentenceDoNotOpenANewOne() {
         var t = tracker()
         _ = t.setListening(true, audioNow: 0, now: 0)
@@ -441,6 +527,11 @@ final class LiveCaptionTests: XCTestCase {
         var c = LiveCaption()
         c.begin(id: "a", now: 0)
         c.finish(id: "a", text: "  ", now: 1)
+        XCTAssertNil(c.bubble)
+        c.begin(id: "b", now: 2)
+        c.finish(id: "b", text: ".....", now: 3)
+        XCTAssertNil(c.bubble, "只有标点 = 没听到")
+        c.serverFinal(".....", now: 4)
         XCTAssertNil(c.bubble)
     }
 

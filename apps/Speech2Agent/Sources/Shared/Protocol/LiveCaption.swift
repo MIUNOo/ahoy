@@ -49,11 +49,11 @@ struct LiveCaption: Equatable {
         bubble?.updatedAt = now
     }
 
-    /// 定稿。空的（什么都没听到）直接撤掉。
+    /// 定稿。空的、只有标点的（什么都没听到）直接撤掉。
     mutating func finish(id: String, text: String, now: Double) {
         guard bubble?.id == id else { return }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
+        guard ClientUtteranceTracker.hasWords(trimmed) else {
             bubble = nil
             return
         }
@@ -86,7 +86,11 @@ struct LiveCaption: Equatable {
         if let current = bubble, current.id != Self.serverID { return }
         if bubble == nil { committed = "" }
         committed += text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !committed.isEmpty else { return }
+        guard ClientUtteranceTracker.hasWords(committed) else {
+            bubble = nil
+            committed = ""
+            return
+        }
         bubble = Bubble(id: Self.serverID, text: committed, final: true, updatedAt: now)
     }
 

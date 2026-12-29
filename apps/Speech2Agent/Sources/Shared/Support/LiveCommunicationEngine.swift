@@ -37,7 +37,7 @@ final class LiveCommunicationEngine: SystemCallEngine {
         // 同一个 UUID 再报一次（重复推送）时，前一次攒着的别冲掉。
         if deferred[uuid] == nil { deferred[uuid] = [] }
         let manager = manager
-        let update = Self.update(handle: handle, name: name)
+        let update = Self.update(name: name)
         // 不继承主 actor：报来电这一步不能排在主线程后面。
         Task.detached(priority: .userInitiated) {
             var failure: Error?
@@ -66,7 +66,7 @@ final class LiveCommunicationEngine: SystemCallEngine {
     }
 
     func updateName(uuid: UUID, handle: String, name: String) {
-        send(.conversationUpdated(Self.update(handle: handle, name: name)), uuid: uuid)
+        send(.conversationUpdated(Self.update(name: name)), uuid: uuid)
     }
 
     /// App 内横幅 / 通知上按了接听：请系统接这通，它回头发 `callAnswered`。直接念的话系统那边还在响铃，
@@ -95,9 +95,11 @@ final class LiveCommunicationEngine: SystemCallEngine {
 
     // ── 内部 ─────────────────────────────────────────
 
-    private static func update(handle: String, name: String) -> Conversation.Update {
+    /// `value` 也写来电名，不写 task_id（2026-12-29 真机）：系统横幅会把 `value` 亮出来，用户看到的是
+    /// 一串像提交号的东西。认哪通电话只靠 UUID，没有人回头读这个值，所以调用方给的 `handle` 这边不用。
+    private static func update(name: String) -> Conversation.Update {
         Conversation.Update(
-            members: [Handle(type: .generic, value: handle, displayName: name)],
+            members: [Handle(type: .generic, value: name, displayName: name)],
             // 拨号键：通话里按 1 批准、2 否决……见 `CallDtmf`。不给保持 / 合并 / 视频。
             capabilities: [.playingTones]
         )

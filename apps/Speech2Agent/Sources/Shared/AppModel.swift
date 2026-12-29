@@ -3445,7 +3445,7 @@ final class AppModel: ObservableObject {
         case .final(let id, let text, let latency):
             liveCaption.finish(id: id, text: text, now: now)
             asrPartial = ""
-            if !text.isEmpty { asrFinal = text }
+            noteHeard(text)
             captionChanged()
             guard clientASRActive else {
                 AppLog.info("本机识别定稿 \(id) 到的时候已经不用本机识别了，不发")
@@ -3465,6 +3465,14 @@ final class AppModel: ObservableObject {
             captionChanged()
             AppLog.info("本机识别：这一句作废 \(id)（\(reason)）")
         }
+    }
+
+    /// 底下「你说：…」那一行换成刚听到的这句，上一轮的「agent：…」跟着撤掉——留着就像是在回这一句
+    /// （2026-12-29）。没听到内容（空的、只有标点）的不算一轮，两行都不动。
+    private func noteHeard(_ text: String) {
+        guard ClientUtteranceTracker.hasWords(text) else { return }
+        asrFinal = text
+        agentSay = ""
     }
 
     /// 字幕气泡变了：滚到底、排一个过期清理。
@@ -3793,7 +3801,7 @@ final class AppModel: ObservableObject {
             captionChanged()
             noteCallActivity()
         case .asrFinal(let text):
-            asrFinal = text
+            noteHeard(text)
             asrPartial = ""
             liveCaption.serverFinal(text, now: ProcessInfo.processInfo.systemUptime)
             captionChanged()

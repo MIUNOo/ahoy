@@ -29,7 +29,8 @@ protocol SpeechRecognizerProvider: AnyObject, Sendable {
     func feed(_ buffer: AVAudioPCMBuffer) -> Double?
     /// 到目前为止喂进去的音频秒数。
     var audioSeconds: Double { get }
-    /// 让识别器把 `throughAudio` 之前的结果定下来（不等更多音频）。
+    /// 让识别器把 `throughAudio` 之前的结果定下来（不等更多真音频）。返回时那些结果已经从 `onEvent` 出去了。
+    /// 实现可以自己补静音，所以 `audioSeconds` 可能因此往前走。
     func finalize(throughAudio: Double) async
     /// 收摊：之后不再有结果。
     func shutdown() async
@@ -93,6 +94,9 @@ final class AppleSpeechProvider: SpeechRecognizerProvider, @unchecked Sendable {
     private var continuation: AsyncStream<AnalyzerInput>.Continuation?
     private var converter: AVAudioConverter?
     private var fedFrames: Int64 = 0
+    /// 识别器看到哪了（也在 `feedLock` 下）：分析到第几秒、有没有还没定下来的临时字。
+    private var analyzedSeconds: Double = 0
+    private var hasVolatileText = false
 
     func prepare(onStatus: @escaping (OnDeviceASRStatus) -> Void) async -> OnDeviceASRStatus {
         onStatus(.checking)
@@ -179,6 +183,9 @@ final class AppleSpeechProvider: SpeechRecognizerProvider, @unchecked Sendable {
         }
 
         installFeed(format: format, continuation: continuation)
+        await analyzer.setVolatileRangeChangedHandler { [weak self] range, _, _ in
+            self?.noteAnalyzed(through: Self.seconds(range.end))
+        }
         self.analyzer = analyzer
         resultTasks = [
             Task { [weak self] in
@@ -191,6 +198,8 @@ final class AppleSpeechProvider: SpeechRecognizerProvider, @unchecked Sendable {
                             start: Self.seconds(result.range.start),
                             end: Self.seconds(result.range.end)
                         ))
+                        // 在 onEvent 之后记：`finalize` 看见「没有临时字了」时，定稿一定已经交出去了。
+                        self?.noteResult(isFinal: result.isFinal, text: text)
                     }
                 } catch is CancellationError {
                 } catch {
@@ -233,7 +242,45 @@ final class AppleSpeechProvider: SpeechRecognizerProvider, @unchecked Sendable {
         self.continuation = continuation
         converter = nil
         fedFrames = 0
+        analyzedSeconds = 0
+        hasVolatileText = false
         return old
+    }
+
+    private func noteAnalyzed(through seconds: Double) {
+        feedLock.lock()
+        analyzedSeconds = max(analyzedSeconds, seconds)
+        feedLock.unlock()
+    }
+
+    private func noteResult(isFinal: Bool, text: String) {
+        feedLock.lock()
+        hasVolatileText = !isFinal && !text.isEmpty
+        feedLock.unlock()
+    }
+
+    /// 喂进去的都分析完了没有、还有没有没定下来的临时字。
+    private var progress: (caughtUp: Bool, pending: Bool) {
+        feedLock.lock()
+        defer { feedLock.unlock() }
+        guard let format = analyzerFormat else { return (true, false) }
+        return (analyzedSeconds >= Double(fedFrames) / format.sampleRate - Self.finalizeMargin, hasVolatileText)
+    }
+
+    /// 补一段静音。识别器已经收摊了返回假。
+    private func feedSilence(seconds: Double) -> Bool {
+        feedLock.lock()
+        defer { feedLock.unlock() }
+        guard let format = analyzerFormat, let continuation,
+              let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(seconds * format.sampleRate))
+        else { return false }
+        buffer.frameLength = buffer.frameCapacity
+        for part in UnsafeMutableAudioBufferListPointer(buffer.mutableAudioBufferList) {
+            if let data = part.mData { memset(data, 0, Int(part.mDataByteSize)) }
+        }
+        fedFrames += Int64(buffer.frameLength)
+        continuation.yield(AnalyzerInput(buffer: buffer))
+        return true
     }
 
     var audioSeconds: Double {
@@ -278,8 +325,39 @@ final class AppleSpeechProvider: SpeechRecognizerProvider, @unchecked Sendable {
         return Double(fedFrames) / format.sampleRate
     }
 
+    /// 补静音，让识别器**自己**定稿（2026-12-29）。
+    ///
+    /// 以前是说完就 `SpeechAnalyzer.finalize(through:)` 硬截。真机上定稿变成「.....」「., what's up?」
+    /// 「, to., hello to me.」——临时结果明明是好的。Mac 上用同一个框架复现：硬截会把模型的上下文清掉，
+    /// **下一句**的定稿开头就冒出一串标点，常常还吞掉头几个字、整句只剩标点；从不硬截就一次都没有。
+    /// 可是说完之后网关不听了、没有音频再喂进来，识别器等不到静音就不会自己定，所以静音由我们补：
+    /// 一次性塞进去，不用等真的过那么久，实测 0.1～0.45 秒定完，和硬截差不多快。
     func finalize(throughAudio: Double) async {
         guard let analyzer else { return }
+        let deadline = ProcessInfo.processInfo.systemUptime + Self.settleTimeout
+        var added = 0.0
+        var settled = 0
+        while ProcessInfo.processInfo.systemUptime < deadline {
+            let state = progress
+            // 离说完的地方至少要有 `minTrailingSilence` 的静音：刚松手时最后几个字可能还没出临时结果。
+            if state.caughtUp, !state.pending, audioSeconds - throughAudio >= Self.minTrailingSilence {
+                // 一句里有两段时，前一段定稿和后一段的临时字之间有个空档：连看两次才算。
+                settled += 1
+                if settled >= 2 { return }
+                try? await Task.sleep(for: .milliseconds(30))
+                continue
+            }
+            settled = 0
+            guard added < Self.maxAddedSilence else { break }
+            guard feedSilence(seconds: Self.silenceStep) else { return }
+            added += Self.silenceStep
+            let stepDeadline = min(deadline, ProcessInfo.processInfo.systemUptime + 0.25)
+            while !progress.caughtUp, ProcessInfo.processInfo.systemUptime < stepDeadline {
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+            try? await Task.sleep(for: .milliseconds(30))
+        }
+        AppLog.info("本机识别：补了 \(added) 秒静音还没自己定稿，硬截")
         // 不能定到还没喂进去的时刻，**也不能正好定到喂进去的最后一个采样**：本机实测
         // （macOS 26.6，同一个框架）`finalize(through: 已喂秒数)` 会一直挂着等下一块音频，
         // 往前让出 50ms 就 50ms 内返回、定稿照样覆盖到最后（结果的 range 到已喂的末尾）。
@@ -305,6 +383,11 @@ final class AppleSpeechProvider: SpeechRecognizerProvider, @unchecked Sendable {
 
     /// 见 `finalize(throughAudio:)`。
     static let finalizeMargin = 0.05
+    static let silenceStep = 0.5
+    static let minTrailingSilence = 1.2
+    static let maxAddedSilence = 4.0
+    /// 比 `ClientUtteranceTracker.Config.finalizeTimeout`（3 秒）短：留出硬截兜底的时间。
+    static let settleTimeout = 2.0
 
     private static func seconds(_ time: CMTime) -> Double {
         time.isValid && time.isNumeric ? time.seconds : 0

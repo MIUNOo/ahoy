@@ -123,6 +123,8 @@ struct ClientUtteranceTracker {
         var audioStart: Double
         var beganAt: Double
         var segments: [String] = []
+        /// 最后一段是从临时结果里救回来的（定稿坏了）：它可能多带了下一段的字，见 `dedupe`。
+        var lastSegmentRescued = false
         var volatile = ""
         var firstPartialAt: Double?
         var lastVoicedAt: Double?
@@ -134,8 +136,14 @@ struct ClientUtteranceTracker {
         var endpointAt: Double?
         var endpointAudio: Double?
 
+        /// 这句到此刻的字。一个字母、数字都没有（「.....」）= 什么都没听到，给空串。
         var text: String {
-            ClientUtteranceTracker.join(segments + [volatile]).trimmingCharacters(in: .whitespacesAndNewlines)
+            var parts = segments
+            if lastSegmentRescued, let last = parts.popLast() {
+                parts.append(ClientUtteranceTracker.dedupe(last, before: volatile))
+            }
+            let joined = ClientUtteranceTracker.join(parts + [volatile]).trimmingCharacters(in: .whitespacesAndNewlines)
+            return ClientUtteranceTracker.hasWords(joined) ? joined : ""
         }
     }
 
@@ -273,9 +281,9 @@ struct ClientUtteranceTracker {
             current = utt
             return out + tick(now: now, audioNow: audioNow)
         }
-        // 3. 还没开句：在听、出了字、又不是上一句剩下的 → 开一句。
+        // 3. 还没开句：在听、出了字（只有标点不算）、又不是上一句剩下的 → 开一句。
         guard listening, end > consumedUntil + 0.01,
-              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+              Self.hasWords(text)
         else { return [] }
         let id = nextID()
         var utt = Utterance(id: id, ptt: false, audioStart: max(start, consumedUntil), beganAt: now,
@@ -296,12 +304,21 @@ struct ClientUtteranceTracker {
 
     private func apply(text: String, isFinal: Bool, to utt: inout Utterance, now: Double) {
         let before = utt.text
-        let piece = Self.normalize(text)
+        let raw = Self.normalize(text)
+        let previous = utt.segments.last ?? ""
         if isFinal {
-            if !piece.isEmpty { utt.segments.append(piece) }
+            let (piece, rescued) = Self.settle(final: raw, volatile: utt.volatile, after: previous)
+            if !piece.isEmpty {
+                if utt.lastSegmentRescued, let last = utt.segments.popLast() {
+                    let kept = Self.dedupe(last, before: piece)
+                    if !kept.isEmpty { utt.segments.append(kept) }
+                }
+                utt.segments.append(piece)
+                utt.lastSegmentRescued = rescued
+            }
             utt.volatile = ""
         } else {
-            utt.volatile = piece
+            utt.volatile = Self.stripHead(raw, after: previous).text
         }
         if utt.text != before { utt.lastTextChangeAt = now }
         if utt.firstPartialAt == nil, !utt.text.isEmpty { utt.firstPartialAt = now }
@@ -386,6 +403,105 @@ struct ClientUtteranceTracker {
             voiceToFinalMs: Self.ms(now - min(voicedAt, endpointAt))
         )
         return [.final(id: utt.id, text: utt.text, latency: latency)]
+    }
+
+    // ── 坏定稿的保险（2026-12-29）─────────────────────────
+    //
+    // 真机上定稿出过「.....」「., what's up? All good?」「, to., hello to me.」，而同一段的临时结果是好的。
+    // 病根在硬截（见 `AppleSpeechProvider.finalize`），那边已经改了；这几条是万一再来时的保险。
+
+    /// 有没有字母或数字（任何文字都算）。和网关 `heard.has_words` 同一个口径。
+    static func hasWords(_ text: String) -> Bool {
+        text.unicodeScalars.contains { CharacterSet.alphanumerics.contains($0) }
+    }
+
+    private static let headMarks: Set<Character> = [",", ".", "?", "!", ";", ":", "…", "，", "。", "？", "！", "、", "；", "："]
+
+    /// 去掉一段开头的杂标点。`junk` = 开头确实是坏的（不是正常接在前一段后面的一个标点）。
+    ///
+    /// 不动的：`.env`、`.5`、`./run`、`../x`（点紧贴着后面的字）；前一段以字结尾时开头那**一个**标点
+    /// （`, and then`、单独一个 `。`）；`'s`、引号、`--help` 本来就不在表里。
+    static func stripHead(_ text: String, after previous: String) -> (text: String, junk: Bool) {
+        let head = text.prefix { headMarks.contains($0) || $0.isWhitespace }
+        let marks = head.filter { !$0.isWhitespace }
+        guard !marks.isEmpty else { return (text, false) }
+        let rest = text.dropFirst(head.count)
+        if marks.count == 1 || marks == "...", let last = previous.last, hasWords(String(last)) { return (text, false) }
+        guard let next = rest.first else { return ("", true) }
+        // 紧贴着后面那个字的最后一截：`.env` 的点、`../x` 的两个点。
+        let glued = head.split(whereSeparator: \.isWhitespace).last.map(String.init) ?? ""
+        let attached = head.last?.isWhitespace == false
+        if attached, (glued == "." && next.isASCII && (next.isLetter || next.isNumber)) || ((glued == "." || glued == "..") && next == "/") {
+            return (glued + rest, marks != glued)
+        }
+        var body = String(rest)
+        // 「, to., hello to me.」：坏开头里还夹着一个凭空多出来的词，后面又是一串标点。
+        if let more = body.range(of: #"^[A-Za-z']+[,.…]{2,}\s+(?=[^\s])"#, options: .regularExpression) {
+            body.removeSubrange(more)
+        }
+        return (body, true)
+    }
+
+    /// 一段定稿和它要顶替的临时结果，用哪个。平时就用定稿；只有定稿明显坏了才用临时结果：
+    ///
+    /// 1. 定稿没有字、临时结果有字 → 临时结果；
+    /// 2. 定稿开头是杂标点 → 头几个字不可信：在它前三个词里找临时结果的第一个词，找到就从那里起用定稿；
+    ///    找不到（开头的词丢了、变了）就用临时结果——除非临时结果少了不止两个词（那是它落后了）；
+    /// 3. 定稿正好是临时结果去掉开头几个词 → 开头丢了，用临时结果；
+    /// 4. 临时结果三个词以上、定稿不到一半、头一个词还不一样 → 大半丢了，用临时结果。头一个词一样的
+    ///    不算：一段临时结果分成两次定稿是正常的，剩下的下一段会来。
+    static func settle(final: String, volatile: String, after previous: String) -> (text: String, rescued: Bool) {
+        let (clean, junk) = stripHead(final, after: previous)
+        let spoken = words(volatile)
+        guard !spoken.isEmpty else { return (clean, false) }
+        let got = words(clean)
+        guard !got.isEmpty else { return (volatile, true) }
+        let heard = spoken.map(\.key), final = got.map(\.key)
+        if junk {
+            if let at = final.prefix(3).firstIndex(of: heard[0]),
+               at == 0 || heard.count == 1 || final.dropFirst(at + 1).first == heard[1] {
+                return (at == 0 ? clean : String(clean[got[at].range.lowerBound...]), false)
+            }
+            return heard.count + 2 >= final.count ? (volatile, true) : (clean, false)
+        }
+        if final.count < heard.count, heard.suffix(final.count).elementsEqual(final) { return (volatile, true) }
+        if heard.count >= 3, final.count * 2 <= heard.count, final[0] != heard[0] { return (volatile, true) }
+        return (clean, false)
+    }
+
+    /// 救回来的那段（整条临时结果）可能多带了下一段的字：下一段来了，把末尾重复的去掉。
+    /// 只重复一个词时，要整段就是那个词才去（别把真说了两遍的去掉）。
+    static func dedupe(_ rescued: String, before next: String) -> String {
+        let a = words(rescued), b = words(next).map(\.key)
+        guard !a.isEmpty, !b.isEmpty else { return rescued }
+        for count in stride(from: min(a.count, b.count), through: 1, by: -1)
+        where a.suffix(count).map(\.key) == Array(b.prefix(count)) && (count >= 2 || a.count == 1 || b.count == 1) {
+            return String(rescued[..<a[a.count - count].range.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return rescued
+    }
+
+    /// 拆成词（小写，不带标点）：中日文一个字算一个，别的按连着的字母数字（含词里的 `'`）。
+    private static func words(_ text: String) -> [(key: String, range: Range<String.Index>)] {
+        var result: [(key: String, range: Range<String.Index>)] = []
+        var start: String.Index?
+        func close(_ end: String.Index) {
+            if let from = start { result.append((text[from..<end].lowercased(), from..<end)) }
+            start = nil
+        }
+        for index in text.indices {
+            let c = text[index]
+            if c.unicodeScalars.contains(where: { $0.properties.isIdeographic }) {
+                close(index)
+                result.append((String(c), index..<text.index(after: index)))
+            } else if c.isLetter || c.isNumber || (start != nil && (c == "'" || c == "’")) {
+                if start == nil { start = index }
+            } else {
+                close(index)
+            }
+        }
+        close(text.endIndex)
+        return result
     }
 
     private static func ms(_ seconds: Double) -> Int { Int((seconds * 1000).rounded()) }

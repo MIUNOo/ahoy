@@ -19,6 +19,7 @@ from enum import Enum, auto
 
 import structlog
 
+from .heard import has_words, strip_leading_junk
 from .i18n import LANG_ZH, is_en, localize, t
 from .logredact import said
 from .taskclient import PendingAnnouncement, PendingDecision, TaskClient, TaskServerError
@@ -741,6 +742,10 @@ class DialogRouter:
         return await self._dispatch(Decision(intent, choice_index=choice_index))
 
     async def __call__(self, text: str) -> str | None:
+        if not has_words(text):
+            log.info("只有标点，不当指令", text=said(text, 60))
+            return None
+        text = strip_leading_junk(text)
         awaiting = self._voice_decisions and self.pending_task_id is not None
         choices = (
             len(self.pending.options)

@@ -49,6 +49,7 @@ from .gate import (
     SpeechGate,
     voice_gate_open,
 )
+from .heard import has_words
 from .registry import CallContext
 from .speech_floor import SpeechFloor, SpeechPriority, Turn
 from .transport import (
@@ -610,6 +611,9 @@ class CallSession:
         # 正在把一句话交给 responder（「在想」）。
         self._acting = 0
         self._published_state: tuple[bool, str] | None = None
+        # 通话状态一帧一帧按顺序发；上一帧被取消、可能没发出去（见 _publish_call_state）。
+        self._call_state_lock = asyncio.Lock()
+        self._call_state_unsent = False
         self._call_tasks: list[asyncio.Task] = []
         # ── 上行的账（2026-09-28，iPhone「语音没被识别」之后加的）────────
         # 这一句（按住一次 / 开门到关门一次）从 App 收到多少、送进 ASR 多少。
@@ -2188,6 +2192,10 @@ class CallSession:
         """
         if transcript.is_empty:
             return
+        if transcript.definite and not has_words(transcript.text):
+            # 只有标点的定稿 = 什么都没听到，和空定稿一样（2026-12-29）。
+            self._log.info("定稿里没有字，当没听到", t=self._t, text=said(transcript.text, 40))
+            return
         if self._is_dropped(transcript):
             return
         if self._is_superseded(transcript):
@@ -3002,7 +3010,8 @@ class CallSession:
                 self._on_client_utterance()
             except Exception:
                 self._log.exception("on_client_utterance 钩子失败")
-        empty = not text.strip()
+        # 只有标点（「.....」）和空的一样：什么都没听到，不派、不出声，直接回到「在听」。
+        empty = not has_words(text)
         gate_sentence = self._call_active and not self._call_ptt and self._ptt_active
         if gate_sentence:
             # 持续通话里手机送来定稿 = 这句说完了（门关了）。
@@ -3145,13 +3154,25 @@ class CallSession:
         if self._call_active:
             self._schedule_hold_recheck()
         state = (self._call_active, self._phase() if self._call_active else PHASE_LISTENING)
-        if state == self._published_state and not force:
+        if state == self._published_state and not force and not self._call_state_unsent:
             return
         if not self._call_active and self._published_state is None:
             return
         self._published_state = state
+        # **一帧一帧按顺序发**（2026-12-29）：钩子发帧之前要先问一次 task-server，两个
+        # 任务前后脚各发一帧时，后一帧会超到前面去——「在听」先到、「在想」后到，手机就
+        # 一直停在「在想」，而网关以为早就报过「在听」了，再也不补。
+        # 排队时又变了的那一帧不用发，新的那帧跟在后面。
         try:
-            await self._on_call_state(*state)
+            async with self._call_state_lock:
+                if state != self._published_state:
+                    return
+                self._call_state_unsent = False
+                await self._on_call_state(*state)
+        except asyncio.CancelledError:
+            # 这一帧可能没发出去：下一次别因为「状态没变」跳过。
+            self._call_state_unsent = True
+            raise
         except Exception:
             self._log.exception("on_call_state 钩子失败")
 

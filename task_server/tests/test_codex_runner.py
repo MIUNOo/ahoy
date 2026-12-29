@@ -476,7 +476,7 @@ class TestRun:
     async def test_timeout_interrupts(self, fake_codex, policy):
         binary, script, received = fake_codex
         script({"turns": [[{"wait_interrupt": True}]]})
-        result = await go(binary, policy, Recorder(), timeout=0.5)
+        result = await go(binary, policy, Recorder(), timeout=1.5)
         assert result.timed_out and not result.ok
         assert "超过" in result.error
         assert sent(received(), "turn/interrupt")
@@ -556,6 +556,101 @@ class TestRun:
     async def test_missing_cli(self, policy):
         with pytest.raises(codex_runner.CodexNotFound):
             await run_task("x", policy, decide=Recorder().decide, codex_bin="/nope/codex")
+
+
+ROUTING = "workspace routing discovery timed out"
+UNREACHABLE = {
+    "zh": "Codex 连不上 OpenAI 的服务器，看看这台电脑的网络或代理",
+    "en": "Codex couldn't reach OpenAI's servers. Check this computer's network or proxy.",
+}
+
+
+class TestStartupTimeouts:
+    """起步时 Codex 连 OpenAI 超时（2026-12-29）：什么都没跑，换个进程重来；不许悄悄换对话。"""
+
+    @pytest.fixture(autouse=True)
+    def no_waits(self, monkeypatch):
+        monkeypatch.setattr(codex_runner, "STARTUP_RETRY_WAITS", (0.0, 0.0))
+
+    @pytest.mark.parametrize("method", ["account/read", "thread/start"])
+    async def test_a_transient_timeout_is_retried_in_a_new_process(self, fake_codex, policy, method):
+        binary, script, received = fake_codex
+        script({"errors": {method: [ROUTING, ROUTING]}, "turns": [[message("好了")]]})
+        rec = Recorder()
+        result = await go(binary, policy, rec)
+        assert result.ok and result.result_text == "好了"
+        assert len(sent(received(), "initialize")) == 3
+        assert len(sent(received(), "turn/start")) == 1
+        assert rec.of("error") == [] and len(rec.of("user_instruction")) == 1
+
+    async def test_resume_timeout_keeps_the_same_conversation(self, fake_codex, policy):
+        binary, script, received = fake_codex
+        script({"errors": {"thread/resume": [ROUTING]}, "turns": [[message("接着")]]})
+        result = await go(binary, policy, Recorder(), resume_session="thread-old")
+        assert result.ok and result.session_id == "thread-old"
+        assert sent(received(), "thread/start") == []
+
+    async def test_resume_that_keeps_timing_out_fails_instead_of_starting_over(self, fake_codex, policy):
+        binary, script, received = fake_codex
+        script({"errors": {"thread/resume": [ROUTING] * 9}})
+        result = await go(binary, policy, Recorder(), resume_session="thread-old")
+        assert not result.ok and result.error == UNREACHABLE["zh"]
+        assert result.session_id is None, "执行器不覆盖会话上存着的对话 id"
+        assert sent(received(), "thread/start") == []
+
+    @pytest.mark.parametrize("lang", ["zh", "en"])
+    async def test_giving_up_says_it_plainly(self, fake_codex, policy, lang):
+        binary, script, received = fake_codex
+        script({"errors": {"account/read": [ROUTING] * 9}})
+        rec = Recorder()
+        result = await go(binary, policy, rec, lang=lang)
+        assert not result.ok and result.error == UNREACHABLE[lang]
+        assert [e["message"] for e in rec.of("error")] == [UNREACHABLE[lang]]
+        assert len(sent(received(), "account/read")) == codex_runner.STARTUP_ATTEMPTS
+        provider = ProviderRegistry(None, MemoryKeys()).get(CODEX)
+        assert describe_failure(provider, result.error, lang) == UNREACHABLE[lang]
+
+    @pytest.mark.parametrize(
+        "error", ["401 Unauthorized: request timed out", "not logged in", "MCP client timed out", "bad request"]
+    )
+    async def test_other_errors_are_not_retried(self, fake_codex, policy, error):
+        binary, script, received = fake_codex
+        script({"errors": {"account/read": [error]}})
+        result = await go(binary, policy, Recorder())
+        assert not result.ok and error in result.error
+        assert len(sent(received(), "initialize")) == 1
+
+    async def test_no_retry_once_startup_has_taken_too_long(self, fake_codex, policy, monkeypatch):
+        monkeypatch.setattr(codex_runner, "STARTUP_RETRY_WINDOW_SECONDS", 0.0)
+        binary, script, received = fake_codex
+        script({"errors": {"account/read": [ROUTING]}})
+        result = await go(binary, policy, Recorder())
+        assert result.error == UNREACHABLE["zh"]
+        assert len(sent(received(), "initialize")) == 1
+
+    async def test_cancel_while_starting_up(self, fake_codex, policy):
+        binary, script, received = fake_codex
+        script({"hang": ["account/read"]})
+        cancel = asyncio.Event()
+        cancel.set()
+        result = await go(binary, policy, Recorder(), cancel=cancel)
+        assert result.interrupted and not result.ok and not result.timed_out
+        assert sent(received(), "turn/start") == []
+
+    async def test_cancel_while_waiting_to_retry(self, fake_codex, policy, monkeypatch):
+        monkeypatch.setattr(codex_runner, "STARTUP_RETRY_WAITS", (60.0, 60.0))
+        binary, script, received = fake_codex
+        script({"errors": {"account/read": [ROUTING]}})
+        cancel = asyncio.Event()
+        cancel.set()
+        result = await go(binary, policy, Recorder(), cancel=cancel)
+        assert result.interrupted and len(sent(received(), "initialize")) == 1
+
+    async def test_overall_timeout_covers_startup(self, fake_codex, policy):
+        binary, script, _ = fake_codex
+        script({"hang": ["account/read"]})
+        result = await go(binary, policy, Recorder(), timeout=0.1)
+        assert result.timed_out and not result.ok and "超过" in result.error
 
 
 class _DeadClient:

@@ -390,6 +390,11 @@ MESSAGES: dict[str, dict[str, str]] = {
     },
     "codex_turn_failed": {"zh": "Codex 这一回合失败了", "en": "Codex couldn't finish this turn."},
     "codex_start_failed": {"zh": "codex app-server 起不来：{error}", "en": "Codex couldn't be started. {error}"},
+    # 以「Codex 」开头：providers.describe_failure 看到就原样用，不再套「Codex (GPT) 出错了」。
+    "codex_unreachable": {
+        "zh": "Codex 连不上 OpenAI 的服务器，看看这台电脑的网络或代理",
+        "en": "Codex couldn't reach OpenAI's servers. Check this computer's network or proxy.",
+    },
     "codex_no_thread": {"zh": "Codex 没给出对话 id", "en": "Codex didn't start a conversation."},
     "restart_error": {"zh": "服务重启，任务被中断", "en": "Ahoy restarted, so the task was interrupted."},
     "restart_announcement": {

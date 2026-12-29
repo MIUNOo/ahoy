@@ -6,6 +6,8 @@
 
     {"account": {...} | null,            # account/read 的回答（默认 ChatGPT 账号）
      "resume_error": false,              # thread/resume 回错误（模拟续不上）
+     "errors": {method: [msg, ...]},     # 这个方法前几次请求依次回这些错误（跨进程数，要有 LOG）
+     "hang": [method, ...],              # 这些方法永远不回
      "turns": [[step, ...], ...]}        # 每次 turn/start 演一段
 
 step：
@@ -60,6 +62,16 @@ def read():
     message = json.loads(line)
     log(message)
     return message
+
+
+def scripted_error(method):
+    """剧本里这个方法第 N 次请求（重启过的进程也接着数）该回的错误，没有就 None。"""
+    errors = (SCENARIO.get("errors") or {}).get(method) or []
+    if not errors:
+        return None
+    with open(LOG, encoding="utf-8") as fh:
+        count = sum(1 for line in fh if json.loads(line).get("method") == method)
+    return errors[count - 1] if count <= len(errors) else None
 
 
 def answer_plain(message):
@@ -128,7 +140,12 @@ def main():
         message = read()
         method = message.get("method")
         rid = message.get("id")
-        if method == "initialize":
+        if method in (SCENARIO.get("hang") or []):
+            continue
+        error = scripted_error(method)
+        if error is not None:
+            send({"id": rid, "error": {"code": -32603, "message": error}})
+        elif method == "initialize":
             send({"id": rid, "result": {"userAgent": "fake/0", "codexHome": "/tmp/x",
                                         "platformFamily": "unix", "platformOs": "macos"}})
         elif method == "initialized":

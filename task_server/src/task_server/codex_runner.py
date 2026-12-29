@@ -37,6 +37,7 @@ import asyncio
 import contextlib
 import json
 import os
+import re
 import shlex
 import time
 from collections.abc import Callable
@@ -159,6 +160,36 @@ class CodexRpcError(Exception):
 
 class CodexClosed(Exception):
     """app-server 进程没了。"""
+
+
+class _StartupFailed(Exception):
+    """还没开始干活就知道做不了（没登录、没给对话 id）。``str()`` 就是给人看的那句。"""
+
+
+class _StartupStopped(Exception):
+    """还没开始干活，用户就打断了 / 总时限到了。"""
+
+
+# 起 Codex 那几步（account/read、thread/resume、thread/start）里，Codex 自己连 OpenAI 的
+# 服务器超时（2026-12-29，0.177.3 真机：「workspace routing discovery timed out」，约 15 秒）。
+# 这时什么都还没跑，重来是安全的。**每次换一个新进程**：不知道 Codex 会不会把查失败的
+# 结果记在进程里，真机上看到的恢复也都是新进程。
+STARTUP_ATTEMPTS = 3
+STARTUP_RETRY_WAITS = (1.0, 3.0)
+# 起步已经花掉这么久就不再重来：别让人一直干等。
+STARTUP_RETRY_WINDOW_SECONDS = 60.0
+
+_TIMED_OUT = re.compile(r"tim(ed|e)[ _-]?out|deadline (has )?(elapsed|exceeded)", re.I)
+# 带这些字样的不是网络慢：登录失效重来没用，MCP 服务器起得慢和 OpenAI 无关。
+_NOT_NETWORK = re.compile(r"\b40[13]\b|unauthori[sz]ed|forbidden|log(ged)?[ -]?(in|out)\b|\bmcp\b", re.I)
+
+
+def network_timed_out(exc: BaseException) -> bool:
+    """Codex 说它连 OpenAI 的服务器超时了（一时的网络问题，不是登录失效）。"""
+    if not isinstance(exc, CodexRpcError):
+        return False
+    text = str(exc.error.get("message") or "")
+    return bool(_TIMED_OUT.search(text)) and not _NOT_NETWORK.search(text)
 
 
 # ── 小工具 ──────────────────────────────────────────────
@@ -1118,7 +1149,8 @@ async def run_task(
     （值是 ``model/list`` 里那个模型的 ``supportedReasoningEfforts``）。
 
     ``resume_session`` 是上一轮存下的 Codex thread id。续不上（thread 被删了、换了 Key
-    导致 provider 对不上）就开一条新的，日志里记一笔——总比这一轮直接失败强。
+    导致 provider 对不上）就开一条新的，日志里记一笔——总比这一轮直接失败强。只是连
+    OpenAI 超时的不算续不上：重来几次，还不行这一轮就失败，对话留着下次接着用。
 
     ``lang``（2026-11-28）：``en`` 时开发者指令、批完计划那句、权限描述都换英文。
     """
@@ -1196,16 +1228,41 @@ async def run_task(
         log.warning("执行超时，中断", timeout=timeout)
         state.timed_out = True
 
+    async def stoppable(coro) -> Any:
+        """起步阶段的等待：用户打断、总时限到了就不等了（回合里的由 run_turn 自己看）。"""
+        job = asyncio.ensure_future(coro)
+        try:
+            while True:
+                done, _ = await asyncio.wait({job}, timeout=TICK_SECONDS)
+                if done:
+                    return job.result()
+                if cancel is not None and cancel.is_set():
+                    log.info("Codex 还没起好，用户打断了")
+                    state.interrupted = True
+                    raise _StartupStopped
+                if over_time():
+                    on_timeout()
+                    raise _StartupStopped
+        finally:
+            if not job.done():
+                job.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await job
+
     num_turns = 0
     outcome = _TurnOutcome()
     started_up = False  # 握手过了没有：没过就被杀，多半是 macOS 拦的；过了之后被杀是别的事
-    try:
+
+    async def open_thread() -> str:
+        """握手、看登录、续上（或新开）对话，回对话 id。到这里为止什么都还没跑。"""
+        nonlocal started_up
+        started_up = False
         await client.initialize()
         started_up = True
         if not (launch and launch.env.get(CODEX_KEY_ENV)):
             account = await client.request("account/read", {"refreshToken": False})
             if isinstance(account, dict) and account.get("account") is None and account.get("requiresOpenaiAuth"):
-                return fail(CODEX_NOT_LOGGED_IN)
+                raise _StartupFailed(CODEX_NOT_LOGGED_IN)
 
         thread_params: dict[str, Any] = {
             "cwd": str(policy.workdir),
@@ -1224,13 +1281,37 @@ async def run_task(
                 )
                 thread = (resumed or {}).get("thread")
             except CodexRpcError as exc:
+                if network_timed_out(exc):
+                    # 对话还在，只是这会儿连不上：开新的等于把上下文悄悄丢了。
+                    raise
                 log.warning("续不上原来的 Codex 对话，开一条新的", error=str(exc)[:200])
         if thread is None:
             started_thread = await client.request("thread/start", thread_params)
             thread = (started_thread or {}).get("thread")
-        runner.thread_id = str((thread or {}).get("id") or "") or None
-        if not runner.thread_id:
-            return fail(t("codex_no_thread", lang))
+        thread_id = str((thread or {}).get("id") or "")
+        if not thread_id:
+            raise _StartupFailed(t("codex_no_thread", lang))
+        return thread_id
+
+    try:
+        attempt = 1
+        while True:
+            try:
+                runner.thread_id = await stoppable(open_thread())
+                break
+            except CodexRpcError as exc:
+                if (
+                    not network_timed_out(exc)
+                    or attempt >= STARTUP_ATTEMPTS
+                    or time.monotonic() - started > STARTUP_RETRY_WINDOW_SECONDS
+                ):
+                    raise
+                log.warning("Codex 连 OpenAI 超时，换个进程重来", attempt=attempt, error=str(exc)[:300])
+            await client.close()
+            await stoppable(asyncio.sleep(STARTUP_RETRY_WAITS[attempt - 1]))
+            attempt += 1
+            client = await client_factory()
+            runner.client = client
         state.session_id = runner.thread_id
 
         prompt = instruction
@@ -1295,6 +1376,11 @@ async def run_task(
         await runner.drain_handlers()
         await client.close()
         raise
+    except _StartupStopped:
+        outcome.status = "interrupted"
+    except _StartupFailed as exc:
+        await client.close()
+        return fail(str(exc))
     except Exception as exc:  # 和 Claude 那边一样：什么错都收成一次失败，不把执行器掀翻
         log.warning("Codex 执行失败", error=str(exc)[:300], exc_info=not isinstance(
             exc, (CodexRpcError, CodexClosed, asyncio.TimeoutError, OSError)))
@@ -1302,7 +1388,9 @@ async def run_task(
         await client.close()
         runner.emit_changes()
         message = str(exc) or exc.__class__.__name__
-        if isinstance(exc, CodexClosed):
+        if network_timed_out(exc):
+            message = t("codex_unreachable", lang)
+        elif isinstance(exc, CodexClosed):
             tail = client.stderr_tail.strip().splitlines()[-1:] or [""]
             message = t("codex_exited", lang, tail=tail[0][:200]).strip()
             if not started_up and codex_blocked(getattr(client, "returncode", None)):
